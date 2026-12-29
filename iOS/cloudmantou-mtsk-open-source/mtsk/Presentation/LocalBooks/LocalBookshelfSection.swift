@@ -284,15 +284,6 @@ struct LocalBookshelfSection: View {
         .bookCoverAnchor(LocalBookReaderController.shelfAnchorID(book))
     }
 
-    private func progressText(_ book: LocalBook) -> String {
-        if book.format == .pdf { return "读到第 \(book.chapterIndex + 1) 页 · PDF" }
-        let title = book.chapters.indices.contains(book.chapterIndex) ? book.chapters[book.chapterIndex].title : "继续阅读"
-        // 与阅读器页脚同一份算法：章序 + 章内进度，再折算总章数。
-        // 与阅读器页脚同样保留一位小数，避免 21.6% 被四舍五入成 22% 后看起来不一致。
-        let percent = String(format: "%.1f", book.storedWholeBookProgress * 100)
-        return "\(title) · \(percent)%"
-    }
-
     private func move(_ book: LocalBook, to groupID: String?) {
         Task {
             do {

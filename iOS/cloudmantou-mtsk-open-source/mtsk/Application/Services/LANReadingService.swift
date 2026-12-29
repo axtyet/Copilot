@@ -122,31 +122,60 @@ final class LANReadingService: ObservableObject {
         if online == nil { online = makeOnlineReading() }
         loading = true
         defer { loading = false }
-        addresses = LocalWiFiTransferServer.localWiFiIPv4Addresses()
-        if let saved = customHost, !addresses.contains(saved) {
-            customHost = nil
-            UserDefaults.standard.removeObject(forKey: Self.hostKey)
-        }
+
         await library.load()
         let rawGroups = UserDefaults.standard.string(forKey: BookshelfCustomGroups.storageKey) ?? ""
         let groups = BookshelfCustomGroups.decode(rawGroups)
         let validGroupIDs = Set(groups.map(\.id))
         let locals = (try? await library.currentSnapshot()) ?? []
-        var result: [LANCandidate] = []
-        for book in locals where book.pendingArchiveRestore != true {
-            let chapterTitle = book.chapters.indices.contains(book.chapterIndex) ? book.chapters[book.chapterIndex].title : ""
-            result.append(LANCandidate(id: "local:" + book.id, title: book.title, author: book.author,
-                format: book.format.rawValue, kind: "local", chapterTitle: chapterTitle,
-                progress: book.wholeBookProgress(chapterCount: book.chapters.count, chapterProgression: book.progression),
-                supported: selectionSupport(for: book), shelf: shelfID(for: book.groupID, validIDs: validGroupIDs)))
+        let libraryRoot = library.rootURL
+        let originalEPUBPrefs: [String: Bool] = Dictionary(uniqueKeysWithValues: locals.compactMap { book in
+            guard let value = UserDefaults.standard.object(forKey: book.originalEPUBPreferenceKey) as? Bool else { return nil }
+            return (book.id, value)
+        })
+
+        // 网卡枚举与本地 EPUB 扫盘离开主线程，避免页面推入转场卡顿掉帧。
+        let (scannedAddresses, localCandidates) = await Task.detached(priority: .userInitiated) {
+            let addresses = LocalWiFiTransferServer.localWiFiIPv4Addresses()
+            let items: [LANCandidate] = locals.compactMap { book in
+                guard book.pendingArchiveRestore != true else { return nil }
+                let chapterTitle = book.chapters.indices.contains(book.chapterIndex) ? book.chapters[book.chapterIndex].title : ""
+                let supported = Self.selectionSupport(
+                    for: book,
+                    libraryRoot: libraryRoot,
+                    originalEPUBPreference: originalEPUBPrefs[book.id]
+                )
+                return LANCandidate(
+                    id: "local:" + book.id,
+                    title: book.title,
+                    author: book.author,
+                    format: book.format.rawValue,
+                    kind: "local",
+                    chapterTitle: chapterTitle,
+                    progress: book.wholeBookProgress(chapterCount: book.chapters.count, chapterProgression: book.progression),
+                    supported: supported,
+                    shelf: Self.shelfID(for: book.groupID, validIDs: validGroupIDs)
+                )
+            }
+            return (addresses, items)
+        }.value
+
+        guard !Task.isCancelled else { return }
+        addresses = scannedAddresses
+        if let saved = customHost, !addresses.contains(saved) {
+            customHost = nil
+            UserDefaults.standard.removeObject(forKey: Self.hostKey)
         }
+        var result = localCandidates
         if let online {
             let onlineSummaries = await online.summaries()
+            guard !Task.isCancelled else { return }
             summariesByNativeID = Dictionary(uniqueKeysWithValues: onlineSummaries.map { ($0.bookID, $0) })
             for item in onlineSummaries {
                 result.append(LANCandidate(id: "online:" + item.bookID, title: item.title, author: item.author,
                     format: "online", kind: "online", chapterTitle: item.chapterTitle,
-                    progress: min(max(item.progression, 0), 1), supported: true, shelf: shelfID(for: item.groupID, validIDs: validGroupIDs)))
+                    progress: min(max(item.progression, 0), 1), supported: true,
+                    shelf: Self.shelfID(for: item.groupID, validIDs: validGroupIDs)))
             }
         }
         candidates = result.sorted { $0.title.localizedCompare($1.title) == .orderedAscending }
@@ -161,12 +190,16 @@ final class LANReadingService: ObservableObject {
         }
     }
 
-    private func selectionSupport(for book: LocalBook) -> Bool {
+    nonisolated private static func selectionSupport(
+        for book: LocalBook,
+        libraryRoot: URL,
+        originalEPUBPreference: Bool?
+    ) -> Bool {
         if book.format == .txt { return !book.chapters.isEmpty }
         guard book.format == .epub, !book.chapters.isEmpty else { return false }
-        let root = library.rootURL.appendingPathComponent(book.id).appendingPathComponent("contents")
+        let root = libraryRoot.appendingPathComponent(book.id).appendingPathComponent("contents")
         let layout = (try? EPUBPublicationParser.spineLayout(in: root)) ?? .unknown
-        let original = (UserDefaults.standard.object(forKey: book.originalEPUBPreferenceKey) as? Bool) ?? layout.isEntirelyFixed
+        let original = originalEPUBPreference ?? layout.isEntirelyFixed
         return !original && !layout.containsFixedPage && !LocalComicPages.isComic(book, root: root)
     }
 
@@ -472,7 +505,7 @@ final class LANReadingService: ObservableObject {
         return result
     }
 
-    private func shelfID(for groupID: String?, validIDs: Set<String>) -> String {
+    nonisolated private static func shelfID(for groupID: String?, validIDs: Set<String>) -> String {
         BookshelfCustomGroups.resolvedGroupID(groupID, validGroupIDs: validIDs).map { "custom:" + $0 } ?? "primary"
     }
 
@@ -514,7 +547,7 @@ final class LANReadingService: ObservableObject {
             case .local(let nativeID, _, _):
                 guard let book = localBooks.first(where: { $0.id == nativeID && $0.pendingArchiveRestore != true }) else { continue }
                 let progress = book.wholeBookProgress(chapterCount: book.chapters.count, chapterProgression: book.progression)
-                let shelf = shelfID(for: book.groupID, validIDs: validGroupIDs)
+                let shelf = Self.shelfID(for: book.groupID, validIDs: validGroupIDs)
                 guard selectedShelfIDs.contains(shelf) else { continue }
                 result.append(["id": publicID, "title": book.title, "author": book.author, "format": book.format.rawValue,
                                "kind": "local", "progress": progress, "shelf": shelf,
@@ -522,7 +555,7 @@ final class LANReadingService: ObservableObject {
                                "chapterTitle": book.chapters.indices.contains(book.chapterIndex) ? book.chapters[book.chapterIndex].title : ""])
             case .online(let summary):
                 let s = freshOnline.first(where: { $0.bookID == summary.bookID }) ?? summary
-                let shelf = shelfID(for: s.groupID, validIDs: validGroupIDs)
+                let shelf = Self.shelfID(for: s.groupID, validIDs: validGroupIDs)
                 guard selectedShelfIDs.contains(shelf) else { continue }
                 result.append(["id": publicID, "title": s.title, "author": s.author, "format": "online",
                                "kind": "online", "progress": min(max(s.progression, 0), 1), "chapterTitle": s.chapterTitle,

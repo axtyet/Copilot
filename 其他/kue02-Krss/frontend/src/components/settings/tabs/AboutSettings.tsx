@@ -3,12 +3,17 @@ import { useTranslation } from "react-i18next";
 import {
   Alert,
   Button,
+  Popover,
   ProgressBar,
   ToggleButton,
   ToggleButtonGroup,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from "@heroui/react";
 import {
   AlertCircle,
+  ArrowRight,
   Bug,
   CheckCircle2,
   ExternalLink,
@@ -43,6 +48,7 @@ import type {
   UpdateStatus,
 } from "@/types/settings";
 import { cn } from "@/lib/utils";
+import { useCoarsePointer } from "@/hooks/useCoarsePointer";
 
 const version =
   typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "dev";
@@ -83,6 +89,16 @@ function formatDateTime(iso: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+/**
+ * 后端版本号的 v 前缀可有可无：tag 名带 v（v1.5.0），manifest 版本不带
+ * （1.4.7-dev.9+abc1234）。统一规整成与徽标一致的 v 前缀形态，避免 vv 或漏 v；
+ * 纯空白串归一化为空串，调用方据此不渲染徽标。
+ */
+function normalizeVersionBadge(version: string): string {
+  const body = version.trim().replace(/^v+/i, "");
+  return body ? `v${body}` : "";
 }
 
 function formatBytes(bytes: number): string {
@@ -482,12 +498,18 @@ export function AboutSettings() {
   // 版本号统一取后端上报的当前版本：前端构建期注入的 __APP_VERSION__ 和后端
   // 编译进二进制的 config.AppVersion 可能不同（自建镜像尤其常见），
   // 同页显示两个不同版本会让人以为哪儿出错了。
-  const currentVersion = result?.currentVersion ?? version;
+  const currentBadgeText = normalizeVersionBadge(result?.currentVersion ?? version);
 
   const canSelfUpdate = !!result?.canSelfUpdate;
   // 不提供降级：只有当前通道存在比当前更新的版本时才出现安装入口；
   // 切回稳定版而稳定版更旧时只显示「已是最新」，等下一个稳定版发布。
   const showInstall = !!result && result.hasUpdate;
+  // 最新版本：优先 latestVersion，缺省回退 targetVersion（后端总有可安装版本）；
+  // 两者都为空时不渲染箭头与最新徽标，避免“只有箭头没徽标”的残缺形态。
+  const latestBadgeText = normalizeVersionBadge(
+    result?.latestVersion || result?.targetVersion || "",
+  );
+  const showLatest = showInstall && !!latestBadgeText;
   const blockedReason = result?.blockedReason ?? "";
   const blockedText = blockedReason
     ? t(BLOCKED_KEYS[blockedReason] ?? "update.blocked_generic")
@@ -507,24 +529,52 @@ export function AboutSettings() {
       ? t("update.starting_update")
       : t("update.install_now");
 
-  // 版本行提示：版本来源 · 检查状态 · 上次检查时间；提交 / 构建时间附在末尾。
+  // 版本来源 / 提交号 / 构建日期不再铺在提示行，改为悬浮（或键盘聚焦）当前版本徽标时
+  // 在 Tooltip 里看；触屏设备没有 hover，回退成点击弹出的 Popover。
+  const currentCommit = result?.currentCommit?.trim() ?? "";
+  const currentBuiltAt = result?.currentBuiltAt?.trim() ?? "";
+  const versionSourceLabel = result?.versionSource
+    ? t(SOURCE_KEYS[result.versionSource] ?? "update.version_source_local")
+    : "";
+  const showVersionMeta = !!(
+    versionSourceLabel ||
+    currentCommit ||
+    currentBuiltAt
+  );
+  const coarse = useCoarsePointer();
+  const versionBadgeClass =
+    "rounded-full bg-secondary px-2 py-0.5 font-mono text-xs leading-normal text-foreground";
+  const versionMetaContent = (
+    <div className="flex flex-col gap-0.5">
+      {versionSourceLabel && (
+        <span>
+          {t("update.version_source")}: {versionSourceLabel}
+        </span>
+      )}
+      {currentCommit && (
+        <span>
+          {t("update.commit")}: {currentCommit.slice(0, 7)}
+        </span>
+      )}
+      {currentBuiltAt && (
+        <span>
+          {t("update.release_date")}: {formatDateTime(currentBuiltAt)}
+        </span>
+      )}
+    </div>
+  );
+
+  // 版本行提示：检查状态；版本来源收进版本悬浮层，上次检查时间放到立即更新按钮后。
   const hintSegments: string[] = [];
-  if (result?.versionSource) {
-    hintSegments.push(
-      t(SOURCE_KEYS[result.versionSource] ?? "update.version_source_local"),
-    );
-  }
   if (checking) {
     hintSegments.push(t("update.checking"));
   } else if (status === "error") {
     hintSegments.push(t("update.check_failed"));
   }
   // 重新检查期间保留上次查到的结果：有更新是事实，不随 loading 变。
+  // 有更新时不再显示「可更新」字样（只在关于页去掉，设置侧栏徽标保留）。
   if (result && (checking || status === "success")) {
-    if (result.hasUpdate) {
-      hintSegments.push(t("update.has_update_short"));
-      if (result.latestVersion) hintSegments.push(result.latestVersion);
-    } else {
+    if (!result.hasUpdate) {
       hintSegments.push(t("update.up_to_date_short"));
     }
   }
@@ -537,12 +587,9 @@ export function AboutSettings() {
   ) {
     hintSegments.push(t("update.ahead_of_stable_hint"));
   }
-  if (checkedAt) {
-    hintSegments.push(t("update.checked_at", { time: formatTime(checkedAt) }));
-  }
-  const metaParts: string[] = [];
-  if (result?.currentCommit) metaParts.push(result.currentCommit.slice(0, 7));
-  if (result?.currentBuiltAt) metaParts.push(formatDateTime(result.currentBuiltAt));
+  const checkedAtLabel = checkedAt
+    ? t("update.checked_at", { time: formatTime(checkedAt) })
+    : t("update.checked_at_never");
 
   return (
     <SectionCard
@@ -550,16 +597,76 @@ export function AboutSettings() {
       title={t("about.group_title")}
     >
       <div className="divide-y divide-border/50">
-        {/* 版本：当前版本号 + 检查状态 / 上次检查时间，右侧重新检查与更新入口 */}
+        {/* 版本：当前版本号 + 检查状态，右侧留给更新入口 */}
         <div className="flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-1 py-2.5">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-sm text-foreground">
               <span className="font-medium">{t("about.version")}</span>
-              <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-xs leading-normal text-foreground">
-                v{currentVersion}
-              </span>
+              {showVersionMeta ? (
+                coarse ? (
+                  <Popover.Root>
+                    <Popover.Trigger>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={t("update.version_info")}
+                        className="h-auto px-1 py-0.5 data-[hover=true]:bg-transparent data-[pressed=true]:bg-transparent"
+                      >
+                        <span className={versionBadgeClass}>{currentBadgeText}</span>
+                      </Button>
+                    </Popover.Trigger>
+                    <Popover.Content className="max-w-[16rem] rounded-lg text-left border border-border/60 bg-popover/95 px-3 py-1.5 text-xs leading-relaxed whitespace-pre-line break-words text-popover-foreground backdrop-blur-xl shadow-nf-md">
+                      {versionMetaContent}
+                    </Popover.Content>
+                  </Popover.Root>
+                ) : (
+                  <Tooltip delay={100} closeDelay={0}>
+                    <TooltipTrigger
+                      tabIndex={0}
+                      aria-label={t("update.version_info")}
+                      className="cursor-default"
+                    >
+                      <span className={versionBadgeClass}>{currentBadgeText}</span>
+                    </TooltipTrigger>
+                    <TooltipContent
+                      offset={4}
+                      className="max-w-[16rem] rounded-lg border border-border/60 bg-popover/95 px-3 py-1.5 text-xs leading-relaxed whitespace-pre-line break-words text-popover-foreground backdrop-blur-xl shadow-nf-md"
+                    >
+                      {versionMetaContent}
+                    </TooltipContent>
+                  </Tooltip>
+                )
+              ) : (
+                <span className={versionBadgeClass}>{currentBadgeText}</span>
+              )}
+              {showLatest && (
+                <>
+                  <ArrowRight
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden
+                  />
+                  <span className={versionBadgeClass}>{latestBadgeText}</span>
+                </>
+              )}
+              {showInstall && canSelfUpdate && (
+                <Button
+                  size="sm"
+                  className={actionButtonClass}
+                  isDisabled={busy}
+                  onPress={() => void handleApply()}
+                >
+                  {actionBusy === "apply" ? (
+                    <span className="flex items-center gap-1.5">
+                      <Loader2 className="size-3.5 animate-spin" />
+                      {installLabel}
+                    </span>
+                  ) : (
+                    installLabel
+                  )}
+                </Button>
+              )}
             </div>
-            {(hintSegments.length > 0 || metaParts.length > 0) && (
+            {hintSegments.length > 0 && (
               <div className="mt-1 flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
                 {hintSegments.map((segment, index) => (
                   <span key={index}>
@@ -567,14 +674,6 @@ export function AboutSettings() {
                       <span aria-hidden className="mx-1 text-border">·</span>
                     )}
                     {segment}
-                  </span>
-                ))}
-                {metaParts.map((part, index) => (
-                  <span key={`meta-${index}`}>
-                    {hintSegments.length > 0 || index > 0 ? (
-                      <span aria-hidden className="mx-1 text-border">·</span>
-                    ) : null}
-                    {part}
                   </span>
                 ))}
               </div>
@@ -585,35 +684,11 @@ export function AboutSettings() {
               </div>
             )}
           </div>
+        </div>
+
+        {/* 更新检查：上次检查时间与查看更新内容 / 重新检查合并为一行 */}
+        <SettingRow label={checkedAtLabel}>
           <div className="flex flex-wrap items-center justify-end gap-2">
-            {showInstall && canSelfUpdate && (
-              <Button
-                size="sm"
-                className={actionButtonClass}
-                isDisabled={busy}
-                onPress={() => void handleApply()}
-              >
-                {actionBusy === "apply" ? (
-                  <span className="flex items-center gap-1.5">
-                    <Loader2 className="size-3.5 animate-spin" />
-                    {installLabel}
-                  </span>
-                ) : (
-                  installLabel
-                )}
-              </Button>
-            )}
-            {status === "success" && result?.releaseUrl && (
-              <a
-                href={result.releaseUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex h-8 items-center gap-1 rounded-field px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground"
-              >
-                {t("update.open_on_github")}
-                <ExternalLink className="size-3.5" strokeWidth={1.75} />
-              </a>
-            )}
             {status === "success" && result && (
               <Button
                 size="sm"
@@ -627,6 +702,7 @@ export function AboutSettings() {
             <Button
               size="sm"
               variant="outline"
+              className="shrink-0"
               isDisabled={checking}
               onPress={() => void handleCheck({ force: true })}
             >
@@ -642,7 +718,7 @@ export function AboutSettings() {
               )}
             </Button>
           </div>
-        </div>
+        </SettingRow>
 
         {/* 更新通道 */}
         <SettingRow

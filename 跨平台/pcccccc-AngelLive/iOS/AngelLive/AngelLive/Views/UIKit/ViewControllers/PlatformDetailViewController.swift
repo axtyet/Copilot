@@ -28,6 +28,8 @@ class PlatformDetailViewController: UIViewController {
 
     // 骨架屏容器
     private var skeletonHostingController: UIHostingController<PlatformDetailSkeletonView>?
+    private lazy var mainBarHeight = mainCategorySegmentedView.heightAnchor.constraint(equalToConstant: MainCategoryStyle.height)
+    private var usesPosters: Bool { PlatformHostBehavior.isOnDemand(viewModel.platform.liveType) }
 
     // 错误视图容器
     private var errorHostingController: UIHostingController<AnyView>?
@@ -36,7 +38,7 @@ class PlatformDetailViewController: UIViewController {
     private lazy var mainCategoryDataSource = JXSegmentedTitleDataSource()
 
     private lazy var mainCategorySegmentedView: JXSegmentedView = {
-        let view = JXSegmentedView()
+        let view = MainCategorySegmentedView()
         MainCategoryStyle.configure(view, dataSource: mainCategoryDataSource)
         view.delegate = self
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -131,7 +133,7 @@ class PlatformDetailViewController: UIViewController {
             mainCategorySegmentedView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             mainCategorySegmentedView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             mainCategorySegmentedView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            mainCategorySegmentedView.heightAnchor.constraint(equalToConstant: MainCategoryStyle.height),
+            mainBarHeight,
 
             // 主分类容器
             mainListContainerView.topAnchor.constraint(equalTo: mainCategorySegmentedView.bottomAnchor),
@@ -146,6 +148,9 @@ class PlatformDetailViewController: UIViewController {
 
     private func setupMainCategories() {
         let titles = viewModel.categories.map { $0.title }
+        let collapse = usesPosters && titles.count == 1
+        mainCategorySegmentedView.isHidden = collapse
+        mainBarHeight.constant = collapse ? 0 : MainCategoryStyle.height
         mainCategoryDataSource.titles = titles
         mainCategorySegmentedView.reloadData()
         mainListContainerView.reloadData()
@@ -178,7 +183,7 @@ class PlatformDetailViewController: UIViewController {
     // MARK: - Skeleton View Methods
 
     private func showSkeletonView() {
-        let skeletonView = PlatformDetailSkeletonView()
+        let skeletonView = PlatformDetailSkeletonView(usesPosters: usesPosters)
         let hostingController = UIHostingController(rootView: skeletonView)
         hostingController.view.translatesAutoresizingMaskIntoConstraints = false
 

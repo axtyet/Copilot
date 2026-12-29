@@ -27,7 +27,7 @@ import { SidebarAccountBar } from "./SidebarAccountBar";
 import { SidebarUnreadFilterButton } from "./SidebarUnreadFilterButton";
 import { FeedCategory } from "./FeedCategory";
 import { computeFolderUnreadCounts, filterUnreadSubtree } from "./folder-unread";
-import { collectDescendantFolderIds } from "@/lib/folder-tree";
+import { collectDescendantFolderIds, collectFolderSubtreeFeeds } from "@/lib/folder-tree";
 import { ListBox } from "@heroui/react";
 import { ListOrdered } from "lucide-react";
 import { useFilterEditorStore } from "@/stores/filter-editor-store";
@@ -277,6 +277,18 @@ function SidebarImpl({
 
   const { data: allFolders = [] } = useFolders();
   const { data: allFeeds = [] } = useFeeds();
+  /** 批量设置订阅作用于当前文件夹整棵子树（含所有嵌套子孙文件夹）。 */
+  const bulkOverridesFeeds = useMemo(
+    () =>
+      bulkOverridesFolderId
+        ? collectFolderSubtreeFeeds(
+            allFolders,
+            allFeeds,
+            bulkOverridesFolderId,
+          )
+        : [],
+    [allFolders, allFeeds, bulkOverridesFolderId],
+  );
   const { mutate: deleteFolder } = useDeleteFolder();
   const { mutate: updateFolderType } = useUpdateFolderType();
   /**
@@ -1397,6 +1409,8 @@ function SidebarImpl({
                       folders={folders}
                       folderId={feed.folderId}
                       contentType={feed.type}
+                      sourceType={feed.sourceType}
+                      syncSource={feed.syncSource}
                       onEdit={handleEditFeed}
                       onDelete={handleDeleteFeed}
                       onMoveToFolder={handleMoveToFolder}
@@ -1423,6 +1437,8 @@ function SidebarImpl({
                     folders={folders}
                     folderId={feed.folderId}
                     contentType={feed.type}
+                    sourceType={feed.sourceType}
+                    syncSource={feed.syncSource}
                     onEdit={handleEditFeed}
                     onDelete={handleDeleteFeed}
                     onMoveToFolder={handleMoveToFolder}
@@ -1490,11 +1506,11 @@ function SidebarImpl({
           if (!open) setBulkOverridesFolderId(null);
         }}
         folderName={
-          folders.find((item) => item.id === bulkOverridesFolderId)?.name
+          allFolders.find((item) => item.id === bulkOverridesFolderId)?.name
         }
-        feedIds={feeds
-          .filter((feed) => feed.folderId === bulkOverridesFolderId)
-          .map((feed) => feed.id)}
+        // 批量设置覆盖当前文件夹整棵子树（含所有嵌套子孙文件夹），且用 allFeeds
+        // 避免推荐视图过滤掉无推荐的订阅、漏算变更明细。
+        feeds={bulkOverridesFeeds}
       />
 
       {/* 编辑订阅弹窗已搬到 App 顶层（与设置弹窗平级，见 App.tsx）——
@@ -1689,6 +1705,8 @@ function FolderNode({
               folders={folders}
               folderId={feed.folderId}
               contentType={feed.type}
+              sourceType={feed.sourceType}
+              syncSource={feed.syncSource}
               onEdit={handleEditFeed}
               onDelete={handleDeleteFeed}
               onMoveToFolder={handleMoveToFolder}
@@ -1715,6 +1733,8 @@ function FolderNode({
             folders={folders}
             folderId={feed.folderId}
             contentType={feed.type}
+            sourceType={feed.sourceType}
+            syncSource={feed.syncSource}
             onEdit={handleEditFeed}
             onDelete={handleDeleteFeed}
             onMoveToFolder={handleMoveToFolder}

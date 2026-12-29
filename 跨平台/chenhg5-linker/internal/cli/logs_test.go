@@ -101,9 +101,16 @@ func TestLogTail(t *testing.T) {
 func TestLogTailNoEarlierLines(t *testing.T) {
 	var queries []string
 	var mu sync.Mutex
+	// Stops once a few polls for new lines are in, not after a fixed time: on
+	// a busy machine the first request alone can take longer than that.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		queries = append(queries, r.URL.RawQuery)
+		if len(queries) > 3 {
+			cancel()
+		}
 		mu.Unlock()
 		out := api.LogList{Logs: []api.LogEntry{}, Next: 7}
 		if r.URL.Query().Get("since") == "" {
@@ -119,8 +126,6 @@ func TestLogTailNoEarlierLines(t *testing.T) {
 	level, source, q, n := "", "", "", 0
 	e := &Env{Stdout: &buf, JSON: true, client: client.NewWith(strings.TrimPrefix(srv.URL, "http://"), "t"),
 		vals: map[string]any{"level": &level, "source": &source, "q": &q, "lines": &n}}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
 	if _, err := tailLogs(ctx, e); err != nil {
 		t.Fatal(err)
 	}

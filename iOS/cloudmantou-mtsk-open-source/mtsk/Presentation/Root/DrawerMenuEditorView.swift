@@ -8,7 +8,6 @@ import SwiftUI
 struct DrawerMenuEditorView: View {
     let customGroups: [BookshelfCustomGroup]
 
-    @Environment(\.dismiss) private var dismiss
     @AppStorage(DrawerMenuConfiguration.storageKey) private var storedJSON = ""
     @State private var configuration: DrawerMenuConfiguration = .standard
     @State private var allowsLANReading = PremiumGate.current?.allows(.lanReading) ?? true
@@ -45,21 +44,12 @@ struct DrawerMenuEditorView: View {
             }
         }
         .environment(\.editMode, .constant(.active))
-        .appReadableWidth(AppWideLayout.listWidth)
-        .modifier(DrawerMenuEditorBackground())
-        .hidesNavigationBarCompat(false, allowsBackGesture: true)
-        .modifier(DrawerMenuEditorNavigationBarStyle())
+        .listStyle(.insetGrouped)
+        .appSettingsSurface()
         .tint(ShelfCustomizationTheme.accent)
         .navigationTitle("编辑侧滑菜单")
         .navigationBarTitleDisplayMode(.inline)
-        // 保留系统原生返回按钮与交互式返回手势；NavigationBackGesture 会把返回按钮设为无文字箭头，
-        // 并在 iOS 16 上允许边缘侧滑返回。
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("完成") { dismiss() }
-                    .accessibilityIdentifier("drawer.menu.editor.done")
-            }
-        }
+        .immersiveNavigationBarCompat()
         .onAppear {
             configuration = DrawerMenuConfiguration.current(customGroups: customGroups)
         }
@@ -134,41 +124,5 @@ struct DrawerMenuEditorView: View {
     private func apply(_ next: DrawerMenuConfiguration) {
         configuration = next
         storedJSON = next.encodedJSONString() ?? ""
-    }
-}
-
-/// 列表底色随主题变化；iOS 16 不叠 `ignoresSafeArea` 铺底，避免 AttributeGraph 布局循环。
-private struct DrawerMenuEditorBackground: ViewModifier {
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(iOS 17.0, *) {
-            content
-                .scrollContentBackground(.hidden)
-                .background(ShelfCustomizationTheme.canvas.ignoresSafeArea())
-        } else if #available(iOS 16.0, *) {
-            content
-                .scrollContentBackground(.hidden)
-                .background(ShelfCustomizationTheme.canvas)
-        } else {
-            content.background(ShelfCustomizationTheme.canvas)
-        }
-    }
-}
-
-/// 纸墨系主题下导航栏与页面共用同一主题底色，并去掉顶部滚动边缘效果，避免导航栏下方出现接缝。
-/// iOS 26 起改用系统 Liquid Glass 导航栏：自定义整块背景不参与返回转场的圆角裁切，
-/// 侧滑返回时会把页面左上角盖成直角（与 `InkPaperAppearance` 同一处理）。
-private struct DrawerMenuEditorNavigationBarStyle: ViewModifier {
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content
-        } else if #available(iOS 16.0, *) {
-            content
-                .toolbarBackground(ShelfCustomizationTheme.canvas, for: .navigationBar)
-                .toolbarBackground(.visible, for: .navigationBar)
-        } else {
-            content
-        }
     }
 }

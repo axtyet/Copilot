@@ -1,0 +1,27 @@
+[
+  {
+    "version": 1, "id": "lara.snow", "name": "Snow", "author": "lara",
+    "summary": "Snowfall and flake color",
+    "params": ["@param:slider|flakes|Flakes|85", "@param:slider|speed|Fall speed|1", "@param:color|snowColor|Snow color|#FFFFFF"]
+  },
+  {
+    "version": 1, "id": "lara.shapes", "name": "IconShapes", "author": "lara",
+    "summary": "Corners, size and labels",
+    "params": ["@param:slider|radius|Corner radius|30", "@param:slider|scale|Icon size|1", "@param:switch|hideLabels|Hide labels|false"]
+  },
+  {
+    "version": 1, "id": "lara.bounce", "name": "IconBounce", "author": "lara",
+    "summary": "Bounce and wiggle icons",
+    "params": ["@param:switch|bounce|Bounce icons|true", "@param:slider|lift|Bounce height|17"]
+  },
+  {
+    "version": 1, "id": "lara.cylinder", "name": "Cylinder", "author": "lara",
+    "summary": "Curve icon columns",
+    "params": ["@param:slider|rotation|Rotation|90", "@param:switch|reverse|Reverse direction|false"]
+  },
+  {
+    "version": 1, "id": "lara.gravity", "name": "Gravity", "author": "lara",
+    "summary": "Drop and tilt the icon grid",
+    "params": ["@param:slider|gravity|Drop distance|16", "@param:slider|tilt|Tilt|9"]
+  }
+]

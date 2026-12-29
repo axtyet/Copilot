@@ -65,8 +65,7 @@ struct FetchComicChapterUseCase {
                 chapterTitle: title,
                 bookContext: bookContext,
                 chapterVariables: chapterVariables,
-                validateReadability: false,
-                allowImageOnlyCache: true
+                cachePolicy: .comic
             )
         }
         // 若此前旧版本曾缓存了把内置漫画 data:image 替换成占位符的损坏正文，自动刷新一次。
@@ -82,8 +81,7 @@ struct FetchComicChapterUseCase {
                     chapterTitle: title,
                     bookContext: bookContext,
                     chapterVariables: chapterVariables,
-                    validateReadability: false,
-                    allowImageOnlyCache: true
+                    cachePolicy: .comic
                 )
             }
         }

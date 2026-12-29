@@ -130,7 +130,7 @@ struct OnboardingView: View {
                     Label(Words.ui("onb.step3"), systemImage: "power")
                 }
                 .buttonStyle(PrimaryButtonStyle(fullWidth: true))
-                .disabled(model.busy)
+                .disabled(model.switching)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
             } footer: {

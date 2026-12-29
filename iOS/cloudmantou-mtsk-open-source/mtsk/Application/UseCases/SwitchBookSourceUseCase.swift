@@ -1053,8 +1053,7 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
                         forceRefresh: true,
                         chapterTitle: mappedChapter.title,
                         bookContext: contentRequestContext,
-                        chapterVariables: mappedChapter.ruleVariables,
-                        validateReadability: true
+                        chapterVariables: mappedChapter.ruleVariables
                     )
                 }
                 reports.append(contentReport)

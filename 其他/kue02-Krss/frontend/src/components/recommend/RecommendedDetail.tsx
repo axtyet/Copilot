@@ -16,6 +16,10 @@ interface RecommendedDetailProps {
   entryId: string;
   onBack: () => void;
   isMobile?: boolean;
+  /** 是否当前激活页（pager 邻页为 false），透传给对应详情组件 */
+  pageActive?: boolean;
+  /** 是否由滑动切篇进入，透传给对应详情组件 */
+  arrivedBySwitch?: boolean;
   onSelectFeedFromEntry?: (feedId: string) => void;
   tocSide?: "left" | "right";
   tocDefaultExpanded?: boolean;
@@ -54,6 +58,8 @@ export function RecommendedDetail({
   entryId,
   onBack,
   isMobile = false,
+  pageActive = true,
+  arrivedBySwitch = false,
   onSelectFeedFromEntry,
   tocSide,
   tocDefaultExpanded,
@@ -78,6 +84,8 @@ export function RecommendedDetail({
             contentType="article"
             readDecisionView="recommended"
             isMobile={isMobile}
+            pageActive={pageActive}
+            arrivedBySwitch={arrivedBySwitch}
             onBack={onBack}
             tocSide={tocSide}
             tocDefaultExpanded={tocDefaultExpanded}
@@ -102,6 +110,8 @@ export function RecommendedDetail({
         entryId={entryId}
         onBack={onBack}
         isMobile={isMobile}
+        pageActive={pageActive}
+        arrivedBySwitch={arrivedBySwitch}
         readDecisionView={detailReadDecisionView}
       />
     );
@@ -112,6 +122,8 @@ export function RecommendedDetail({
         entryId={entryId}
         onBack={onBack}
         isMobile={isMobile}
+        pageActive={pageActive}
+        arrivedBySwitch={arrivedBySwitch}
         onSelectFeedFromEntry={onSelectFeedFromEntry}
         readDecisionView={detailReadDecisionView}
       />
@@ -126,6 +138,8 @@ export function RecommendedDetail({
         contentType={kind}
         readDecisionView={detailReadDecisionView}
         isMobile={isMobile}
+        pageActive={pageActive}
+        arrivedBySwitch={arrivedBySwitch}
         onBack={onBack}
         tocSide={tocSide}
         tocDefaultExpanded={tocDefaultExpanded}

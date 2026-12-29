@@ -71,6 +71,13 @@ struct PluginShopView: View {
                 description: "换个关键词再试试。"
             )
         }
+        if KazumiEndpoints.pluginShopSources.isEmpty {
+            return EmptyStateContent(
+                title: "未启用规则仓库",
+                systemImage: "shippingbox",
+                description: "到右上角的自定义规则仓库里启用一个仓库。"
+            )
+        }
         if plugins.pluginHTTPList.isEmpty {
             return EmptyStateContent(
                 title: "规则目录为空",
@@ -110,6 +117,19 @@ struct PluginShopView: View {
         horizontalSizeClass == .compact ? 16 : 20
     }
 
+    private var listFooterText: String {
+        let count = filteredItems.count
+        let sources = KazumiEndpoints.pluginShopSources
+        if sources.isEmpty {
+            return String(localized: "还没有启用任何规则仓库。")
+        }
+        if sources.count == 1 {
+            let name = sources.first?.name ?? RulesRepositoryStore.builtInName
+            return String(localized: "共 \(String(describing: count)) 条规则，数据来自 \(name) 仓库。")
+        }
+        return String(localized: "共 \(String(describing: count)) 条规则，来自 \(sources.count) 个已启用仓库。")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             controlBar
@@ -126,6 +146,7 @@ struct PluginShopView: View {
                             Spacer()
                         }
                         .padding(.vertical, 24)
+                        .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
                     }
                 } else if filteredItems.isEmpty {
                     Section {
@@ -135,6 +156,7 @@ struct PluginShopView: View {
                             systemImage: state.systemImage,
                             description: Text(state.description)
                         )
+                        .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
                     }
                 } else {
                     Section {
@@ -146,13 +168,10 @@ struct PluginShopView: View {
                             ) {
                                 Task { await install(item) }
                             }
+                            .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
                         }
                     } footer: {
-                        if KazumiEndpoints.customPluginShop == nil {
-                            Text(String(localized: "共 \(String(describing: filteredItems.count)) 条规则，数据来自 KazumiRules 仓库。"))
-                        } else {
-                            Text(String(localized: "共 \(String(describing: filteredItems.count)) 条规则。"))
-                        }
+                        Text(listFooterText)
                     }
                 }
             }
@@ -163,7 +182,7 @@ struct PluginShopView: View {
             .scrollContentBackground(.hidden)
             .refreshable { await refresh(force: true) }
         }
-        .background(KazumiPalette.heroBackground(for: colorScheme).ignoresSafeArea())
+        .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("规则仓库")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -375,6 +394,7 @@ struct RuleMetadataLabel: View {
             Image(systemName: systemImage)
                 .accessibilityHidden(true)
             Text(text)
+                .lineLimit(1)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(text))
@@ -425,14 +445,20 @@ private struct PluginCatalogRow: View {
                     : AnyLayout(HStackLayout(spacing: 12))
                 metaLayout {
                     RuleMetadataLabel(text: item.version, systemImage: "tag")
+                        .layoutPriority(1)
                     if let updated = item.updatedDateText {
                         RuleMetadataLabel(text: updated, systemImage: "clock")
+                            .layoutPriority(1)
+                    }
+                    if !item.sourceName.isEmpty {
+                        RuleMetadataLabel(text: item.sourceName, systemImage: "shippingbox")
                     }
                     if item.antiCrawlerEnabled {
                         RuleMetadataLabel(
                             text: String(localized: "验证"),
                             systemImage: "checkmark.shield"
                         )
+                        .layoutPriority(1)
                     }
                 }
                 .font(.caption)

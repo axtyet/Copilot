@@ -15,7 +15,7 @@ enum AuthorizationStore {
     private static let legacyAccount = "device-authorization"
 
     private static func account(for provider: String) -> String {
-        provider == "threeu" ? legacyAccount : "device-authorization-\(provider)"
+        LegacySupport.keychainAccount(provider: provider)
     }
 
     static func load(provider: String = "threeu") -> AuthorizationRecord? {

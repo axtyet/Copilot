@@ -1,0 +1,72 @@
+name: Build fnOS FPK
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Target architecture
+        type: choice
+        options: [both, x86, arm]
+        default: both
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - 'packaging/fnos/**'
+      - '.github/workflows/build-fnos-fpk.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-fnos-fpk:
+    if: ${{ !startsWith(github.ref, 'refs/tags/plugins/') && !startsWith(github.ref, 'refs/tags/sdk/') && (github.event_name != 'release' || (startsWith(github.event.release.tag_name, 'v') && !github.event.release.prerelease)) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check packaging contracts
+        run: |
+          python -m pip install Pillow==13.0.0 PyYAML packaging
+          for script in packaging/fnos/build.sh packaging/fnos/app/setup.sh packaging/fnos/cmd/*; do bash -n "$script"; done
+          python -B -m unittest discover -s packaging/fnos
+      - name: Build unsigned online packages with installer mirror fallback
+        env:
+          FPK_VERSION: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
+          TARGET: ${{ inputs.platform || 'both' }}
+        run: |
+          bash packaging/fnos/build.sh --platform "$TARGET"
+          cd packaging/fnos/dist
+          sha256sum -c *.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fnos-unsigned
+          path: |
+            packaging/fnos/dist/*.fpk
+            packaging/fnos/dist/*.fpk.sha256
+          if-no-files-found: error
+
+  upload-release:
+    needs: build-fnos-fpk
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fnos-unsigned
+      - name: Attach unsigned packages and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sha256sum -c *.fpk.sha256
+          gh release upload "$TAG" *.fpk *.fpk.sha256 --repo "$GITHUB_REPOSITORY"

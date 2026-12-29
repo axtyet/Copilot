@@ -2643,6 +2643,138 @@
                 }
             }
         },
+        "/api/plugins/{id}/net/hosts": {
+            "get": {
+                "description": "declaredHosts 来自 manifest.network.hosts；userHosts 是用户在插件页显式新增的完整 origin。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "读取插件的网络放行主机（声明主机 + 用户显式主机）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "插件 id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.PluginNetHostsResult"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "仅 http/https 完整 origin；非 http/https、带 userinfo/通配符/路径/查询串一律 400；每插件上限 50 条（409）。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "新增一条用户显式放行主机（受控私网）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "插件 id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "{origin}",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginNetHostsRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.PluginNetHostsResult"
+                        }
+                    },
+                    "400": {
+                        "description": "origin 不合法 / 插件不存在 / 插件未声明 network 权限",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "用户主机已到上限",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "description": "origin 经 URL 编码在查询串里；不存在视为幂等成功。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "删除一条用户显式放行主机（受控私网）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "插件 id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "要删除的完整 origin（URL 编码）",
+                        "name": "origin",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.PluginNetHostsResult"
+                        }
+                    },
+                    "400": {
+                        "description": "origin 不合法",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/plugins/{id}/settings": {
             "get": {
                 "produces": [
@@ -2965,6 +3097,213 @@
                     },
                     "504": {
                         "description": "Gateway Timeout",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/sync-source/add-policy": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sync-source"
+                ],
+                "summary": "新增订阅路由策略（当前是否把新增订阅先交给同步源插件创建；active=false 即走本地 RSS/MCP）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.SyncSourceAddPolicy"
+                        }
+                    },
+                    "409": {
+                        "description": "多个同步源插件同时开启自动新增订阅",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/sync-source/feeds/{id}/convert-to-local": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sync-source"
+                ],
+                "summary": "将一条同步源托管订阅转换为本地 RSS（宿主原生单条转换；仅本地事务，不访问/不取消远端订阅）",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Feed ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.feedResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "非法订阅 ID",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "订阅不存在",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "订阅当前不由同步源托管",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/sync-source/managed-counts": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sync-source"
+                ],
+                "summary": "各同步源插件当前托管的订阅数量（如 {\"sync-source-a\": 68}）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.syncSourceManagedCountsResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/sync-source/plugins/{pluginId}/convert-all-to-local": {
+            "post": {
+                "description": "成功后异步触发一次范围本地刷新（复用刷新服务的并发上限与同主机限流）。重复调用幂等：已转换后返回 converted=0。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sync-source"
+                ],
+                "summary": "把某个同步源插件托管的全部订阅一次事务转换为本地 RSS（宿主原生批量转换；仅本地事务，不访问/不取消远端订阅）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "同步源插件 ID",
+                        "name": "pluginId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.syncSourceConvertAllResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "非法插件 ID",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/sync-source/status": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sync-source"
+                ],
+                "summary": "同步源状态（当前选中插件、启用/授权、同步中、最近同步时间与错误、待回写变更数）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.SyncSourceStatus"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/sync-source/sync": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sync-source"
+                ],
+                "summary": "立即同步（异步触发一轮同步源拉取；已在跑时 started=false）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.syncSourceSyncResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "未配置同步源",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "同步源插件未启用 / 未授权 sync.source / 未注册 sync.source 能力",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/sync-source/sync-feeds": {
+            "post": {
+                "description": "立即触发一次 op=feeds 轻量元数据同步并短等待完成（服务端上限约 8 秒）。已有整轮同步/转换/outbox 在跑、\n刚同步过处于短 cooldown、或插件未声明 sync.metadataSync 时直接返回 synced=false 与 reason，不阻塞。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sync-source"
+                ],
+                "summary": "按需轻量同步订阅元数据（只拉分类+订阅清单与规则字段；不拉条目、不推进游标、不推 outbox）",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.syncSourceFeedsResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "未配置同步源",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "同步源插件未启用 / 未获授权 sync.source / 未注册 sync.source 能力",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.errorResponse"
                         }
@@ -3581,7 +3920,7 @@
                     },
                     {
                         "type": "string",
-                        "description": "Filter by content type (article, picture, video, notification, social, podcast)",
+                        "description": "Filter by content type (article, picture, video, notification, social, podcast, recommended). recommended + starredOnly=true returns plain starred entries across all content types (used by the starred view opened from recommended).",
                         "name": "contentType",
                         "in": "query"
                     },
@@ -3701,7 +4040,7 @@
                     },
                     {
                         "type": "string",
-                        "description": "Content type",
+                        "description": "Content type (article, picture, video, notification, social, podcast, recommended); recommended + starredOnly=true counts plain starred entries across all content types",
                         "name": "contentType",
                         "in": "query"
                     },
@@ -3766,7 +4105,7 @@
         },
         "/entries/mark-read": {
             "post": {
-                "description": "Mark all entries as read, optionally filtered by feed, folder, or content type",
+                "description": "Mark matching unread entries as read. Plain requests filter by feed, folder or content type; starredOnly, mutedOnly or viewId mark only the entries in that list scope (starred view includes muted starred entries; saved filter views resolve through the same view conditions as the list).",
                 "consumes": [
                     "application/json"
                 ],
@@ -4683,6 +5022,47 @@
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.feedResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/feeds/{id}/stats": {
+            "get": {
+                "description": "Entry stats for a feed: latest entry time, average entries per day over the last 28 days, and weekly counts for the last 4 weeks (oldest to newest).",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "feeds"
+                ],
+                "summary": "Get feed stats",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Feed ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.feedStatsResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
                         }
                     }
                 }
@@ -8537,6 +8917,21 @@
                 "summaryPromptReminder": {
                     "type": "string"
                 },
+                "syncFields": {
+                    "description": "SyncFields 托管订阅额外字段 id → 原始文本值（宿主不解析内容）。",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "syncSource": {
+                    "description": "SyncSource 插件托管订阅的同步源展示信息（插件 id / 显示名 / 图标），供列表行图标角标使用。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/krss_backend_internal_service.FeedSyncSourceInfo"
+                        }
+                    ]
+                },
                 "title": {
                     "type": "string"
                 },
@@ -8548,6 +8943,31 @@
                 },
                 "url": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_handler.feedStatsResponse": {
+            "type": "object",
+            "properties": {
+                "entriesPerDay": {
+                    "type": "number",
+                    "example": 12.4
+                },
+                "latestEntryAt": {
+                    "type": "string",
+                    "example": "2026-12-28T08:00:00Z"
+                },
+                "weeklyCounts": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    },
+                    "example": [
+                        12,
+                        16,
+                        20,
+                        24
+                    ]
                 }
             }
         },
@@ -9201,6 +9621,16 @@
                 },
                 "folderId": {
                     "type": "string"
+                },
+                "mutedOnly": {
+                    "type": "boolean"
+                },
+                "starredOnly": {
+                    "type": "boolean"
+                },
+                "viewId": {
+                    "description": "保存筛选视图 / 已静音 / 星标视图的「全部标为已读」必须与列表同口径，\n否则星标视图会把整个内容类型都标已读（审查 P1-1 / P2-5）。",
+                    "type": "string"
                 }
             }
         },
@@ -9685,6 +10115,9 @@
                 "enabled": {
                     "type": "boolean"
                 },
+                "icon": {
+                    "type": "string"
+                },
                 "id": {
                     "type": "string"
                 },
@@ -9694,6 +10127,13 @@
                 },
                 "name": {
                     "type": "string"
+                },
+                "permissions": {
+                    "description": "Permissions 声明式权限/能力词（manifest 为准）；前端据此识别 sync.source 等插件能力，不写死插件 id。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "sections": {
                     "type": "array",
@@ -9711,6 +10151,14 @@
                 },
                 "source": {
                     "type": "string"
+                },
+                "sync": {
+                    "description": "Sync 同步源通用订阅能力声明（manifest \"sync\" 段）：订阅写操作、额外字段、文件夹约束、新增路由。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.SyncCapabilities"
+                        }
+                    ]
                 },
                 "tier": {
                     "description": "Tier / Source 插件来源（builtin / official / thirdparty / community / local）",
@@ -9909,6 +10357,14 @@
                     "items": {
                         "$ref": "#/definitions/krss_backend_internal_service.PluginNetAuditEntry"
                     }
+                }
+            }
+        },
+        "internal_handler.pluginNetHostsRequest": {
+            "type": "object",
+            "properties": {
+                "origin": {
+                    "type": "string"
                 }
             }
         },
@@ -10328,6 +10784,56 @@
                 },
                 "summary": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_handler.syncSourceConvertAllResponse": {
+            "type": "object",
+            "properties": {
+                "converted": {
+                    "type": "integer"
+                },
+                "feedIds": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pluginId": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_handler.syncSourceFeedsResponse": {
+            "type": "object",
+            "properties": {
+                "lastFeedsSyncAt": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "synced": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "internal_handler.syncSourceManagedCountsResponse": {
+            "type": "object",
+            "properties": {
+                "counts": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "integer"
+                    }
+                }
+            }
+        },
+        "internal_handler.syncSourceSyncResponse": {
+            "type": "object",
+            "properties": {
+                "started": {
+                    "type": "boolean"
                 }
             }
         },
@@ -10757,8 +11263,19 @@
                 "summaryPromptReminder": {
                     "type": "string"
                 },
+                "syncFields": {
+                    "description": "SyncFields 可选：托管订阅额外字段整体覆盖；nil = 不改，非 nil（含空 map）= 回传覆盖。",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
                 "title": {
                     "description": "Title 允许留空：空 = 「恢复默认名称」（52-3，服务端重抓取取名，不是 400）。",
+                    "type": "string"
+                },
+                "url": {
+                    "description": "URL 可选：只托管订阅允许改地址；nil = 不改。",
                     "type": "string"
                 }
             }
@@ -11173,6 +11690,20 @@
                     "type": "integer"
                 },
                 "updatedAt": {
+                    "type": "string"
+                }
+            }
+        },
+        "krss_backend_internal_service.FeedSyncSourceInfo": {
+            "type": "object",
+            "properties": {
+                "icon": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "pluginId": {
                     "type": "string"
                 }
             }
@@ -11840,6 +12371,27 @@
                 },
                 "time": {
                     "type": "string"
+                },
+                "viaUserHost": {
+                    "description": "ViaUserHost 本次放行是否走「用户显式新增的主机」（受控私网）；审计据此区分声明主机与用户主机。",
+                    "type": "boolean"
+                }
+            }
+        },
+        "krss_backend_internal_service.PluginNetHostsResult": {
+            "type": "object",
+            "properties": {
+                "declaredHosts": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "userHosts": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -12244,6 +12796,86 @@
                 },
                 "version": {
                     "type": "integer"
+                }
+            }
+        },
+        "krss_backend_internal_service.SyncSourceAddPolicy": {
+            "type": "object",
+            "properties": {
+                "active": {
+                    "type": "boolean"
+                },
+                "allowNestedFolders": {
+                    "type": "boolean"
+                },
+                "feedFields": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.SyncFeedField"
+                    }
+                },
+                "feedOperations": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pluginId": {
+                    "type": "string"
+                },
+                "pluginName": {
+                    "type": "string"
+                },
+                "unavailableReason": {
+                    "type": "string"
+                }
+            }
+        },
+        "krss_backend_internal_service.SyncSourceStatus": {
+            "type": "object",
+            "properties": {
+                "configured": {
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "lastAttemptAt": {
+                    "type": "string"
+                },
+                "lastError": {
+                    "type": "string"
+                },
+                "lastFeedsError": {
+                    "type": "string"
+                },
+                "lastFeedsSyncAt": {
+                    "description": "LastFeedsSyncAt / LastFeedsError 轻量订阅元数据同步的独立状态（不覆盖上面整轮同步字段）。",
+                    "type": "string"
+                },
+                "lastSyncAt": {
+                    "type": "string"
+                },
+                "lastWarning": {
+                    "type": "string"
+                },
+                "pendingChanges": {
+                    "type": "integer"
+                },
+                "pluginId": {
+                    "type": "string"
+                },
+                "providerId": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "syncing": {
+                    "type": "boolean"
                 }
             }
         },
@@ -12723,7 +13355,8 @@
                 "entry.list.actions",
                 "sidebar",
                 "views",
-                "settings.section"
+                "settings.section",
+                "feed.edit"
             ],
             "x-enum-varnames": [
                 "AreaSettingsAppearance",
@@ -12734,7 +13367,8 @@
                 "AreaEntryListActions",
                 "AreaSidebar",
                 "AreaViews",
-                "AreaSettingsSection"
+                "AreaSettingsSection",
+                "AreaFeedEdit"
             ]
         },
         "plugin.AreaContribution": {
@@ -13767,7 +14401,8 @@
                 "settings.section",
                 "app.command",
                 "view.toolbar",
-                "entry.detail.footer"
+                "entry.detail.footer",
+                "feed.edit"
             ],
             "x-enum-varnames": [
                 "SurfaceEntryContextMenu",
@@ -13779,8 +14414,93 @@
                 "SurfaceSettingsSection",
                 "SurfaceAppCommand",
                 "SurfaceViewToolbar",
-                "SurfaceEntryDetailFooter"
+                "SurfaceEntryDetailFooter",
+                "SurfaceFeedEdit"
             ]
+        },
+        "plugin.SyncCapabilities": {
+            "type": "object",
+            "properties": {
+                "allowNestedFolders": {
+                    "description": "AllowNestedFolders 是否允许把托管订阅放进嵌套文件夹（有父级的文件夹）。\nnil / true = 允许（旧行为）；false = 拒绝并提示，新增订阅也受此约束。",
+                    "type": "boolean"
+                },
+                "feedFields": {
+                    "description": "FeedFields 插件额外订阅字段声明：宿主在订阅编辑弹层通用渲染，保存时原样回传插件。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.SyncFeedField"
+                    }
+                },
+                "feedOperations": {
+                    "description": "FeedOperations 支持的订阅变更操作：create / update / delete。\n缺省 = 不支持任何写操作（旧插件只读行为不变）。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "metadataSync": {
+                    "description": "MetadataSync 是否支持轻量订阅元数据同步（op=feeds）：只返回完整订阅清单（含 Fields），\n不返回条目、不推进游标。缺省 false：旧插件不做轻量轮询/按需元数据刷新，自动回退跳过、不报错。",
+                    "type": "boolean"
+                },
+                "newFeed": {
+                    "description": "NewFeed 新增订阅路由声明：开启后宿主把新增订阅先交给本插件创建（作为 plugin 托管订阅）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.SyncNewFeedPolicy"
+                        }
+                    ]
+                }
+            }
+        },
+        "plugin.SyncFeedField": {
+            "type": "object",
+            "properties": {
+                "contexts": {
+                    "description": "Contexts 字段出现的位置：edit / create；缺省 = [\"edit\"]。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "default": {
+                    "type": "string"
+                },
+                "help": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "options": {
+                    "description": "type=select 时的候选值",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.Option"
+                    }
+                },
+                "placeholder": {
+                    "type": "string"
+                },
+                "required": {
+                    "type": "boolean"
+                },
+                "type": {
+                    "description": "text | textarea | select | password",
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.SyncNewFeedPolicy": {
+            "type": "object",
+            "properties": {
+                "enabledSettingKey": {
+                    "type": "string"
+                }
+            }
         },
         "plugin.Text": {
             "type": "object",

@@ -3,6 +3,8 @@ import type { RecommendationReason } from "@/types/api";
 
 interface EntryReasonChipsProps {
   reasons?: RecommendationReason[];
+  /** 容器追加类：推荐流统一顶行里用来放开宽度约束（min-w-0 max-w-full），让长理由在行内换行不溢出 */
+  className?: string;
 }
 
 /** 理由最多 3 条；impact 只做克制的正/负/中性区分，不显示数字分数。 */
@@ -21,13 +23,16 @@ const impactTextClass: Record<
  * 推荐理由标签行（仅推荐视图由后端下发 `reasons`，普通视图为空、不渲染）。
  * 复用列表既有的次级底色与小号字，不新增配色体系。
  */
-export function EntryReasonChips({ reasons }: EntryReasonChipsProps) {
+export function EntryReasonChips({ reasons, className }: EntryReasonChipsProps) {
   if (!reasons || reasons.length === 0) return null;
   const shown = reasons.slice(0, MAX_REASONS);
   return (
     <div
       data-testid="entry-reason-chips"
-      className="flex select-none flex-wrap items-center gap-1 leading-5"
+      className={cn(
+        "flex select-none flex-wrap items-center gap-1 leading-5",
+        className,
+      )}
     >
       {shown.map((reason, index) => (
         <span

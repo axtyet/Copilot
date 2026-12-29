@@ -1,0 +1,66 @@
+name: 翻译问题 / Translation issue
+description: 报告现有语言的错译、漏译或文字截断 / Report incorrect, missing or cut-off text in an existing language
+labels: ["translation", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **新增语言 / New languages**
+
+        Argus 已达到 15 种内置界面语言的上限。请将其他语言的译文制作成 `.argusplugin` 文件，在 [Language Plugins 分区](https://github.com/Ray-lea/Argus/discussions/categories/language-plugins)分享。发布和更新方法见[中英文置顶指南](https://github.com/Ray-lea/Argus/discussions/913)。
+
+        Argus has reached its limit of 15 built-in interface languages. Please share translations for other languages as `.argusplugin` files in [Language Plugins](https://github.com/Ray-lea/Argus/discussions/categories/language-plugins). See the [pinned guide in English and Chinese](https://github.com/Ray-lea/Argus/discussions/913) for publishing and updating a plugin.
+
+        **现有语言 / Existing languages**
+
+        请用中文或英文填写此表，报告应用界面、安装程序、更新日志或官网的翻译问题。简体中文为源文案。也可按[多语言说明](https://github.com/Ray-lea/Argus/blob/main/docs/development/i18n.md)直接提交修改 `locales/` 的拉取请求。
+
+        Use this form in English or Chinese to report translation issues in the app, installer, changelog or website. Simplified Chinese is the source language. You can also submit a pull request to fix text in `locales/`. See the [localization guide](https://github.com/Ray-lea/Argus/blob/main/docs/development/i18n.md) (in Chinese).
+  - type: dropdown
+    id: language
+    attributes:
+      label: 语言 / Language
+      options:
+        - 繁體中文 (zh-TW)
+        - English (en-US)
+        - Español (es-ES)
+        - Deutsch (de-DE)
+        - 日本語 (ja-JP)
+        - 한국어 (ko-KR)
+        - Français (fr-FR)
+        - Русский (ru-RU)
+        - Türkçe (tr-TR)
+        - Português (Brasil) (pt-BR)
+        - Italiano (it-IT)
+        - עברית (he-IL)
+        - Українська (uk-UA)
+        - العربية (ar-SA)
+        - 简体中文 (zh-CN)
+    validations:
+      required: true
+  - type: input
+    id: location
+    attributes:
+      label: 位置 / Location
+      description: 页面、对话框或设置项；官网请给出网址。/ Give the page, the dialog or the setting. For the website, give the URL.
+      placeholder: 设置 → 权限 → 内核传感器 / Settings → Permissions → Kernel sensors
+    validations:
+      required: true
+  - type: textarea
+    id: text
+    attributes:
+      label: 当前文字与建议 / Current text and suggestion
+      description: |
+        复制当前文字，写出建议的译文，并说明原因。
+        Copy the current text, write the suggested translation and give the reason.
+      placeholder: |
+        当前 / Current:
+        建议 / Suggested:
+        原因 / Reason:
+    validations:
+      required: true
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: 截图与版本（选填）/ Screenshot and version (optional)
+      description: 附上截图，注明 Argus 版本。文字截断或重叠时请一并注明界面缩放和字号。/ Attach a screenshot and give the Argus version. For cut-off or overlapping text, also give the UI scale and the font size.

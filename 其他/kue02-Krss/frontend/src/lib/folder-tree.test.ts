@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import type { Folder, Feed, ContentType } from "@/types/api";
 import {
   collectDescendantFolderIds,
+  collectFolderSubtreeFeeds,
   computeFolderSubtreeUnread,
 } from "./folder-tree";
 
@@ -74,6 +75,43 @@ describe("collectDescendantFolderIds", () => {
     expect(collectDescendantFolderIds(cyclic, "a")).toEqual(
       new Set(["a", "b", "c"]),
     );
+  });
+});
+
+describe("collectFolderSubtreeFeeds", () => {
+  const folders = [
+    makeFolder("root"),
+    makeFolder("child", "root"),
+    makeFolder("grand", "child"),
+    makeFolder("sibling"),
+    makeFolder("siblingChild", "sibling"),
+  ];
+  const feeds = [
+    makeFeed("direct", "root"),
+    makeFeed("grand", "grand"),
+    makeFeed("sibling", "sibling"),
+    makeFeed("loose", undefined),
+  ];
+
+  it("收集自身 + 全部子孙文件夹里的订阅，不混入同级或根目录游离订阅", () => {
+    expect(
+      collectFolderSubtreeFeeds(folders, feeds, "root").map((feed) => feed.id),
+    ).toEqual(["direct", "grand"]);
+    expect(
+      collectFolderSubtreeFeeds(folders, feeds, "child").map((feed) => feed.id),
+    ).toEqual(["grand"]);
+    expect(
+      collectFolderSubtreeFeeds(folders, feeds, "grand").map((feed) => feed.id),
+    ).toEqual(["grand"]);
+  });
+
+  it("保持原 feeds 顺序，且多层/空文件夹均正确", () => {
+    expect(
+      collectFolderSubtreeFeeds(folders, [...feeds].reverse(), "root").map(
+        (feed) => feed.id,
+      ),
+    ).toEqual(["grand", "direct"]);
+    expect(collectFolderSubtreeFeeds(folders, feeds, "none")).toEqual([]);
   });
 });
 

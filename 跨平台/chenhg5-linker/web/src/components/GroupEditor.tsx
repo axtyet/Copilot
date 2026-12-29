@@ -45,10 +45,14 @@ export function GroupEditor({
   config,
   lines,
   groups,
+  fromSub,
   onClose,
   onDone,
 }: {
   group?: ProfileGroup;
+  // The subscription the group comes from: saving keeps the person's own
+  // copy (detached), under the same name.
+  fromSub?: string;
   config: GroupConfigList;
   lines: string[];
   groups: string[];
@@ -170,8 +174,13 @@ export function GroupEditor({
         <div>
           <label className="flex items-center gap-3">
             <span className="w-24 shrink-0">{t("grp.name")}</span>
-            <input className="field flex-1" data-group-name value={name} maxLength={64} autoFocus onChange={(e) => setName(e.target.value)} />
+            <input className="field flex-1" data-group-name value={name} maxLength={64} autoFocus readOnly={fromSub !== undefined} onChange={(e) => setName(e.target.value)} />
           </label>
+          {fromSub !== undefined && (
+            <p className="ms-[6.75rem] mt-1 text-[12px] text-muted" data-group-sub-copy>
+              {t("grp.subCopy", { name: fromSub })}
+            </p>
+          )}
           {nameProblem && <p className="ms-[6.75rem] mt-1 text-[12px] text-bad">{nameProblem}</p>}
           {follows.length > 0 && (
             <div className="ms-[6.75rem] mt-1 text-[12px] text-muted" data-group-follows>
@@ -284,8 +293,10 @@ export function GroupEditor({
 
 // DeleteGroup asks before a group is deleted. A dry run first: while
 // rules, other groups, chains or network policies use the group it is not
-// deleted, and the dialog names what uses it instead.
-export function DeleteGroup({ name, onClose, onDone }: { name: string; onClose: () => void; onDone: () => void }) {
+// deleted, and the dialog names what uses it instead. sub: the group comes
+// from that subscription (left out from now on); reattach: the person's
+// copy of the subscription's group goes, and the subscription's is used.
+export function DeleteGroup({ name, sub, reattach, onClose, onDone }: { name: string; sub?: string; reattach?: boolean; onClose: () => void; onDone: () => void }) {
   const { t } = useT();
   const toast = useToast();
   const [state, setState] = useState<{ ok: true } | { refs: string[]; text: string }>();
@@ -311,7 +322,7 @@ export function DeleteGroup({ name, onClose, onDone }: { name: string; onClose: 
   const inUse = state && !("ok" in state);
   return (
     <Modal
-      title={inUse ? t("grp.inUseTitle", { name }) : t("grp.deleteTitle", { name })}
+      title={inUse ? t("grp.inUseTitle", { name }) : t(reattach ? "grp.reattachTitle" : "grp.deleteTitle", { name })}
       onClose={onClose}
       footer={
         inUse ? (
@@ -323,16 +334,22 @@ export function DeleteGroup({ name, onClose, onDone }: { name: string; onClose: 
             <button className="btn-ghost" onClick={onClose}>
               {t("share.cancel")}
             </button>
-            <button className="btn bg-bad text-white hover:bg-bad/90" disabled={!state || busy} onClick={remove}>
-              {t("grp.delete")}
-            </button>
+            {reattach ? (
+              <button className="btn-primary" disabled={!state || busy} onClick={remove}>
+                {t("grp.reattach")}
+              </button>
+            ) : (
+              <button className="btn bg-bad text-white hover:bg-bad/90" disabled={!state || busy} onClick={remove}>
+                {t("grp.delete")}
+              </button>
+            )}
           </>
         )
       }
     >
       <div className="text-[13px]" data-group-delete={inUse ? "in-use" : state ? "ok" : "checking"}>
         {!state && <p className="text-muted">{t("page.loading")}</p>}
-        {state && "ok" in state && <p>{t("grp.deleteBody")}</p>}
+        {state && "ok" in state && <p>{reattach ? t("grp.reattachBody", { sub: sub ?? "" }) : sub ? t("grp.deleteSubBody", { sub }) : t("grp.deleteBody")}</p>}
         {state && "refs" in state && (
           <>
             <p>{state.refs.length ? t("grp.inUseBody") : state.text}</p>

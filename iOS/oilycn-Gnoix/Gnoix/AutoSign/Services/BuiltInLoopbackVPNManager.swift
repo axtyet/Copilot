@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import NetworkExtension
+import GnoixPluginKit
 
 /// Gnoix 内置回环 VPN 管理器（Network Extension Packet Tunnel）。
 ///
@@ -27,6 +28,7 @@ public final class BuiltInLoopbackVPNManager: ObservableObject {
     private var manager: NETunnelProviderManager?
     private var statusObserver: NSObjectProtocol?
     private var unifiedCancellables = Set<AnyCancellable>()
+    private var stateGeneration: UInt64 = 0
 
     /// 当存在统一代理+回环扩展（GnoixProxyTunnel.appex）时，回环与代理共用同一个 VPN 扩展和系统配置，不再单独拉起旧回环扩展。
     private var usesUnifiedVPN: Bool {
@@ -49,7 +51,7 @@ public final class BuiltInLoopbackVPNManager: ObservableObject {
     }
 
     private func setupUnifiedObservers() {
-        let proxy = ProxyVPNManager.shared
+        let proxy = GnoixProxyVPNRegistry.shared
         let eligibility = ProxyVPNEligibility.shared
 
         proxy.$isEnabled.sink { [weak self] enabled in
@@ -79,7 +81,7 @@ public final class BuiltInLoopbackVPNManager: ObservableObject {
                 self.extensionProfileAuthorized = eligibility.extensionHasVPNEntitlement
             }
             if !available && self.isEnabled && !self.isBusy {
-                Task { await ProxyVPNManager.shared.stop() }
+                Task { await GnoixProxyVPNRegistry.shared.stop() }
             }
         }.store(in: &unifiedCancellables)
     }
@@ -120,7 +122,7 @@ public final class BuiltInLoopbackVPNManager: ObservableObject {
             if extensionPresent != e.extensionPresent { extensionPresent = e.extensionPresent }
             if hostProfileAuthorized != e.hostHasVPNEntitlement { hostProfileAuthorized = e.hostHasVPNEntitlement }
             if extensionProfileAuthorized != e.extensionHasVPNEntitlement { extensionProfileAuthorized = e.extensionHasVPNEntitlement }
-            let nextEnabled = ProxyVPNManager.shared.isEnabled
+            let nextEnabled = GnoixProxyVPNRegistry.shared.isEnabled
             if isEnabled != nextEnabled { isEnabled = nextEnabled }
             return
         }
@@ -145,19 +147,23 @@ public final class BuiltInLoopbackVPNManager: ObservableObject {
 
     public func refreshStatus() {
         if usesUnifiedVPN {
-            ProxyVPNManager.shared.refreshVPNStatus()
-            let nextEnabled = ProxyVPNManager.shared.isEnabled
+            GnoixProxyVPNRegistry.shared.refreshVPNStatus()
+            let nextEnabled = GnoixProxyVPNRegistry.shared.isEnabled
             if isEnabled != nextEnabled { isEnabled = nextEnabled }
             return
         }
+        stateGeneration &+= 1
+        let gen = stateGeneration
         Task { [weak self] in
             guard let self else { return }
             do {
                 let managers = try await Self.loadAllManagers()
+                guard gen == self.stateGeneration, !self.isBusy else { return }
                 let matched = self.matchManager(in: managers)
                 self.manager = matched
                 self.apply(status: matched?.connection.status ?? .disconnected)
             } catch {
+                guard gen == self.stateGeneration, !self.isBusy else { return }
                 self.apply(status: .disconnected)
             }
         }
@@ -173,7 +179,7 @@ public final class BuiltInLoopbackVPNManager: ObservableObject {
 
     public func start() async {
         if usesUnifiedVPN {
-            await ProxyVPNManager.shared.startLoopbackOnlyIfNeeded()
+            await GnoixProxyVPNRegistry.shared.startLoopbackOnlyIfNeeded()
             return
         }
         refreshEligibility()
@@ -182,16 +188,41 @@ public final class BuiltInLoopbackVPNManager: ObservableObject {
             return
         }
         guard !isBusy else { return }
+        stateGeneration &+= 1
         isBusy = true
         lastError = nil
         defer { isBusy = false }
 
+        // 若上一次断开尚未收尾，先最多等待 2s，避免 .disconnecting 期间再次拉起隧道
+        if manager?.connection.status == .disconnecting {
+            for _ in 0..<20 {
+                guard manager?.connection.status == .disconnecting else { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            if manager?.connection.status == .disconnecting {
+                lastError = "内置回环 VPN 正在断开中，请稍后再试"
+                return
+            }
+        }
+
         // iOS 同时仅允许一个活跃 Packet Tunnel，开启内置回环前先断开内置网络代理
-        _ = await ProxyVPNManager.shared.stopAndWaitUntilDisconnected()
+        _ = await GnoixProxyVPNRegistry.shared.stopAndWaitUntilDisconnected()
 
         do {
             let managers = try await Self.loadAllManagers()
             let manager = matchManager(in: managers) ?? NETunnelProviderManager()
+            if manager.connection.status == .disconnecting {
+                for _ in 0..<20 {
+                    guard manager.connection.status == .disconnecting else { break }
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                if manager.connection.status == .disconnecting {
+                    self.manager = manager
+                    lastError = "内置回环 VPN 正在断开中，请稍后再试"
+                    apply(status: manager.connection.status)
+                    return
+                }
+            }
             let providerBundleID = Self.extensionBundleIdentifier
             let proto: NETunnelProviderProtocol
             if let existing = manager.protocolConfiguration as? NETunnelProviderProtocol {
@@ -226,7 +257,7 @@ public final class BuiltInLoopbackVPNManager: ObservableObject {
 
     public func stop() async {
         if usesUnifiedVPN {
-            await ProxyVPNManager.shared.stop()
+            await GnoixProxyVPNRegistry.shared.stop()
             return
         }
         var waitTicks = 0
@@ -238,6 +269,7 @@ public final class BuiltInLoopbackVPNManager: ObservableObject {
             NSLog("[BuiltInLoopback] ⚠️ 前序操作仍未结束，暂缓停止请求")
             return
         }
+        stateGeneration &+= 1
         isBusy = true
         lastError = nil
         defer { isBusy = false }
@@ -269,7 +301,7 @@ public final class BuiltInLoopbackVPNManager: ObservableObject {
     @discardableResult
     public func stopAndWaitUntilDisconnected(timeout: TimeInterval = 3.0) async -> Bool {
         if usesUnifiedVPN {
-            return await ProxyVPNManager.shared.stopAndWaitUntilDisconnected(timeout: timeout)
+            return await GnoixProxyVPNRegistry.shared.stopAndWaitUntilDisconnected(timeout: timeout)
         }
         if manager == nil, let managers = try? await Self.loadAllManagers() {
             let matched = matchManager(in: managers)
@@ -298,24 +330,31 @@ public final class BuiltInLoopbackVPNManager: ObservableObject {
         }
 
         let maxIterations = max(1, Int((timeout * 10).rounded(.up)))
+        var disconnected = false
         for _ in 0..<maxIterations {
             let status = manager?.connection.status ?? .disconnected
             if status == .disconnected || status == .invalid {
+                disconnected = true
                 break
             }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
 
-        // 额外预留 250ms 给 nesessionmanager 释放 appex 进程与文件锁
-        try? await Task.sleep(nanoseconds: 250_000_000)
-        if let status = manager?.connection.status {
-            apply(status: status)
+        let finalStatus = manager?.connection.status ?? .disconnected
+        disconnected = disconnected || (finalStatus == .disconnected || finalStatus == .invalid)
+        if disconnected {
+            // 额外预留 250ms 给 nesessionmanager 释放 appex 进程与文件锁
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            apply(status: finalStatus)
+            LoopbackVPNManager.shared.refreshStatus()
+            NSLog("[BuiltInLoopback] 🔌 覆盖安装前已断开内置回环 VPN (status=%ld)", Int(finalStatus.rawValue))
+            return true
         } else {
-            apply(status: .disconnected)
+            apply(status: finalStatus)
+            LoopbackVPNManager.shared.refreshStatus()
+            NSLog("[BuiltInLoopback] ⚠️ 等待内置回环 VPN 断开超时 (status=%ld)", Int(finalStatus.rawValue))
+            return false
         }
-        LoopbackVPNManager.shared.refreshStatus()
-        NSLog("[BuiltInLoopback] 🔌 覆盖安装前已断开内置回环 VPN (status=%ld)", Int(manager?.connection.status.rawValue ?? 0))
-        return true
     }
 
     // MARK: - 状态与管理器
@@ -344,12 +383,12 @@ public final class BuiltInLoopbackVPNManager: ObservableObject {
 
     private func matchManager(in managers: [NETunnelProviderManager]) -> NETunnelProviderManager? {
         let bundleID = Self.extensionBundleIdentifier
+        // 仅严格匹配 providerBundleIdentifier，禁止按显示名称模糊兜底，避免误改写同名他人 VPN 配置
         return managers.first { m in
-            if let proto = m.protocolConfiguration as? NETunnelProviderProtocol,
-               proto.providerBundleIdentifier == bundleID {
-                return true
+            guard let proto = m.protocolConfiguration as? NETunnelProviderProtocol else {
+                return false
             }
-            return m.localizedDescription == Self.providerDisplayName
+            return proto.providerBundleIdentifier == bundleID
         }
     }
 

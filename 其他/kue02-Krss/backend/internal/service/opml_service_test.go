@@ -311,6 +311,10 @@ func (s *feedServiceStub) Update(ctx context.Context, id int64, title string, fo
 	return model.Feed{}, nil
 }
 
+func (s *feedServiceStub) UpdateFeed(ctx context.Context, input service.FeedUpdateInput) (model.Feed, error) {
+	return model.Feed{}, nil
+}
+
 func (s *feedServiceStub) MoveToFolder(ctx context.Context, id int64, folderID *int64) (model.Feed, error) {
 	return model.Feed{}, nil
 }
@@ -330,6 +334,10 @@ func (s *feedServiceStub) MergePreview(ctx context.Context, sourceID int64, targ
 
 func (s *feedServiceStub) MergeInto(ctx context.Context, sourceID, targetID int64) (service.FeedMergeResult, error) {
 	return service.FeedMergeResult{}, nil
+}
+
+func (s *feedServiceStub) GetStats(ctx context.Context, id int64) (service.FeedStats, error) {
+	return service.FeedStats{}, nil
 }
 
 func (s *feedServiceStub) Delete(ctx context.Context, id int64) error {
@@ -357,6 +365,11 @@ func (s *feedServiceStub) WithPipeline(_ *service.PipelineRunner) service.FeedSe
 
 // WithPluginDataCleaner 条目级插件数据清理：stub 不接，返回自己即可。
 func (s *feedServiceStub) WithPluginDataCleaner(_ service.PluginDataEntryCleaner) service.FeedService {
+	return s
+}
+
+// WithSyncSourceFeedGateway 同步源托管订阅写网关：stub 不接，返回自己即可。
+func (s *feedServiceStub) WithSyncSourceFeedGateway(_ service.SyncSourceFeedGateway) service.FeedService {
 	return s
 }
 
@@ -422,6 +435,11 @@ func (s *refreshServiceStub) WithReadingDecisionScorer(_ service.ReadingDecision
 }
 
 // WithPipeline 流水线：stub 不接，返回自己即可。
+// WithSyncSource 同步源：stub 不接，返回自己即可。
+func (s *refreshServiceStub) WithSyncSource(_ service.SyncSourceRunner) service.RefreshService {
+	return s
+}
+
 func (s *refreshServiceStub) WithPipeline(_ *service.PipelineRunner) service.RefreshService {
 	return s
 }
@@ -466,6 +484,12 @@ func (s *iconServiceStub) GetIconPath(filename string) string {
 func (s *iconServiceStub) ClearAllIcons(ctx context.Context) (int64, error) {
 	return 0, nil
 }
+
+func (s *iconServiceStub) SaveRemoteIcon(feedID int64, hash, mimeType string, data []byte) (string, error) {
+	return "", nil
+}
+
+func (s *iconServiceStub) RemoteIconHash(iconPath string) string { return "" }
 
 // EnqueueIconFetch / Close：17 批异步图标队列新增的接口方法，stub 里无需真抓。
 func (s *iconServiceStub) EnqueueIconFetch(feedID int64, imageURL, siteURL string) {}

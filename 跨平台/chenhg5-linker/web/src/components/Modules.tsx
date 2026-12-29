@@ -300,6 +300,9 @@ export function Modules({ onChanged }: { onChanged?: () => void }) {
       {mods.length === 0 && <div className="px-5 py-3 text-[12px] text-muted">{t("mod.none")}</div>}
       {mods.map((m) => {
         const expanded = open === m.name;
+        // A subscription's rules and groups: they follow its updates, and
+        // go only when it stops bringing them.
+        const fromSub = m.source === "subscription" ? m.subscription : undefined;
         return (
           <div key={m.name} className="border-b border-line/60 last:border-0">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
@@ -311,7 +314,7 @@ export function Modules({ onChanged }: { onChanged?: () => void }) {
                 <div className="mt-0.5 text-[12px] text-muted">
                   {t("mod.counts", { rules: m.rules.length, hosts: m.hosts, dns: m.dns_policy })}
                   {" · "}
-                  <span className="break-all">{m.remote ? m.source : t("mod.pasted")}</span>
+                  <span className="break-all">{fromSub !== undefined ? <span data-mod-sub>{t("mod.fromSub", { name: fromSub })}</span> : m.remote ? m.source : t("mod.pasted")}</span>
                   {m.left_out && m.left_out.length > 0 && <span className="text-warn"> · {t("mod.leftOut", { n: m.left_out.length })}</span>}
                 </div>
                 {m.last_error && <div className="mt-0.5 text-[12px] text-bad">{m.last_error}</div>}
@@ -327,15 +330,21 @@ export function Modules({ onChanged }: { onChanged?: () => void }) {
                     {busy === m.name ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
                   </button>
                 )}
-                <button className="btn-icon" aria-label={t("mod.remove", { name: m.name })} title={t("mod.remove", { name: m.name })} disabled={busy === m.name} onClick={() => act(m, () => api.removeModule(m.name))}>
-                  <Trash2 size={14} />
-                </button>
+                {fromSub === undefined && (
+                  <button className="btn-icon" aria-label={t("mod.remove", { name: m.name })} title={t("mod.remove", { name: m.name })} disabled={busy === m.name} onClick={() => act(m, () => api.removeModule(m.name))}>
+                    <Trash2 size={14} />
+                  </button>
+                )}
                 <Switch on={m.enabled} disabled={busy === m.name} label={t("mod.switch", { name: m.name })} onChange={(on) => act(m, () => api.setModuleEnabled(m.name, on))} />
               </div>
             </div>
             {expanded && (
               <div className="space-y-2 px-5 pb-3 ps-12 text-[12px]">
-                {m.description && <div className="text-muted">{m.description}</div>}
+                {fromSub !== undefined ? (
+                  <div className="text-muted">{t("mod.fromSubHint", { name: fromSub })}</div>
+                ) : (
+                  m.description && <div className="text-muted">{m.description}</div>
+                )}
                 <div className="max-h-48 overflow-y-auto rounded-lg bg-fg/[0.03] px-2.5 py-1.5 font-mono text-[11.5px]">
                   {m.rules.map((r, i) => (
                     <div key={i} className="selectable break-all">

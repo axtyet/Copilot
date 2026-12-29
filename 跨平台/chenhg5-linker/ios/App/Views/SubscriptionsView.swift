@@ -55,6 +55,7 @@ struct SubscriptionsView: View {
                         Text(Words.ui("sub.subtitle"))
                     }
                     .panelRows()
+                    SubscriptionNotesToggle()
                 }
             } else {
                 PageLoad(error: model.loadErrors["subscriptions"]) { model.loadSubscriptions() }

@@ -64,12 +64,14 @@ func (h *recordingFeedHost) MergeInto(_ context.Context, sourceID, targetID int6
 
 // settingsPlugin 是带 Meta.Settings 的插件替身（动作本身另挂在 Actions 上供 LookupAction 命中）。
 type settingsPlugin struct {
-	meta    plugin.Meta
-	actions []plugin.Action
+	meta          plugin.Meta
+	actions       []plugin.Action
+	contributions []plugin.Contribution
 }
 
 func (p *settingsPlugin) Meta() plugin.Meta                          { return p.meta }
 func (p *settingsPlugin) Actions() []plugin.Action                   { return p.actions }
+func (p *settingsPlugin) Contributions() []plugin.Contribution       { return p.contributions }
 func (p *settingsPlugin) SettingsSections() []plugin.SettingsSection { return nil }
 func (p *settingsPlugin) EntryProcessors() []plugin.EntryProcessor   { return nil }
 func (p *settingsPlugin) FetchClassifiers() []plugin.FetchClassifier { return nil }

@@ -6,6 +6,7 @@ import {
   expandTimelineRows,
   formatBucketLabel,
   formatClockTime,
+  formatDateTimeCompact,
   pickStuckDateKeys,
   localDayKey,
   resolveTimelineGranularity,
@@ -62,6 +63,22 @@ describe("timeline-model · 分桶", () => {
     const day = new Date(bucketStartMs(ms, "day"));
     expect([day.getHours(), day.getMinutes()]).toEqual([0, 0]);
     expect(localDayKey(bucketStartMs(ms, "day"))).toBe("2026-09-18");
+  });
+});
+
+describe("timeline-model · 日期 + 时刻合成（推荐视图混排通知卡顶行）", () => {
+  it("中文按「M月D日 HH:MM」，locale 缺省按中文", () => {
+    const ms = new Date(2026, 11, 24, 10, 5, 59).getTime();
+    expect(formatDateTimeCompact(ms, "zh-CN")).toBe("12月24日 10:05");
+    expect(formatDateTimeCompact(ms)).toBe("12月24日 10:05");
+    expect(formatDateTimeCompact(ms, "zh")).toBe("12月24日 10:05");
+  });
+
+  it("非中文走本地化短月日 + HH:MM", () => {
+    const ms = new Date(2026, 11, 24, 10, 5, 0).getTime();
+    const en = formatDateTimeCompact(ms, "en-US");
+    expect(en.endsWith(" 10:05")).toBe(true);
+    expect(en).not.toContain("月");
   });
 });
 

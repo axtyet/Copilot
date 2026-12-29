@@ -40,7 +40,7 @@ Everything that `mobile/linkerkit` gives iOS, Android uses unchanged:
 - **`vpnCore`**: the daemon's core is a `remote.Client` on a unix socket. Starting writes `tunnel.json` (mode 0600) and asks the host to start the VPN; `Select` bakes the choice into `tunnel.json`.
 - **`Tunnel`**: `StartTunnel(dir, platform)` runs `core/singbox` with a platform interface and serves `remote.Handler` on `l.sock`.
 - **The compiler's mobile output**: only a `tun` inbound, no local proxy ports, no `TUNDNS`, no Clash API.
-- **The daemon's mobile switch** (`daemon.Config.Platform` = `"ios"` or `"android"`, checked with `s.mobile()`): no system proxy, no Linker Helper, no update check, no migration, no network audit, no `exec`, and Shutdown leaves the VPN running. The network snapshot comes from the app (`Host.NetworkJSON`). On Android the `_linux.go` files are compiled too; the switch bypasses the Linux files that run commands (`sysproxy_linux.go`, `netinfo/current.go`, `update/install_linux.go`, `helper/install_linux.go`). `make vet` builds `mobile/...` and the daemon for `GOOS=android`.
+- **The daemon's mobile switch** (`daemon.Config.Platform` = `"ios"` or `"android"`, checked with `s.mobile()`): no system proxy, no Linker Helper, no update check (but see §6 for the Android APKs from GitHub), no migration, no network audit, no `exec`, and Shutdown leaves the VPN running. The network snapshot comes from the app (`Host.NetworkJSON`). On Android the `_linux.go` files are compiled too; the switch bypasses the Linux files that run commands (`sysproxy_linux.go`, `netinfo/current.go`, `update/install_linux.go`, `helper/install_linux.go`). `make vet` builds `mobile/...` and the daemon for `GOOS=android`.
 
 The interface was agreed with cloud-667gaqsv (iOS) over myco and is implemented in PR #52 (`claude/ios-linkerkit`); `docs/ios-plan.md` §3.1 is the reference. Summary of what Android uses from it:
 
@@ -172,7 +172,7 @@ These are the same as iOS v0.1 (§4 there):
 3. **Mode**: Rule / Global / Direct.
 4. **Lines**: pick one, or "Auto (fastest)"; latency test; all policy groups under Advanced.
 5. **Subscriptions**: update now and on a schedule (WorkManager); usage and expiry.
-6. **Requests**: active and recent connections with the app (package label and icon), rule and policy chain; close; "Add rule for this host".
+6. **Requests**: active and recent connections with the app (package label and icon), rule and policy chain; close; By app (the desktop's view): each app's open connections, speed now and data, and an app opens its own requests; "Add rule for this host".
 7. **Rules**: read-only, plus the rules added from Requests.
 8. **Settings**: language, latency test URL, log level, export diagnostics, about and licenses.
 
@@ -283,10 +283,14 @@ scripts/android-aar.sh      gomobile bind -target android/arm64,android/amd64 -a
 
 ### Release
 
-Proposal: **GitHub Release APKs first**, signed with our own key, in the same release as the desktop builds.
-- Release files: `Linker-<version>-android-arm64-v8a.apk`, `...-x86_64.apk` and `...-universal.apk`.
+**GitHub Release APKs first**, signed with our own key. Android has its own versions and releases, tagged `android-vX.Y.Z` ([versioning.md](versioning.md#android)); v0.7.30 was the last release that had the APKs next to the desktop builds.
+- `release-android.yml` builds them, on an `android-v*` tag or a manual run with a version. It runs the tests, signs, checks and attests the APKs, and publishes them with the `## android-vX.Y.Z` section of `CHANGELOG.md` as the notes.
+- The release is never the repository's latest, which the desktop updater reads; the workflow checks that after publishing.
+- Release files: `Linker_v<version>_android_arm64-v8a.apk`, `..._x86_64.apk`, `..._universal.apk` and `SHA256SUMS`.
+- `scripts/android-release.sh` holds the SHA-256 of the release key's certificate. An APK signed with another key is not published: phones would refuse it as an update.
 - Users in mainland China, the main audience, cannot use Google Play anyway.
-- An in-app update check can reuse `internal/update` against GitHub Releases, as the desktop does. It opens the download in the browser; Linker installs nothing itself.
+- The app from GitHub looks for a newer Android release: tags `android-vX.Y.Z`, which are separate from the desktop's `vX.Y.Z` (`update.LatestAndroid`). It asks once a day while it runs, and when the person taps Check for updates (Settings > About). A newer one shows as a row at the top of Settings that opens its page on GitHub; Linker downloads and installs nothing itself. "Check for new versions automatically" turns the daily check off. The app compares its own `versionName`, passed with `Linkerkit.setAppVersion`. A Play build (`-PlinkerPlay`) and development builds never ask. A debug build asks only with a test feed, the file `files/update-feed` (`scripts/android-e2e`).
+- The desktop never takes an `android-v` release as its update, even if GitHub marked one as the latest.
 
 Google Play later, if wanted. It needs:
 - a Play Console account (US$25 once);
@@ -319,7 +323,7 @@ F-Droid is possible later: everything is GPL, but it needs a build without Googl
    | `ANDROID_KEY_PASSWORD` | the key password (the same as the keystore password for PKCS12) |
 
    - Keep `linker-release.jks` and its password in two safe places (for example a password manager and an offline backup). Losing the key means users must uninstall to update; a leaked key lets others publish "updates".
-   - Only `release.yml` reads these secrets. It decodes the keystore into the runner's temporary directory, signs with `apksigner`, and deletes the file. Debug builds in CI and agents use Android's debug key and never see the release key.
+   - Only `release-android.yml` reads these secrets. It decodes the keystore into the runner's temporary directory, signs with `apksigner`, and deletes the file. Debug builds in CI and agents use Android's debug key and never see the release key.
    - If the app goes to Google Play later, Play App Signing holds the app key, and this key becomes the upload key.
 2. **Application ID.** `dev.linker.android`, in line with `dev.linker.app` and `dev.linker.ios`. It cannot change after the first public release.
 3. **Distribution.** GitHub Releases only for v0.1 (my recommendation), or Google Play as well. If Play: who owns the Play Console account (a personal or an organization account), and the privacy policy.
@@ -354,7 +358,7 @@ F-Droid is possible later: everything is GPL, but it needs a build without Googl
 | 1a | On top of iOS 1a (PR #52, which already has the Android hooks, `tun_linux.go` and the daemon switch):<br>• compiler `PlatformAndroid` branch with include/exclude_package and `package_name`<br>• `make android-aar`<br>• Linux unit tests | 2–3 days |
 | 1b | Minimal Android project:<br>• one Activity with a Connect button, `LinkerVpnService` in `:vpn` that loads `tunnel.json` and proxies<br>• CI `android` job with the emulator smoke test<br>• real phone: handover and memory | 4–5 days |
 | 2 | v0.1 UI in Compose: Home, Lines, Requests, Settings, import (including QR), subscriptions, rules view, per-app VPN, tile, notification, boot; three languages | 3–4 weeks |
-| 3 | Signed release APKs in `release.yml`, beta on a few phones, vendor-ROM fixes | 1 week |
+| 3 | Signed release APKs in `release-android.yml`, beta on a few phones, vendor-ROM fixes | 1 week |
 | 4 | v0.2: per-app routes, widget, shortcuts, modules, rule editing, data usage | 2–3 weeks |
 
 Phase 2 runs in parallel with iOS phase 2. Both UIs speak the same API, so a daemon fix helps both.

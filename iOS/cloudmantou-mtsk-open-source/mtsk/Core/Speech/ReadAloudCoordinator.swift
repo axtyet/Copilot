@@ -516,4 +516,31 @@ actor ReadAloudCoordinator {
     func debugAnomalyStats() -> (suspicious: Int, fallbacks: Int) {
         (suspiciousAudioCount, anomalyFallbackCount)
     }
+
+#if DEBUG
+    // MARK: - 测试观测点（仅 Debug 编译，不参与生产逻辑）
+
+    /// 测试用：在途预取任务的可等待完成句柄。
+    /// 由 actor 内部按当前任务快照生成，测试通过 `waitForCompletion()` 等待任务收尾，
+    /// 无需反射私有存储，也不依赖字段名或内存表示。
+    struct DebugPrefetchCompletionHandle: Sendable {
+        private let task: Task<Void, Never>
+
+        fileprivate init(task: Task<Void, Never>) {
+            self.task = task
+        }
+
+        /// 等待该预取任务完全结束（含取消后的收尾与就绪回调派发）；
+        /// 再让出一次主线程执行权，确保任务结束前已排入主线程队列的就绪回调先执行完。
+        func waitForCompletion() async {
+            await task.value
+            await MainActor.run {}
+        }
+    }
+
+    /// 测试用：当前在途预取任务的完成句柄快照（actor 隔离访问）。
+    func debugPrefetchCompletionHandles() -> [DebugPrefetchCompletionHandle] {
+        prefetchTasks.values.map { DebugPrefetchCompletionHandle(task: $0.task) }
+    }
+#endif
 }

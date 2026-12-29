@@ -24,6 +24,9 @@ struct TTSConfigSettingsView: View {
     }
     @ObservedObject private var store = TTSProfileStore.shared
     @ObservedObject private var session = ReadAloudSessionStore.shared
+    /// 语音包登录 / 选音色入口（导入的 HTTP TTS 包）复用 VoicePackManagerView 的登录表单。
+    @EnvironmentObject private var container: DependencyContainer
+    @State private var loginSheetProfile: TTSProviderProfile?
     @AppStorage(ReadAloudPositionPreference.defaultsKey) private var positionPreference = ReadAloudPositionPreference.ask
     @AppStorage(SpeechListeningQuickStart.defaultsKey) private var defaultsForNewBooks: Data?
 
@@ -182,6 +185,13 @@ struct TTSConfigSettingsView: View {
             Button("好", role: .cancel) {}
         } message: {
             Text(testResultMessage)
+        }
+        .sheet(item: $loginSheetProfile) { target in
+            VoicePackLoginSheet(
+                profile: target,
+                service: container.legadoAccessActionService,
+                store: store
+            )
         }
         .sheet(item: $pendingCloudConsent, onDismiss: {
             if closeAfterConsent { dismiss() }
@@ -464,6 +474,40 @@ struct TTSConfigSettingsView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
+                    }
+                    if let options = store.activeProfile.voicePackConfig?.httpRule?.loginUIVoiceOptions,
+                       !options.isEmpty {
+                        // loginUi 预设音色（type=button、action 形如 p1()）：下拉直接选，
+                        // 选中项打勾，选中后执行对应 action 并落盘 sourceVariables。
+                        Picker("音色", selection: Binding(
+                            get: {
+                                HTTPTTSProvider(profile: store.activeProfile).selectedLoginUIVoiceID()
+                                    ?? options.first?.id ?? ""
+                            },
+                            set: { selectLoginUIVoice($0) }
+                        )) {
+                            ForEach(options) { option in
+                                Text(option.name).tag(option.id)
+                            }
+                        }
+                    } else if !store.activeProfile.voice.isEmpty {
+                        HStack {
+                            Text("音色")
+                            Spacer()
+                            Text(store.activeProfile.voice)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    // 含 loginUi / 登录脚本的语音包（如 MiMo）：保存 Key 后仍能从这里打开登录页选音色。
+                    if let httpRule = store.activeProfile.voicePackConfig?.httpRule,
+                       (!httpRule.parseLoginUIFields().isEmpty || !(httpRule.loginUrl ?? "").isEmpty) {
+                        Button {
+                            loginSheetProfile = store.activeProfile
+                        } label: {
+                            Label("账号 / 选择音色", systemImage: "person.badge.key")
+                        }
+                        .accessibilityIdentifier("tts.voicepack.login.entry")
                     }
                     voicePackLink("切换 / 管理语音包")
                 } else {
@@ -884,6 +928,24 @@ struct TTSConfigSettingsView: View {
     }
 
     /// 草稿连接测试（MiMo/系统语音；自定义模型保存后首次播放验证）。
+    /// loginUi 预设音色（如 MiMo 的 p1()/p2()）选中后执行对应 action 并落盘。
+    private func selectLoginUIVoice(_ voiceID: String) {
+        let profile = store.activeProfile
+        Task { @MainActor in
+            do {
+                let provider = HTTPTTSProvider(profile: profile)
+                let label = try await provider.selectLoginUIVoiceSerialized(voiceID) ?? voiceID
+                var updated = store.profiles.first(where: { $0.id == profile.id }) ?? profile
+                guard updated.voice != label else { return }
+                updated.voice = label
+                store.updateVoicePackProfile(updated)
+            } catch {
+                testResultMessage = error.localizedDescription
+                showTestResult = true
+            }
+        }
+    }
+
     private func testDraftConnection() {
         if !draftOfficial && draftKind != .system && !allowsCustomThirdParty {
             paywallFeature = .customThirdPartyTTS

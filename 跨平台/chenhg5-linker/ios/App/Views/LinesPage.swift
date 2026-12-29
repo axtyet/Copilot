@@ -68,12 +68,14 @@ struct LinesView: View {
             let p = placeOf(m, country: r?.country, city: r?.city)
             let s = model.nodes[m]?.source ?? "profile"
             let sub = s.hasPrefix("subscription:") ? String(s.dropFirst("subscription:".count)) : ""
+            // A chained line (made on a computer): a line of its own, read-only here.
+            let chain = s == "chain"
             return Row(
                 name: m, nick: nicks[m], place: p,
                 region: p.code.isEmpty ? Self.unknown : p.code,
                 regionLabel: p.code.isEmpty ? p.place : countryName(p.code),
-                source: sub.isEmpty ? Self.manual : "sub:\(sub)",
-                sourceLabel: sub.isEmpty ? Words.ui("loc.manual") : sub,
+                source: chain ? "chain" : sub.isEmpty ? Self.manual : "sub:\(sub)",
+                sourceLabel: chain ? Words.ui("pol.src.chain") : sub.isEmpty ? Words.ui("loc.manual") : sub,
                 text: "\(m) \(nicks[m] ?? "") \(p.place) \(p.label) \(r?.ip ?? "")".lowercased()
             )
         }

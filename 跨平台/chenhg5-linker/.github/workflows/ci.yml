@@ -234,6 +234,8 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.1" "ndk;27.3.13750724"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
+      - name: Release script (versions, codes, notes)
+        run: bash scripts/android-release-test.sh
       - name: Shared strings are up to date
         run: node android/scripts/strings-from-i18n.mjs --check
       - name: Build linkerkit.aar
@@ -241,7 +243,7 @@ jobs:
       - name: Build, lint and test the app
         working-directory: android
         run: ./gradlew --no-daemon assembleDebug lintDebug testDebugUnitTest
-      # What release.yml builds, unsigned here (the key is only in release
+      # What release-android.yml builds, unsigned here (the key is only in release
       # secrets): the per-ABI and universal APKs and the release lint.
       - name: Release build (unsigned)
         working-directory: android
@@ -550,7 +552,7 @@ jobs:
         run: |
           tool=$(sh scripts/fetch-appimagetool.sh "$RUNNER_TEMP")
           runtime=$(sh scripts/fetch-appimage-runtime.sh "$RUNNER_TEMP")
-          APPIMAGETOOL=$tool APPIMAGE_RUNTIME=$runtime sh scripts/linux-package.sh "$(git describe --tags --always)" ${{ matrix.arch }}
+          APPIMAGETOOL=$tool APPIMAGE_RUNTIME=$runtime sh scripts/linux-package.sh "$(git describe --tags --match 'v[0-9]*' --always)" ${{ matrix.arch }}
           dpkg-deb -I dist/*.deb
           rpm -qip dist/*.rpm && rpm -qpR dist/*.rpm
           test "$(rpm -qp --qf '%{PAYLOADCOMPRESSOR}' dist/*.rpm)" = zstd

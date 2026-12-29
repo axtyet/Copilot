@@ -191,7 +191,18 @@ final class ThreeUClient {
             throw Failure(message: String(format: L("%@ 请求超时"), String(label)))
         }
         if let error = box.error {
-            throw Failure(message: String(format: L("%@ 网络错误：%@"), String(label), String(error.localizedDescription)))
+            let category: String
+            if let urlError = error as? URLError {
+                switch urlError.code {
+                case .timedOut: category = "timeout"
+                case .notConnectedToInternet, .networkConnectionLost: category = "offline"
+                case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed: category = "dns/connect"
+                default: category = "network"
+                }
+            } else {
+                category = "network"
+            }
+            throw Failure(message: String(format: LD("%@ 网络错误（%@）：%@"), String(label), category, String(error.localizedDescription)))
         }
         guard let data = box.data else {
             throw Failure(message: String(format: L("%@ 没有响应数据"), String(label)))
@@ -203,7 +214,11 @@ final class ThreeUClient {
             + (box.setCookieHeaders.isEmpty ? "" : String(format: L(" set-cookie=%d 条"), Int(box.setCookieHeaders.count)))
             + (cookieOrder.isEmpty ? "" : " cookies=[\(cookieOrder.joined(separator: ","))]"))
         guard (200..<300).contains(box.status) else {
-            throw Failure(message: "\(label) HTTP \(box.status)")
+            let body = String(decoding: data.prefix(200), as: UTF8.self)
+            throw Failure(message: "\(label) HTTP \(box.status) body=\(body)")
+        }
+        guard !data.isEmpty else {
+            throw Failure(message: "\(label) HTTP \(box.status) empty response")
         }
         return data
     }

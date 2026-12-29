@@ -10,21 +10,9 @@ import AngelLiveCore
 import AngelLiveDependencies
 import SharedAssets
 
-enum TVHistoryKind: String, CaseIterable, Identifiable {
-    case live = "直播"
-    case shortDrama = "短剧"
-    case vod = "点播"
+typealias TVHistoryKind = HistoryContentKind
 
-    var id: Self { self }
-
-    var identifier: String {
-        switch self {
-        case .live: "live"
-        case .shortDrama: "drama"
-        case .vod: "vod"
-        }
-    }
-
+private extension HistoryContentKind {
     var icon: String {
         switch self {
         case .live: "tv"
@@ -69,7 +57,7 @@ struct TVHistoryListView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var liveViewModel: LiveViewModel
     @State private var progressStore: ShortDramaProgressStore
-    private let vodProgressStore = VodProgressStore.shared
+    private let vodProgressStore: VodProgressStore
     @State private var liveRooms: [LiveModel] = []
     @State private var titleRevision = 0
     @State private var classification: ShortDramaHistoryClassification?
@@ -85,9 +73,11 @@ struct TVHistoryListView: View {
     @State private var pendingHistoryRemoval: TVHistoryRecord?
     @FocusState private var focus: FocusableField?
 
-    init(appViewModel: AppState, progressStore: ShortDramaProgressStore = .shared, onClose: (() -> Void)? = nil) {
+    init(appViewModel: AppState, progressStore: ShortDramaProgressStore = .shared,
+         vodStore: VodProgressStore = .shared, onClose: (() -> Void)? = nil) {
         self.appViewModel = appViewModel
         self.onClose = onClose
+        self.vodProgressStore = vodStore
         _progressStore = State(initialValue: progressStore)
         _liveViewModel = State(initialValue: LiveViewModel(
             roomListType: .history, liveType: .placeholder,
@@ -145,13 +135,36 @@ struct TVHistoryListView: View {
             && playingVod == nil && !showClearAlert && feedbackMessage == nil
     }
 
+    private var capabilities: OnDemandCapabilities { appViewModel.favoriteViewModel.installedOnDemandCapabilities }
+    private var availableTabs: [TVHistoryKind] { capabilities.historyTabs }
+
+    private var initialFocus: FocusableField? {
+        if availableTabs.count > 1 { return .historyKind(selectedKind) }
+        return historyFocusIDs.first.map(FocusableField.historyContent)
+    }
+
     var body: some View {
         let request = historyRequest
         historyPage
             .tvRoomCardFeedback(liveViewModel)
             .environment(liveViewModel)
             .environment(appViewModel)
-            .defaultFocus($focus, .historyKind(selectedKind))
+            .defaultFocus($focus, initialFocus)
+            .onChange(of: capabilities, initial: true) { _, next in
+                pendingHistoryRemoval = nil
+                showClearAlert = false
+                let selection = next.historySelection(selectedKind)
+                if selection != selectedKind {
+                    vodLoadTask?.cancel()
+                    liveViewModel.currentRoom = nil
+                    playbackFocusID = nil
+                    selectedKind = selection
+                    focusSelectedKind()
+                } else if case .historyKind(let kind) = focus,
+                          !availableTabs.contains(kind) || availableTabs.count == 1 {
+                    focusSelectedKind()
+                }
+            }
             .onAppear {
                 isVisible = true
                 if selectedKind == .vod { loadVodHistory() }
@@ -192,9 +205,7 @@ struct TVHistoryListView: View {
                 Button("清空", role: .destructive, action: clearSelectedHistory)
                     .accessibilityIdentifier("history.clear.confirm")
             } message: {
-                Text(selectedKind == .live
-                     ? "确定要清空直播观看记录吗？短剧和点播记录会保留。"
-                     : "确定要清空\(selectedKind.rawValue)观看记录吗？已保存的逐集播放进度会保留。")
+                Text(selectedKind.clearMessage)
             }
             .alert("提示", isPresented: Binding(
                 get: { feedbackMessage != nil },
@@ -219,17 +230,18 @@ struct TVHistoryListView: View {
         GeometryReader { geometry in
             let available = geometry.size.width - 2 * TVLayout.horizontalSafeArea
             let cardWidth = TVLayout.roomCardWidth(in: available)
+            let itemWidth = selectedKind == .live ? cardWidth : TVPosterLayout.cardWidth(in: available)
             let count = CGFloat(TVLayout.gridColumns)
             let gridWidth = cardWidth * count + TVLayout.gridCardSpacing * (count - 1)
             VStack(alignment: .leading, spacing: 0) {
                 header
-                typeSwitcher.padding(.top, 28)
+                if availableTabs.count > 1 { typeSwitcher.padding(.top, 28) }
                 Group {
                     if recordCount == 0 {
                         emptyState
                             .padding(.bottom, TVLayout.verticalSafeArea)
                     } else {
-                        historyGrid(cardWidth: cardWidth)
+                        historyGrid(cardWidth: itemWidth)
                     }
                 }
                 .id(selectedKind)
@@ -267,7 +279,7 @@ struct TVHistoryListView: View {
 
     private var typeSwitcher: some View {
         HStack(spacing: 30) {
-            ForEach(TVHistoryKind.allCases) { kind in
+            ForEach(availableTabs) { kind in
                 Button {
                     pendingHistoryRemoval = nil
                     vodLoadTask?.cancel()
@@ -320,8 +332,11 @@ struct TVHistoryListView: View {
     }
 
     private func historyGrid(cardWidth: CGFloat) -> some View {
-        let spacing = TVLayout.gridCardSpacing
-        let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: TVLayout.gridColumns)
+        let live = selectedKind == .live
+        let spacing = live ? TVLayout.gridCardSpacing : TVPosterLayout.posterRowSpacing
+        let columns = live
+            ? Array(repeating: GridItem(.fixed(cardWidth), spacing: spacing), count: TVLayout.gridColumns)
+            : TVPosterLayout.columns(width: cardWidth)
         return ScrollView {
             LazyVGrid(columns: columns, alignment: .leading, spacing: spacing) {
                 switch selectedKind {
@@ -333,17 +348,17 @@ struct TVHistoryListView: View {
                     }
                 case .shortDrama:
                     ForEach(Array(progressStore.historyEntries.enumerated()), id: \.element.id) { index, entry in
-                        let original = entry.room
+                        let item = PosterHistoryItem.drama(entry)
                         historyCard(.shortDrama(entry.key), at: index, width: cardWidth,
-                                    room: dramaCardRoom(entry, originalRoom: original), original: original) {
+                                    room: item.displayRoom, poster: item) {
                             openDrama(entry)
                         }
                     }
                 case .vod:
                     ForEach(Array(vodProgressStore.historyEntries.enumerated()), id: \.element.id) { index, entry in
-                        let original = vodRoom(for: entry)
+                        let item = PosterHistoryItem.vod(entry)
                         historyCard(.vod(entry.key), at: index, width: cardWidth,
-                                    room: vodCardRoom(entry, originalRoom: original), original: original) {
+                                    room: item.displayRoom, poster: item) {
                             openVod(entry)
                         }
                     }
@@ -357,7 +372,7 @@ struct TVHistoryListView: View {
 
     private func historyCard(
         _ record: TVHistoryRecord, at index: Int, width: CGFloat, room: LiveModel,
-        original: LiveModel? = nil, onSelect: (() -> Void)? = nil
+        poster: PosterHistoryItem? = nil, onSelect: (() -> Void)? = nil
     ) -> some View {
         LiveCardView(
             index: index,
@@ -366,54 +381,20 @@ struct TVHistoryListView: View {
             currentLiveModel: room,
             contentRevision: titleRevision,
             cardWidth: width,
-            coverHeight: TVLayout.roomCoverHeight(for: width),
+            coverHeight: poster == nil ? TVLayout.roomCoverHeight(for: width) : width / OnDemandListProfile.posterAspectRatio,
+            usesPoster: poster != nil,
+            posterProgress: poster?.progress,
             onCoverPresentationChange: { isPresentingCardCover = $0 },
             historySelection: onSelect,
             historyDeletion: { requestHistoryRemoval(record) },
             historyFocusID: record.focusID,
-            historyOriginalRoom: original
-        )
-    }
-
-    private func dramaCardRoom(_ entry: ShortDramaHistoryEntry, originalRoom: LiveModel?) -> LiveModel {
-        let episode = entry.episodeNumber.map { "第\($0)集" } ?? entry.episodeTitle ?? "继续观看"
-        let progress = entry.completed ? "已看完" : tvPlayerTimeLabel(entry.position)
-        let subtitle = originalRoom == nil ? "插件不可用" : "\(episode) · \(progress)"
-        return LiveModel(
-            userName: entry.title, roomTitle: subtitle, roomCover: entry.coverURL ?? "",
-            userHeadImg: originalRoom?.userHeadImg ?? "", liveType: originalRoom?.liveType ?? .placeholder,
-            liveState: nil, userId: originalRoom?.userId ?? "", roomId: entry.key.roomID,
-            liveWatchedCount: nil
-        )
-    }
-
-    private func vodRoom(for entry: VodHistoryEntry) -> LiveModel? {
-        let pluginID = entry.key.pluginID
-        guard SandboxPluginCatalog.isInstalled(pluginId: pluginID),
-              let platform = LiveParseJSPlatformManager.platform(forPluginId: pluginID),
-              LiveParseJSPlatformManager.platform(for: platform.liveType)?.pluginId == pluginID else { return nil }
-        return LiveModel(
-            userName: platform.displayName, roomTitle: entry.title, roomCover: entry.coverURL ?? "",
-            userHeadImg: "", liveType: platform.liveType, liveState: nil, userId: "",
-            roomId: entry.key.workID, liveWatchedCount: nil
-        )
-    }
-
-    private func vodCardRoom(_ entry: VodHistoryEntry, originalRoom: LiveModel?) -> LiveModel {
-        let episode = entry.metadata.kind == .movie ? "电影" :
-            entry.episodeNumber.map { "第\($0)集" } ?? entry.episodeTitle ?? "剧集"
-        let progress = entry.completed ? "已看完" : tvPlayerTimeLabel(entry.position)
-        let subtitle = originalRoom == nil ? "插件不可用" : "\(episode) · \(progress)"
-        return LiveModel(
-            userName: entry.title, roomTitle: subtitle, roomCover: entry.coverURL ?? "",
-            userHeadImg: "", liveType: originalRoom?.liveType ?? .placeholder, liveState: nil, userId: "",
-            roomId: entry.key.workID, liveWatchedCount: nil
+            historyOriginalRoom: poster?.playbackRoom
         )
     }
 
     private func openDrama(_ entry: ShortDramaHistoryEntry) {
         guard acceptsHistoryActions, selectedKind == .shortDrama else { return }
-        guard let room = entry.room else {
+        guard let room = PosterHistoryItem.drama(entry).playbackRoom else {
             feedbackMessage = "此短剧的插件当前不可用。重新安装对应插件后可继续观看，播放进度会保留。"
             return
         }
@@ -439,7 +420,7 @@ struct TVHistoryListView: View {
 
     private func openVod(_ entry: VodHistoryEntry) {
         guard acceptsHistoryActions, selectedKind == .vod else { return }
-        guard let room = vodRoom(for: entry), VodHostRouting.isVod(room) else {
+        guard let room = PosterHistoryItem.vod(entry).playbackRoom else {
             feedbackMessage = "此点播作品的插件当前不可用。请安装或更新对应插件后继续观看，播放进度会保留。"
             return
         }
@@ -458,11 +439,14 @@ struct TVHistoryListView: View {
 
     private func moveFromCard(_ direction: MoveCommandDirection, id: String) {
         guard let index = historyFocusIDs.firstIndex(of: id) else { return }
-        if direction == .up, index < TVLayout.gridColumns { focusSelectedKind() }
+        let columns = selectedKind == .live ? TVLayout.gridColumns : TVPosterLayout.posterGridColumns
+        if direction == .up, index < columns {
+            focus = availableTabs.count > 1 ? .historyKind(selectedKind) : .historyClear
+        }
     }
 
     private func focusSelectedKind() {
-        focus = .historyKind(selectedKind)
+        focus = initialFocus
     }
 
     private func leaveHistory() {

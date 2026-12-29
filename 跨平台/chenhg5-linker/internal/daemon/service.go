@@ -126,6 +126,10 @@ type Config struct {
 	// Server: the daemon runs as a service on a server without a desktop
 	// (`linker server install`); the web UI hides what needs one.
 	Server bool
+	// AppVersion is the Android app's own version, such as 1.0.0, when it
+	// comes from GitHub: Linker then looks for newer Android releases.
+	// Empty (a store installs it) or a development build's: it does not.
+	AppVersion string
 	// UpdateAPI overrides update.DefaultAPI (tests).
 	UpdateAPI string
 	// UpdateSums overrides the release-manifest fallback (tests/staging).
@@ -185,6 +189,9 @@ type state struct {
 	MenuBarSpeedOnly bool `json:"menu_bar_speed_only,omitempty"`
 	// MenuBarSpeedOneLine: on macOS, that speed on one line, not two.
 	MenuBarSpeedOneLine bool `json:"menu_bar_speed_one_line,omitempty"`
+	// MenuBarSpeedProxied: that speed (the tray's, elsewhere) counts only
+	// what goes through a line, not direct traffic.
+	MenuBarSpeedProxied bool `json:"menu_bar_speed_proxied,omitempty"`
 	// ShowAtLogin: opened at login, the app shows its window (by default
 	// it starts silently in the tray). LightweightWindow: closing the
 	// window frees it. App preferences, so not in the profile.
@@ -244,6 +251,9 @@ type subCache struct {
 	LastErrorCode string             `yaml:"last_error_code,omitempty"`
 	LastErrorArgs map[string]string  `yaml:"last_error_args,omitempty"`
 	Skipped       []node.SkippedItem `yaml:"skipped,omitempty"`
+	// Routing is the config's own groups, rules and rule lists, kept for
+	// rules_and_groups (subrouting.go).
+	Routing *node.ClashRouting `yaml:"routing,omitempty"`
 	// LastAttempt is the last fetch, successful or not; Failures counts
 	// failed fetches in a row, for backing off (subRetryAfter).
 	LastAttempt time.Time `yaml:"last_attempt,omitempty"`
@@ -255,6 +265,8 @@ type subCache struct {
 	// Alerted is the plan alert last put in the event log, to note each
 	// once.
 	Alerted string `yaml:"alerted,omitempty"`
+	// Noted is the trouble a phone was last told about (BackgroundUpdate).
+	Noted string `yaml:"noted,omitempty"`
 	// ViaNote: the subscription is set to update through the system
 	// proxy, and its last update went automatically instead, for this
 	// reason (viaNoteLinker, …).
@@ -267,6 +279,8 @@ type Service struct {
 	// numbers the requests, so one replaced while waiting is skipped.
 	modeRun sync.Mutex
 	modeSeq atomic.Uint64
+	// autoRun lets one AutoUpdate run at a time, outside mu.
+	autoRun sync.Mutex
 	// coreStarts counts the core's successful starts (reloads included),
 	// so a download through Linker cut by a reload is told apart.
 	coreStarts          atomic.Uint64
@@ -325,7 +339,8 @@ type Service struct {
 	// connections from LAN addresses are devices (like router mode).
 	lanGatewayOn atomic.Bool
 	noUpdates    string
-	server       bool // runs as a server's service (Config.Server)
+	appVersion   string // the Android app's, for its own releases
+	server       bool   // runs as a server's service (Config.Server)
 	// webLinks are the one-time sign-in codes for the LAN web UI (web.go).
 	webLinks webLinks
 	// webServing is where the web UI is served now (web.go).
@@ -343,9 +358,12 @@ type Service struct {
 	dnsAt     time.Time
 	// connSpeed: each open connection's live speed (sampleUsage feeds it).
 	connSpeed connSpeed
+	proxied   proxiedSpeed
 	// proxyReapplied: when checkSystemProxy turned the OS proxy back on.
 	proxyReapplied []time.Time
 	http           *http.Client
+	pub            *http.Client // providers' rule lists (publicClient)
+	pubOnce        sync.Once
 
 	// ctrl and secret address the core's private stats API.
 	ctrl, secret string
@@ -425,6 +443,34 @@ type Service struct {
 	// build used it, modPreviews modules waiting to be added (modules.go).
 	mods    map[string]*profile.Module
 	modView map[string]modView
+	// subSets are the rule lists the subscriptions' rules and groups
+	// bring, as of the last build: copies are kept like the profile's.
+	subSets []profile.RuleSet
+	// subGroups are the subscriptions' groups and subDetached the
+	// person's groups that replace one (name -> subscription), as of the
+	// last build.
+	subGroups   []api.SubscriptionGroup
+	subDetached map[string]string
+	// subOut are subscription modules whose rules and groups the core
+	// refused in the last build (module name -> why): left out until the
+	// next build, which tries them again. subOutNoted says it once.
+	subOut      map[string]string
+	subOutNoted map[string]string
+	// subRefused remembers, by module, the content (the subscription's
+	// cached routing) the core refused and why: the next build leaves it
+	// out first, rather than build once with it and again per module.
+	// A new download is tried again.
+	subRefused map[string]subRefusal
+	// trial: the build under way tries a profile that may not be kept (a
+	// dry run, a check, a change that may fail): it saves no state.
+	trial bool
+	// buildRefused: the last buildOnce failed because the compiler or the
+	// core refused the configuration, not the profile.
+	buildRefused bool
+	// goneRenames are the names the change being applied renames: a
+	// reference to something missing that it renames is not new
+	// (newlyGone).
+	goneRenames map[string]string
 	// fixedFor is layerKey when the last withLayers was layerFixupIfStale's
 	// fixup, else "".
 	fixedFor    string
@@ -511,6 +557,9 @@ type Service struct {
 	st              state
 	subs            map[string]*subCache
 	lastErr         string
+	// subsUnapplied: the last subscription update could not be applied, so
+	// the running core may not have the lines in the cache.
+	subsUnapplied bool
 	// lastDiagnosis is the last Diagnose result, for Diagnostics.
 	lastDiagnosis *api.Diagnosis
 	startIssue    *api.StartIssue
@@ -611,11 +660,18 @@ func New(cfg Config) (*Service, error) {
 	s.netChanged = make(chan struct{}, 1)
 	if s.mobile() {
 		s.usage.noLocals = true
+		s.usage.sites = s.platform == PlatformIOS
 		if s.sys == nil {
 			s.sys = noSystemProxy{}
 		}
 		if s.noUpdates == "" {
 			s.noUpdates = "Linker on phones is updated by the app store"
+			if s.platform == PlatformAndroid && cfg.AppVersion != "" {
+				s.noUpdates = "a development build"
+				if n, ok := update.Parse(cfg.AppVersion); ok && n != [3]int{} {
+					s.noUpdates, s.appVersion = "", "v"+strings.TrimPrefix(cfg.AppVersion, "v")
+				}
+			}
 		}
 		if cfg.MigrationSources == nil {
 			cfg.MigrationSources = migration.New(migration.Options{Platform: cfg.Platform})
@@ -659,7 +715,7 @@ func New(cfg Config) (*Service, error) {
 	s.regions.load(filepath.Join(cfg.Home, "regions.json"))
 	s.icons = appicon.NewCache(filepath.Join(cfg.Home, "icons"))
 	s.speed.load(filepath.Join(cfg.Home, "speeds.json"))
-	s.usage.load(filepath.Join(cfg.Home, "stats.json"))
+	s.usage.load(usagePath(cfg.Home, s.platform))
 	s.delays.load(filepath.Join(cfg.Home, "delays.json"))
 	s.loadUnlock()
 	if exe, err := os.Executable(); err == nil {
@@ -826,6 +882,120 @@ func actFirst(e *api.Error) *api.Error {
 // build resolves, compiles and checks p, with the network policy's
 // overlay (mode, lines) on top.
 func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result, []byte, error) {
+	// Content the core refused before is left out first: one build while
+	// it stays refused.
+	if known := s.knownRefused(); len(known) > 0 {
+		s.subOut = known
+		r, res, cfg, err := s.buildOnce(p)
+		if err == nil {
+			s.noteSubOut(res, slices.Sorted(maps.Keys(known)), known)
+			return r, res, cfg, nil
+		}
+	}
+	s.subOut = nil
+	r, res, cfg, err := s.buildOnce(p)
+	if err == nil || !s.buildRefused {
+		if err == nil {
+			s.noteSubOut(res, nil, nil)
+		}
+		return r, res, cfg, err
+	}
+	// The core (or the compiler) refused the configuration. A
+	// subscription's rules and groups come from afar and are checked only
+	// as a profile is: leave them out, then take back each the core
+	// accepts, rather than let one provider's config stop Linker.
+	var subs []string
+	for _, m := range s.st.Modules {
+		if _, used := s.modView[m.Name]; m.Sub != "" && m.Enabled && used {
+			subs = append(subs, m.Name)
+		}
+	}
+	if len(subs) == 0 {
+		return r, res, cfg, err
+	}
+	out := map[string]string{}
+	for _, m := range subs {
+		out[m] = err.Error()
+	}
+	s.subOut = out
+	if r, res, cfg, err = s.buildOnce(p); err != nil {
+		s.subOut = nil // not theirs
+		return r, res, cfg, err
+	}
+	for i, m := range subs {
+		delete(out, m)
+		r2, res2, cfg2, err2 := s.buildOnce(p)
+		if err2 != nil {
+			out[m] = err2.Error()
+			if i == len(subs)-1 { // the views are this trial's: build again
+				r, res, cfg, err = s.buildOnce(p)
+			}
+			continue
+		}
+		r, res, cfg = r2, res2, cfg2
+	}
+	if err != nil {
+		return r, res, cfg, err
+	}
+	s.noteSubOut(res, subs, out)
+	return r, res, cfg, nil
+}
+
+// subRefusal is content of a subscription module the core refused.
+type subRefusal struct {
+	routing *node.ClashRouting // the cached routing refused (a download replaces it)
+	why     string
+}
+
+// knownRefused are the enabled subscription modules whose content now is
+// what the core refused, with why.
+func (s *Service) knownRefused() map[string]string {
+	out := map[string]string{}
+	for _, m := range s.st.Modules {
+		if k, ok := s.subRefused[m.Name]; ok && m.Sub != "" && m.Enabled && s.loadSub(m.Sub).Routing == k.routing {
+			out[m.Name] = k.why
+		}
+	}
+	return out
+}
+
+// noteSubOut records which of the subscription modules tried (subs) the
+// core refused (out, with why), warns about them in res and says each
+// once in the event log. With subs nil every module was taken: the
+// refusals remembered are cleared.
+func (s *Service) noteSubOut(res *compile.Result, subs []string, out map[string]string) {
+	if subs == nil {
+		s.subRefused, s.subOutNoted = nil, nil
+		return
+	}
+	if s.subOutNoted == nil {
+		s.subOutNoted = map[string]string{}
+	}
+	if s.subRefused == nil {
+		s.subRefused = map[string]subRefusal{}
+	}
+	for _, m := range subs {
+		why, left := out[m]
+		if !left {
+			delete(s.subOutNoted, m)
+			delete(s.subRefused, m)
+			continue
+		}
+		if i := slices.IndexFunc(s.st.Modules, func(x moduleMeta) bool { return x.Name == m }); i >= 0 {
+			s.subRefused[m] = subRefusal{routing: s.loadSub(s.st.Modules[i].Sub).Routing, why: why}
+		}
+		res.Warnings = append(res.Warnings, fmt.Sprintf("module %q: the core refused its subscription's rules and groups; they are left out until the next update (%s)", m, why))
+		if s.subOutNoted[m] != why {
+			s.subOutNoted[m] = why
+			s.event("rules", "module %s: the core refused its subscription's rules and groups; left out (%s)", m, why)
+		}
+	}
+}
+
+// buildOnce is build without its retry: the profile with its overlay and
+// layers, compiled and checked by the core.
+func (s *Service) buildOnce(p *profile.Profile) (*profile.Resolved, *compile.Result, []byte, error) {
+	s.buildRefused = false
 	// Overrides' groups and rules are applied before the layers, so the
 	// applied copy no longer carries them: check them here.
 	if errs := p.CheckOverrides(); len(errs) > 0 {
@@ -906,8 +1076,15 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 		// Nor XHTTP lines, from a Helper without them.
 		NoXHTTP: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureXHTTP),
 		// Nor AnyTLS lines that pin a certificate.
-		NoCertificatePin: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureCertificatePin)})
+		NoCertificatePin: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureCertificatePin),
+		// Nor lines over a DNS tunnel.
+		NoDNSTT: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureDNSTT),
+		// Nor mieru lines.
+		NoMieru: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureMieru),
+		// An older Helper refuses no_drop on the refusals of IPv6 off.
+		NoRejectNoDrop: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureRejectNoDrop)})
 	if err != nil {
+		s.buildRefused = true
 		return nil, nil, nil, errorf(api.CodeInvalid, "", "compile: %v", err)
 	}
 	s.builtGeo = res.GeoSets // recorded when this build is loaded (startCore)
@@ -945,6 +1122,7 @@ func (s *Service) build(p *profile.Profile) (*profile.Resolved, *compile.Result,
 		err = s.core.Check(cfg)
 	}
 	if err != nil {
+		s.buildRefused = true
 		return nil, nil, nil, errorf(api.CodeInvalid, "this build may lack a protocol (see build tags) or the config uses an unsupported option", "%v", err)
 	}
 	s.builtRuleLines = ruleLines(names, res.RuleOrigin, r.Rules, r.Mode == profile.ModeRule)
@@ -998,9 +1176,15 @@ func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupRe
 	n, known := s.Network()
 	s.netOv = overlayFor(p, n, known, prevOv)
 	safe := !dry && safeOff(s.prof, p)
-	r, res, cfg, err := s.build(p)
+	views := s.saveViews()
+	r, res, cfg, err := s.trialBuild(p)
 	if err == nil {
 		err = s.newlyGone(r)
+	}
+	if err != nil || dry {
+		// Nothing of this build is kept: the modules and what the last
+		// build laid over are the current profile's again.
+		s.restoreViews(views)
 	}
 	if err != nil {
 		s.netOv = prevOv
@@ -1047,6 +1231,9 @@ func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupRe
 		s.rulesChanged(p)
 	}
 	s.prof, s.rev, s.warnings = p, ch.Revision, res.Warnings
+	if views.changedState(s) {
+		s.saveState() // the module list follows the profile's subscriptions
+	}
 	s.updateLogSecrets()
 	s.gatewayOn.Store(p.GatewayOn())
 	ch.Applied = true
@@ -1089,6 +1276,39 @@ func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupRe
 		s.locateInBackground()
 	}
 	return ch, nil
+}
+
+// ConfigSaver is a Core that can be started without the daemon from the
+// last config it was given: a phone's VPN, by the system, the widget or the
+// tile. While it is stopped, the daemon hands it each new config to start
+// from.
+type ConfigSaver interface {
+	// SaveConfig keeps config for the next start and starts nothing.
+	SaveConfig(config []byte) error
+}
+
+// SaveStoppedConfig hands a stopped core that can be started without the
+// daemon (ConfigSaver: a phone's VPN) what it would start with now, so
+// that a line, mode or rule chosen while Linker is off holds when the
+// widget, the tile or the system turns it on. A running core has its config
+// already; a profile that does not build leaves the last one that did.
+func (s *Service) SaveStoppedConfig() {
+	saver, ok := s.core.(ConfigSaver)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.core.Running() {
+		return
+	}
+	_, _, cfg, err := s.build(s.prof)
+	if err != nil {
+		return
+	}
+	if err := saver.SaveConfig(cfg); err != nil {
+		log.Printf("linkerd: %v", err)
+	}
 }
 
 // safeOff reports whether p only turns things off that old has on:
@@ -1561,6 +1781,9 @@ func (s *Service) startLocked(req api.StartRequest) (api.Change, error) {
 		case api.ReasonVPNTimeout:
 			e.Suggestion = "turn off other VPN apps, then start again"
 			reason(actFirst(e), api.ReasonVPNTimeout)
+		case api.ReasonVPNHeld:
+			e.Suggestion = "if this Wi-Fi is on the phone's list of networks where Linker is off, take it off the list or use another network"
+			reason(actFirst(e), api.ReasonVPNHeld)
 		}
 		return api.Change{}, e
 	}
@@ -1586,6 +1809,11 @@ func (s *Service) startLocked(req api.StartRequest) (api.Change, error) {
 	return ch, nil
 }
 
+// ErrVPNHeld: iOS turned the VPN off again right after it was started, as
+// on a Wi-Fi network where the person wants Linker off (mobile/linkerkit).
+// Not in internal/core with the others: the Linker Helper is built from it.
+var ErrVPNHeld = errors.New("the system turned the VPN off again")
+
 // vpnReason is the reason code of a start that failed because the phone's
 // VPN did not come up, or "".
 func vpnReason(text string) string {
@@ -1594,6 +1822,9 @@ func vpnReason(text string) string {
 		return api.ReasonVPNDenied
 	case core.ErrVPNTimeout:
 		return api.ReasonVPNTimeout
+	}
+	if strings.Contains(text, ErrVPNHeld.Error()) {
+		return api.ReasonVPNHeld
 	}
 	return ""
 }
@@ -1903,6 +2134,11 @@ func (s *Service) PutProfile(req api.Profile) (api.Change, error) {
 	if err := s.keepSecrets(p, kept); err != nil {
 		return api.Change{}, err
 	}
+	// A chain the save adds or renames cannot take a line's or group's
+	// name (a restore keeps what the backup had: it is not checked).
+	if err := s.chainNamesFree(p); err != nil {
+		return api.Change{}, err
+	}
 	return s.applyConfig(p, req.DryRun, sum(api.SumProfileReplaced, "profile replaced"), "before profile replacement")
 }
 
@@ -1923,8 +2159,13 @@ func (s *Service) CheckProfile(yamlText string) (api.Change, error) {
 		if err := s.keepSecrets(p, kept); err != nil {
 			return api.Change{}, err
 		}
+		if err := s.chainNamesFree(p); err != nil {
+			return api.Change{}, err
+		}
 	}
-	r, res, _, err := s.build(p)
+	views := s.saveViews()
+	r, res, _, err := s.trialBuild(p)
+	s.restoreViews(views)
 	if err == nil && yamlText != "" {
 		err = s.newlyGone(r)
 	}
@@ -1948,6 +2189,9 @@ func (s *Service) Compiled() (json.RawMessage, error) {
 // converted Clash config, keeping subscriptions and the settings of this
 // computer (profile.ImportLocal) unless req.Override names them.
 func (s *Service) ImportClash(req api.ClashImport) (api.ClashImportResult, error) {
+	if err := notBackup(req.YAML); err != nil {
+		return api.ClashImportResult{}, err
+	}
 	if err := profile.CheckLocalKeys(req.Override); err != nil {
 		return api.ClashImportResult{}, errorf(api.CodeBadRequest, "override takes "+strings.Join(profile.LocalKeys, ", "), "%v", err)
 	}
@@ -2186,7 +2430,13 @@ func (s *Service) Nodes(secrets bool) (api.NodeList, error) {
 		}
 		mark := r.NodeMarks[n.Name]
 		d := twin[n.Name]
-		out.Nodes = append(out.Nodes, api.NodeInfo{Node: n, Source: src, Via: r.Chains[n.Name], AddedBy: mark.Added, ChangedBy: mark.Changed, SameAs: d.twin, SameAsSubscription: d.sub})
+		info := api.NodeInfo{Node: n, Source: src, Via: r.Chains[n.Name], AddedBy: mark.Added, ChangedBy: mark.Changed, SameAs: d.twin, SameAsSubscription: d.sub}
+		if src == profile.LinesFromChain {
+			if i := r.ChainIndex(n.Name); i >= 0 {
+				info.Chain = &api.ChainHops{Entry: r.ChainedLines[i].Entry, Exit: r.ChainedLines[i].Exit}
+			}
+		}
+		out.Nodes = append(out.Nodes, info)
 	}
 	return out, nil
 }
@@ -2194,6 +2444,9 @@ func (s *Service) Nodes(secrets bool) (api.NodeList, error) {
 // ImportNodes adds nodes from share links, base64, Clash YAML or sing-box JSON to the
 // profile and to the first select group.
 func (s *Service) ImportNodes(req api.ImportRequest) (api.ImportResult, error) {
+	if err := notBackup(req.Text); err != nil {
+		return api.ImportResult{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	parsed, err := node.ParseSubscription([]byte(req.Text))
@@ -2385,9 +2638,10 @@ func (s *Service) groupsFrom(running bool, live []core.GroupState, liveErr error
 				}
 			}
 		}
+		s.markSubGroups(live)
 		return live, nil
 	}
-	r, err := s.resolve(s.prof)
+	r, err := s.resolve(s.layered())
 	if err != nil {
 		return nil, err
 	}
@@ -2406,7 +2660,17 @@ func (s *Service) groupsFrom(running bool, live []core.GroupState, liveErr error
 		}
 		out = append(out, gs)
 	}
+	s.markSubGroups(out)
 	return out, nil
+}
+
+// markSubGroups notes on each group whether a subscription brings it, or
+// the person's copy replaces one. Callers hold s.mu.
+func (s *Service) markSubGroups(gs []core.GroupState) {
+	for i := range gs {
+		gs[i].Subscription = s.subGroupOf(gs[i].Name)
+		gs[i].Detached = s.subDetached[gs[i].Name]
+	}
 }
 
 func contains(list []string, v string) bool {
@@ -2438,7 +2702,7 @@ func (s *Service) Groups() ([]core.GroupState, error) {
 func (s *Service) Select(req api.SelectRequest) (api.Change, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, err := s.resolve(s.prof)
+	r, err := s.resolve(s.layered()) // a subscription's groups too
 	if err != nil {
 		return api.Change{}, errorf(api.CodeInvalid, "", "%v", err)
 	}
@@ -2764,6 +3028,9 @@ func (s *Service) Subscriptions(secrets bool) []api.SubscriptionInfo {
 			sub.URL = MaskURL(sub.URL)
 		}
 		info := api.SubscriptionInfo{Subscription: sub, Nodes: len(c.Nodes), LastError: c.LastError, LastErrorCode: c.LastErrorCode, LastErrorArgs: c.LastErrorArgs, Failures: c.Failures}
+		if r := c.Routing; r != nil {
+			info.Routing, info.RoutingGroups, info.RoutingRules = true, len(r.ProxyGroups), len(r.Rules)
+		}
 		if !c.UpdatedAt.IsZero() {
 			info.UpdatedAt = c.UpdatedAt.Format(time.RFC3339)
 		}
@@ -2995,7 +3262,7 @@ func (s *Service) fetch(ctx context.Context, sub profile.Subscription) (*subCach
 		return nil, &fetchError{"not a subscription: " + a.text, a.code, a.args}
 	}
 	now := time.Now().UTC()
-	c := &subCache{FoundUA: found, Nodes: node.Dedupe(parsed.Nodes, nil), Format: parsed.Format, UpdatedAt: now, LastAttempt: now, Skipped: parsed.Skipped,
+	c := &subCache{FoundUA: found, Nodes: node.Dedupe(parsed.Nodes, nil), Format: parsed.Format, UpdatedAt: now, LastAttempt: now, Skipped: parsed.Skipped, Routing: parsed.Routing,
 		Suggested: parseUpdateInterval(hdr.Get("Profile-Update-Interval")), ViaNote: note}
 	if u, ok := parseUserinfo(hdr.Get("Subscription-Userinfo")); ok {
 		c.Usage = &u
@@ -3129,9 +3396,12 @@ func (s *Service) UpdateSubscriptions(ctx context.Context, names []string) ([]ap
 			linesBefore[name] = append(linesBefore[name], n.Name, name+"/"+n.Name)
 		}
 	}
+	same := true // every answer brought what is in use already
 	for _, res := range results {
 		if c, ok := fetched[res.Name]; ok {
-			c.Alerted = s.loadSub(res.Name).Alerted
+			before := s.loadSub(res.Name)
+			same = same && c.FoundUA == "" && sameLines(before, c)
+			c.Alerted, c.Noted = before.Alerted, before.Noted
 			if c.Usage != nil {
 				if a := subAlert(*c.Usage, time.Now()); a != c.Alerted {
 					if a != "" {
@@ -3156,6 +3426,11 @@ func (s *Service) UpdateSubscriptions(ctx context.Context, names []string) ([]ap
 			s.event("subscription", "%s: update failed (%s); still using its %d cached node(s)", res.Name, res.Error, len(old.Nodes))
 		}
 	}
+	if same && s.core.Running() && !s.subsUnapplied {
+		// The core would start over with the config it has, and cut every
+		// open connection for it.
+		return results, nil
+	}
 	if len(fetched) > 0 {
 		// A subscription that answered only another client's User-Agent
 		// keeps that one for its next updates.
@@ -3173,7 +3448,8 @@ func (s *Service) UpdateSubscriptions(ctx context.Context, names []string) ([]ap
 				}
 			}
 		}
-		if _, err := s.apply(p, false, sum(api.SumSubsUpdated, "subscriptions updated")); err != nil {
+		_, err := s.apply(p, false, sum(api.SumSubsUpdated, "subscriptions updated"))
+		if s.subsUnapplied = err != nil; err != nil {
 			return results, err
 		}
 		if r, err := s.resolve(s.prof); err == nil {
@@ -3194,9 +3470,31 @@ func (s *Service) UpdateSubscriptions(ctx context.Context, names []string) ([]ap
 	return results, nil
 }
 
+// sameLines reports whether two fetches of a subscription make the same
+// config: its lines and its own groups, rules and rule lists. Compared as
+// they are stored, since a read cache has nil where a fresh one has empty.
+func sameLines(a, b *subCache) bool {
+	enc := func(c *subCache) []byte {
+		out, err := yaml.Marshal(&subCache{Nodes: c.Nodes, Format: c.Format, Routing: c.Routing})
+		if err != nil {
+			return nil
+		}
+		return out
+	}
+	x, y := enc(a), enc(b)
+	return x != nil && bytes.Equal(x, y)
+}
+
 // AutoUpdate refreshes subscriptions whose interval has elapsed. Call it
 // periodically.
 func (s *Service) AutoUpdate(ctx context.Context) {
+	// One at a time: a phone waking Linker asks for one (BackgroundUpdate)
+	// as the loop's own comes due.
+	s.autoRun.Lock()
+	defer s.autoRun.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	s.mu.Lock()
 	var due []string
 	now := time.Now()
@@ -3219,6 +3517,7 @@ func (s *Service) AutoUpdate(ctx context.Context) {
 	s.mu.Unlock()
 	if len(due) > 0 {
 		_, _ = s.UpdateSubscriptions(ctx, due)
+		s.SaveStoppedConfig()
 	}
 	s.fetchDueRuleSets(ctx)
 }
@@ -3227,6 +3526,7 @@ func (s *Service) AutoUpdate(ctx context.Context) {
 func (s *Service) fetchDueRuleSets(ctx context.Context) {
 	if due := s.dueRuleSets(); len(due) > 0 {
 		_, _ = s.updateRuleSets(ctx, due, false, false)
+		s.SaveStoppedConfig()
 	}
 }
 

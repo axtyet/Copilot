@@ -1251,7 +1251,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             bookPageText: nil, snapshot: sampleSnapshot
         )
         XCTAssertTrue(rightResolved.leading.isEmpty)
-        XCTAssertEqual(rightResolved.trailing.map(\.kind), [.chapterPage, nil, .bookProgress])
+        XCTAssertEqual(rightResolved.trailing.map(\.kind), [.chapterPage, .bookProgress])
 
         // 电量未知时电池图标与电量模块不参与排版
         let unknownBatteryResolved = ReaderPageBarLayoutSolver.resolve(

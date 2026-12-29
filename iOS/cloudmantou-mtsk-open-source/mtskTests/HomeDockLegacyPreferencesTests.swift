@@ -59,11 +59,11 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
         XCTAssertEqual(HomeDockItemID.settings.category, .navigation)
         XCTAssertEqual(HomeDockItemID.settings.page, .settings)
         XCTAssertEqual(HomeDockItemID.settings.symbolName, "gearshape.fill")
-        XCTAssertEqual(standard.visibleItems, [.shelf, .discover, .stats, .settings, .search])
+        XCTAssertEqual(standard.visibleItems, [.shelf, .discover, .recommend, .stats, .search])
         // 已达 5 项上限时不可直接开启候选工具；关闭任一非固定项后可开启。
         var enabled = standard
         XCTAssertFalse(enabled.setEnabled(true, for: .importBooks))
-        XCTAssertTrue(enabled.setEnabled(false, for: .settings))
+        XCTAssertTrue(enabled.setEnabled(false, for: .recommend))
         XCTAssertTrue(enabled.setEnabled(true, for: .importBooks))
         XCTAssertTrue(enabled.isEnabled(.importBooks))
     }
@@ -98,7 +98,7 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
         XCTAssertFalse(configuration.isEnabled(.importBooks))
         XCTAssertFalse(configuration.isEnabled(.settings))
         XCTAssertFalse(configuration.isEnabled(.search))
-        XCTAssertEqual(configuration.entries.map(\.id), [.discover, .stats, .importBooks, .shelf, .settings, .search])
+        XCTAssertEqual(configuration.entries.map(\.id), [.discover, .stats, .importBooks, .shelf, .recommend, .settings, .search])
         XCTAssertTrue(HomeDockLegacyPreferences.showsText(fromLegacyDisplayMode: 0))
         XCTAssertFalse(HomeDockLegacyPreferences.showsText(fromLegacyDisplayMode: 1))
         XCTAssertTrue(HomeDockLegacyPreferences.isValidLegacyOrder("shelf,discover,importBooks"))
@@ -113,7 +113,7 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
         XCTAssertTrue(HomeDockItemID.settings.isDefaultEnabled)
         XCTAssertEqual(
             HomeDockConfiguration.standard.visibleItems,
-            [.shelf, .discover, .stats, .settings, .search]
+            [.shelf, .discover, .recommend, .stats, .search]
         )
         XCTAssertFalse(HomeDockConfiguration.standard.isEnabled(.importBooks))
 
@@ -198,14 +198,14 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
             from: defaults.string(forKey: HomeDockConfiguration.dockConfigStorageKey)
         )
         XCTAssertEqual(migrated, .standard)
-        XCTAssertEqual(migrated.visibleItems, [.shelf, .discover, .stats, .settings, .search])
+        XCTAssertEqual(migrated.visibleItems, [.shelf, .discover, .recommend, .stats, .search])
         XCTAssertTrue(defaults.bool(forKey: HomeDockLegacyPreferences.settingsDefaultMigrationKey))
         // 幂等：再次启动不再重复写入。
         XCTAssertFalse(HomeDockLegacyPreferences.migrateIfNeeded(in: defaults))
 
         // 2. 升级后用户主动关闭「设置」：再次启动绝不得再强制打开。
         var userOptedOut = migrated
-        XCTAssertTrue(userOptedOut.setEnabled(false, for: .settings))
+        XCTAssertTrue(userOptedOut.setEnabled(false, for: .recommend))
         let optOutJSON = try XCTUnwrap(userOptedOut.encodedJSONString())
         defaults.set(optOutJSON, forKey: HomeDockConfiguration.dockConfigStorageKey)
 
@@ -213,7 +213,7 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
         let afterRelaunch = HomeDockConfiguration.decoded(
             from: defaults.string(forKey: HomeDockConfiguration.dockConfigStorageKey)
         )
-        XCTAssertFalse(afterRelaunch.isEnabled(.settings))
+        XCTAssertFalse(afterRelaunch.isEnabled(.recommend))
         XCTAssertEqual(afterRelaunch.visibleItems, [.shelf, .discover, .stats, .search])
     }
 
@@ -331,14 +331,14 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
             XCTAssertTrue(isolated.bool(forKey: HomeDockLegacyPreferences.settingsDefaultMigrationKey))
 
             var custom = HomeDockConfiguration.standard
-            XCTAssertTrue(custom.setEnabled(false, for: .settings))
+            XCTAssertTrue(custom.setEnabled(false, for: .recommend))
             isolated.set(try XCTUnwrap(custom.encodedJSONString()), forKey: HomeDockConfiguration.dockConfigStorageKey)
 
             XCTAssertFalse(HomeDockLegacyPreferences.migrateIfNeeded(in: isolated))
             let result = HomeDockConfiguration.decoded(
                 from: isolated.string(forKey: HomeDockConfiguration.dockConfigStorageKey)
             )
-            XCTAssertFalse(result.isEnabled(.settings))
+            XCTAssertFalse(result.isEnabled(.recommend))
             XCTAssertEqual(result.visibleItems, [.shelf, .discover, .stats, .search])
         }
     }

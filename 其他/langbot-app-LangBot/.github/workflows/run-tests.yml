@@ -1,0 +1,942 @@
+name: Unit Tests
+
+on:
+  pull_request:
+    types: [opened, ready_for_review, synchronize, reopened]
+  workflow_dispatch:
+  workflow_call:
+    outputs:
+      python_versions:
+        description: Core unit test versions selected by the plan
+        value: ${{ jobs.plan.outputs.python_versions }}
+    inputs:
+      daily_public:
+        description: Include public user journeys on the Daily stack
+        type: boolean
+        default: false
+      nightly_matrix:
+        description: Run the full Daily Python matrix with coverage on 3.14
+        type: boolean
+        default: false
+    secrets:
+      CODECOV_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # Include the caller workflow for the reusable Daily matrix. Dispatch and
+  # scheduled runs never cancel PR checks or interrupt each other.
+  group: core-tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  SPACE__DISABLE_TELEMETRY: 'true'
+
+jobs:
+  plan:
+    name: Choose Core checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      selection: ${{ steps.plan.outputs.selection }}
+      python_versions: ${{ steps.plan.outputs.python_versions }}
+      primary_python: ${{ fromJSON(steps.plan.outputs.python_versions)[0] }}
+      unit_targets: ${{ steps.plan.outputs.unit_targets }}
+      secondary_smoke: ${{ steps.plan.outputs.secondary_smoke }}
+      integration_targets: ${{ steps.plan.outputs.integration_targets }}
+      full_unit: ${{ steps.plan.outputs.full_unit }}
+      runtime_contracts: ${{ steps.plan.outputs.runtime_contracts }}
+      full_e2e: ${{ steps.plan.outputs.full_e2e }}
+      startup_lanes: ${{ steps.plan.outputs.startup_lanes }}
+      browser_groups: ${{ steps.plan.outputs.browser_groups }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: changes
+        uses: ./.github/actions/classify-test-changes
+      - name: Select Core suites
+        id: plan
+        env:
+          CHANGED_PATHS: ${{ steps.changes.outputs.changed_paths }}
+          CORE: ${{ steps.changes.outputs.core }}
+          CORE_FULL: ${{ steps.changes.outputs.core_full }}
+          SDK: ${{ steps.changes.outputs.sdk }}
+          COMPATIBILITY: ${{ steps.changes.outputs.compatibility }}
+          PERSISTENCE: ${{ steps.changes.outputs.persistence }}
+          PERMISSIONS: ${{ steps.changes.outputs.permissions }}
+          BOX: ${{ steps.changes.outputs.box }}
+          FRONTEND: ${{ steps.changes.outputs.frontend }}
+          NIGHTLY_MATRIX: ${{ inputs.nightly_matrix || false }}
+        run: python3 tools/ci_core_tests.py plan
+
+  unit-shards:
+    name: Full Core (${{ needs.plan.outputs.primary_python }}, ${{ matrix.shard }})
+    needs: plan
+    if: fromJSON(needs.plan.outputs.selection)['unit-shards']
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      matrix:
+        shard: [api, runner, rest]
+      fail-fast: false
+    steps:
+      - &unit-checkout
+        name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ needs.plan.outputs.primary_python }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ needs.plan.outputs.primary_python }}
+
+      - &unit-uv
+        name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - &unit-install
+        name: Install locked dependencies
+        run: uv sync --dev --frozen --extra opensandbox
+
+      - &unit-sdk
+        name: Verify SDK provenance
+        id: sdk
+        run: |
+          uv run --no-sync python - <<'PY' | tee sdk-source.txt
+          from importlib.metadata import version
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          import langbot_plugin
+
+          installed = Path(langbot_plugin.__file__).resolve()
+          expected = Path('sdk/src/langbot_plugin/__init__.py').resolve()
+          if installed != expected:
+              raise SystemExit(f'Standard install did not resolve in-tree SDK: {installed} != {expected}')
+          print(f"Candidate SHA: {subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()}")
+          print(f'Python: {sys.version}')
+          print(f"SDK: langbot-plugin {version('langbot-plugin')} from {installed}")
+          PY
+          cat sdk-source.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run full Core shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: uv run --no-sync python -m tools.ci_core_shards "$SHARD" .qa/core
+
+      - name: Upload test manifest, JUnit and branch data
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-shard-${{ matrix.shard }}
+          path: .qa/core/core-shard-${{ matrix.shard }}/
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  test:
+    name: Unit Tests
+    needs: [plan, unit-shards]
+    # A skipped shard job is normal for focused PRs and Daily. Keep independent
+    # contract checks running when a selected shard fails.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).test }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.nightly_matrix && 40 || 25 }}
+    strategy:
+      matrix:
+        python-version: ${{ fromJSON(needs.plan.outputs.python_versions) }}
+      fail-fast: false
+    steps:
+      - *unit-checkout
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - *unit-uv
+      - *unit-install
+      - *unit-sdk
+
+      - name: Download Core shards
+        if: &combine-core fromJSON(needs.plan.outputs.selection)['unit-shards'] && matrix.python-version == needs.plan.outputs.primary_python
+        uses: actions/download-artifact@v4
+        with:
+          pattern: core-shard-*
+          path: .qa/core
+
+      - name: Verify Core shards and combine coverage
+        if: *combine-core
+        run: uv run --no-sync python -m tools.ci_core_shards combine .qa/core
+
+      - name: Run unit + smoke tests
+        if: ${{ !fromJSON(needs.plan.outputs.selection)['unit-shards'] || matrix.python-version != needs.plan.outputs.primary_python }}
+        env:
+          UNIT_TARGETS: ${{ needs.plan.outputs.unit_targets }}
+          SECONDARY_SMOKE: ${{ needs.plan.outputs.secondary_smoke }}
+          FULL_UNIT: ${{ needs.plan.outputs.full_unit }}
+          PYTHON_VERSION: ${{ matrix.python-version }}
+          PRIMARY_PYTHON: ${{ needs.plan.outputs.primary_python }}
+        run: |
+          mapfile -d '' -t targets < <(python -c 'import json,os,sys; sys.stdout.write("".join(p + chr(0) for p in json.loads(os.environ["UNIT_TARGETS"])))')
+          test "${#targets[@]}" -gt 0
+          args=()
+          if [[ "$SECONDARY_SMOKE" == true && "$PYTHON_VERSION" != "$PRIMARY_PYTHON" ]]; then
+            # Compatibility PRs still install the locked environment, verify
+            # the in-tree SDK and run smoke and required security on every version.
+            targets=(tests/smoke)
+          elif [[ "$FULL_UNIT" == 'true' && "$PYTHON_VERSION" == "$PRIMARY_PYTHON" ]]; then
+            # Include the local restore interleavings in the uploaded coverage.
+            # The PostgreSQL lane separately requires the entire file without skips.
+            targets+=(tests/integration/plugin/test_tombstone.py)
+            args+=(--cov=langbot --cov-branch --cov-report=xml --cov-report=json --cov-report=term-missing --cov-fail-under=0)
+          fi
+          uv run --no-sync pytest "${targets[@]}" -m 'not security' "${args[@]}" -q --tb=short -rs --junitxml=core-unit-results.xml
+
+      # Keep independent evidence after a test failure without masking the failed step.
+      - name: Run required security regressions
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+        run: |
+          uv run --no-sync pytest tests/test_cwe94_debug_exec.py --required-suite security \
+            -q --tb=short -rs --junitxml=cwe94-results.xml
+
+      - name: Run required Core and SDK protocol contracts
+        if: >-
+          ${{ !cancelled() && steps.sdk.outcome == 'success' &&
+              matrix.python-version == needs.plan.outputs.primary_python && needs.plan.outputs.runtime_contracts == 'true' }}
+        run: |
+          uv run --no-sync pytest tests/integration/plugin --required-suite sdk_core \
+            -q --tb=short -rs --junitxml=sdk-core-results.xml
+
+      - name: Run Runtime artifact transport
+        if: >-
+          ${{ !cancelled() && steps.sdk.outcome == 'success' &&
+              matrix.python-version == needs.plan.outputs.primary_python && needs.plan.outputs.runtime_contracts == 'true' }}
+        run: |
+          uv run --no-sync pytest tests/integration/skill/test_runtime_artifact_cache.py \
+            -o xfail_strict=true -q --tb=short -rs --junitxml=runtime-artifact-results.xml
+          python tools/verify_junit.py runtime-artifact-results.xml
+
+      - name: Run focused fast integration tests
+        if: >-
+          ${{ !cancelled() && steps.sdk.outcome == 'success' &&
+              matrix.python-version == needs.plan.outputs.primary_python && needs.plan.outputs.integration_targets != '[]' }}
+        env:
+          INTEGRATION_TARGETS: ${{ needs.plan.outputs.integration_targets }}
+        run: |
+          mapfile -d '' -t targets < <(python -c 'import json,os,sys; sys.stdout.write("".join(p + chr(0) for p in json.loads(os.environ["INTEGRATION_TARGETS"])))')
+          test "${#targets[@]}" -gt 0
+          uv run --no-sync pytest "${targets[@]}" -m 'not slow and not sdk_core' \
+            --ignore=tests/integration/box \
+            --ignore=tests/integration/skill/test_runtime_artifact_cache.py \
+            -q --tb=short -rs --junitxml=focused-integration-results.xml
+
+      - name: Verify historical Core regressions
+        if: github.event_name == 'schedule' && matrix.python-version == needs.plan.outputs.primary_python
+        run: python scripts/gates/check_regression_history.py core core-unit-results.xml
+
+      - name: Upload Core test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-test-results-${{ matrix.python-version }}-${{ github.run_attempt }}
+          path: |
+            sdk-source.txt
+            core-unit-results.xml
+            cwe94-results.xml
+            sdk-core-results.xml
+            runtime-artifact-results.xml
+            focused-integration-results.xml
+          if-no-files-found: warn
+
+      - name: Check line coverage threshold
+        if: >-
+          ${{ !cancelled() && steps.sdk.outcome == 'success' &&
+              matrix.python-version == needs.plan.outputs.primary_python && needs.plan.outputs.full_unit == 'true' }}
+        run: |
+          # Keep the existing line-only gate when branch measurement is enabled.
+          python - <<'PY_GATE'
+          import json
+          totals = json.load(open('coverage.json'))['totals']
+          line_coverage = 100 * totals['covered_lines'] / totals['num_statements']
+          assert line_coverage >= 18, f'Line coverage {line_coverage:.2f}% is below 18%'
+          PY_GATE
+
+      - name: Report source coverage and complexity
+        if: always() && matrix.python-version == needs.plan.outputs.primary_python && hashFiles('coverage.json') != ''
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          args=()
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$BASE_SHA" != 0000000000000000000000000000000000000000 ]]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            args+=(--base-ref "$BASE_SHA")
+          fi
+          uv run --no-sync python scripts/test-complexity.py \
+            --json complexity.json --summary complexity.md --coverage-json coverage.json "${args[@]}"
+          cat complexity.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload source quality reports
+        if: always() && matrix.python-version == needs.plan.outputs.primary_python && needs.plan.outputs.full_unit == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-quality-reports-${{ github.run_attempt }}
+          path: |
+            coverage.json
+            coverage.xml
+            complexity.json
+            complexity.md
+          if-no-files-found: warn
+
+      - name: Upload coverage to Codecov
+        if: matrix.python-version == needs.plan.outputs.primary_python && needs.plan.outputs.full_unit == 'true'
+        uses: codecov/codecov-action@v5
+        with:
+          files: ./coverage.xml
+          flags: unit-tests
+          name: coverage-report
+          fail_ci_if_error: false
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  sqlalchemy-compat:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.selection)['sqlalchemy-compat']
+    name: SQLAlchemy ${{ matrix.sqlalchemy-version }} compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        sqlalchemy-version: ['2.0.*', '2.1.*']
+    env:
+      SPACE__DISABLE_TELEMETRY: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        run: |
+          uv sync --dev --frozen
+          uv pip install 'sqlalchemy[asyncio]==${{ matrix.sqlalchemy-version }}' 'sqlmodel>=0.0.24'
+          uv pip check
+      - name: Run tenant SQL and plugin storage regressions
+        run: |
+          uv run --no-sync pytest \
+            tests/unit_tests/persistence/test_tenant_uow.py \
+            tests/unit_tests/persistence/test_tenant_uow_failed_commit.py \
+            tests/unit_tests/plugin/test_handler_actions.py -q --tb=short
+
+  integration:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.selection)['integration']
+    name: Fast Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --dev --frozen
+
+      - name: Run fast integration tests
+        # Daily also runs the stricter SQLite migration job and requires its JUnit evidence.
+        run: >-
+          uv run --no-sync pytest tests/integration/ -m "not slow and not sdk_core"
+          --ignore=tests/integration/box
+          --ignore=tests/integration/skill/test_runtime_artifact_cache.py
+          ${{ github.event_name == 'schedule' && '--ignore=tests/integration/persistence/test_migrations.py' || '' }}
+          -q --tb=short -rs --junitxml=integration-results.xml
+
+      - name: Upload integration test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-results
+          path: integration-results.xml
+          if-no-files-found: warn
+
+      - name: Integration Test Summary
+        if: always()
+        run: |
+          echo "## Integration Tests Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Test Status: ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+
+  api-contracts:
+    name: PR API contracts
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.selection)['api-contracts'] }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/run-api-contracts
+        with:
+          fixed-only: 'true'
+
+  postgres-contracts:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.selection)['postgres-contracts']
+    name: PostgreSQL Contract Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Only this disposable, loopback-bound CI service uses trust authentication.
+    # Admission fixtures create a separate unprivileged role with no password;
+    # the literal postgres@ URL lets that fixture switch to the runtime role.
+    env:
+      TEST_POSTGRES_URL: postgresql+asyncpg://postgres@localhost:5432/langbot_test
+      LANGBOT_ADMISSION_TEST_URL: postgresql+asyncpg://postgres@localhost:5432/langbot_admission_test
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: langbot_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd="pg_isready -U postgres -d langbot_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --dev --frozen
+
+      - name: Create isolated admission test database
+        run: >-
+          docker exec "${{ job.services.postgres.id }}"
+          psql -U postgres -d postgres -v ON_ERROR_STOP=1
+          -c 'CREATE DATABASE langbot_admission_test;'
+
+      - name: Exercise idle restore and sweep interleavings on an empty database
+        env:
+          TEST_TOMBSTONE_EMPTY_POSTGRES_URL: postgresql+asyncpg://postgres@localhost:5432/langbot_idle_test
+        run: |
+          docker exec "${{ job.services.postgres.id }}" createdb -U postgres langbot_idle_test
+          uv run --no-sync pytest tests/integration/plugin/test_tombstone.py \
+            -q --tb=short --junitxml=idle-restore.xml
+          python tools/verify_junit.py idle-restore.xml
+
+      - name: Run required PostgreSQL contracts
+        run: |
+          uv run --no-sync pytest --required-suite postgres \
+            -q --tb=short -rs --durations=10 --junitxml=postgres-contract-results.xml
+
+      - name: Upload PostgreSQL contract results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-contract-results
+          path: |
+            postgres-contract-results.xml
+            idle-restore.xml
+          if-no-files-found: ignore
+
+      - name: Run required session summary contracts
+        run: |
+          uv run --no-sync pytest --required-suite session_summary \
+            -q --tb=short -rs --junitxml=session-summary-results.xml
+
+      - name: Upload session summary contract results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: session-summary-results
+          path: session-summary-results.xml
+          if-no-files-found: ignore
+
+  e2e:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.selection)['e2e']
+    name: E2E Startup Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.daily_public && 40 || 30 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(needs.plan.outputs.startup_lanes) }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --dev --frozen
+
+      - name: Install pnpm
+        if: matrix.lane == 'browser'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 8.9.2
+
+      - name: Set up Node.js for real-stack browser tests
+        if: matrix.lane == 'browser'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install frontend dependencies and Chromium
+        if: matrix.lane == 'browser'
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+
+      - name: Build frontend for real-stack browser tests
+        id: built
+        if: matrix.lane == 'browser'
+        working-directory: web
+        run: pnpm build
+
+      - name: Run E2E startup tests
+        if: needs.plan.outputs.full_e2e == 'true'
+        env:
+          LANE: ${{ matrix.lane }}
+        # P0 owns production-image upgrades, Artifact QA runs mixed acceptance,
+        # Artifact accelerated soak owns long runs, and Full Daily owns
+        # two-Core Artifact persistence.
+        run: |
+          uv run --no-sync python -m tools.ci_startup "$LANE" tests/e2e -m "not local_agent and not p0_image" \
+            --ignore=tests/e2e/test_external_runners_protocol_e2e.py \
+            --ignore=tests/e2e/test_remote_runner_file_delivery.py \
+            --ignore=tests/e2e/test_artifact_mixed_acceptance.py \
+            --ignore=tests/e2e/test_artifact_lifecycle_soak.py \
+            --ignore=tests/e2e/test_scheduled_tasks_e2e.py \
+            --ignore=tests/e2e/test_scheduled_tasks_soak.py \
+            --ignore=tests/e2e/test_workflow_e2e.py \
+            --ignore=tests/e2e/test_render_plugin.py \
+            --ignore=tests/e2e/test_artifact_persistence.py \
+            --ignore=tests/e2e/test_deployed_content.py \
+            --ignore=tests/e2e/test_network_file_plugin_runtime.py \
+            --ignore=tests/e2e/test_skill_legacy_upgrade.py \
+            --ignore=tests/e2e/test_skill_network_runtime.py \
+            --ignore=tests/e2e/test_skill_persistence_replicas.py \
+            -k "not test_historical_sdk_proxy_and_message_entities" \
+            -o xfail_strict=true -q --tb=short -rs --junitxml=e2e-results.xml
+          python tools/verify_junit.py e2e-results.xml
+
+      - name: Run focused browser or receiver tests
+        if: needs.plan.outputs.full_e2e != 'true'
+        env:
+          LANE: ${{ matrix.lane }}
+          STARTUP_LANES: ${{ needs.plan.outputs.startup_lanes }}
+        run: |
+          uv run --no-sync python -m tools.ci_startup "$LANE" --focused \
+            -o xfail_strict=true -q --tb=short -rs --junitxml=e2e-results.xml
+          python tools/verify_junit.py e2e-results.xml
+
+      - name: Upload browser and startup results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-startup-results-${{ matrix.lane }}
+          path: |
+            e2e-results.xml
+            startup-collection.json
+          overwrite: true
+          if-no-files-found: error
+
+      # Reuse the built WebUI and Chromium. Full Daily runs these same specs
+      # in daily-journeys.yml with the other installed browser groups.
+      - name: Exercise PR browser journeys with installed plugins and local models
+        id: browser_pr
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && matrix.lane == 'browser' && steps.built.outcome == 'success' }}
+        env:
+          LANGBOT_BROWSER_RESULTS: ${{ github.workspace }}/.qa/browser/results
+          PR_BROWSER_GROUPS: ${{ needs.plan.outputs.browser_groups }}
+          LANGBOT_LEGACY_PLUGIN_ROOT: ${{ github.workspace }}/plugins
+          ANONYMIZED_TELEMETRY: 'False'
+        run: |
+          mkdir -p "$LANGBOT_BROWSER_RESULTS"
+          if [[ "${PR_BROWSER_GROUPS:?missing browser plan}" == '"all"' ]]; then
+            targets=(tests/daily/test_browser_journeys.py --required-suite browser_pr)
+          else
+            nodes=$(uv run --no-sync python -m scripts.gates.check_browser_journeys \
+              "$LANGBOT_BROWSER_RESULTS" --pr --groups "$PR_BROWSER_GROUPS" --nodes)
+            mapfile -t targets <<< "${nodes:?empty browser plan}"
+          fi
+          uv run --no-sync pytest "${targets[@]}" \
+            -q --tb=short -rs -o xfail_strict=true --basetemp=.qa/browser/work \
+            --junitxml=.qa/browser/journeys.xml
+          python tools/verify_junit.py .qa/browser/journeys.xml
+
+      - name: Require PR browser cases and recovery receipts
+        if: ${{ !cancelled() && steps.browser_pr.outcome != 'skipped' }}
+        env:
+          PR_BROWSER_GROUPS: ${{ needs.plan.outputs.browser_groups }}
+        run: |
+          uv run --no-sync python -m scripts.gates.check_browser_journeys .qa/browser/results --pr \
+            --groups "${PR_BROWSER_GROUPS:?missing browser plan}" --junit .qa/browser/journeys.xml >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Inspect PR Core and Runtime logs before and after restart
+        if: ${{ !cancelled() && steps.browser_pr.outcome != 'skipped' }}
+        run: |
+          uv run --no-sync python -m tools.runners.log_scan \
+            --input '.qa/browser/work/test_browser_*/core/*.log' '.qa/browser/work/test_browser_*/core/previous-*/*.log' \
+            --allowlist tools/log_scan_allowlist.yaml --output .qa/browser/log-scan
+
+      - name: Preserve only the per-feature PR browser receipts
+        if: ${{ always() && steps.browser_pr.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-browser-journeys-${{ github.run_attempt }}
+          path: .qa/browser/results/*.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Check user-visible outcomes on the built application
+        if: ${{ !cancelled() && inputs.daily_public && matrix.lane == 'browser' && steps.built.outcome == 'success' }}
+        id: public
+        env:
+          LANGBOT_KEEP_RUNNER_E2E: '1'
+          SPACE__DISABLE_RELEASE_CHECK: 'true'
+          SPACE__DISABLE_MODELS_SERVICE: 'true'
+          LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+        run: |
+          mkdir -p .qa/public
+          uv run --no-sync pytest tests/daily/test_public_journeys.py --required-suite daily_public \
+            -q --tb=short -o xfail_strict=true --junitxml=.qa/public/journeys.xml
+          python tools/verify_junit.py .qa/public/journeys.xml
+
+      - name: Check Daily public journey logs
+        if: ${{ !cancelled() && inputs.daily_public && matrix.lane == 'browser' && steps.public.outcome != 'skipped' }}
+        run: |
+          uv run --no-sync python -m tools.runners.log_scan \
+            --input .qa/lang54/runner-runtime-*/*.log --allowlist tools/log_scan_allowlist.yaml \
+            --output .qa/public/log-scan
+
+      - name: Preserve public journey receipts
+        if: ${{ always() && inputs.daily_public && matrix.lane == 'browser' && steps.public.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-public-journeys
+          path: .qa/public/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: E2E Test Summary
+        if: always()
+        run: |
+          echo "## E2E Startup Test Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Test Status: ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+
+  local-agent-contracts:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.selection)['local-agent-contracts']
+    name: LocalAgent Contract Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --dev --frozen
+
+      - name: Check Docker for the required LocalAgent Box contract
+        run: docker info
+
+      - name: Run required LocalAgent contracts
+        env:
+          LANGBOT_LEGACY_PLUGIN_ROOT: ${{ github.workspace }}/plugins
+        run: |
+          uv run --no-sync pytest --required-suite local_agent \
+            -q --tb=short -rs --junitxml=local-agent-results.xml
+
+      - name: Upload LocalAgent contract results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-agent-contract-results
+          path: local-agent-results.xml
+          if-no-files-found: ignore
+
+      - name: LocalAgent Contract Summary
+        if: always()
+        run: |
+          echo "## LocalAgent Contract Test Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Test Status: ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+
+  box-integration:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.selection)['box-integration']
+    name: Box Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --dev --frozen --extra opensandbox
+
+      - name: Replay Box lifecycle interleavings with Core and SDK dependencies
+        run: |
+          uv run --no-sync pytest tools/tests/test_box_dst.py \
+            -q --tb=short -rs --junitxml=box-lifecycle-dst.xml
+          python tools/verify_junit.py box-lifecycle-dst.xml
+
+      - name: Verify Box output publication with SQLite write admission off and on
+        run: |
+          for mode in off on; do
+            ADMISSION="$mode" BENCH_OUT="$RUNNER_TEMP/box-publication-$mode.jsonl" \
+              uv run --no-sync pytest tests/manual/sqlite_write_admission.py \
+                -k sqlite-database -q --tb=short -rs --junitxml="box-lifecycle-sqlite-$mode.xml"
+          done
+          python tools/verify_junit.py box-lifecycle-sqlite-{off,on}.xml
+
+      - name: Check Docker runtime
+        run: docker info
+
+      - name: Pull Box integration test image
+        run: docker pull python:3.12-alpine
+
+      - name: Run Box integration tests
+        # The live model test needs a separate model credential and an explicit opt-in.
+        run: |
+          uv run --no-sync pytest tests/integration/box \
+            --ignore=tests/integration/box/test_live_explicit_export.py \
+            -o xfail_strict=true -q --tb=short -rs --junitxml=box-results.xml
+          python tools/verify_junit.py box-results.xml
+
+      - name: Verify checkpoint handoff and idle release on real Docker
+        env:
+          LANGBOT_TEST_WORKSPACE_CHECKPOINT: '1'
+          LANGBOT_FILE_TRANSFER_BACKEND: docker
+        run: |
+          uv run --no-sync pytest tests/unit_tests/box/test_workspace_checkpoints.py \
+            tests/unit_tests/box/test_managed_workspace_checkpoint.py \
+            -q --tb=short --junitxml=box-checkpoint-results.xml
+          uv run --no-sync pytest sdk/tests/e2e/test_box_file_transfer_live.py::test_durable_turn_sleeps_and_reopens_files \
+            -q --tb=short --junitxml=box-release-results.xml
+          python tools/verify_junit.py box-checkpoint-results.xml box-release-results.xml
+
+      - name: Verify E2B turn release, restart cleanup and capacity
+        run: |
+          uv run --no-sync pytest -q --tb=short --junitxml=box-e2b-core.xml \
+            tests/unit_tests/agent/test_managed_box_turn.py \
+            tests/unit_tests/box/test_e2b_turn_lifecycle.py \
+            tests/unit_tests/box/test_box_admission.py::test_cloud_e2b_grant_rotation_and_runner_binding
+          cd sdk
+          "$GITHUB_WORKSPACE/.venv/bin/python" -m pytest -q --tb=short --junitxml=../box-e2b-sdk.xml \
+            tests/box/test_durable_workspace.py::test_e2b_uncertain_pause_verifies_the_exact_sandbox \
+            tests/box/test_durable_workspace.py::test_e2b_slot_remains_occupied_until_pause_is_confirmed \
+            tests/box/test_e2b_pause_http.py \
+            tests/box/test_e2b_managed_http.py \
+            tests/box/test_managed_turn_rpc.py \
+            tests/box/test_managed_turn_runtime.py \
+            tests/box/test_managed_e2b_recovery.py
+          cd ..
+          python tools/verify_junit.py box-e2b-core.xml box-e2b-sdk.xml
+
+      - name: Upload Box test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: box-results
+          path: |
+            box-results.xml
+            box-lifecycle-*.xml
+            box-checkpoint-results.xml
+            box-release-results.xml
+            box-e2b-core.xml
+            box-e2b-sdk.xml
+          if-no-files-found: warn
+
+      - name: Box Integration Test Summary
+        if: always()
+        run: |
+          echo "## Box Integration Test Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Test Status: ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+
+  scheduled-tasks-contracts:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.selection)['scheduled-tasks-contracts']
+    name: Scheduled Tasks Contract Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TEST_POSTGRES_URL: postgresql+asyncpg://postgres@localhost:5432/langbot_test
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: langbot_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd="pg_isready -U postgres -d langbot_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --dev --frozen
+
+      - name: Run Scheduled Tasks contract suite (SQLite + PostgreSQL RLS + SDK)
+        run: |
+          uv run --no-sync pytest \
+            tests/unit_tests/schedule \
+            tests/unit_tests/persistence/test_schedule_repository.py \
+            sdk/tests/api/test_scheduled_tasks.py \
+            -o xfail_strict=true -q --tb=short -rs --durations=10 --junitxml=scheduled-tasks-results.xml
+          python tools/verify_junit.py scheduled-tasks-results.xml
+
+      - name: Upload Scheduled Tasks test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheduled-tasks-results
+          path: scheduled-tasks-results.xml
+          if-no-files-found: warn
+
+      - name: Scheduled Tasks Test Summary
+        if: always()
+        run: |
+          echo "## Scheduled Tasks Contract Test Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Test Status: ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+
+  coverage:
+    name: Coverage Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [plan, unit-shards, test, integration, api-contracts, postgres-contracts, scheduled-tasks-contracts, sqlalchemy-compat, e2e, local-agent-contracts, box-integration]
+    if: always()
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify required test jobs
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: python3 tools/ci_core_tests.py gate | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Download startup results
+        if: needs.e2e.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: e2e-startup-results-*
+          path: .qa/startup
+
+      - name: Check startup cases across all selected lanes
+        if: needs.e2e.result == 'success'
+        env:
+          STARTUP_LANES: ${{ needs.plan.outputs.startup_lanes }}
+        run: python3 -m tools.ci_startup verify | tee -a "$GITHUB_STEP_SUMMARY"

@@ -140,6 +140,7 @@ struct ImageSearchScreen: View {
                 .padding(.top, 8)
                 .padding(.bottom, 32)
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.immediately)
         }
@@ -156,6 +157,7 @@ struct ImageSearchScreen: View {
                     .padding(.bottom, 32)
             }
             .frame(width: sourceWidth)
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.immediately)
 
@@ -165,6 +167,7 @@ struct ImageSearchScreen: View {
                         .padding(.trailing, inset)
                         .padding(.bottom, 32)
                 }
+                .scrollEdgeEffectStyle(.soft, for: .top)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .padding(.leading, 0)
             } else {
@@ -493,6 +496,7 @@ struct ImageSearchScreen: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(20)
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("让截图更容易被找到")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $browserURL) { link in

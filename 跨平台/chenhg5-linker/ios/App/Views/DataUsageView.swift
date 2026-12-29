@@ -3,13 +3,20 @@ import SwiftUI
 
 /// Data usage, after the desktop's page (web/src/pages/Stats.tsx) with the
 /// same API (GET /v1/stats, GET /v1/stats/series): the totals for the range,
-/// today (or yesterday) and this month; a chart per hour or day; the lines
-/// that used the most; and per month. A Packet Tunnel is not told which app
-/// made a connection, so a phone breaks usage down by line only.
+/// today (or yesterday) and this month; a chart per hour or day; the sites
+/// or lines that used the most; and per month. A Packet Tunnel is not told
+/// which app made a connection, so the site stands in for the app, with how
+/// much of it went through which line.
 struct DataUsageView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.linkerAccent) private var accent
     @State private var range = "7d"
+    @State private var by: String
+    @State private var askClear = false
+
+    init(by: String = "site") {
+        _by = State(initialValue: by)
+    }
 
     var body: some View {
         List {
@@ -39,14 +46,23 @@ struct DataUsageView: View {
                             .listRowInsets(EdgeInsets())
                             .listRowBackground(Color.clear)
                     }
-                    if let s = model.usageSeries, s.range == range {
+                    Section {
+                        LinkerSegmented(options: [
+                            SegmentOption(value: "site", label: Words.ui("phone.bySite")),
+                            SegmentOption(value: "line", label: Words.ui("stats.byLine")),
+                        ], selection: by) { by = $0 }
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
+                    if let s = model.usageSeries, s.range == range, s.by == by {
                         chart(s)
                         ranking(s)
                     }
+                    if by == "site" { clearSites }
                     months(usage)
                 }
             } else {
-                PageLoad(error: model.loadErrors["usage"]) { model.loadUsage(range: range) }
+                PageLoad(error: model.loadErrors["usage"]) { model.loadUsage(range: range, by: by) }
             }
         }
         .linkerList()
@@ -56,9 +72,16 @@ struct DataUsageView: View {
         .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
         .navigationTitle(Words.ui("stats.title"))
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { model.loadUsage(range: range) }
-        .onAppear { model.loadUsage(range: range) }
-        .onChange(of: range) { _, r in model.loadUsage(range: r) }
+        .refreshable { model.loadUsage(range: range, by: by) }
+        .onAppear { model.loadUsage(range: range, by: by) }
+        .alert(Words.ui("phone.clearSites"), isPresented: $askClear) {
+            Button(Words.ui("phone.cancel"), role: .cancel) {}
+            Button(Words.ui("phone.clear"), role: .destructive) { model.clearSiteHistory(range: range) }
+        } message: {
+            Text(Words.ui("phone.clearSitesBody"))
+        }
+        .onChange(of: by) { _, b in model.loadUsage(range: range, by: b) }
+        .onChange(of: range) { _, r in model.loadUsage(range: r, by: by) }
     }
 
     // MARK: Totals
@@ -142,7 +165,7 @@ struct DataUsageView: View {
 
     // MARK: Ranking
 
-    /// The lines that used the most in the range, with their share.
+    /// The sites or lines that used the most in the range, with their share.
     private func ranking(_ s: UsageSeries) -> some View {
         let total = max(1, s.up + s.down)
         return Section {
@@ -153,7 +176,7 @@ struct DataUsageView: View {
                 let used = it.up + it.down
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: Space.s) {
-                        lineName(it)
+                        if by == "site" { siteName(it) } else { lineName(it) }
                         Spacer(minLength: Space.s)
                         Text(formatBytes(used))
                             .font(.lkNumber(.caption))
@@ -168,14 +191,38 @@ struct DataUsageView: View {
                     }
                     .frame(height: 4)
                     .accessibilityHidden(true)
+                    if let lines = it.lines, !lines.isEmpty {
+                        Text(lineShares(lines.map { RequestSite.Line(name: $0.name, bytes: $0.up + $0.down) }, names: model.status?.nicknames))
+                            .font(.lkCaption)
+                            .foregroundStyle(Palette.muted)
+                            .lineLimit(2)
+                    }
                 }
                 .padding(.vertical, 3)
                 .accessibilityElement(children: .combine)
             }
         } header: {
-            Text(Words.ui("stats.byLine"))
+            Text(Words.ui("stats.ranking"))
         }
         .panelRows()
+    }
+
+    /// Which sites used data is on this phone only, and can be forgotten.
+    private var clearSites: some View {
+        Section {
+            Button(Words.ui("phone.clearSites"), role: .destructive) { askClear = true }
+                .font(.lkBody)
+                .disabled(model.busy)
+        }
+        .panelRows()
+    }
+
+    private func siteName(_ it: UsageSeriesItem) -> some View {
+        Text(it.other == true ? Words.ui("stats.other") : it.name.isEmpty ? Words.ui("phone.noName") : it.name)
+            .font(.lkBody)
+            .foregroundStyle(it.other == true ? Palette.muted : Palette.fg)
+            .lineLimit(1)
+            .truncationMode(.middle)
     }
 
     @ViewBuilder
@@ -257,4 +304,22 @@ struct DataUsageView: View {
         }
         return String(b.dropFirst(5))
     }
+}
+
+/// How much went through each line, the most first: "Tokyo 01 (48 MB) · Direct
+/// (1.2 MB)". With one line the row's total says it already, so only the name;
+/// a site that moved nothing (blocked, or failed) names its lines only.
+func lineShares(_ lines: [RequestSite.Line], names: [String: String]?) -> String {
+    let moved = lines.filter { $0.bytes > 0 }
+    let shown = moved.isEmpty ? lines : moved
+    return shown.map { l in
+        let name: String
+        switch l.name {
+        case "DIRECT": name = Words.ui("req.viaDirect")
+        case "REJECT": name = Words.ui("sites.r.reject")
+        case "Other": name = Words.ui("stats.other")
+        default: name = names?[l.name] ?? placeOf(l.name).label
+        }
+        return shown.count > 1 && l.bytes > 0 ? "\(name) (\(formatBytes(l.bytes)))" : name
+    }.joined(separator: " · ")
 }

@@ -1,11 +1,21 @@
 import { useEffect, useState } from "react";
 import { API_BASE_URL } from "@/lib/server-url";
 import { LS_KEYS } from "@/lib/settings-storage";
+import {
+  invalidateProxyImage,
+  isProxyImageUrl,
+  resetProxyImageScheduler,
+  scheduleProxyImage,
+} from "@/lib/proxy-image-scheduler";
 
 /**
  * App（自定义 scheme）里 `<img>` 无法带 Authorization 头，而 `/api/proxy/*` 走 JWT；
  * 这里用带 token 的 fetch 取回二进制，再换成 blob: URL 交给 `<img>`。
  * 网页同源构建（API_BASE_URL 为空）直接透传，不增加任何请求。
+ *
+ * 两条链路的代理图片请求都过 `proxy-image-scheduler` 的并发池：Web 模式由调度器用
+ * `new Image()` 同源预载（沿用 cookie / 查询串鉴权），成功后返回原始代理 URL 让 `<img>`
+ * 命中浏览器缓存；App 模式把 fetch→blob 纳入同一信号量。
  *
  * 复审 P2：blob URL 不回收会一直涨内存，登出后旧 token 的图也不该留着。
  * 这里用「插入序即最近使用序」的 LRU（命中时先删再放回队尾），超限回收最旧的；
@@ -46,9 +56,32 @@ function remember(key: string, url: string): void {
   }
 }
 
+/** App 模式：带 token 取代理图，转成 blob URL；成功落 LRU 缓存。纳入调度器并发池。 */
+async function fetchAuthedBlob(
+  src: string,
+  key: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  try {
+    const token = localStorage.getItem(LS_KEYS.authToken.key);
+    const response = await fetch(src, {
+      signal,
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    if (!response.ok) return false;
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    remember(key, objectUrl);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 取回需要鉴权的图片，返回 blob URL；同源构建或非 /api/ 地址直接返回原地址。 */
 export async function getAuthedImageUrl(
   src: string | undefined,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   if (!src) return null;
   if (!needsAuth(src)) return src;
@@ -61,25 +94,17 @@ export async function getAuthedImageUrl(
   const existing = inflight.get(key);
   if (existing) return existing;
 
-  const task = (async () => {
-    try {
-      const token = localStorage.getItem(LS_KEYS.authToken.key);
-      const response = await fetch(src, {
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      });
-      if (!response.ok) return null;
-      const blob = await response.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      remember(key, objectUrl);
-      return objectUrl;
-    } catch {
-      return null;
-    } finally {
-      inflight.delete(key);
-    }
-  })();
+  const task = scheduleProxyImage(src, {
+    priority: "high",
+    signal,
+    load: (_url: string, loadSignal: AbortSignal) =>
+      fetchAuthedBlob(src, key, loadSignal),
+  }).then((ok) => (ok ? blobCache.get(key) ?? null : null));
 
   inflight.set(key, task);
+  void task.finally(() => {
+    inflight.delete(key);
+  });
   return task;
 }
 
@@ -95,6 +120,8 @@ export async function refetchAuthedImageUrl(
   revoke(blobCache.get(key));
   blobCache.delete(key);
   inflight.delete(key);
+  // 调度器的已加载集合也要摘掉，否则命中缓存会跳过这次重取
+  invalidateProxyImage(src);
   return getAuthedImageUrl(src);
 }
 
@@ -103,6 +130,23 @@ export function clearAuthedImageCache(): void {
   for (const url of blobCache.values()) revoke(url);
   blobCache.clear();
   inflight.clear();
+  // 一并撤掉在途的代理图片预载（Web Image / App fetch），避免旧会话连接挂住
+  resetProxyImageScheduler();
+}
+
+/**
+ * 解析一张图片：App 走 fetch→blob；Web 代理图经调度器预载后返回原始 URL；
+ * 非代理地址（图标、data:、blob:、普通 URL）原样返回。
+ */
+function resolveImageUrl(
+  src: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (needsAuth(src)) return getAuthedImageUrl(src, signal);
+  if (isProxyImageUrl(src)) {
+    return scheduleProxyImage(src, { priority: "high", signal });
+  }
+  return Promise.resolve(src);
 }
 
 interface UseAuthedImageOptions {
@@ -119,10 +163,12 @@ export function useAuthedImageUrl(
 ): string | undefined {
   const { enabled = true, refreshKey = 0 } = options;
   const auth = needsAuth(src);
+  const proxy = isProxyImageUrl(src);
   const [resolved, setResolved] = useState<string | undefined>(() => {
     if (!src) return undefined;
-    if (!auth) return src;
-    return blobCache.get(cacheKey(src));
+    if (!proxy) return src;
+    if (auth) return blobCache.get(cacheKey(src));
+    return undefined;
   });
 
   useEffect(() => {
@@ -130,23 +176,27 @@ export function useAuthedImageUrl(
       setResolved(undefined);
       return;
     }
-    if (!auth) {
+    if (!proxy) {
       setResolved(src);
       return;
     }
     if (!enabled) {
-      setResolved(blobCache.get(cacheKey(src)));
+      setResolved(auth ? blobCache.get(cacheKey(src)) : undefined);
       return;
     }
     let cancelled = false;
-    setResolved(blobCache.get(cacheKey(src)));
-    void getAuthedImageUrl(src).then((url) => {
+    const controller = new AbortController();
+    if (auth) {
+      setResolved(blobCache.get(cacheKey(src)));
+    }
+    void resolveImageUrl(src, controller.signal).then((url) => {
       if (!cancelled) setResolved(url ?? undefined);
     });
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [src, auth, enabled, refreshKey]);
+  }, [src, auth, proxy, enabled, refreshKey]);
 
   return resolved;
 }
@@ -155,15 +205,22 @@ export function useAuthedImageUrl(
 export function useAuthedImageUrls(srcs: string[]): string[] {
   const signature = srcs.join("\u0000");
   const [resolved, setResolved] = useState<string[]>(() =>
-    srcs.map((src) => (needsAuth(src) ? (blobCache.get(cacheKey(src)) ?? "") : src)),
+    srcs.map((src) => {
+      if (needsAuth(src)) return blobCache.get(cacheKey(src)) ?? "";
+      return isProxyImageUrl(src) ? "" : src;
+    }),
   );
   useEffect(() => {
     let cancelled = false;
-    void Promise.all(srcs.map((src) => getAuthedImageUrl(src))).then((urls) => {
-      if (!cancelled) setResolved(urls.map((url) => url ?? ""));
-    });
+    const controller = new AbortController();
+    void Promise.all(srcs.map((src) => resolveImageUrl(src, controller.signal))).then(
+      (urls) => {
+        if (!cancelled) setResolved(urls.map((url) => url ?? ""));
+      },
+    );
     return () => {
       cancelled = true;
+      controller.abort();
     };
     // signature 覆盖内容变化，避免调用方每次传新数组导致重复请求
     // eslint-disable-next-line react-hooks/exhaustive-deps

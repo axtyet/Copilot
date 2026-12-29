@@ -103,14 +103,20 @@ type Engine struct {
 }
 
 type settings struct {
-	Disabled bool               `json:"disabled,omitempty"`
-	Provider string             `json:"provider,omitempty"`
-	Model    string             `json:"model,omitempty"`
-	BaseURL  string             `json:"base_url,omitempty"`
-	Effort   string             `json:"effort,omitempty"`
-	Budget   float64            `json:"budget_usd_month,omitempty"`
-	LANWeb   bool               `json:"lan_web,omitempty"`
-	Usage    api.AssistantUsage `json:"usage"`
+	Disabled bool   `json:"disabled,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+	BaseURL  string `json:"base_url,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+	// OpenAIAPI is "" for APIAuto. Reasoning is the openai provider's
+	// reasoning effort. Responses are the models (base URL, a space, the
+	// model) APIAuto found need the Responses API.
+	OpenAIAPI string             `json:"openai_api,omitempty"`
+	Reasoning string             `json:"reasoning_effort,omitempty"`
+	Responses map[string]bool    `json:"responses_models,omitempty"`
+	Budget    float64            `json:"budget_usd_month,omitempty"`
+	LANWeb    bool               `json:"lan_web,omitempty"`
+	Usage     api.AssistantUsage `json:"usage"`
 }
 
 type conv struct {
@@ -401,6 +407,16 @@ func (e *Engine) Status() api.Assistant {
 		if out.BaseURL == "" {
 			out.BaseURL = DefaultOpenAIBase
 		}
+		out.OpenAIAPI, out.ReasoningEffort = st.OpenAIAPI, st.Reasoning
+		if out.OpenAIAPI == "" {
+			out.OpenAIAPI = APIAuto
+		}
+		for k := range st.Responses {
+			if b, m, ok := strings.Cut(k, " "); ok && b == out.BaseURL {
+				out.ResponsesModels = append(out.ResponsesModels, m)
+			}
+		}
+		slices.Sort(out.ResponsesModels)
 	}
 	out.KeySet = out.KeySets[prov]
 	out.Ready = out.Enabled && model != "" && (out.KeySet || prov == ProviderOpenAI && st.BaseURL != "" && st.BaseURL != DefaultOpenAIBase)
@@ -480,6 +496,26 @@ func (e *Engine) Set(p api.AssistantSettings) (bool, error) {
 		}
 		st.Effort = *p.Effort
 	}
+	if p.OpenAIAPI != nil {
+		switch a := strings.TrimSpace(*p.OpenAIAPI); a {
+		case "", APIAuto:
+			st.OpenAIAPI = ""
+		case APIChatCompletions, APIResponses:
+			st.OpenAIAPI = a
+		default:
+			return false, apiErr(api.CodeBadRequest, "", "use auto, chat_completions or responses", "unknown request format %q", a)
+		}
+	}
+	if p.ReasoningEffort != nil {
+		r := strings.TrimSpace(*p.ReasoningEffort)
+		if r != "" && r != "default" && !slices.Contains(ReasoningEfforts, r) {
+			return false, apiErr(api.CodeBadRequest, "", "use none, minimal, low, medium, high, xhigh or default", "unknown reasoning effort %q", r)
+		}
+		if r == "default" {
+			r = ""
+		}
+		st.Reasoning = r
+	}
 	if p.BudgetUSDMonth != nil {
 		if *p.BudgetUSDMonth < 0 {
 			return false, apiErr(api.CodeBadRequest, "", "use 0 for no budget", "the budget can't be negative")
@@ -558,6 +594,7 @@ func (e *Engine) checkKey(ctx context.Context, prov, key string) error {
 	if prov != e.provider() {
 		model = ""
 	}
+	p := e.newProvider(prov, key, base)
 	e.mu.Unlock()
 	if model == "" {
 		if prov != ProviderAnthropic {
@@ -565,7 +602,6 @@ func (e *Engine) checkKey(ctx context.Context, prov, key string) error {
 		}
 		model = DefaultModel
 	}
-	p := e.newProvider(prov, key, base)
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	// Each model of the list is checked, at once.
@@ -624,6 +660,8 @@ func (e *Engine) call(ctx context.Context, t *turn, req request, onText func(str
 	}
 }
 
+// newProvider is a provider for prov with the settings now. Callers hold
+// e.mu; the provider takes it itself (Learn) while it runs.
 func (e *Engine) newProvider(prov, key, base string) provider {
 	var hc *http.Client
 	b := base
@@ -640,7 +678,29 @@ func (e *Engine) newProvider(prov, key, base string) provider {
 	}
 	// The base URL is always given, so ANTHROPIC_BASE_URL in Linker's
 	// environment (set for some other tool) never redirects the key.
-	return newProvider(providerConfig{Kind: prov, Key: key, BaseURL: b, HTTP: hc})
+	pc := providerConfig{Kind: prov, Key: key, BaseURL: b, HTTP: hc}
+	if prov == ProviderOpenAI {
+		pc.API, pc.Reasoning = e.st.OpenAIAPI, e.st.Reasoning
+		at := strings.TrimRight(b, "/") + " "
+		pc.Learned = func(model string) bool {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return e.st.Responses[at+model]
+		}
+		pc.Learn = func(model string) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if e.st.Responses[at+model] {
+				return
+			}
+			if e.st.Responses == nil {
+				e.st.Responses = map[string]bool{}
+			}
+			e.st.Responses[at+model] = true
+			_ = e.saveSettingsLocked()
+		}
+	}
+	return newProvider(pc)
 }
 
 // providerErr turns a provider's error into an API error, masked.

@@ -179,6 +179,7 @@ type Input struct {
 	Delays  map[string]api.NodeDelay
 	Style   string // what the menu bar shows: api.MenuBarStyles, "" is icon and speed
 	Lines   int    // the speed there on 2 lines, upload on top, or on 1 (macOS)
+	Proxied bool   // speeds count only traffic through lines (api.MenuBarTrafficProxied)
 	GOOS    string // runtime.GOOS
 	Lang    i18n.Lang
 	Name    string // the app's name (Linker, Linker Preview)
@@ -210,6 +211,10 @@ const RecentApps = 10 * time.Minute
 
 // Build makes the menu for in.
 func Build(in Input) Model {
+	if in.Proxied {
+		// Everywhere here, so the menu and the menu bar show one number.
+		in.Traffic.UpBPS, in.Traffic.DownBPS = in.Traffic.ProxiedUpBPS, in.Traffic.ProxiedDownBPS
+	}
 	t := texts(in.Lang, in.Name)
 	st := in.Status
 	var m Model

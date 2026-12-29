@@ -272,6 +272,72 @@ final class WebDAVBackgroundSyncOutcomeTests: XCTestCase {
         XCTAssertTrue(recorder.snapshot().isEmpty, "Target Server B must never receive any request with Server A's password")
     }
 
+    @MainActor
+    func testBackupExportsCompleteShelfAndHistoryWithSeparateBookData() async throws {
+        let bookID = "source::https://example.com/book/1"
+        let date = Date(timeIntervalSince1970: 1_760_000_000)
+        let fixture = try await makeFixture(now: { date }, webDAVOperations: MeViewModel.WebDAVOperations(
+            upload: { _, _, _ in throw URLError(.unsupportedURL) },
+            listBackups: { _ in [] },
+            delete: { _, _ in XCTFail("本地导出不应清理远端文件") }
+        ))
+        defer { fixture.cleanup() }
+        let extras = SQLiteBookExtraRepository(database: fixture.database)
+        try await extras.save(BookExtraEntry(bookID: bookID, customIntro: "保留书籍资料"))
+        try await insertBackupProgressFixtures(
+            in: fixture.database, count: 10_001, updatedAt: date.addingTimeInterval(60)
+        )
+
+        let model = fixture.viewModel
+        let historyFile = try await model.exportBackupData(category: .readingHistory)
+        let history = try MeViewModel.inspectBackup(from: historyFile.data, expectedCategory: .readingHistory).package
+        XCTAssertEqual(history.readingProgress.count, 10_001)
+        XCTAssertTrue(history.readingProgress.allSatisfy { !$0.isInBookshelf })
+        XCTAssertNil(history.bookData)
+
+        // 唯一一本在架书比所有历史记录都早。依次验证总数 10,001、10,000、9,999。
+        let shelfCategories: [BackupContentCategory?] = [nil, .bookshelf]
+        for historyCount in [10_000, 9_999, 9_998] {
+            try await fixture.database.execute(
+                "DELETE FROM reading_progress WHERE id = ?;",
+                bindings: [.text("backup-fixture-\(historyCount + 1)")]
+            )
+            for category in shelfCategories {
+                let file = try await model.exportBackupData(category: category)
+                let package = try MeViewModel.inspectBackup(from: file.data, expectedCategory: category).package
+                XCTAssertEqual(package.category, category)
+                XCTAssertEqual(package.readingProgress.map(\.bookID), [bookID])
+                XCTAssertEqual(package.bookData?.bookExtras.map(\.bookID), [bookID])
+                XCTAssertEqual(package.bookData?.bookExtras.first?.customIntro, "保留书籍资料")
+            }
+        }
+    }
+
+    @MainActor
+    func testExcessShelfRecordsFailBeforeUploadOrRetentionCleanup() async throws {
+        let date = Date(timeIntervalSince1970: 1_760_000_000)
+        let fixture = try await makeFixture(now: { date }, webDAVOperations: MeViewModel.WebDAVOperations(
+            upload: { _, _, _ in
+                XCTFail("超限备份不应上传")
+                throw URLError(.unsupportedURL)
+            },
+            listBackups: { _ in
+                XCTFail("超限备份不应进入清理流程")
+                return []
+            },
+            delete: { _, _ in XCTFail("超限备份不应删除历史备份") }
+        ))
+        defer { fixture.cleanup() }
+        // 测试库内已有一本书，再加入上限数量的在架记录。
+        try await insertBackupProgressFixtures(
+            in: fixture.database, count: BackupConstants.maxProgressCount, inBookshelf: true, updatedAt: date
+        )
+        let uploaded = await fixture.viewModel.uploadBackupToWebDAV(configuration: Self.testConfiguration)
+        XCTAssertFalse(uploaded)
+        XCTAssertTrue(fixture.viewModel.actionMessage?.contains("过多阅读记录") == true)
+        XCTAssertNil(fixture.defaults.object(forKey: BackupConstants.lastBackupAtKey))
+    }
+
     // MARK: - Helpers
 
     private static func remoteBackupURL(filename: String) -> URL {
@@ -281,6 +347,7 @@ final class WebDAVBackgroundSyncOutcomeTests: XCTestCase {
 
     @MainActor
     private struct TestFixture {
+        let database: Database
         let viewModel: MeViewModel
         let defaults: UserDefaults
         let cleanup: () -> Void
@@ -359,6 +426,11 @@ final class WebDAVBackgroundSyncOutcomeTests: XCTestCase {
                 contentCleaner: ContentCleaner()
             ),
             userDefaults: defaults,
+            bookDataStore: BackupBookDataStore(
+                comicProgress: SQLiteComicReadingProgressRepository(database: database),
+                bookmarks: SQLiteBookmarkRepository(database: database),
+                bookExtras: SQLiteBookExtraRepository(database: database)
+            ),
             premiumGate: premiumGate,
             webDAVOperations: webDAVOperations,
             now: now
@@ -374,7 +446,7 @@ final class WebDAVBackgroundSyncOutcomeTests: XCTestCase {
             try? FileManager.default.removeItem(at: coverDirectory)
         }
 
-        return TestFixture(viewModel: viewModel, defaults: defaults, cleanup: cleanup)
+        return TestFixture(database: database, viewModel: viewModel, defaults: defaults, cleanup: cleanup)
     }
 }
 

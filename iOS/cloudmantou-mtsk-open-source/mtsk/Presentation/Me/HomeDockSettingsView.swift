@@ -82,8 +82,7 @@ struct HomeDockSettingsView: View {
                 mode: $previewMode,
                 items: items,
                 barVisible: true,
-                barFade: 1,
-                barFadeFollowsGesture: true,
+                dockVisibility: nil,
                 onSearch: {},
                 onSettings: {},
                 importActions: .preview

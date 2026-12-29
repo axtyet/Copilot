@@ -751,6 +751,6 @@ struct CatalogDisplayProjectionTests {
         #expect(afterStructure.groups[0].header?.title == "第1卷")
         #expect(afterStructure.groups[0].items.count == 3)
         #expect(numbering.numbersByOffset == [1, 2, 3])
-        #expect(projection.legacyRows(in: upgraded, keyword: "2", reversed: false).map(\.offset) == [1])
+        #expect(projection.legacyRows(in: upgraded, keyword: "2", reversed: false).map(\.offset) == [1, 2])
     }
 }

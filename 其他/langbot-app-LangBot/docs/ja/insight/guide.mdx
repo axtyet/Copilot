@@ -1,0 +1,58 @@
+---
+title: "LangBot ドキュメント"
+description: "AI が、チャットの中で働く。LINE、Slack、Discord、WeChat などに AI アシスタントをつなぎ、コミュニティ運営やチーム業務、顧客対応を任せられます。オープンソースで、セルフホストもオンライン利用も可能です。"
+---
+
+AI が、チャットの中で働く。LangBot は LINE、Slack、Discord、WeChat、QQ、Lark などのチャットアプリに AI アシスタントをつなぎ、コミュニティ運営、チームの日常業務、顧客対応を手伝います。オープンソースで公開されており、セルフホストでもオンライン版でも利用できます。
+
+![LangBot Web 管理画面：ワークフロー編集、ライブデバッグチャット、監視、モデル設定](/images/en/insight/dashboard-overview.png)
+
+## はじめに
+
+チャットアプリを選び、AI を選び、テストメッセージを送るだけの 3 ステップで始められます。
+
+| 方法 | 向いている方 | 案内先 |
+|---|---|---|
+| オンラインで使う（おすすめ） | コード不要・サーバー不要。無料プランで LangBot Models をすぐ利用可能 | [LangBot Cloud を開く](https://cloud.langbot.app) |
+| セルフホストする | 自分の PC やサーバーにワンライン導入や Docker で構築したい方 | [インストール手順を見る](/ja/deploy/langbot/one-line) |
+| AI に導入を任せる | Claude Code、Codex、Cursor などの AI エージェントを使っている方 | [プロンプトをコピーする](#ai-エージェントに導入と利用を手伝ってもらう) |
+
+## 目的別にドキュメントを探す
+
+- グループやチームチャットに AI をつなぐ：[チャットアプリを接続する](/ja/usage/platforms/readme)
+- モデルを選ぶ：[モデルを設定する](/ja/usage/models/readme)
+- 自分たちの資料をもとに回答させる：[ナレッジベースを使う](/ja/usage/knowledge/readme)
+- 定期実行やイベント連携を自動化する：[ワークフローを使う](/ja/usage/workflows)
+- 既存の Dify / n8n / Coze アプリをつなぐ：[連携レシピを見る](/ja/recipes)
+- プラグイン・MCP・Skills を追加する：[プラグインと拡張機能](/ja/plugin/plugin-intro) · [MCP](/ja/usage/mcp/readme) · [Skills](/ja/usage/skills/readme)
+- プラグイン開発や本体開発に参加する：[プラグイン開発ガイド](/ja/plugin/dev/tutor) · [コア開発環境](/ja/develop/dev-config)
+
+## ワークフロー
+
+4.12 で追加されたワークフロー（Beta）では、定時リマインダーや申込受付、アラート転送などをキャンバス上で組んで自動化できます。詳しくは[ワークフロー](/ja/usage/workflows)をご覧ください。
+
+<div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "12px" }}>
+<img src="/images/workflows/wf-07-assistant-drafting.png" alt="アシスタントがワークフローを組み立て中" />
+<img src="/images/workflows/wf-02-canvas.png" alt="ワークフローのキャンバス" />
+<img src="/images/workflows/wf-08-test-run.png" alt="テスト実行" />
+</div>
+
+## ワークスペースアシスタント
+
+ワークスペース右下のワークスペースアシスタントにやりたいことを伝えると、既存のリソースを確認し、必要に応じて拡張マーケットからプラグインを導入しながら、ボットの作成と接続を順に進めてくれます。シークレットの入力や QR コードの読み取りは設定ページで行い、最後は実際のチャットアプリでメッセージを送って返信を確認してください。操作の確認、添付ファイル、会話履歴などの詳細は[ワークスペースアシスタント](/ja/usage/workspace-assistant)を参照してください。
+
+## AI エージェントに導入と利用を手伝ってもらう
+
+<Tip title="AI エージェントに導入・利用を手伝ってもらう">
+以下のプロンプトを AI アシスタントにコピーしてください。公式ドキュメントを読み、環境と目的に合った方法でサポートします。
+
+```text
+まず https://langbot.app/llms.txt を読み、公式の手順に従って LangBot の導入と利用、LangBot CLI のインストール、CLI によるインスタンスの設定と管理を手伝ってください。目的と環境に合わせ、既存のインスタンスがあれば再利用し、最後に対象のチャットプラットフォームで実際のメッセージと返信を確認してください。日本語で対応してください。
+```
+</Tip>
+
+問題が起きた場合は[トラブルシューティング](/ja/insight/troubleshooting)を確認するか、[コミュニティ](/ja/insight/community)で質問できます。
+
+<Info>
+これは 4.0 のドキュメントです。3.0 のドキュメントは [https://v3.langbot.app/docs](https://v3.langbot.app/docs) をご覧ください。
+</Info>

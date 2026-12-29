@@ -1747,15 +1747,15 @@ final class ReaderPreferencesStore: ObservableObject {
     }
     var showTime: Bool {
         get { layout.showTime }
-        set { updateLayout(\.showTime, value: newValue, key: Key.showTime) }
+        set { setPageInfoModuleEnabled(.time, newValue) }
     }
     var showBatteryView: Bool {
         get { layout.showBatteryView }
-        set { updateLayout(\.showBatteryView, value: newValue, key: Key.showBatteryView) }
+        set { setPageInfoModuleEnabled(.batteryIcon, newValue) }
     }
     var showBatteryLabel: Bool {
         get { layout.showBatteryLabel }
-        set { updateLayout(\.showBatteryLabel, value: newValue, key: Key.showBatteryLabel) }
+        set { setPageInfoModuleEnabled(.batteryLevel, newValue) }
     }
     var headerFontSize: Double {
         get { layout.headerFontSize }
@@ -1775,15 +1775,15 @@ final class ReaderPreferencesStore: ObservableObject {
     }
     var showChapterTitle: Bool {
         get { layout.showChapterTitle }
-        set { updateLayout(\.showChapterTitle, value: newValue, key: Key.showChapterTitle) }
+        set { setPageInfoModuleEnabled(.chapterTitle, newValue) }
     }
     var showChapterProgress: Bool {
         get { layout.showChapterProgress }
-        set { updateLayout(\.showChapterProgress, value: newValue, key: Key.showChapterProgress) }
+        set { setPageInfoModuleEnabled(.chapterPage, newValue) }
     }
     var showBookProgress: Bool {
         get { layout.showBookProgress }
-        set { updateLayout(\.showBookProgress, value: newValue, key: Key.showBookProgress) }
+        set { setPageInfoModuleEnabled(.bookProgress, newValue) }
     }
     @Published var readerTutorialCompleted: Bool { didSet { defaults.set(readerTutorialCompleted, forKey: Key.readerTutorialCompleted) } }
     @Published var readerTutorialNeverShow: Bool { didSet { defaults.set(readerTutorialNeverShow, forKey: Self.readerTutorialNeverShowKey) } }
@@ -3012,8 +3012,8 @@ final class ReaderPreferencesStore: ObservableObject {
 
     private func applyPageInfoLayout(_ next: ReaderLayoutPreferences) {
         guard next != layout else { return }
-        if let isDark = bookAppearanceIsDark {
-            updateBookAppearance(persist: !isAdjustingTypography) { $0[isDark].layout = next }
+        if activeAppearanceTarget != nil {
+            updateBookAppearance(persist: !isAdjustingTypography) { $0.unifiedLayout = next }
             return
         }
         standardLayout = next

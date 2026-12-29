@@ -1,9 +1,13 @@
 package scheduler_test
 
 import (
-	"krss/backend/internal/scheduler"
+	"context"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"krss/backend/internal/scheduler"
+	"krss/backend/internal/service"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -71,4 +75,48 @@ func TestScheduler_SetJitterDisablesJitter(t *testing.T) {
 	time.Sleep(120 * time.Millisecond)
 	s.Stop()
 	require.True(t, true)
+}
+
+type fakeFeedsPollRunner struct {
+	feedsCalls atomic.Int32
+	fullCalls  atomic.Int32
+	feedsHit   chan struct{}
+}
+
+func (f *fakeFeedsPollRunner) SyncIfConfigured(context.Context) (service.SyncRunSummary, error) {
+	f.fullCalls.Add(1)
+	return service.SyncRunSummary{}, nil
+}
+
+func (f *fakeFeedsPollRunner) SyncFeedsIfConfigured(context.Context) (service.FeedsSyncResult, error) {
+	f.feedsCalls.Add(1)
+	select {
+	case f.feedsHit <- struct{}{}:
+	default:
+	}
+	return service.FeedsSyncResult{Synced: true, LastFeedsSyncAt: "2026-12-28T12:00:00Z"}, nil
+}
+
+// 调度器常驻轻量元数据轮询：按 metadata 间隔多次触发后随 Stop 退出。
+func TestScheduler_MetadataPoll(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	mockRefresh := mock.NewMockRefreshService(ctrl)
+	mockRefresh.EXPECT().RefreshAllAuto(gomock.Any()).Return(nil).AnyTimes()
+
+	runner := &fakeFeedsPollRunner{feedsHit: make(chan struct{}, 4)}
+	s := scheduler.New(mockRefresh, func() time.Duration { return time.Hour })
+	s.SetMetadataPollInterval(20 * time.Millisecond)
+	s.SetSyncSource(runner)
+	s.Start()
+	select {
+	case <-runner.feedsHit:
+	case <-time.After(time.Second):
+		t.Fatal("metadata poller did not trigger within expected interval")
+	}
+	time.Sleep(70 * time.Millisecond)
+	s.Stop()
+	require.GreaterOrEqual(t, int(runner.feedsCalls.Load()), 2)
+	// 整轮刷新只在 Start 时立即跑一次（间隔 1h），之后仅轻量元数据轮询在跑。
+	require.LessOrEqual(t, runner.fullCalls.Load(), int32(1))
 }

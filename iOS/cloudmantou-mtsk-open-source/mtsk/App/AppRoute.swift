@@ -13,6 +13,8 @@ enum AppRoute: Hashable, Codable, Sendable {
     case meSettings(initialDestination: MeDestination? = nil)
     case readingHistory
     case cloudBackup
+    case lanReading
+    case wifiTransfer
     case announcement
     case about
     case shelfGroups
@@ -55,6 +57,8 @@ enum AppRoute: Hashable, Codable, Sendable {
         case meSettings
         case readingHistory
         case cloudBackup
+        case lanReading
+        case wifiTransfer
         case announcement
         case about
         case shelfGroups
@@ -96,6 +100,10 @@ enum AppRoute: Hashable, Codable, Sendable {
             self = .readingHistory
         case .cloudBackup:
             self = .cloudBackup
+        case .lanReading:
+            self = .lanReading
+        case .wifiTransfer:
+            self = .wifiTransfer
         case .announcement:
             self = .announcement
         case .about:
@@ -167,6 +175,10 @@ enum AppRoute: Hashable, Codable, Sendable {
             try container.encode(Kind.readingHistory, forKey: .kind)
         case .cloudBackup:
             try container.encode(Kind.cloudBackup, forKey: .kind)
+        case .lanReading:
+            try container.encode(Kind.lanReading, forKey: .kind)
+        case .wifiTransfer:
+            try container.encode(Kind.wifiTransfer, forKey: .kind)
         case .announcement:
             try container.encode(Kind.announcement, forKey: .kind)
         case .about:

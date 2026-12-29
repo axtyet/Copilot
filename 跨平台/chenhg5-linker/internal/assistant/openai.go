@@ -16,8 +16,9 @@ import (
 )
 
 // openAI calls an OpenAI-compatible Chat Completions endpoint (OpenAI,
-// DeepSeek, Qwen, OpenRouter, Ollama, LM Studio, ...) with streaming and
-// function tools, over plain HTTP.
+// DeepSeek, Qwen, OpenRouter, Ollama, LM Studio, ...), or OpenAI's
+// Responses API (responses.go), with streaming and function tools, over
+// plain HTTP.
 type openAI struct{ c providerConfig }
 
 type oaMessage struct {
@@ -79,45 +80,72 @@ func openAIMessages(system string, h []histMsg, base string) []oaMessage {
 	return out
 }
 
-func (p *openAI) call(ctx context.Context, req request, onText func(string)) (reply, error) {
-	type fn struct {
-		Name        string         `json:"name"`
-		Description string         `json:"description"`
-		Parameters  map[string]any `json:"parameters"`
-	}
-	type tool struct {
-		Type     string `json:"type"`
-		Function fn     `json:"function"`
-	}
+// The request formats of the openai provider (settings: openai_api).
+const (
+	// APIAuto: Chat Completions, and the Responses API for a model the
+	// service sent there (needsResponses), remembered per model.
+	APIAuto            = "auto"
+	APIChatCompletions = "chat_completions"
+	APIResponses       = "responses"
+)
+
+// ReasoningEfforts are the reasoning_effort values Linker sends; "" leaves
+// the service's default.
+var ReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh"}
+
+func (p *openAI) base() string {
 	base := strings.TrimRight(p.c.BaseURL, "/")
 	if base == "" {
 		base = DefaultOpenAIBase
 	}
-	body := map[string]any{
-		"model":          req.Model,
-		"messages":       openAIMessages(req.System, req.Messages, base),
-		"stream":         true,
-		"stream_options": map[string]any{"include_usage": true},
+	return base
+}
+
+func (p *openAI) call(ctx context.Context, req request, onText func(string)) (reply, error) {
+	switch {
+	case p.c.API == APIResponses:
+		return p.callResponses(ctx, req, onText)
+	case p.c.API == APIChatCompletions:
+		return p.callChat(ctx, req, onText)
+	case p.c.Learned != nil && p.c.Learned(req.Model):
+		return p.callResponses(ctx, req, onText)
 	}
-	if len(req.Tools) > 0 {
-		var tools []tool
-		for _, t := range req.Tools {
-			s := map[string]any{"type": "object"}
-			for k, v := range t.Schema {
-				s[k] = v
-			}
-			tools = append(tools, tool{Type: "function", Function: fn{Name: t.Name, Description: t.Description, Parameters: s}})
+	r, err := p.callChat(ctx, req, onText)
+	var pe *providerError
+	if errors.As(err, &pe) && needsResponses(pe) {
+		// This model takes its tools only through the Responses API:
+		// ask there, and from now on first.
+		r, err = p.callResponses(ctx, req, onText)
+		if err == nil && p.c.Learn != nil {
+			p.c.Learn(req.Model)
 		}
-		body["tools"] = tools
-		body["tool_choice"] = "auto"
 	}
+	return r, err
+}
+
+// needsResponses says whether a refused Chat Completions call names the
+// Responses API as the way: OpenAI answers newer reasoning models' calls
+// with function tools with a 400 "function tools conflict with the
+// default reasoning_effort in Chat Completions ... check /v1/responses".
+func needsResponses(pe *providerError) bool {
+	if pe.status != http.StatusBadRequest {
+		return false
+	}
+	d := strings.ToLower(pe.detail)
+	return strings.Contains(d, "/v1/responses") ||
+		(strings.Contains(d, "function tools") && strings.Contains(d, "reasoning_effort"))
+}
+
+// post sends body to base+path and returns the streaming answer, or the
+// service's error.
+func (p *openAI) post(ctx context.Context, path string, body any, model string) (*http.Response, error) {
 	b, err := json.Marshal(body)
 	if err != nil {
-		return reply{}, err
+		return nil, err
 	}
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/chat/completions", bytes.NewReader(b))
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.base()+path, bytes.NewReader(b))
 	if err != nil {
-		return reply{}, &providerError{code: api.ReasonAssistantProvider, message: "the base URL is not valid"}
+		return nil, &providerError{code: api.ReasonAssistantProvider, message: "the base URL is not valid"}
 	}
 	hreq.Header.Set("Content-Type", "application/json")
 	hreq.Header.Set("Accept", "text/event-stream")
@@ -131,15 +159,55 @@ func (p *openAI) call(ctx context.Context, req request, onText func(string)) (re
 	resp, err := hc.Do(hreq)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			return reply{}, err
+			return nil, err
 		}
-		return reply{}, &providerError{code: api.ReasonAssistantNetwork, message: "the model service could not be reached"}
+		return nil, &providerError{code: api.ReasonAssistantNetwork, message: "the model service could not be reached"}
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-		return reply{}, httpError(resp.StatusCode, b, req.Model, p.c.Key)
+		resp.Body.Close()
+		return nil, httpError(resp.StatusCode, b, model, p.c.Key)
 	}
+	return resp, nil
+}
+
+func (p *openAI) callChat(ctx context.Context, req request, onText func(string)) (reply, error) {
+	type fn struct {
+		Name        string         `json:"name"`
+		Description string         `json:"description"`
+		Parameters  map[string]any `json:"parameters"`
+	}
+	type tool struct {
+		Type     string `json:"type"`
+		Function fn     `json:"function"`
+	}
+	base := p.base()
+	body := map[string]any{
+		"model":          req.Model,
+		"messages":       openAIMessages(req.System, req.Messages, base),
+		"stream":         true,
+		"stream_options": map[string]any{"include_usage": true},
+	}
+	if p.c.Reasoning != "" {
+		body["reasoning_effort"] = p.c.Reasoning
+	}
+	if len(req.Tools) > 0 {
+		var tools []tool
+		for _, t := range req.Tools {
+			s := map[string]any{"type": "object"}
+			for k, v := range t.Schema {
+				s[k] = v
+			}
+			tools = append(tools, tool{Type: "function", Function: fn{Name: t.Name, Description: t.Description, Parameters: s}})
+		}
+		body["tools"] = tools
+		body["tool_choice"] = "auto"
+	}
+	resp, err := p.post(ctx, "/chat/completions", body, req.Model)
+	if err != nil {
+		return reply{}, err
+	}
+	defer resp.Body.Close()
 	r := reply{Stop: "end"}
 	var reasoning strings.Builder // not the answer: never shown or counted as text
 	calls := map[int]*toolCall{}

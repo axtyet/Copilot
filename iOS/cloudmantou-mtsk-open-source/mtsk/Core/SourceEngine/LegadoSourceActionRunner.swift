@@ -594,7 +594,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                 detailRequestUrl: detailResolution.requestURL,
                 url: detailResolution.displayURL,
                 cover: cover,
-                desc: optionalSearchField(rule.intro, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState, transform: LegadoHtmlFormatter.format),
+                desc: optionalSearchField(rule.intro, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState, transform: { LegadoBookHelpFormatter.intro($0) }),
                 category: optionalSearchListField(rule.kind, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState),
                 status: nil,
                 lastChapterTitle: optionalSearchField(rule.lastChapter, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState),
@@ -801,7 +801,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                     analyzer: tools.ruleAnalyzer,
                     state: itemState
                 ),
-                desc: optionalSearchField(rule.intro, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState, transform: LegadoHtmlFormatter.format),
+                desc: optionalSearchField(rule.intro, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState, transform: { LegadoBookHelpFormatter.intro($0) }),
                 category: optionalSearchListField(rule.kind, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState),
                 status: nil,
                 lastChapterTitle: optionalSearchField(rule.lastChapter, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState),
@@ -3916,7 +3916,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         let intro = retainedBookInfoValue(
             field: "intro",
             previous: previousIntro,
-            transform: { LegadoHtmlFormatter.format($0) }
+            transform: { LegadoBookHelpFormatter.intro($0) }
         ) {
             // BookInfo calls Android getString with its default HTML4
             // unescape=true before HtmlFormatter. Do not change the generic

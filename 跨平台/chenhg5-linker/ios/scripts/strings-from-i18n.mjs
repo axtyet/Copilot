@@ -14,8 +14,8 @@ import { PHONE_WORDS } from "../../scripts/phone-words.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-const PREFIXES = ["reason.", "chg.", "sub.", "plan.", "req.", "pol.", "group.", "rules.", "mod.", "onb.", "imp.", "loc.", "sites.", "phone.", "asst.", "stats."];
-const KEYS = ["ag.title", "subdel.title", "ov.where", "ov.check", "ov.matched", "ov.modeOnly", "ov.uncertain", "ovr.undo", "ovr.undoChanged", "ovr.undoFailed", "q.timeout", "q.down", "subEdit.manual", "home.auto", "home.addSub", "home.noLine", "sites.r.reject",
+const PREFIXES = ["reason.", "chg.", "sub.", "plan.", "req.", "pol.", "group.", "rules.", "mod.", "onb.", "imp.", "loc.", "sites.", "phone.", "asst.", "stats.", "dur.", "temp."];
+const KEYS = ["ag.title", "set.note.denied", "subdel.title", "ov.where", "ov.check", "ov.matched", "ov.modeOnly", "ov.uncertain", "ovr.undo", "ovr.undoChanged", "ovr.undoFailed", "q.timeout", "q.down", "subEdit.manual", "home.auto", "home.addSub", "home.noLine", "sites.r.reject",
   // Subscription overrides, shown read-only (LNK-86); the editor's texts stay desktop-only.
   // Home, the tab bar and Settings > Appearance, in the desktop's words (docs/ios-design.md).
   "nav.home", "nav.locations", "nav.requests", "nav.settings",
@@ -25,7 +25,7 @@ const KEYS = ["ag.title", "subdel.title", "ov.where", "ov.check", "ov.matched", 
   "home.mode.smart", "home.mode.smartBody", "home.mode.allShort", "home.mode.allBody", "home.mode.pause", "home.mode.pauseBody",
   "q.great", "q.ok", "q.slow", "q.unknown", "ov.upload", "ov.download",
   // Sites & services: the route menu's words, shared with the desktop's Apps page.
-  "apps.follow", "apps.fastest", "apps.direct", "apps.pickCountry", "apps.pickLine", "apps.nodes", "apps.backToRule",
+  "apps.follow", "apps.fastest", "apps.direct", "apps.pickCountry", "apps.pickLine", "apps.nodes", "apps.backToRule", "route.goes", "share.copy", "share.copied",
   "page.loading", "page.loadFailed", "page.retry", "nav.policies", "nav.subscriptions", "nav.rules", "nav.advanced", "nav.sites", "nav.stats", "home.usage",
   "set.theme", "set.theme.system", "set.theme.light", "set.theme.dark",
   "set.accent", "set.accent.mist", "set.accent.sage", "set.accent.mint", "set.accent.clay", "set.accent.mono",

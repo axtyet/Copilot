@@ -23,7 +23,12 @@ import type {
   FeedProxyResponse,
   FolderProxyResponse,
   ProxyOverridePayload,
-  ProxyDomainMemoryItem, ProxySourceOverview, ProxyRule, ProxyRuleInput,
+ProxyDomainMemoryItem,
+  ProxySourceOverview,
+  ProxyRule,
+  ProxyRuleInput,
+  FeedStats,
+  SyncSourceAddPolicy,
 } from "@/types/api";
 import {
   LS_KEYS,
@@ -550,6 +555,8 @@ export async function createFeed(payload: {
   title?: string;
   type?: ContentType;
   isR18?: boolean;
+  /** 同步源额外字段（contexts 含 create 的声明字段；后端暂未消费时忽略） */
+  syncFields?: Record<string, string>;
 }): Promise<Feed> {
   return request<Feed>("/api/feeds", {
     method: "POST",
@@ -565,12 +572,34 @@ export async function updateFeed(
     folderId?: string;
     summaryPromptReminder?: string;
     sortOrder?: number;
+    /** 同步源托管订阅的新地址（普通 RSS 源仍走 updateFeedUrl 的合并流程） */
+    url?: string;
+    /** 同步源额外字段 map（空串 = 清除该字段）；编辑弹层传全量，批量设置传本次变化的局部 map；不传 = 不改 */
+    syncFields?: Record<string, string>;
   },
 ): Promise<Feed> {
   return request<Feed>(`/api/feeds/${id}`, {
     method: "PUT",
     body: JSON.stringify(payload),
   });
+}
+
+/**
+ * 读取「新增订阅」路由策略：当前是否有同步源插件接管新增，及其通用约束。
+ * 契约见设计定稿 §3.3 / §3.5；后端未启用 / 老版本时按 inactive 兜底。
+ */
+export function getSyncAddPolicy(): Promise<SyncSourceAddPolicy> {
+  return request<SyncSourceAddPolicy>("/api/sync-source/add-policy").then(
+    (data) => ({
+      active: Boolean(data?.active),
+      pluginId: data?.pluginId || undefined,
+      pluginName: data?.pluginName || undefined,
+      allowNestedFolders: data?.allowNestedFolders ?? true,
+      feedOperations: data?.feedOperations ?? [],
+      feedFields: data?.feedFields ?? [],
+      unavailableReason: data?.unavailableReason || undefined,
+    }),
+  );
 }
 
 /** 只挪文件夹、不动标题（52-5 自动分组用；走 updateFeed 会白白触发一次重抓取） */
@@ -980,6 +1009,12 @@ export async function markAllAsRead(params: MarkAllReadParams): Promise<void> {
 
 export async function getUnreadCounts(): Promise<UnreadCountsResponse> {
   return request<UnreadCountsResponse>("/api/unread-counts");
+}
+
+
+/** 单个订阅的条目统计（编辑订阅弹窗顶部统计条）：最新条目 / 近 28 天日均 / 过去 4 周。 */
+export async function getFeedStats(id: string): Promise<FeedStats> {
+  return request<FeedStats>(`/api/feeds/${id}/stats`);
 }
 
 export async function updateEntryStarred(

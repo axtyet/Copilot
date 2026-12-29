@@ -32,6 +32,7 @@ import {
   isPodcastCompleted,
   usePodcastPlayerStore,
 } from "@/stores/podcast-player-store";
+import { RecommendAvatarCard } from "@/components/recommend/RecommendAvatarCard";
 import type { Entry, Feed } from "@/types/api";
 
 interface PodcastEpisodeRowProps {
@@ -48,10 +49,18 @@ interface PodcastEpisodeRowProps {
   onLongPress?: (entry: Entry, point: { x: number; y: number }) => void;
   /** 试看态：整行不可交互、不弹右键菜单 */
   preview?: boolean;
-  /** 窄栏紧凑态（推荐视图混排）：小封面 + 右侧竖排队列/播放，避免标题被挤成两三个字 */
-  compact?: boolean;
   /** 推荐视图：在元信息行显示所属视图/类型标签（普通播客视图不显示） */
   showContentTypeBadge?: boolean;
+  /**
+   * 推荐视图混排：头像左列外壳（与推荐流文章卡 / 社媒卡同构——左列 20px 订阅图标，
+   * 右列顶行订阅名 + 日期，封面 / 标题 / 简介 / 播放操作全部排在头像右侧）。
+   * 原生播客视图不传，保持原卡片形态。
+   */
+  avatarAside?: boolean;
+  /** 预览开关：推荐视图里把头像 + 订阅栏 + 一句话摘要移到封面右侧（图左文右整行） */
+  mediaInlineHeader?: boolean;
+  /** 推荐视图头像未读数（「未读数」未读样式用） */
+  feedUnreadCount?: number;
 }
 
 function episodeDescription(entry: Entry): string {
@@ -65,6 +74,10 @@ function episodeDescription(entry: Entry): string {
  * 播客单集行（issue #13）：左 88px 封面 + 标题/节目名·时间·时长/一行简介 +
  * 右侧「加入队列 + 播放」同排居中对齐 + 底部已播进度条。
  * 时长不再挂在播放钮下方（会让右侧操作区一高一低），统一收进元信息行。
+ *
+ * 推荐视图混排传 `avatarAside`：改为头像左列外壳，顶行 = 订阅名 + 日期，
+ * 内容列内封面（64px）+ 标题 / 时长·字幕 / 摘要 / 类型徽标·理由·反馈 / 简介 / 进度，
+ * 队列与播放钮原样收进内容列最右的竖排按钮列。
  */
 export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
   entry,
@@ -77,8 +90,10 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
   onMarkAboveEntry,
   onLongPress,
   preview = false,
-  compact = false,
   showContentTypeBadge = false,
+  avatarAside = false,
+  mediaInlineHeader = false,
+  feedUnreadCount,
 }: PodcastEpisodeRowProps) {
   const { t } = useTranslation();
   const [thumbError, setThumbError] = useState(false);
@@ -184,6 +199,260 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
     else if (result === "removed") showToast(t("podcast.removed_from_queue"));
   }, [entry, feed, preview, t, toggleQueue]);
 
+  const coverNode = (
+    <div
+      className={cn(
+        "relative shrink-0 overflow-hidden rounded-xl bg-secondary",
+        avatarAside ? "size-[64px]" : "size-[72px] sm:size-[88px]",
+      )}
+    >
+      {authedCover && !thumbError ? (
+        <img
+          src={authedCover}
+          alt=""
+          className="size-full object-cover"
+          loading="lazy"
+          decoding="async"
+          onError={() => setThumbError(true)}
+        />
+      ) : feed?.iconPath && !iconError ? (
+        <img
+          src={apiUrl(`/icons/${feed.iconPath}`)}
+          alt=""
+          className="size-full object-cover"
+          loading="lazy"
+          decoding="async"
+          onError={() => setIconError(true)}
+        />
+      ) : (
+        <span className="flex size-full items-center justify-center text-muted-foreground/45">
+          <HeadphonesIcon className="size-8" />
+        </span>
+      )}
+    </div>
+  );
+
+  const transcriptBadge = entry.hasTranscript ? (
+    <span
+      role="img"
+      aria-label={t("podcast.has_transcript")}
+      title={t("podcast.has_transcript")}
+      className="inline-flex shrink-0 items-center text-primary/80"
+      data-testid="podcast-transcript-badge"
+    >
+      <Captions className="size-3.5" aria-hidden="true" />
+    </span>
+  ) : null;
+
+  const progressNode = showProgress && isCurrent ? (
+    <div
+      className="mt-1.5 min-w-0 cursor-default"
+      onClick={(event) => event.stopPropagation()}
+      onTouchStart={(event) => event.stopPropagation()}
+    >
+      <Slider
+        className="min-w-0 gap-0"
+        style={{ gridTemplateRows: "0 auto" }}
+        minValue={0}
+        maxValue={progressMax}
+        step={1}
+        value={progressValue}
+        aria-label={t("podcast.episode_progress")}
+        onChange={(next) => {
+          const value = Array.isArray(next) ? next[0] : next;
+          if (typeof value === "number") seek(value);
+        }}
+      >
+        <Slider.Track className="h-4 border-x-0 bg-transparent">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-secondary"
+          />
+          <Slider.Fill className="top-1/2 h-1 -translate-y-1/2 rounded-full bg-primary" />
+          <Slider.Thumb className="top-1/2 size-3 rounded-full border border-primary/30 bg-background shadow-sm [&::after]:hidden" />
+        </Slider.Track>
+      </Slider>
+      <div className="mt-0.5 flex items-center justify-between text-[11px] leading-none tabular-nums text-muted-foreground">
+        <span>{formatDuration(position) ?? "0:00"}</span>
+        <span>{formatDuration(total) ?? "--:--"}</span>
+      </div>
+    </div>
+  ) : showProgress ? (
+    <div className="mt-2.5 flex items-center gap-2.5">
+      <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
+        <div
+          className={cn(
+            "h-full rounded-full transition-[width] duration-300",
+            completed ? "bg-primary/55" : "bg-primary",
+          )}
+          style={{
+            width: `${completed ? 100 : progressPercent}%`,
+          }}
+        />
+      </div>
+      <span className="flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-muted-foreground">
+        {completed ? (
+          <>
+            <Check className="size-3" />
+            {t("podcast.completed")}
+          </>
+        ) : (
+          t("podcast.progress", {
+            time: formatDuration(position) ?? "0:00",
+          })
+        )}
+      </span>
+    </div>
+  ) : null;
+
+  // 右侧操作列：加入队列 + 播放钮（头像左列形态下原样收进内容列最右，竖排）
+  const actionButtons = onPlay ? (
+    <div
+      className={cn(
+        "flex shrink-0 items-center",
+        avatarAside ? "flex-col gap-0.5" : "gap-1.5 sm:gap-2",
+      )}
+    >
+      {entry.enclosureUrl && (
+        <Button
+          isIconOnly
+          size="sm"
+          variant="ghost"
+          aria-label={
+            inQueue
+              ? t("podcast.remove_from_queue")
+              : t("podcast.add_to_queue")
+          }
+          className={cn(
+            "rounded-full text-muted-foreground",
+            avatarAside ? "size-8" : "size-9",
+            inQueue && "bg-primary/10 text-primary",
+          )}
+          onPress={handleQueueClick}
+          onClick={(event) => event.stopPropagation()}
+        >
+          {inQueue ? (
+            <ListChecks className="size-4" />
+          ) : (
+            <ListPlus className="size-4" />
+          )}
+        </Button>
+      )}
+      <Button
+        isIconOnly
+        size="sm"
+        variant={isPlayingThis ? "primary" : "secondary"}
+        aria-label={
+          isPlayingThis ? t("podcast.pause") : t("podcast.play_episode")
+        }
+        className={cn("rounded-full", avatarAside ? "size-9" : "size-10")}
+        onPress={() => {
+          if (preview) return;
+          onPlay(entry, feed ?? undefined);
+        }}
+        onClick={(event) => event.stopPropagation()}
+      >
+        {isPlayingThis ? (
+          <Pause className="size-4 fill-current" />
+        ) : (
+          <Play className="size-4 fill-current" />
+        )}
+      </Button>
+    </div>
+  ) : null;
+
+  const contextMenuMount = (node: React.ReactNode) => {
+    if (preview || isMobile) return node;
+    return (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{node}</ContextMenuTrigger>
+        <EntryContextMenuContent
+          entry={entry}
+          feed={feed}
+          feedActions={feedMenu}
+          feedFolders={feedMenuFolders}
+          onMarkAbove={
+            onMarkAboveEntry ? () => onMarkAboveEntry(entry.id) : undefined
+          }
+        />
+      </ContextMenu>
+    );
+  };
+
+  if (avatarAside) {
+    // 推荐视图混排：头像左列外壳。顶行 = 订阅名 + 视图标签 + 理由 + 反馈 + 相对时间（贴右）；
+    // 顶行下方先是一句话摘要（在标题上面），再往后内容列 = 左封面 64px + 右列（标题 / 时长·字幕徽章 / 简介 / 进度）；
+    // 队列 + 播放钮原样收进内容列最右竖排按钮列。
+    // mediaInlineHeader 预览：头像 + 顶行 + 一句话摘要都收进封面右侧，整张卡变成「图左、右侧全部文字」。
+    const asideBody = (
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <h3 className="line-clamp-2 min-w-0 text-[14.5px] font-semibold leading-snug text-foreground transition-colors group-hover:text-primary sm:text-[15px]">
+            {title}
+          </h3>
+          {(durationLabel || entry.hasTranscript) && (
+            <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              {durationLabel && (
+                <span className="shrink-0 tabular-nums">{durationLabel}</span>
+              )}
+              {durationLabel && entry.hasTranscript && (
+                <span aria-hidden="true">·</span>
+              )}
+              {transcriptBadge}
+            </div>
+          )}
+          {description && (
+            <p className="mt-1.5 line-clamp-1 text-[13px] leading-relaxed text-muted-foreground/85">
+              {description}
+            </p>
+          )}
+          {progressNode}
+        </div>
+        {actionButtons}
+      </div>
+    );
+    const asideCard = (
+      <RecommendAvatarCard
+        entry={entry}
+        feed={feed}
+        feedUnreadCount={feedUnreadCount}
+        isUnread={!entry.read}
+        highlighted={isCurrent}
+        onSelectFeedFromEntry={onSelectFeedFromEntry}
+        timeLabel={relativeTime || null}
+        showContentTypeBadge={showContentTypeBadge}
+        inlineHeader={mediaInlineHeader}
+        mediaSlot={
+          mediaInlineHeader ? (
+            <R18Blur active={r18}>{coverNode}</R18Blur>
+          ) : undefined
+        }
+        rootProps={{
+          ...longPress.touchHandlers,
+          "data-entry-card": "",
+          "data-long-press-root": "",
+          "data-pull-row": "",
+          "data-testid": "podcast-episode-row",
+          onClick: handleOpen,
+        }}
+      >
+        {mediaInlineHeader ? (
+          <div className="mt-1.5 min-w-0">
+            <R18Blur active={r18}>{asideBody}</R18Blur>
+          </div>
+        ) : (
+          <R18Blur active={r18}>
+            <div className="mt-1.5 flex gap-2.5">
+              {coverNode}
+              {asideBody}
+            </div>
+          </R18Blur>
+        )}
+      </RecommendAvatarCard>
+    );
+    return contextMenuMount(asideCard);
+  }
+
   const card = (
     <div
       {...longPress.touchHandlers}
@@ -196,7 +465,7 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
         "group flex cursor-pointer rounded-2xl border transition-shadow",
         "border-transparent bg-transparent",
         !isCurrent && "hover:bg-item-hover",
-        compact ? "gap-2.5 p-2.5" : "gap-3.5 p-3 sm:gap-4 sm:p-3.5",
+        "gap-3.5 p-3 sm:gap-4 sm:p-3.5",
         // 选中态跟当前集走（暂停 / 刷新恢复后也保留），不只是正在播时；
         // 透明样式下选中只保留边框，不铺白底与投影。
         isCurrent && "border-primary/35",
@@ -206,41 +475,11 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
       <R18Blur
         active={r18}
         className={cn(
-          "flex flex-1",
-          compact ? "gap-2.5" : "gap-3.5 sm:gap-4",
+          "flex flex-1 gap-3.5 sm:gap-4",
         )}
       >
         {/* 封面 88px（紧凑态 64px） */}
-        <div
-          className={cn(
-            "relative shrink-0 overflow-hidden rounded-xl bg-secondary",
-            compact ? "size-[64px]" : "size-[72px] sm:size-[88px]",
-          )}
-        >
-          {authedCover && !thumbError ? (
-            <img
-              src={authedCover}
-              alt=""
-              className="size-full object-cover"
-              loading="lazy"
-              decoding="async"
-              onError={() => setThumbError(true)}
-            />
-          ) : feed?.iconPath && !iconError ? (
-            <img
-              src={apiUrl(`/icons/${feed.iconPath}`)}
-              alt=""
-              className="size-full object-cover"
-              loading="lazy"
-              decoding="async"
-              onError={() => setIconError(true)}
-            />
-          ) : (
-            <span className="flex size-full items-center justify-center text-muted-foreground/45">
-              <HeadphonesIcon className="size-8" />
-            </span>
-          )}
-        </div>
+        {coverNode}
 
         {/* 文字区 */}
         <div className="flex min-w-0 flex-1 flex-col justify-center">
@@ -251,12 +490,7 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
                 aria-hidden="true"
               />
             )}
-            <h3
-              className={cn(
-                "line-clamp-2 min-w-0 flex-1 font-semibold leading-snug text-foreground transition-colors group-hover:text-primary",
-                compact ? "text-[14px]" : "text-[15px]",
-              )}
-            >
+            <h3 className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold leading-snug text-foreground transition-colors group-hover:text-primary">
               {title}
             </h3>
             <EntryFeedbackButtons
@@ -267,7 +501,7 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
 
           {hasMeta && (
             <div className="mt-1 flex min-w-0 items-center gap-1 text-xs text-muted-foreground sm:gap-1.5">
-              {feed && !compact && (
+              {feed && (
                 <span className="hidden size-4 shrink-0 items-center justify-center rounded bg-secondary text-muted-foreground sm:flex">
                   <FeedIcon className="size-2.5" />
                 </span>
@@ -298,17 +532,7 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
               )}
               {(feed?.title || relativeTime || durationLabel) &&
                 entry.hasTranscript && <span aria-hidden="true">·</span>}
-              {entry.hasTranscript && (
-                <span
-                  role="img"
-                  aria-label={t("podcast.has_transcript")}
-                  title={t("podcast.has_transcript")}
-                  className="inline-flex shrink-0 items-center text-primary/80"
-                  data-testid="podcast-transcript-badge"
-                >
-                  <Captions className="size-3.5" aria-hidden="true" />
-                </span>
-              )}
+              {transcriptBadge}
             </div>
           )}
 
@@ -330,141 +554,14 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
             </p>
           )}
 
-          {showProgress && isCurrent ? (
-            <div
-              className="mt-1.5 min-w-0 cursor-default"
-              onClick={(event) => event.stopPropagation()}
-              onTouchStart={(event) => event.stopPropagation()}
-            >
-              <Slider
-                className="min-w-0 gap-0"
-                style={{ gridTemplateRows: "0 auto" }}
-                minValue={0}
-                maxValue={progressMax}
-                step={1}
-                value={progressValue}
-                aria-label={t("podcast.episode_progress")}
-                onChange={(next) => {
-                  const value = Array.isArray(next) ? next[0] : next;
-                  if (typeof value === "number") seek(value);
-                }}
-              >
-                <Slider.Track className="h-4 border-x-0 bg-transparent">
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-secondary"
-                  />
-                  <Slider.Fill className="top-1/2 h-1 -translate-y-1/2 rounded-full bg-primary" />
-                  <Slider.Thumb className="top-1/2 size-3 rounded-full border border-primary/30 bg-background shadow-sm [&::after]:hidden" />
-                </Slider.Track>
-              </Slider>
-              <div className="mt-0.5 flex items-center justify-between text-[11px] leading-none tabular-nums text-muted-foreground">
-                <span>{formatDuration(position) ?? "0:00"}</span>
-                <span>{formatDuration(total) ?? "--:--"}</span>
-              </div>
-            </div>
-          ) : showProgress ? (
-            <div className="mt-2.5 flex items-center gap-2.5">
-              <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
-                <div
-                  className={cn(
-                    "h-full rounded-full transition-[width] duration-300",
-                    completed ? "bg-primary/55" : "bg-primary",
-                  )}
-                  style={{
-                    width: `${completed ? 100 : progressPercent}%`,
-                  }}
-                />
-              </div>
-              <span className="flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-muted-foreground">
-                {completed ? (
-                  <>
-                    <Check className="size-3" />
-                    {t("podcast.completed")}
-                  </>
-                ) : (
-                  t("podcast.progress", {
-                    time: formatDuration(position) ?? "0:00",
-                  })
-                )}
-              </span>
-            </div>
-          ) : null}
+          {progressNode}
         </div>
       </R18Blur>
 
       {/* 右侧：加入队列 + 播放钮（同一行、中心对齐；时长在元信息行） */}
-      {onPlay && (
-        <div
-          className={cn(
-            "flex shrink-0 items-center",
-            compact ? "flex-col gap-0.5" : "gap-1.5 sm:gap-2",
-          )}
-        >
-          {entry.enclosureUrl && (
-            <Button
-              isIconOnly
-              size="sm"
-              variant="ghost"
-              aria-label={
-                inQueue
-                  ? t("podcast.remove_from_queue")
-                  : t("podcast.add_to_queue")
-              }
-              className={cn(
-                "rounded-full text-muted-foreground",
-                compact ? "size-8" : "size-9",
-                inQueue && "bg-primary/10 text-primary",
-              )}
-              onPress={handleQueueClick}
-              onClick={(event) => event.stopPropagation()}
-            >
-              {inQueue ? (
-                <ListChecks className="size-4" />
-              ) : (
-                <ListPlus className="size-4" />
-              )}
-            </Button>
-          )}
-          <Button
-            isIconOnly
-            size="sm"
-            variant={isPlayingThis ? "primary" : "secondary"}
-            aria-label={
-              isPlayingThis ? t("podcast.pause") : t("podcast.play_episode")
-            }
-            className={cn("rounded-full", compact ? "size-9" : "size-10")}
-            onPress={() => {
-              if (preview) return;
-              onPlay(entry, feed ?? undefined);
-            }}
-            onClick={(event) => event.stopPropagation()}
-          >
-            {isPlayingThis ? (
-              <Pause className="size-4 fill-current" />
-            ) : (
-              <Play className="size-4 fill-current" />
-            )}
-          </Button>
-        </div>
-      )}
+      {actionButtons}
     </div>
   );
 
-  if (preview || isMobile) return card;
-
-  return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>{card}</ContextMenuTrigger>
-      <EntryContextMenuContent
-        entry={entry}
-        feed={feed}
-        feedActions={feedMenu}
-        feedFolders={feedMenuFolders}
-        onMarkAbove={
-          onMarkAboveEntry ? () => onMarkAboveEntry(entry.id) : undefined
-        }
-      />
-    </ContextMenu>
-  );
+  return contextMenuMount(card);
 });

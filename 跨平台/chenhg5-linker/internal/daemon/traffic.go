@@ -26,6 +26,55 @@ type trafficState struct {
 
 const historyLen = 60
 
+// proxiedSpeed is how fast bytes go through lines. The core's own counters
+// do not tell lines from direct traffic, so sampleUsage adds up what the
+// connections on a line moved and marks each sample.
+type proxiedSpeed struct {
+	mu         sync.Mutex
+	at         time.Time // the sample the speed was last worked out at
+	up, down   int64     // bytes since then
+	ups, downs int64     // bytes per second before it
+}
+
+// add counts bytes of a connection on a line.
+func (p *proxiedSpeed) add(up, down int64) {
+	p.mu.Lock()
+	p.up += max(up, 0)
+	p.down += max(down, 0)
+	p.mu.Unlock()
+}
+
+// sampled ends a look at the connections. One right after another (a list
+// refresh, speedMinGap) leaves its bytes to the next. The first has none
+// before it: its bytes may be hours old.
+func (p *proxiedSpeed) sampled(now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.at.IsZero() {
+		p.at, p.up, p.down = now, 0, 0
+		return
+	}
+	dt := now.Sub(p.at)
+	if dt < speedMinGap {
+		return
+	}
+	p.ups, p.downs = int64(float64(p.up)/dt.Seconds()), int64(float64(p.down)/dt.Seconds())
+	p.at, p.up, p.down = now, 0, 0
+}
+
+// reset forgets it all: the core is off.
+func (p *proxiedSpeed) reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.at, p.up, p.down, p.ups, p.downs = time.Time{}, 0, 0, 0, 0
+}
+
+func (p *proxiedSpeed) speed() (up, down int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ups, p.downs
+}
+
 func (t *trafficState) add(now time.Time, up, down int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -86,6 +135,9 @@ func (s *Service) Traffic() api.Traffic {
 	out := api.Traffic{Running: s.core.Running(), UpBPS: t.upBPS, DownBPS: t.downBPS,
 		UpTotal: t.upTotal, DownTotal: t.downTotal, History: append([]api.TrafficPoint{}, t.history...)}
 	t.mu.Unlock()
+	if out.Running {
+		out.ProxiedUpBPS, out.ProxiedDownBPS = s.proxied.speed()
+	}
 	if st, ok := s.core.(core.Stats); ok && out.Running {
 		if up, down, err := st.Totals(); err == nil {
 			out.UpTotal, out.DownTotal = up, down

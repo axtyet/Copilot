@@ -40,7 +40,7 @@
 | **Поручить работу агенту** | Управлять тем же ядром через CLI, локальный HTTP API, сервер MCP и устанавливаемый навык (skill) — со структурированным выводом и пробным запуском (dry-run). Или спросить [встроенного ИИ-ассистента](docs/assistant.md), указав свой ключ API: он объясняет маршруты и предлагает изменения, а применяете их вы. |
 | **Разделять профили браузера** | Необязательное расширение для Dia/Chromium закрепляет отдельный профиль браузера за узлом и проверяет сайт перед открытием. |
 
-**Протоколы:** VLESS (REALITY / Vision), VMess, Shadowsocks (включая 2022 и поддерживаемые плагины), Trojan, Hysteria2, TUIC, SOCKS5 и HTTP(S). Транспорты: WebSocket, gRPC, HTTP/2, HTTPUpgrade и другие, с отпечатками uTLS. Подробности настройки и ограничения — в [справочнике по профилю](docs/profile.md).
+**Протоколы:** VLESS (REALITY / Vision), VMess, Shadowsocks (включая 2022 и поддерживаемые плагины), Trojan, Hysteria2, TUIC, Mieru, SOCKS5 и HTTP(S). Транспорты: WebSocket, gRPC, HTTP/2, HTTPUpgrade и другие, с отпечатками uTLS. Подробности настройки и ограничения — в [справочнике по профилю](docs/profile.md).
 
 ## Скачать
 
@@ -58,7 +58,7 @@
 | **Linux · x64 / ARM64 (Fedora)** | `Linker_<version>_linux_<arch>.rpm` | `sudo dnf install ./Linker_<version>_linux_<arch>.rpm`. CLI `linker` входит в пакет; обновления выходят в виде новых пакетов. Расширенный режим в Fedora пока не проверен (см. ниже). |
 | **Linux · x64 / ARM64 (любой дистрибутив)** | `Linker_<version>_linux_<arch>.AppImage` | Выполните для файла `chmod +x` и запустите его; он обновляется сам. Если нужна команда `linker` в `PATH`, возьмите архив CLI. |
 | **Роутеры с OpenWrt · arm64 / armv7 / x86-64** | `linker_<version>_openwrt_<arch>.ipk` (OpenWrt 24.10 и более ранние) или `.apk` (25.12 и новее) | Установите на роутере через `opkg install` или `apk add`: прокси заработает для всей локальной сети. См. [Linker на OpenWrt](docs/openwrt.md). |
-| **Android · телефоны и планшеты (8.0 и новее)** | `Linker_<version>_android_arm64-v8a.apk` | Скачайте на телефон и откройте, чтобы установить (если система спросит, разрешите установку из браузера или файлового менеджера). `_android_universal.apk` работает на любом устройстве. Linker работает как VPN; новые APK ставятся поверх старых, серверы сохраняются. См. [Linker для Android](android/README.md). |
+| **Android · телефоны и планшеты (8.0 и новее)** | [`Linker_<version>_android_arm64-v8a.apk`](https://github.com/chenhg5/linker/releases?q=%22Linker+for+Android%22&expanded=true) | Скачайте на телефон и откройте, чтобы установить (если система спросит, разрешите установку из браузера или файлового менеджера). `_android_universal.apk` подходит и для устройств Intel (x86_64). Linker работает как VPN; новые APK ставятся поверх старых, серверы сохраняются. См. [Linker для Android](android/README.md). |
 | **iPhone и iPad** | TestFlight (бета) | В App Store пока нет. Попросите приглашение в TestFlight в [группе Telegram](https://t.me/+drzztMGCujJkYjY1). |
 | **Linux-сервер (без рабочего стола) · x64 / ARM64** | `linker_<version>_linux_<arch>.tar.gz` | `sudo ./linker-linux-<arch> server install`: служба systemd, которой вы управляете из браузера. См. [Linker на Linux-сервере](docs/linux-server.md). |
 | **CLI · macOS / Windows / Linux** | архивы `linker_<version>_<os>_<arch>` | Распакуйте исполняемый файл и поместите его в каталог из `PATH`. Вместе с приложением он не обновляется: если он намного старше приложения, команды сообщают об этом в stderr. |

@@ -101,7 +101,7 @@ enum AfcIO {
             var offset = 0
             while offset < data.count {
                 try checkCancelled?()
-                let chunk = min(128 * 1024, data.count - offset)
+                let chunk = min(64 * 1024, data.count - offset)
                 if let err = afc_file_write(handle.file, base + offset, chunk) {
                     let detail = describe(err)
                     idevice_error_free(err)
@@ -124,12 +124,15 @@ enum AfcIO {
         }
     }
 
-    static func listDirectory(client: OpaquePointer, path: String) -> [String] {
+    /// Returns nil when the directory could not be listed (for example the
+    /// connection is already closed), so callers never mistake a failed listing
+    /// for an empty directory.
+    static func listDirectory(client: OpaquePointer, path: String) -> [String]? {
         var entries: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>? = nil
         var count = 0
         if let err = path.withCString({ afc_list_directory(client, $0, &entries, &count) }) {
             idevice_error_free(err)
-            return []
+            return nil
         }
         guard let entries else { return [] }
         defer {
@@ -153,5 +156,31 @@ enum AfcIO {
             return false
         }
         return true
+    }
+
+    /// Opens an existing file for appending (used when an interrupted upload is
+    /// resumed after reconnecting the tunnel).
+    static func openAppend(client: OpaquePointer, path: String) throws -> WriteHandle {
+        var file: OpaquePointer? = nil
+        if let err = path.withCString({ afc_file_open(client, $0, AfcAppend, &file) }) {
+            let detail = describe(err)
+            idevice_error_free(err)
+            throw Failure(message: String(format: L("打开 %@ 追加写入失败：%@"), String(path), String(detail)))
+        }
+        guard let file else { throw Failure(message: String(format: L("AFC 文件句柄为空：%@"), String(path))) }
+        return WriteHandle(file: file, path: path)
+    }
+
+    /// Returns the size of a file on the device, or nil when it cannot be read.
+    static func fileSize(client: OpaquePointer, path: String) -> Int? {
+        var info = AfcFileInfo()
+        let err = path.withCString { afc_get_file_info(client, $0, &info) }
+        if let err {
+            idevice_error_free(err)
+            return nil
+        }
+        let size = Int(info.size)
+        afc_file_info_free(&info)
+        return size
     }
 }

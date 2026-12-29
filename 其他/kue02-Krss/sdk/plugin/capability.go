@@ -45,6 +45,7 @@ const (
 // 不该被前端当成通用能力随便打。
 var capabilityWords = map[string]bool{
 	PermissionThemeWrite: true,
+	PermissionSyncSource: true,
 }
 
 // IsCapabilityWord 该词是不是一个「按 key 派发」的能力词。

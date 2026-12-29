@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -114,6 +115,19 @@ func IsEncrypted(b []byte) bool {
 		Format string `json:"format"`
 	}
 	return json.Unmarshal(b, &h) == nil && h.Format == EncryptedFormat
+}
+
+// IsBackup reports whether b looks like a backup file, encrypted or not.
+func IsBackup(b []byte) bool {
+	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
+	// Most of what is asked about is no backup, and can be large.
+	if !bytes.Contains(b, []byte(Format)) {
+		return false
+	}
+	var h struct {
+		Format string `json:"format"`
+	}
+	return json.Unmarshal(b, &h) == nil && (h.Format == Format || h.Format == EncryptedFormat)
 }
 
 // Decrypt opens an encrypted backup: ErrPassphrase when the passphrase

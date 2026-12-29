@@ -42,29 +42,16 @@ struct LANReadingSheet: View {
     }
 
     var body: some View {
-        CompatibleNavigationRoot {
-            VStack(spacing: 0) {
-                AppChromeBar(
-                    title: "局域网阅读",
-                    leading: { Color.clear.frame(width: 56, height: AppControlMetrics.minimumTouchTarget) },
-                    trailing: {
-                        Button("完成") { close() }
-                            .buttonStyle(AppPressableButtonStyle())
-                            .appChromeFont(size: 16, weight: .medium)
-                            .foregroundStyle(XiangseStyle.accent)
-                            .frame(width: 56, alignment: .trailing)
-                            .frame(minHeight: AppControlMetrics.minimumTouchTarget, alignment: .trailing)
-                            .accessibilityIdentifier("lanReading.done")
-                    }
-                )
-                content
-            }
-            .appCanvasBackgroundCompat(InkPaper.groupedCanvas)
+        content
             .tint(XiangseStyle.accent)
+            .navigationTitle("局域网阅读")
+            .navigationBarTitleDisplayMode(.inline)
+            .hidesNavigationBarCompat(false)
+            .immersiveNavigationBarCompat()
             .overlay(alignment: .top) {
                 if let hint = refreshHint {
                     Text(hint)
-                        .appFont(size: 12, weight: .medium)
+                        .font(.footnote.weight(.medium))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 14)
@@ -72,16 +59,14 @@ struct LANReadingSheet: View {
                         .background(RoundedRectangle(cornerRadius: 12).fill(AppPalette.hudBackground))
                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.16), lineWidth: 0.5))
                         .padding(.horizontal, 32)
-                        .padding(.top, 92)
+                        .padding(.top, 16)
                         .transition(.opacity)
                         .allowsHitTesting(false)
                         .accessibilityIdentifier("lanReading.refreshHint")
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: refreshHint)
-            .hidesNavigationBarCompat(isNavigationRoot: true)
-        }
-        .task {
+            .task {
             if !premiumGate.allows(.lanReading) {
                 service.stop()
                 dismiss()
@@ -129,7 +114,7 @@ struct LANReadingSheet: View {
             connectionSection.inkListRowSurface()
             if let message = service.errorMessage, !message.isEmpty {
                 Section {
-                    Text(message).appFont(size: 14).foregroundStyle(destructiveText)
+                    Text(message).font(.subheadline).foregroundStyle(destructiveText)
                 }
                 .inkListRowSurface()
             }
@@ -151,9 +136,9 @@ struct LANReadingSheet: View {
                     .foregroundStyle(service.isSharing ? Color.green : InkPaper.secondaryText)
                     .frame(width: 26)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("局域网服务").appFont(size: 15, weight: .medium)
+                    Text("局域网服务")
                     Text(service.isSharing ? "已开启 · 同一 Wi‑Fi 可直接访问" : "已关闭 · 打开后开始共享所选书架")
-                        .appFont(size: 12).foregroundStyle(InkPaper.secondaryText)
+                        .font(.footnote).foregroundStyle(InkPaper.secondaryText)
                 }
                 Spacer(minLength: 0)
                 Toggle("局域网阅读", isOn: shareBinding)
@@ -193,12 +178,12 @@ struct LANReadingSheet: View {
                         Button { copyAddress(url) } label: {
                             VStack(spacing: 6) {
                                 Text(url)
-                                    .font(.system(size: 16, weight: .semibold, design: .monospaced))
+                                    .font(.system(.callout, design: .monospaced).weight(.semibold))
                                     .foregroundStyle(XiangseStyle.accent)
                                     .multilineTextAlignment(.center)
                                     .frame(maxWidth: .infinity)
                                 Label(copied ? "已复制地址" : "轻点地址复制", systemImage: copied ? "checkmark.circle.fill" : "doc.on.doc")
-                                    .appFont(size: 13, weight: .medium)
+                                    .font(.subheadline.weight(.medium))
                                     .foregroundStyle(copied ? .green : XiangseStyle.accent)
                             }
                             .padding(13)
@@ -215,12 +200,12 @@ struct LANReadingSheet: View {
                         .accessibilityIdentifier("lanReading.address")
                         if let notice = service.serviceNotice {
                             Label(notice, systemImage: "info.circle")
-                                .appFont(size: 12)
+                                .font(.footnote)
                                 .foregroundStyle(.orange)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         Text("电脑与手机需连接同一 Wi‑Fi，在浏览器打开上面的地址即可直接进入书架。局域网内任何能打开该地址的设备都可以访问并保存进度，请仅在可信的私人 Wi‑Fi 使用；普通 HTTP 连接未加密，共享会保持到你手动关闭或退出 App。")
-                            .appFont(size: 12)
+                            .font(.footnote)
                             .foregroundStyle(InkPaper.secondaryText)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -228,16 +213,16 @@ struct LANReadingSheet: View {
                 default:
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
-                        Text("正在启动局域网服务…").appFont(size: 14).foregroundStyle(InkPaper.secondaryText)
+                        Text("正在启动局域网服务…").font(.subheadline).foregroundStyle(InkPaper.secondaryText)
                     }
                     .padding(.vertical, 6)
                 }
             } else if case .failed = service.serverState {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("未能开启共享", systemImage: "wifi.exclamationmark")
-                        .appChromeFont(size: 16, weight: .semibold).foregroundStyle(destructiveText)
+                        .font(.headline).foregroundStyle(destructiveText)
                     Text("请检查上方「局域网服务」开关、地址与端口设置，或查看下方提示。")
-                        .appFont(size: 13).foregroundStyle(InkPaper.secondaryText)
+                        .font(.subheadline).foregroundStyle(InkPaper.secondaryText)
                     Button("重新开启") { requestStartSharing() }
                         .buttonStyle(.borderedProminent)
                 }
@@ -245,9 +230,9 @@ struct LANReadingSheet: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("共享已关闭", systemImage: "wifi.slash")
-                        .appChromeFont(size: 16, weight: .semibold).foregroundStyle(InkPaper.secondaryText)
+                        .font(.headline).foregroundStyle(InkPaper.secondaryText)
                     Text("打开上方「局域网服务」开关即可按勾选的书架开始共享。")
-                        .appFont(size: 13).foregroundStyle(InkPaper.secondaryText)
+                        .font(.subheadline).foregroundStyle(InkPaper.secondaryText)
                 }
                 .padding(.vertical, 6)
             }
@@ -258,8 +243,8 @@ struct LANReadingSheet: View {
         HStack(spacing: 10) {
             Image(systemName: "wifi").font(.system(size: 20)).foregroundStyle(.green)
             VStack(alignment: .leading, spacing: 2) {
-                Text("局域网服务已就绪").appFont(size: 15, weight: .semibold)
-                Text("正在共享 \(service.selectedShelfIDs.count) 个书架 · \(service.sharedCount) 本").appFont(size: 12).foregroundStyle(InkPaper.secondaryText)
+                Text("局域网服务已就绪").font(.headline)
+                Text("正在共享 \(service.selectedShelfIDs.count) 个书架 · \(service.sharedCount) 本").font(.footnote).foregroundStyle(InkPaper.secondaryText)
             }
             Spacer(minLength: 0)
         }
@@ -269,7 +254,7 @@ struct LANReadingSheet: View {
         Section {
             if service.shareShelves.isEmpty {
                 Text(service.loading ? "正在读取书架…" : "书架暂无可共享的分组。")
-                    .appFont(size: 14).foregroundStyle(InkPaper.secondaryText)
+                    .font(.subheadline).foregroundStyle(InkPaper.secondaryText)
             } else {
                 ForEach(service.shareShelves) { shelf in
                     let selected = service.selectedShelfIDs.contains(shelf.id)
@@ -279,10 +264,10 @@ struct LANReadingSheet: View {
                                 .font(.system(size: 21))
                                 .foregroundStyle(selected ? XiangseStyle.accent : Color.secondary)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(shelf.name).appFont(size: 15, weight: .medium)
+                                Text(shelf.name)
                                     .foregroundStyle(InkPaper.primaryText).lineLimit(1)
                                 Text(shelf.count > 0 ? "\(shelf.count) 本可在网页阅读" : "暂无可共享的书籍")
-                                    .appFont(size: 12).foregroundStyle(InkPaper.secondaryText)
+                                    .font(.footnote).foregroundStyle(InkPaper.secondaryText)
                             }
                             Spacer(minLength: 0)
                         }
@@ -296,7 +281,7 @@ struct LANReadingSheet: View {
             }
             if let saved = service.lastSaved {
                 Text("上次保存阅读进度：\(saved.formatted(date: .omitted, time: .shortened))")
-                    .appFont(size: 12).foregroundStyle(InkPaper.secondaryText)
+                    .font(.footnote).foregroundStyle(InkPaper.secondaryText)
             }
         } header: {
             Text("共享内容").foregroundStyle(InkPaper.secondaryText)
@@ -321,7 +306,7 @@ struct LANReadingSheet: View {
                 HStack(spacing: 10) {
                     Image(systemName: "laptopcomputer.and.iphone").foregroundStyle(InkPaper.secondaryText)
                     Text("还没有设备访问，打开上方地址即可直接进入书架")
-                        .appFont(size: 14).foregroundStyle(InkPaper.secondaryText)
+                        .font(.subheadline).foregroundStyle(InkPaper.secondaryText)
                 }
                 .padding(.vertical, 2)
             } else {
@@ -329,9 +314,9 @@ struct LANReadingSheet: View {
                     HStack(spacing: 12) {
                         Image(systemName: "laptopcomputer").foregroundStyle(XiangseStyle.accent)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(visit.name).appFont(size: 15, weight: .medium)
+                            Text(visit.name)
                             Text("最近访问 \(visit.lastSeen.formatted(date: .omitted, time: .shortened))" + (visit.saves > 0 ? " · 保存进度 \(visit.saves) 次" : ""))
-                                .appFont(size: 12).foregroundStyle(InkPaper.secondaryText)
+                                .font(.footnote).foregroundStyle(InkPaper.secondaryText)
                         }
                         Spacer(minLength: 0)
                     }
@@ -353,7 +338,7 @@ struct LANReadingSheet: View {
                 keyboard: .numberPad, identifier: "lanReading.portField")
             if !service.addresses.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("本机当前可用地址").appFont(size: 12).foregroundStyle(InkPaper.secondaryText)
+                    Text("本机当前可用地址").font(.footnote).foregroundStyle(InkPaper.secondaryText)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(service.addresses, id: \.self) { address in
@@ -361,7 +346,7 @@ struct LANReadingSheet: View {
                                     hostInput = address
                                 } label: {
                                     Text(address)
-                                        .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                        .font(.system(.footnote, design: .monospaced).weight(.medium))
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 6)
                                         .background(Capsule().fill(hostInput == address ? XiangseStyle.accent.opacity(0.14) : InkPaper.fieldFill))
@@ -397,9 +382,9 @@ struct LANReadingSheet: View {
     private func connectionField(_ label: String, placeholder: String, text: Binding<String>,
                                  keyboard: UIKeyboardType, identifier: String) -> some View {
         HStack(spacing: 10) {
-            Text(label).appFont(size: 14).foregroundStyle(InkPaper.secondaryText).frame(width: 82, alignment: .leading)
+            Text(label).font(.subheadline).foregroundStyle(InkPaper.secondaryText).frame(width: 88, alignment: .leading)
             TextField(placeholder, text: text)
-                .font(.system(size: 15, design: .monospaced))
+                .font(.system(.body, design: .monospaced))
                 .keyboardType(keyboard)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -479,10 +464,6 @@ struct LANReadingSheet: View {
                 alertMessage = error.localizedDescription
             }
         }
-    }
-
-    private func close() {
-        dismiss()
     }
 
     private func setScreenAwake(_ awake: Bool) {

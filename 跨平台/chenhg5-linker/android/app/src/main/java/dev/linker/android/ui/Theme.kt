@@ -88,6 +88,12 @@ data class LinkerColors(
     /** Text and icons on an accent fill (the desktop's text-bg on bg-accent). */
     val onAccent get() = bg
 
+    /**
+     * The chosen option of a segmented control: lighter than its track. In
+     * dark mode the panel itself would be darker than the track.
+     */
+    val raised: Color get() = if (dark) Color(62, 62, 68) else panel
+
     /** The accent at [alpha] over the panel, as an opaque colour (bg-accent/15 on a card). */
     fun tint(alpha: Float) = accent.copy(alpha = alpha).compositeOver(panel)
 

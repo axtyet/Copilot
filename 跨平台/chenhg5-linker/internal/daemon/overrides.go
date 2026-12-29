@@ -178,6 +178,17 @@ func (s *Service) keepSecrets(p *profile.Profile, kept keptSecrets) error {
 		return out
 	}
 	bi, ai := insecure(before), insecure(after)
+	// A chain whose exit is such a node is a copy of it that connects via
+	// the entry: a new or changed one needs the secret given again too.
+	hops := map[[2]string]bool{}
+	for _, c := range before.ChainStates {
+		hops[[2]string{c.Entry, c.Exit}] = true
+	}
+	for _, c := range after.ChainStates {
+		if slices.Contains(kept.nodes, c.Exit) && !hops[[2]string{c.Entry, c.Exit}] {
+			return placeholderErr(c.Exit, "a chain now connects the node via another line or group; give its password or key again")
+		}
+	}
 	for _, name := range kept.nodes {
 		if _, ok := ai[name]; !ok {
 			continue

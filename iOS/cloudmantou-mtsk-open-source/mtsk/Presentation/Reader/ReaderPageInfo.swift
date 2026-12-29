@@ -307,11 +307,11 @@ public extension ReaderPageInfoBars {
 }
 
 /// 某一栏（页眉或页脚）在指定页面上实际会显示的模块。
-/// 规则：书名仅在章节首页显示；**同一侧**同时存在书名与章节标题时，章节首页只显示书名、
-/// 其余页显示章节标题。左右两侧互相独立——左侧有书名不会影响右侧放置的章节标题。
+/// 规则：**同一侧**同时存在书名与章节标题时，章节首页只显示书名、其余页显示章节标题；
+/// 书名单独放在一侧时每页常驻显示。左右两侧互相独立。
 public enum ReaderPageInfoModuleResolver {
-    /// - Parameter suppressesChapterTitleForHeading: 章首页实际显示章首大标题时为 true：
-    ///   整栏没有任何书名模块时隐藏章节标题，避免与正文大标题重复（与分页页眉规则一致）。
+    /// - Parameter suppressesChapterTitleForHeading: 仅用于页眉。章首页实际显示章首大标题时为 true：
+    ///   隐藏页眉任意一侧的章节标题，避免与紧邻的正文大标题重复；页脚不传 true。
     public static func visibleKinds(
         leading: [ReaderPageInfoModuleKind],
         trailing: [ReaderPageInfoModuleKind],
@@ -320,25 +320,20 @@ public enum ReaderPageInfoModuleResolver {
         hasBookPage: Bool,
         suppressesChapterTitleForHeading: Bool = false
     ) -> (leading: [ReaderPageInfoModuleKind], trailing: [ReaderPageInfoModuleKind]) {
-        let barHasBookTitle = leading.contains(.bookTitle) || trailing.contains(.bookTitle)
-        let hidesChapterTitleForHeading = isChapterFirstPage
-            && suppressesChapterTitleForHeading
-            && !barHasBookTitle
-        func isVisible(_ kind: ReaderPageInfoModuleKind, sideHasBookTitle: Bool) -> Bool {
-            switch kind {
-            case .bookTitle: return isChapterFirstPage
-            case .chapterTitle: return !(isChapterFirstPage && (sideHasBookTitle || hidesChapterTitleForHeading))
-            case .batteryIcon, .batteryLevel: return hasBatteryLevel
-            case .bookPage: return hasBookPage
-            default: return true
+        let hidesChapterTitleForHeading = isChapterFirstPage && suppressesChapterTitleForHeading
+        func filterSide(_ kinds: [ReaderPageInfoModuleKind]) -> [ReaderPageInfoModuleKind] {
+            let alternatesTitlePair = kinds.contains(.bookTitle) && kinds.contains(.chapterTitle)
+            return kinds.filter { kind in
+                switch kind {
+                case .bookTitle: return !alternatesTitlePair || isChapterFirstPage
+                case .chapterTitle: return !(isChapterFirstPage && (alternatesTitlePair || hidesChapterTitleForHeading))
+                case .batteryIcon, .batteryLevel: return hasBatteryLevel
+                case .bookPage: return hasBookPage
+                default: return true
+                }
             }
         }
-        let leadingHasBookTitle = leading.contains(.bookTitle)
-        let trailingHasBookTitle = trailing.contains(.bookTitle)
-        return (
-            leading.filter { isVisible($0, sideHasBookTitle: leadingHasBookTitle) },
-            trailing.filter { isVisible($0, sideHasBookTitle: trailingHasBookTitle) }
-        )
+        return (filterSide(leading), filterSide(trailing))
     }
 }
 

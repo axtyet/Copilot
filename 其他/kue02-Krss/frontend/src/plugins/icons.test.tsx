@@ -7,8 +7,8 @@ import { PluginIcon } from "./icons";
  * 关键约束不变：只认白名单里的名字，未知名返回 null（该贡献项就没有图标），不崩。
  */
 describe("PluginIcon 白名单（P3 新增 video / article）", () => {
-  it("video 与 article 都能解析出 svg", () => {
-    for (const name of ["video", "article"]) {
+  it("video / article / miniflux 都能解析出 svg", () => {
+    for (const name of ["video", "article", "miniflux"]) {
       const { container, unmount } = render(<PluginIcon name={name} />);
       expect(container.querySelector("svg")).not.toBeNull();
       unmount();

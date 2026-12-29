@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kue02/krss/sdk/model"
+	"krss/backend/internal/repository"
 	"krss/backend/internal/service"
 	"krss/backend/pkg/network"
 )
@@ -49,7 +50,7 @@ func (f *feedRepoStub) Create(context.Context, model.Feed) (model.Feed, error) {
 
 func (f *feedRepoStub) GetByID(ctx context.Context, id int64) (model.Feed, error) {
 	if f.getByIDFn == nil {
-		panic("not implemented")
+		return model.Feed{}, errors.New("feed not found")
 	}
 	return f.getByIDFn(ctx, id)
 }
@@ -143,6 +144,10 @@ func (f *feedRepoStub) ClearAllConditionalGet(ctx context.Context) (int64, error
 
 func (f *feedRepoStub) UpdateSiteURL(context.Context, int64, string) error {
 	panic("not implemented")
+}
+
+func (f *feedRepoStub) GetStats(context.Context, int64, time.Time) (repository.FeedStats, error) {
+	return repository.FeedStats{}, nil
 }
 
 func (f *feedRepoStub) UpdateSortOrder(context.Context, int64, int64) error {

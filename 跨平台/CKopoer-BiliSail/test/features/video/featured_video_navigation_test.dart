@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:bili_danmaku/bili_danmaku.dart' show DanmakuOverlay;
 import 'package:bili_player/bili_player.dart'
     show PlaybackPhase, PlaybackPresentationControl, VideoSurface;
 import 'package:bilisail/app/shell.dart';
@@ -43,6 +44,7 @@ import 'package:bilisail/shared/ui/featured_paging_scope.dart';
 import 'package:bilisail/shared/ui/measured_list_view.dart';
 import 'package:bilisail/shared/ui/playback_navigation.dart';
 import 'package:bilisail/shared/ui/playback_page_commands.dart';
+import 'package:bilisail/shared/ui/player_picture.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -88,6 +90,12 @@ void main() {
           expect(
             find.byType(MiniPlayer),
             mode == 'mini' ? findsOneWidget : findsNothing,
+          );
+          expect(
+            tester
+                .widget<DanmakuOverlay>(find.byType(DanmakuOverlay))
+                .controller,
+            same(session.danmaku),
           );
           expect(
             find.byKey(const ValueKey('fake-card-video-surface')),
@@ -163,6 +171,56 @@ void main() {
   }
 
   for (final seeded in [false, true]) {
+    testWidgets(
+      '${seeded ? 'Story' : 'featured'} restores a pinched picture above the action bar',
+      (tester) async {
+        final session = await _pumpPlayer(
+          tester,
+          _Videos(),
+          _PlaybackEngine(),
+          _FeaturedWindow(tester),
+          seeded: seeded,
+        );
+        // The horizontal action bar overlaps the restore button in a short view.
+        tester.view.physicalSize = Size(seeded ? 390 : 520, 320);
+        await tester.pumpAndSettle();
+        final surface = find.byKey(const ValueKey('player-surface-tap-target'));
+        final center = tester.getCenter(surface);
+        final left = await tester.startGesture(center - const Offset(40, 0));
+        final right = await tester.startGesture(center + const Offset(40, 0));
+        await left.moveBy(const Offset(-20, 0));
+        await right.moveBy(const Offset(20, 0));
+        await left.up();
+        await right.up();
+        await tester.pumpAndSettle();
+        final picture = tester
+            .widget<PlayerPicture>(find.byType(PlayerPicture))
+            .controller;
+        expect(picture.value.scale, greaterThan(1));
+
+        await tester.tap(surface);
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+        final restore = find.byKey(const ValueKey('player-restore-picture'));
+        final actions = tester.getRect(find.byType(FeaturedVideoActions));
+        expect(actions.contains(tester.getCenter(restore)), isTrue);
+        final controls = find.byKey(const ValueKey('player-controls'));
+        expect(
+          tester.getBottomLeft(restore).dy,
+          lessThan(tester.getTopLeft(controls).dy),
+        );
+        expect(restore.hitTestable(), findsOneWidget);
+        await tester.tap(restore);
+        await tester.pumpAndSettle();
+        expect(picture.value, PlayerPictureController.identity);
+        expect(restore, findsNothing);
+        expect(session.part?.cid, '1');
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+
     testWidgets(
       'fullscreen ${seeded ? 'Story' : 'featured'} keeps actions and panels on the selected clip',
       (tester) async {
@@ -243,6 +301,64 @@ void main() {
         expect(window.changes, ['fullscreen', 'restore']);
         expect(find.text('片段 3').hitTestable(), findsOneWidget);
         expect(comments.hitTestable(), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+  }
+
+  for (final (key, title, switchKey) in [
+    (LogicalKeyboardKey.keyX, '视频信息', LogicalKeyboardKey.keyC),
+    (LogicalKeyboardKey.keyC, '评论', LogicalKeyboardKey.keyW),
+  ]) {
+    testWidgets(
+      'featured panel shortcut toggles $title without leaving fullscreen',
+      (tester) async {
+        final window = _FeaturedWindow(tester);
+        final settings = ValueNotifier(
+          const AppSettings.defaults().copyWith(
+            shortcuts: const ShortcutSettings.defaults()
+                .withKeys(ShortcutAction.nextPart, ['M'])
+                .withKeys(ShortcutAction.toggleVideoDescription, ['X']),
+          ),
+        );
+        addTearDown(settings.dispose);
+        final session = await _pumpPlayer(
+          tester,
+          _Videos(withPanelContent: true),
+          _PlaybackEngine(),
+          window,
+          settings: settings,
+        );
+        final panel = find.byKey(const ValueKey('featured-info-panel'));
+        final heading = find.descendant(of: panel, matching: find.text(title));
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        await press(LogicalKeyboardKey.keyF);
+        expect(panel, findsNothing);
+        await press(key);
+        expect(window.changes, ['fullscreen']);
+        expect(heading, findsOneWidget);
+        await press(key);
+        expect(panel, findsNothing);
+        await press(key);
+        await press(switchKey);
+        expect(heading, findsNothing);
+        expect(panel, findsOneWidget);
+        await press(LogicalKeyboardKey.escape);
+        expect(panel, findsNothing);
+        expect(window.changes, ['fullscreen']);
+        await press(LogicalKeyboardKey.escape);
+        expect(window.changes, ['fullscreen', 'restore']);
+        await press(key);
+        expect(heading, findsOneWidget);
+        await press(key);
+        expect(panel, findsNothing);
+        expect(session.part?.cid, '1');
         await tester.pumpWidget(const SizedBox());
         await tester.pumpAndSettle();
       },
@@ -1801,19 +1917,21 @@ void main() {
     );
   }
 
-  for (final (seeded, hasReturn) in [
-    (false, false),
-    (true, false),
-    (true, true),
+  for (final (seeded, hasReturn, detached) in [
+    (false, false, false),
+    (true, false, false),
+    (true, true, false),
+    (true, true, true),
   ]) {
     testWidgets(
-      'featured player navigation (seeded: $seeded, return: $hasReturn)',
+      'featured player navigation (seeded: $seeded, return: $hasReturn, detached: $detached)',
       (tester) async {
         _size(tester, 390);
         final showWorkspaceNavigation =
             seeded &&
             (defaultTargetPlatform == TargetPlatform.android ||
-                defaultTargetPlatform == TargetPlatform.iOS);
+                defaultTargetPlatform == TargetPlatform.iOS ||
+                detached);
         final videos = _Videos();
         final back = PageBackController();
         addTearDown(back.dispose);
@@ -1850,6 +1968,7 @@ void main() {
                     onBack: () => backs++,
                     onHome: () => homes++,
                     showInPlayer: !showWorkspaceNavigation,
+                    replacesWindowButtons: detached,
                     child: _screen(
                       videos,
                       seeded: seeded,
@@ -1932,13 +2051,15 @@ void main() {
         await tester.pumpWidget(const SizedBox());
         await tester.pumpAndSettle();
       },
-      variant: TargetPlatformVariant({
-        TargetPlatform.android,
-        TargetPlatform.iOS,
-        TargetPlatform.linux,
-        TargetPlatform.macOS,
-        TargetPlatform.windows,
-      }),
+      variant: detached
+          ? TargetPlatformVariant.only(TargetPlatform.macOS)
+          : TargetPlatformVariant({
+              TargetPlatform.android,
+              TargetPlatform.iOS,
+              TargetPlatform.linux,
+              TargetPlatform.macOS,
+              TargetPlatform.windows,
+            }),
     );
   }
 }
@@ -2114,6 +2235,7 @@ Future<PlaybackSession> _pumpPlayer(
         playbackSessionProvider.overrideWithValue(session),
       ],
       child: InputTestApp(
+        shortcuts: values.value.shortcuts,
         builder: AppNoticeHost.builder,
         home: Scaffold(
           body: _screen(

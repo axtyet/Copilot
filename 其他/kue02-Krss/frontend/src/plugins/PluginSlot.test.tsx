@@ -194,4 +194,5 @@ describe("PluginSlot", () => {
     expect(mutateMock).not.toHaveBeenCalled();
     expect(screen.queryByText("确定要清空吗？")).toBeNull();
   });
+
 });

@@ -46,6 +46,8 @@ struct MediaCatalogSheet: View {
             conversionMode: fanjianMode
         )
         .task { await reload() }
+        .hidesNavigationBarCompat()
+        .hidesTabBarOnPush()
     }
 
     private var currentChapterID: String? {

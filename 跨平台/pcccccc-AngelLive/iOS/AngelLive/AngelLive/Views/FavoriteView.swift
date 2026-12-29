@@ -15,6 +15,7 @@ struct FavoriteView: View {
     @Environment(AppFavoriteModel.self) private var viewModel
     @Environment(\.displayScale) private var displayScale
     let embeddedInNavigationStack: Bool
+    @State private var page = FavoritePageState()
     @State private var searchText = ""
     @State private var showsCloudSyncDetails = false
     /// 共享导航状态 - 在 PiP 背景/前台切换时保持稳定
@@ -28,7 +29,8 @@ struct FavoriteView: View {
 
     var body: some View {
         playerPresentation
-            .searchable(text: $searchText, prompt: "搜索主播名或房间标题")
+            .searchable(text: $searchText, prompt: page.segment == .onDemand ? "搜索片名或剧名" : "搜索主播名或房间标题")
+            .favoritePageUpdates(page, favorites: viewModel)
             .task {
                 await loadIfNeeded()
             }
@@ -52,16 +54,38 @@ struct FavoriteView: View {
     }
 
     /// 收藏列表主体(UIKit 集合视图包装 + 安全区域/大标题处理),iOS 17/18/26 共用。
+    private func favoriteContent(pageMargin: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            if let title = viewModel.onDemandFavoriteTitle {
+                VStack(spacing: FavoritePosterHeaderMetrics.segmentSpacing) {
+                    FavoriteCategorySwitcher(page: page, onDemandTitle: title)
+                        .frame(height: MainCategoryStyle.height)
+                    if page.segment == .onDemand {
+                        FavoriteOnDemandControls(page: page, favorites: viewModel)
+                            .padding(.horizontal, pageMargin)
+                    }
+                }
+                // 大标题下方已预留原生页边距，扣除分栏文字上方的半行留白。
+                .padding(.top, -(MainCategoryStyle.height - CategoryBarMetrics.titleSize) / 2)
+                .padding(.bottom, page.segment == .onDemand ? 0 : FavoritePosterHeaderMetrics.liveHeaderInset)
+            }
+            FavoriteListViewControllerWrapper(
+                page: page,
+                searchText: searchText,
+                navigationState: navigationState,
+                namespace: roomTransitionNamespace
+            )
+            .id(page.segment)
+            .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 0) }
+            .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 0) }
+            .ignoresSafeArea(.container, edges: viewModel.shouldShowFavoriteCategorySwitch ? .bottom : [.top, .bottom])
+        }
+    }
+
     private var favoriteList: some View {
-        FavoriteListViewControllerWrapper(
-            searchText: searchText,
-            navigationState: navigationState,
-            namespace: roomTransitionNamespace
-        )
-        // 安全区域处理 - 同时支持 TabBar 透视和大标题动画
-        .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 0) }
-        .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 0) }
-        .ignoresSafeArea(.container, edges: [.top, .bottom])
+        GeometryReader { geometry in
+            favoriteContent(pageMargin: PosterGridMetrics.pageMargin(for: geometry.size.width))
+        }
         // 严格保留原生大标题结构与折叠行为，不加自定义副标题与横幅。
         .navigationTitle("收藏")
         .navigationBarTitleDisplayMode(.large)
@@ -77,7 +101,18 @@ struct FavoriteView: View {
                     .accessibilityLabel("云同步暂不可用")
                     .accessibilityHint("本地收藏仍可使用，查看同步说明")
                 }
-                FavoriteRefreshToolbarButton(viewModel: viewModel)
+                if page.segment == .live {
+                    FavoriteRefreshToolbarButton(viewModel: viewModel)
+                } else {
+                    Button {
+                        Task { await page.refresh(viewModel) }
+                    } label: {
+                        KubaiMenuTemplateImages.shared.image(.rotateCw, displayScale: displayScale)
+                    }
+                    .disabled(viewModel.isCloudSyncing || viewModel.isLoading)
+                    .accessibilityLabel("同步收藏并刷新观看进度")
+                    .accessibilityIdentifier("favorite.toolbar.refresh")
+                }
                 LiveRoomDensityToolbarMenu()
             }
         }
@@ -89,7 +124,7 @@ struct FavoriteView: View {
                     hasLocalFavorites: !viewModel.roomList.isEmpty,
                     isRefreshing: viewModel.isCloudSyncing,
                     onRetry: {
-                        Task { await viewModel.pullToRefresh() }
+                        Task { await page.refresh(viewModel) }
                     }
                 )
                 .toolbar {
@@ -117,7 +152,7 @@ struct FavoriteView: View {
 
     @MainActor
     private func loadIfNeeded() async {
-        if viewModel.shouldSync(reason: .pageAppear) {
+        if page.segment == .live, viewModel.shouldSync(reason: .pageAppear) {
             await viewModel.syncWithActor(reason: .pageAppear)
         }
     }

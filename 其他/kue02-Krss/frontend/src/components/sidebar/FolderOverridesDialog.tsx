@@ -1,66 +1,114 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { FeedAvatar } from "@/components/ui/feed-avatar";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { PillChoiceGroup } from "@/components/ui/pill-choice-group";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { useUpdateFeedsOverrides } from "@/hooks/useFeeds";
+import { SyncFeedFieldControl } from "@/components/settings/SyncFeedFieldControl";
+import { fieldShowsInEdit } from "@/plugins/syncFields";
+import { findPluginById, usePluginCatalog } from "@/plugins/usePluginCatalog";
+import { PluginIcon } from "@/plugins/icons";
+import { isPluginIconName } from "@/plugins/icon-names";
+import type { PluginMeta, SyncFeedField } from "@/plugins/types";
 import { cn } from "@/lib/utils";
+import type { Feed } from "@/types/api";
+import {
+  AlertCircle,
+  ArrowRight,
+  BookOpen,
+  Folder,
+  FolderCog,
+  Puzzle,
+  Sparkles,
+  X,
+} from "lucide-react";
+import {
+  computeFolderOverridesDiff,
+  hasOverrideSelection,
+  isPluginFieldDiff,
+  type AiChoice,
+  type FolderOverrideSelection,
+  type PluginFieldTarget,
+  type R18Choice,
+  type ProxyChoice,
+} from "./folder-overrides-diff";
 
 interface FolderOverridesDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   folderName?: string;
-  /** 这个分类下的订阅 id */
-  feedIds: string[];
+  /** 这个分类下的订阅完整对象（确认弹窗要按当前值算变化明细） */
+  feeds: Feed[];
 }
 
-/** 通用分段选择行：任意档位，用严格相等高亮。窄屏时换行，按钮不折行 */
-function SegmentedRow<T extends string>({
+/** 卡片容器与设置行：与编辑订阅弹窗（docs/design/edit-feed）同一套语言。 */
+const cardClass =
+  "rounded-[14px] border border-border/60 bg-card shadow-nf-sm max-md:rounded-[13px]";
+const rowClass =
+  "flex min-h-[52px] items-center justify-between gap-4 py-2.5 max-md:min-h-[50px] max-md:gap-3";
+const overrideRowClass = cn(rowClass, "max-md:flex-wrap max-md:gap-y-2");
+const rowLabelClass = "text-[13.5px] font-medium text-foreground";
+
+type Section = "ai" | "reading" | "plugins";
+const SECTION_ORDER: Section[] = ["ai", "reading", "plugins"];
+const SECTION_LABEL_KEYS: Record<Section, string> = {
+  ai: "feeds.edit_section_ai",
+  reading: "feeds.folder_overrides_section_reading_network",
+  plugins: "feeds.edit_section_plugins",
+};
+const SECTION_ICONS: Record<Section, typeof Sparkles> = {
+  ai: Sparkles,
+  reading: BookOpen,
+  plugins: Puzzle,
+};
+
+type PluginFieldMode = "keep" | "set";
+interface PluginFieldDraft {
+  mode: PluginFieldMode;
+  value: string;
+}
+
+interface FolderPluginGroup {
+  pluginId: string;
+  feeds: Feed[];
+  meta?: PluginMeta;
+  name: string;
+  fields: SyncFeedField[];
+  status: "loading" | "unavailable" | "no-fields" | "ready";
+}
+
+/** AiChoice → 提交给接口的值：keep=undefined（省略字段），global=null（跟随全局），其余 true/false */
+function aiChoiceToValue(choice: AiChoice): boolean | null | undefined {
+  if (choice === "keep") return undefined;
+  if (choice === "global") return null;
+  return choice === "on";
+}
+
+function OverrideRow({
   label,
-  value,
-  options,
-  onChange,
+  description,
+  children,
 }: {
   label: string;
-  value: T;
-  options: { value: T; label: string }[];
-  onChange: (value: T) => void;
+  description?: string;
+  children: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-      <span className="text-sm text-foreground">{label}</span>
-      <div className="flex shrink-0 gap-1 rounded-full border border-border p-0.5">
-        {options.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            onClick={() => onChange(option.value)}
-            className={cn(
-              "whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs transition-colors duration-200",
-              option.value === value
-                ? "bg-item-active text-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {option.label}
-          </button>
-        ))}
+    <div data-override-row={label} className={overrideRowClass}>
+      <div className="min-w-0">
+        <div className={rowLabelClass}>{label}</div>
+        {description && (
+          <div className="mt-0.5 max-w-[360px] text-xs leading-relaxed text-muted-foreground max-md:max-w-none">
+            {description}
+          </div>
+        )}
       </div>
+      {children}
     </div>
   );
 }
 
-/** AI 覆盖行的选择值（keep = 请求里不带该字段，后端保持原值；null = 跟随全局；true/false = 覆盖） */
-type AiChoice = "keep" | "global" | "on" | "off";
-/** R18 行的选择值（keep = 请求里不带该字段，后端保持原值） */
-type R18Choice = "keep" | "on" | "off";
-/** 代理行的选择值（keep = 不调用代理接口） */
-type ProxyChoice = "keep" | "inherit" | "proxy" | "direct";
-
-/** AI 覆盖行：不修改 / 跟随全局 / 开 / 关（正文打开方式的「开/关」显示成「阅读模式/原文」） */
 function AiOverrideRow({
   label,
   value,
@@ -76,38 +124,35 @@ function AiOverrideRow({
 }) {
   const { t } = useTranslation();
   return (
-    <SegmentedRow<AiChoice>
-      label={label}
-      value={value}
-      onChange={onChange}
-      options={[
-        { value: "keep", label: t("feeds.bulk_keep_unchanged") },
-        { value: "global", label: t("feeds.follow_global") },
-        { value: "on", label: onLabel },
-        { value: "off", label: offLabel },
-      ]}
-    />
+    <OverrideRow label={label}>
+      <PillChoiceGroup<AiChoice>
+        ariaLabel={label}
+        value={value}
+        onChange={onChange}
+        options={[
+          { value: "keep", label: t("feeds.bulk_keep_unchanged") },
+          { value: "global", label: t("feeds.follow_global") },
+          { value: "on", label: onLabel },
+          { value: "off", label: offLabel },
+        ]}
+      />
+    </OverrideRow>
   );
-}
-
-/** AiChoice → 提交给接口的值：keep=undefined（省略字段），global=null（跟随全局），其余 true/false */
-function aiChoiceToValue(choice: AiChoice): boolean | null | undefined {
-  if (choice === "keep") return undefined;
-  if (choice === "global") return null;
-  return choice === "on";
 }
 
 /**
  * 分类批量设置：把这一分类下所有订阅的「自动翻译 / 自动摘要 / 自动质量打分 / 正文打开方式 /
- * R18 / 代理」一次设好。注意会覆盖这些订阅各自的单独设置（编辑器里逐条改仍然更细）。
+ * R18 / 代理」一次设好。点保存先弹确认层，按当前真实值列出会变化的订阅与字段，确认后才提交。
  */
 export function FolderOverridesDialog({
   open,
   onOpenChange,
   folderName,
-  feedIds,
+  feeds,
 }: FolderOverridesDialogProps) {
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
+  const [section, setSection] = useState<Section>("ai");
   const [autoTranslate, setAutoTranslate] = useState<AiChoice>("keep");
   const [autoSummary, setAutoSummary] = useState<AiChoice>("keep");
   const [qualityAutoScore, setQualityAutoScore] = useState<AiChoice>("keep");
@@ -117,42 +162,196 @@ export function FolderOverridesDialog({
     "inherit" | "proxy" | "direct" | undefined
   >(undefined);
   const [error, setError] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [pluginFieldDrafts, setPluginFieldDrafts] = useState<
+    Record<string, Record<string, PluginFieldDraft>>
+  >({});
+  const pluginCatalog = usePluginCatalog();
+  const plugins = pluginCatalog.data;
+  const pluginsLoading = pluginCatalog.isLoading;
   const updateOverrides = useUpdateFeedsOverrides();
+  const pending = updateOverrides.isPending;
 
   useEffect(() => {
     if (!open) return;
     /* eslint-disable react-hooks/set-state-in-effect */
+    setSection("ai");
     setAutoTranslate("keep");
     setAutoSummary("keep");
     setQualityAutoScore("keep");
     setReaderMode("keep");
     setR18(undefined);
     setProxyMode(undefined);
+    setPluginFieldDrafts({});
     setError(null);
+    setConfirmOpen(false);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [open]);
+
+  // 当前文件夹整棵子树里由同步源插件托管的订阅：按 pluginId 分组（宿主不写死任何插件）
+  const pluginGroups = useMemo<FolderPluginGroup[]>(() => {
+    const byPlugin = new Map<string, Feed[]>();
+    for (const feed of feeds) {
+      if (feed.sourceType !== "plugin") continue;
+      const pluginId = feed.syncSource?.pluginId;
+      if (!pluginId) continue;
+      const list = byPlugin.get(pluginId);
+      if (list) list.push(feed);
+      else byPlugin.set(pluginId, [feed]);
+    }
+    return [...byPlugin.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([pluginId, pluginFeeds]) => {
+        const meta = findPluginById(plugins, pluginId);
+        const name =
+          meta?.name || pluginFeeds[0]?.syncSource?.label || pluginId;
+        const fields = (meta?.sync?.feedFields ?? []).filter(fieldShowsInEdit);
+        let status: FolderPluginGroup["status"];
+        if (!meta) {
+          status = pluginsLoading ? "loading" : "unavailable";
+        } else if (!meta.enabled) {
+          status = "unavailable";
+        } else if (fields.length === 0) {
+          status = "no-fields";
+        } else {
+          status = "ready";
+        }
+        return {
+          pluginId,
+          feeds: pluginFeeds,
+          meta,
+          name,
+          fields,
+          status,
+        };
+      });
+  }, [feeds, plugins, pluginsLoading]);
+
+  /** 批量开启「设置」时的初值：同组所有订阅当前值一致就回显该值；不一致时用字段缺省/首个选项兜底 */
+  const initialPluginFieldValue = (
+    group: FolderPluginGroup,
+    field: SyncFeedField,
+  ): string => {
+    const currentValues = group.feeds.map(
+      (feed) => feed.syncFields?.[field.id] ?? field.default ?? "",
+    );
+    if (new Set(currentValues).size === 1) {
+      return currentValues[0] ?? "";
+    }
+    if (field.default !== undefined) return field.default;
+    if (field.type === "select") return field.options?.[0]?.value ?? "";
+    return "";
+  };
+
+  const activePluginTargets = useMemo<PluginFieldTarget[]>(() => {
+    const targets: PluginFieldTarget[] = [];
+    for (const group of pluginGroups) {
+      if (group.status !== "ready") continue;
+      const drafts = pluginFieldDrafts[group.pluginId];
+      if (!drafts) continue;
+      for (const field of group.fields) {
+        const draft = drafts[field.id];
+        if (draft?.mode === "set") {
+          targets.push({
+            pluginId: group.pluginId,
+            field,
+            value: draft.value,
+          });
+        }
+      }
+    }
+    return targets;
+  }, [pluginGroups, pluginFieldDrafts]);
+
+  const setPluginFieldMode = (
+    group: FolderPluginGroup,
+    field: SyncFeedField,
+    mode: PluginFieldMode,
+  ) => {
+    setPluginFieldDrafts((prev) => {
+      const pluginDrafts = prev[group.pluginId] ?? {};
+      const current = pluginDrafts[field.id];
+      const nextDraft: PluginFieldDraft =
+        mode === "set"
+          ? {
+              mode: "set",
+              value:
+                current?.mode === "set"
+                  ? current.value
+                  : initialPluginFieldValue(group, field),
+            }
+          : { mode: "keep", value: current?.value ?? "" };
+      return {
+        ...prev,
+        [group.pluginId]: { ...pluginDrafts, [field.id]: nextDraft },
+      };
+    });
+  };
+
+  const setPluginFieldValue = (
+    pluginId: string,
+    fieldId: string,
+    value: string,
+  ) => {
+    setPluginFieldDrafts((prev) => ({
+      ...prev,
+      [pluginId]: {
+        ...(prev[pluginId] ?? {}),
+        [fieldId]: { mode: "set", value },
+      },
+    }));
+  };
+
+  const selection: FolderOverrideSelection = useMemo(
+    () => ({
+      autoTranslate,
+      autoSummary,
+      qualityAutoScore,
+      readerMode,
+      isR18: r18,
+      proxyMode,
+    }),
+    [autoTranslate, autoSummary, qualityAutoScore, readerMode, r18, proxyMode],
+  );
+  const diff = useMemo(
+    () => computeFolderOverridesDiff(feeds, selection, activePluginTargets),
+    [feeds, selection, activePluginTargets],
+  );
+  const selectionActive =
+    hasOverrideSelection(selection) || activePluginTargets.length > 0;
 
   const r18Value: R18Choice =
     r18 === undefined ? "keep" : r18 ? "on" : "off";
   const proxyValue: ProxyChoice = proxyMode ?? "keep";
+  const displayName = folderName?.trim() || "—";
+  const saveDisabled = feeds.length === 0 || pending || !selectionActive;
 
-  const handleSubmit = async (event: React.FormEvent) => {
+  const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    if (feedIds.length === 0 || updateOverrides.isPending) return;
+    if (saveDisabled) return;
+    setError(null);
+    setConfirmOpen(true);
+  };
 
+  const handleConfirmSubmit = async () => {
+    if (pending || diff.changedIds.length === 0) return;
     setError(null);
     try {
       const result = await updateOverrides.mutateAsync({
-        feedIds,
+        feedIds: diff.standardChangedIds,
         autoTranslate: aiChoiceToValue(autoTranslate),
         autoSummary: aiChoiceToValue(autoSummary),
         qualityAutoScore: aiChoiceToValue(qualityAutoScore),
         readerMode: aiChoiceToValue(readerMode),
         isR18: r18,
         proxyMode,
+        ...(diff.pluginUpdates.length > 0
+          ? { pluginUpdates: diff.pluginUpdates }
+          : {}),
       });
+      setConfirmOpen(false);
       if (result.failed > 0) {
-        // 部分失败：服务端可能已改了一部分，缓存已由 onSettled 刷新，这里只提示失败条数
+        // 部分失败：关闭确认层，保留主弹窗与已选档位，用户可重试
         setError(
           t("feeds.bulk_update_partial", {
             failed: result.failed,
@@ -163,52 +362,137 @@ export function FolderOverridesDialog({
       }
       onOpenChange(false);
     } catch {
+      setConfirmOpen(false);
       setError(t("feeds.bulk_update_failed"));
     }
   };
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-md overflow-y-auto">
-        <DialogHeader className="p-4">
-          <DialogTitle>
-            {t("feeds.folder_overrides_title", { name: folderName ?? "" })}
-          </DialogTitle>
-        </DialogHeader>
-        <form onSubmit={handleSubmit} className="space-y-3 px-4 pb-4">
-          <p className="text-xs text-muted-foreground">
-            {t("feeds.folder_overrides_hint", { count: feedIds.length })}
-          </p>
-          <AiOverrideRow
-            label={t("feeds.auto_translate")}
-            value={autoTranslate}
-            onChange={setAutoTranslate}
-            onLabel={t("feeds.on")}
-            offLabel={t("feeds.off")}
-          />
-          <AiOverrideRow
-            label={t("feeds.auto_summary")}
-            value={autoSummary}
-            onChange={setAutoSummary}
-            onLabel={t("feeds.on")}
-            offLabel={t("feeds.off")}
-          />
-          <AiOverrideRow
-            label={t("feeds.quality_auto_score")}
-            value={qualityAutoScore}
-            onChange={setQualityAutoScore}
-            onLabel={t("feeds.on")}
-            offLabel={t("feeds.off")}
-          />
-          <AiOverrideRow
-            label={t("feeds.reader_mode")}
+  // 确认层打开时，主弹窗不能被 Esc / 遮罩顺带关掉；确认层自己关闭只收起确认层
+  const handleMainOpenChange = (next: boolean) => {
+    if (confirmOpen && !next) return;
+    onOpenChange(next);
+  };
+  const guardMainOutside = useCallback(
+    (event: { preventDefault: () => void }) => {
+      if (confirmOpen) event.preventDefault();
+    },
+    [confirmOpen],
+  );
+  const guardMainEscape = useCallback(
+    (event: KeyboardEvent) => {
+      if (confirmOpen) event.preventDefault();
+    },
+    [confirmOpen],
+  );
+  const handleConfirmOpenChange = (next: boolean) => {
+    if (!next && pending) return;
+    setConfirmOpen(next);
+  };
+
+  const closeButton = (
+    <button
+      type="button"
+      onClick={() => onOpenChange(false)}
+      aria-label={t("entry.close")}
+      title={t("entry.close")}
+      className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-item-hover hover:text-foreground"
+    >
+      <X className="size-[17px]" aria-hidden="true" />
+    </button>
+  );
+
+  const statusText = pending ? t("settings.saving") : "";
+
+  const railIdentityBlock = (
+    <div className="flex flex-col gap-2.5 px-2 pb-4">
+      <div className="flex size-[38px] items-center justify-center rounded-[11px] border border-border/60 bg-card text-muted-foreground shadow-nf-sm">
+        <Folder className="size-[18px]" strokeWidth={1.7} aria-hidden="true" />
+      </div>
+      <div className="min-w-0">
+        <div className="line-clamp-2 break-words text-[17px] font-semibold leading-[1.28] tracking-[-0.01em] text-foreground">
+          {displayName}
+        </div>
+        <div className="mt-[3px] text-[11.5px] leading-[1.3] text-muted-foreground tabular-nums">
+          {t("feeds.folder_overrides_feed_count", { count: feeds.length })}
+        </div>
+      </div>
+    </div>
+  );
+
+  const mobileIdentityBlock = (
+    <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex size-[38px] shrink-0 items-center justify-center rounded-[11px] border border-border/60 bg-card text-muted-foreground shadow-nf-sm">
+        <Folder className="size-[18px]" strokeWidth={1.7} aria-hidden="true" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[17px] font-semibold leading-[1.28] tracking-[-0.01em] text-foreground">
+          {displayName}
+        </div>
+        <div className="mt-0.5 text-[11.5px] leading-[1.3] text-muted-foreground tabular-nums">
+          {t("feeds.folder_overrides_feed_count", { count: feeds.length })}
+        </div>
+      </div>
+    </div>
+  );
+
+  const aiPane = (
+    <section className={cn(cardClass, "px-3.5 pb-1.5 pt-2 md:px-4")}>
+      <div className="pb-2 pt-0.5 text-xs font-semibold tracking-[0.03em] text-muted-foreground">
+        {t("feeds.overrides_group")}
+      </div>
+      <div className="divide-y divide-border/50">
+        <AiOverrideRow
+          label={t("feeds.auto_translate")}
+          value={autoTranslate}
+          onChange={setAutoTranslate}
+          onLabel={t("feeds.on")}
+          offLabel={t("feeds.off")}
+        />
+        <AiOverrideRow
+          label={t("feeds.auto_summary")}
+          value={autoSummary}
+          onChange={setAutoSummary}
+          onLabel={t("feeds.on")}
+          offLabel={t("feeds.off")}
+        />
+        <AiOverrideRow
+          label={t("feeds.quality_auto_score")}
+          value={qualityAutoScore}
+          onChange={setQualityAutoScore}
+          onLabel={t("feeds.on")}
+          offLabel={t("feeds.off")}
+        />
+      </div>
+    </section>
+  );
+
+  const readingNetworkPane = (
+    <div className="flex flex-col gap-3 md:gap-3.5">
+      <section
+        className={cn(
+          cardClass,
+          "divide-y divide-border/50 px-3.5 py-1 md:px-4",
+        )}
+      >
+        <OverrideRow label={t("feeds.reader_mode")}>
+          <PillChoiceGroup<AiChoice>
+            ariaLabel={t("feeds.reader_mode")}
             value={readerMode}
             onChange={setReaderMode}
-            onLabel={t("feeds.reader_mode_on")}
-            offLabel={t("feeds.reader_mode_off")}
+            options={[
+              { value: "keep", label: t("feeds.bulk_keep_unchanged") },
+              { value: "global", label: t("feeds.follow_global") },
+              { value: "on", label: t("feeds.reader_mode_on") },
+              { value: "off", label: t("feeds.reader_mode_off") },
+            ]}
           />
-          <SegmentedRow<R18Choice>
-            label={t("feeds.r18_content")}
+        </OverrideRow>
+        <OverrideRow
+          label={t("feeds.r18_content")}
+          description={t("feeds.r18_content_description")}
+        >
+          <PillChoiceGroup<R18Choice>
+            ariaLabel={t("feeds.r18_content")}
             value={r18Value}
             onChange={(choice) =>
               setR18(
@@ -221,8 +505,12 @@ export function FolderOverridesDialog({
               { value: "off", label: t("feeds.off") },
             ]}
           />
-          <SegmentedRow<ProxyChoice>
-            label={t("proxy.override_label")}
+        </OverrideRow>
+      </section>
+      <section className={cn(cardClass, "px-3.5 py-1 md:px-4")}>
+        <OverrideRow label={t("proxy.override_label")}>
+          <PillChoiceGroup<ProxyChoice>
+            ariaLabel={t("proxy.override_label")}
             value={proxyValue}
             onChange={(choice) =>
               setProxyMode(choice === "keep" ? undefined : choice)
@@ -234,31 +522,568 @@ export function FolderOverridesDialog({
               { value: "direct", label: t("proxy.direct") },
             ]}
           />
-          {error && <p className="text-xs text-destructive">{error}</p>}
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => onOpenChange(false)}
-              className="rounded-[var(--radius)] border border-border bg-background px-4 py-2 text-sm font-medium hover:bg-secondary"
+        </OverrideRow>
+      </section>
+    </div>
+  );
+
+  const pluginsPane = (
+    <div
+      className="flex flex-col gap-3 md:gap-3.5"
+      data-testid="folder-overrides-plugins-pane"
+    >
+      {pluginGroups.length === 0 ? (
+        <section
+          className={cn(
+            cardClass,
+            "flex flex-col items-center gap-2 border-dashed bg-card/50 px-4 py-8 text-center",
+          )}
+          data-testid="folder-overrides-plugins-empty"
+        >
+          <div className="flex size-10 items-center justify-center rounded-[11px] border border-border/60 bg-secondary/40 text-muted-foreground">
+            <Puzzle className="size-[18px]" aria-hidden="true" />
+          </div>
+          <div className="text-[13.5px] font-semibold text-foreground">
+            {t("feeds.folder_overrides_plugins_empty_title")}
+          </div>
+          <p className="max-w-[320px] text-xs leading-relaxed text-muted-foreground">
+            {t("feeds.folder_overrides_plugins_empty_desc")}
+          </p>
+        </section>
+      ) : (
+        pluginGroups.map((group) => {
+          const iconName = group.meta?.icon;
+          const hasIcon = Boolean(iconName && isPluginIconName(iconName));
+          return (
+            <section
+              key={group.pluginId}
+              className={cn(cardClass, "overflow-hidden")}
+              data-plugin-id={group.pluginId}
+              data-testid={`folder-override-plugin-group-${group.pluginId}`}
             >
-              {t("actions.cancel")}
-            </button>
+              <div className="flex items-center gap-2 px-3.5 py-2.5 md:px-4">
+                <span className="flex size-7 shrink-0 items-center justify-center rounded-[8px] border border-border/60 bg-secondary/50 text-muted-foreground">
+                  {hasIcon ? (
+                    <PluginIcon
+                      name={iconName}
+                      className="size-4"
+                      strokeWidth={1.75}
+                    />
+                  ) : (
+                    <Puzzle className="size-4" aria-hidden="true" />
+                  )}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">
+                  {group.name}
+                </span>
+                <span className="shrink-0 rounded-full bg-secondary/70 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground tabular-nums">
+                  {t("feeds.folder_overrides_plugin_feed_count", {
+                    count: group.feeds.length,
+                  })}
+                </span>
+              </div>
+              {group.status === "ready" ? (
+                <div className="divide-y divide-border/50 border-t border-border/50">
+                  {group.fields.map((field) => {
+                    const draft = pluginFieldDrafts[group.pluginId]?.[field.id] ?? {
+                      mode: "keep" as const,
+                      value: "",
+                    };
+                    const enabled = draft.mode === "set";
+                    const inputId = `folder-override-plugin-${group.pluginId}-${field.id}`;
+                    return (
+                      <div
+                        key={field.id}
+                        data-override-row={field.label}
+                        data-plugin-id={group.pluginId}
+                        data-plugin-field={field.id}
+                        className="flex flex-col gap-2.5 px-3.5 py-3 md:px-4"
+                      >
+                        <div className="flex min-w-0 items-start justify-between gap-3 max-md:flex-wrap max-md:gap-y-2">
+                          <div className="min-w-0">
+                            <label
+                              htmlFor={field.type === "select" ? undefined : inputId}
+                              className={rowLabelClass}
+                            >
+                              {field.label}
+                              {field.required && (
+                                <span className="text-destructive"> *</span>
+                              )}
+                            </label>
+                            {field.help && (
+                              <div className="mt-0.5 max-w-[360px] text-xs leading-relaxed text-muted-foreground max-md:max-w-none">
+                                {field.help}
+                              </div>
+                            )}
+                          </div>
+                          <PillChoiceGroup<PluginFieldMode>
+                            ariaLabel={field.label}
+                            value={draft.mode}
+                            onChange={(mode) =>
+                              setPluginFieldMode(group, field, mode)
+                            }
+                            options={[
+                              {
+                                value: "keep",
+                                label: t("feeds.bulk_keep_unchanged"),
+                              },
+                              {
+                                value: "set",
+                                label: t("feeds.folder_overrides_set_value"),
+                              },
+                            ]}
+                          />
+                        </div>
+                        {enabled && (
+                          <SyncFeedFieldControl
+                            field={field}
+                            value={draft.value}
+                            inputId={inputId}
+                            allowEmptyOption
+                            emptyOptionLabel={t(
+                              "feeds.folder_overrides_plugin_empty_value",
+                            )}
+                            onChange={(next) =>
+                              setPluginFieldValue(
+                                group.pluginId,
+                                field.id,
+                                next,
+                              )
+                            }
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div
+                  data-testid={`folder-override-plugin-${group.pluginId}-notice`}
+                  className="border-t border-border/50 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground md:px-4"
+                >
+                  {group.status === "loading"
+                    ? t("feeds.folder_overrides_plugin_loading", {
+                        plugin: group.name,
+                      })
+                    : group.status === "no-fields"
+                      ? t("feeds.folder_overrides_plugin_no_fields", {
+                          plugin: group.name,
+                        })
+                      : t("feeds.folder_overrides_plugin_unavailable", {
+                          plugin: group.name,
+                        })}
+                </div>
+              )}
+            </section>
+          );
+        })
+      )}
+    </div>
+  );
+
+  const paneContent =
+    section === "ai"
+      ? aiPane
+      : section === "reading"
+        ? readingNetworkPane
+        : pluginsPane;
+  const sectionLabel = t(SECTION_LABEL_KEYS[section]);
+
+  const errorBanner = error ? (
+    <div
+      role="alert"
+      className="flex items-start gap-2 rounded-[10px] border border-destructive/25 bg-destructive/10 px-3 py-2 text-[12.5px] leading-normal text-destructive"
+    >
+      <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+      <span>{error}</span>
+    </div>
+  ) : null;
+
+  const hint = (
+    <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+      {t("feeds.folder_overrides_hint", { count: feeds.length })}
+    </p>
+  );
+
+  const cancelButton = (
+    <button
+      type="button"
+      onClick={() => onOpenChange(false)}
+      className="h-9 rounded-[9px] border border-border bg-card px-4 text-[13.5px] font-medium text-foreground transition-colors hover:bg-secondary/60 max-md:h-[42px] max-md:w-[92px]"
+    >
+      {t("actions.cancel")}
+    </button>
+  );
+
+  const saveButton = (
+    <button
+      type="submit"
+      disabled={saveDisabled}
+      className="h-9 rounded-[9px] bg-primary px-4 text-[13.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 max-md:h-[42px] max-md:flex-1"
+    >
+      {pending ? t("settings.saving") : t("actions.save")}
+    </button>
+  );
+
+  const mobileContent = (
+    <div className="safe-area-inset flex h-full min-h-0 w-full flex-1 flex-col bg-background">
+      <div className="flex shrink-0 items-center gap-2 pb-1.5 pl-4 pr-3 pt-3.5">
+        <DialogTitle className="shrink-0 text-xs font-medium tracking-[0.02em] text-muted-foreground">
+          {t("feeds.folder_overrides_menu")}
+        </DialogTitle>
+        <span
+          aria-live="polite"
+          className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground"
+        >
+          {statusText}
+        </span>
+        {closeButton}
+      </div>
+      <div className="shrink-0 px-4 pb-3.5 pt-0.5">{mobileIdentityBlock}</div>
+      <nav
+        role="tablist"
+        aria-label={t("feeds.edit_sections_label")}
+        className="mx-3.5 mb-3 flex shrink-0 gap-0.5 rounded-[11px] bg-secondary/60 p-[3px]"
+      >
+        {SECTION_ORDER.map((id) => {
+          const active = section === id;
+          return (
             <button
-              type="submit"
-              disabled={feedIds.length === 0 || updateOverrides.isPending}
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setSection(id)}
               className={cn(
-                "rounded-[var(--radius)] px-4 py-2 text-sm font-medium transition-colors",
-                "bg-primary text-primary-foreground hover:bg-primary/90",
-                "disabled:cursor-not-allowed disabled:opacity-50",
+                "flex min-h-8 min-w-0 flex-1 items-center justify-center rounded-lg px-2 py-1 text-center text-[11.5px] leading-[1.15] transition-colors",
+                active
+                  ? "bg-card font-semibold text-foreground shadow-nf-sm ring-1 ring-border/40"
+                  : "text-muted-foreground",
               )}
             >
-              {updateOverrides.isPending
-                ? t("settings.saving")
-                : t("actions.save")}
+              <span className="min-w-0">{t(SECTION_LABEL_KEYS[id])}</span>
             </button>
+          );
+        })}
+      </nav>
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 pb-[22px]">
+        {errorBanner}
+        {hint}
+        {paneContent}
+      </div>
+      <div className="flex shrink-0 items-center gap-2 border-t border-border/60 bg-card px-3.5 py-2.5">
+        {cancelButton}
+        {saveButton}
+      </div>
+    </div>
+  );
+
+  const desktopContent = (
+    <div className="flex h-full min-h-0 w-full flex-1">
+      <aside className="flex w-[200px] shrink-0 flex-col border-r border-border/60 bg-secondary/40 px-2.5 pb-3 pt-3.5">
+        <DialogTitle className="px-2 pb-3 pt-1 text-[12.5px] font-medium tracking-[0.02em] text-muted-foreground">
+          {t("feeds.folder_overrides_menu")}
+        </DialogTitle>
+        {railIdentityBlock}
+        <nav
+          aria-label={t("feeds.edit_sections_label")}
+          className="flex flex-col gap-0.5"
+        >
+          {SECTION_ORDER.map((id) => {
+            const Icon = SECTION_ICONS[id];
+            const active = section === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-current={active ? "true" : undefined}
+                onClick={() => setSection(id)}
+                className={cn(
+                  "flex h-8 w-full items-center gap-[9px] rounded-lg px-2.5 text-left text-[13.5px] transition-colors",
+                  active
+                    ? "bg-item-active font-semibold text-foreground"
+                    : "text-muted-foreground hover:bg-item-hover hover:text-foreground",
+                )}
+              >
+                <Icon
+                  className="size-[15px] shrink-0"
+                  aria-hidden="true"
+                  strokeWidth={1.7}
+                />
+                <span className="truncate">{t(SECTION_LABEL_KEYS[id])}</span>
+              </button>
+            );
+          })}
+        </nav>
+        <div className="flex-1" />
+      </aside>
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-background pl-[22px] pr-3.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 className="shrink-0 text-[15.5px] font-semibold tracking-[-0.005em] text-foreground">
+              {sectionLabel}
+            </h2>
+            <span
+              aria-live="polite"
+              className="min-w-0 truncate text-[11.5px] text-muted-foreground"
+            >
+              {statusText}
+            </span>
           </div>
-        </form>
-      </DialogContent>
-    </Dialog>
+          {closeButton}
+        </header>
+        <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-5 pb-[18px] pt-[18px]">
+          {errorBanner}
+          {hint}
+          {paneContent}
+        </div>
+        <footer className="flex min-h-[60px] shrink-0 items-center justify-end gap-2 border-t border-border/60 bg-background px-5 py-3">
+          {cancelButton}
+          {saveButton}
+        </footer>
+      </section>
+    </div>
+  );
+
+  // ---------- 二次确认层：按当前真实值计算会改变的订阅与字段 ----------
+
+  const confirmSummary = t("feeds.folder_overrides_confirm_summary", {
+    changed: diff.changed.length,
+    total: feeds.length,
+  });
+  const confirmSaveDisabled = pending || diff.changedIds.length === 0;
+
+  const confirmGroups = [
+    {
+      key: "custom",
+      labelKey: "feeds.folder_overrides_changed_custom",
+      items: diff.hasCustom,
+    },
+    {
+      key: "other",
+      labelKey: "feeds.folder_overrides_changed_other",
+      items: diff.other,
+    },
+  ].filter((group) => group.items.length > 0);
+
+  const confirmCloseButton = (
+    <button
+      type="button"
+      onClick={() => setConfirmOpen(false)}
+      disabled={pending}
+      aria-label={t("entry.close")}
+      title={t("entry.close")}
+      className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-item-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      <X className="size-[17px]" aria-hidden="true" />
+    </button>
+  );
+
+  const confirmHeader = (
+    <header
+      className={cn(
+        "flex shrink-0 items-start gap-3 border-b border-border/60 px-5 py-4",
+        isMobile && "pl-4 pr-3 pt-3.5",
+      )}
+    >
+      <div className="flex size-[38px] shrink-0 items-center justify-center rounded-[11px] border border-border/60 bg-secondary/60 text-foreground shadow-nf-sm">
+        <FolderCog className="size-[18px]" strokeWidth={1.7} aria-hidden="true" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-start justify-between gap-3">
+          <DialogTitle className="text-[15.5px] font-semibold leading-[1.3] tracking-[-0.005em] text-foreground">
+            {t("feeds.folder_overrides_confirm_title")}
+          </DialogTitle>
+          {confirmCloseButton}
+        </div>
+        <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground tabular-nums">
+          {confirmSummary}
+        </p>
+      </div>
+    </header>
+  );
+
+  const confirmList = (
+    <div
+      className={cn(
+        "min-h-0 flex-1 overflow-y-auto px-5 py-3.5",
+        isMobile && "px-3.5 py-3",
+      )}
+    >
+      {diff.changed.length === 0 ? (
+        <div className="flex flex-col items-center justify-center gap-1.5 px-4 py-10 text-center">
+          <div className="flex size-9 items-center justify-center rounded-full bg-secondary/70 text-muted-foreground">
+            <AlertCircle className="size-4" aria-hidden="true" />
+          </div>
+          <p className="text-[13px] font-medium text-foreground">
+            {t("feeds.folder_overrides_no_changes")}
+          </p>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3.5">
+          {confirmGroups.map((group) => (
+            <section key={group.key}>
+              <div className="mb-1.5 px-0.5 text-xs font-semibold tracking-[0.03em] text-muted-foreground">
+                {t(group.labelKey)}
+              </div>
+              <div
+                className={cn(
+                  cardClass,
+                  "divide-y divide-border/50 px-3.5 py-1 md:px-4",
+                )}
+              >
+                {group.items.map((item) => (
+                  <div
+                    key={item.feed.id}
+                    data-confirm-feed={item.feed.id}
+                    className="flex min-w-0 items-start gap-2.5 py-2.5"
+                  >
+                    <div className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-[9px] border border-border/60 bg-secondary/40">
+                      <FeedAvatar iconPath={item.feed.iconPath} size={18} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="min-w-0 truncate text-[13.5px] font-medium text-foreground">
+                          {item.feed.title}
+                        </span>
+                        {item.hasCustom && (
+                          <span className="shrink-0 rounded-full border border-border/60 bg-secondary/60 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
+                            {t("feeds.folder_overrides_has_custom")}
+                          </span>
+                        )}
+                      </div>
+                      <ul className="mt-1.5 flex flex-col gap-0.5">
+                        {item.diffs.map((fieldDiff) => (
+                          <li
+                            key={fieldDiff.field}
+                            data-diff-field={fieldDiff.field}
+                            className="flex min-w-0 flex-wrap items-center gap-1 text-xs leading-relaxed"
+                          >
+                            {isPluginFieldDiff(fieldDiff) ? (
+                              <>
+                                <span className="shrink-0 text-muted-foreground">
+                                  {fieldDiff.label}
+                                  {t("feeds.folder_overrides_diff_colon")}
+                                </span>
+                                <span className="min-w-0 whitespace-pre-wrap break-words text-muted-foreground">
+                                  {fieldDiff.before === ""
+                                    ? t("feeds.folder_overrides_plugin_empty_value")
+                                    : fieldDiff.before}
+                                </span>
+                                <ArrowRight
+                                  className="size-3 shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                                <span className="min-w-0 whitespace-pre-wrap break-words font-medium text-foreground">
+                                  {fieldDiff.after === ""
+                                    ? t("feeds.folder_overrides_plugin_empty_value")
+                                    : fieldDiff.after}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="shrink-0 text-muted-foreground">
+                                  {t(fieldDiff.labelKey)}
+                                  {t("feeds.folder_overrides_diff_colon")}
+                                </span>
+                                <span className="min-w-0 break-words text-muted-foreground">
+                                  {t(fieldDiff.beforeKey)}
+                                </span>
+                                <ArrowRight
+                                  className="size-3 shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                                <span className="min-w-0 break-words font-medium text-foreground">
+                                  {t(fieldDiff.afterKey)}
+                                </span>
+                              </>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  const confirmBackButton = (
+    <button
+      type="button"
+      onClick={() => setConfirmOpen(false)}
+      disabled={pending}
+      className="h-9 rounded-[9px] border border-border bg-card px-4 text-[13.5px] font-medium text-foreground transition-colors hover:bg-secondary/60 disabled:cursor-not-allowed disabled:opacity-50 max-md:h-[42px] max-md:w-[92px]"
+    >
+      {t("feeds.folder_overrides_confirm_back")}
+    </button>
+  );
+
+  const confirmActionButton = (
+    <button
+      type="button"
+      onClick={handleConfirmSubmit}
+      disabled={confirmSaveDisabled}
+      className="h-9 rounded-[9px] bg-primary px-4 text-[13.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 max-md:h-[42px] max-md:flex-1"
+    >
+      {pending
+        ? t("settings.saving")
+        : t("feeds.folder_overrides_confirm_action")}
+    </button>
+  );
+
+  const confirmFooter = (
+    <footer
+      className={cn(
+        "flex min-h-[60px] shrink-0 items-center justify-end gap-2 border-t border-border/60 bg-background px-5 py-3",
+        isMobile && "px-3.5 py-2.5",
+      )}
+    >
+      {confirmBackButton}
+      {confirmActionButton}
+    </footer>
+  );
+
+  return (
+    <>
+      <Dialog open={open} onOpenChange={handleMainOpenChange}>
+        <DialogContent
+          onInteractOutside={guardMainOutside}
+          onEscapeKeyDown={guardMainEscape}
+          className={cn(
+            "gap-0 overflow-hidden p-0",
+            isMobile
+              ? "!inset-0 !translate-x-0 !translate-y-0 h-dvh max-h-none w-full max-w-none rounded-none border-0 bg-background shadow-none"
+              : "h-[560px] max-h-[calc(100dvh-40px)] w-[800px] max-w-[calc(100vw-32px)] rounded-3xl border border-border/70 bg-background shadow-nf-md",
+          )}
+        >
+          <form
+            onSubmit={handleSubmit}
+            className="flex h-full min-h-0 w-full min-w-0 flex-col"
+          >
+            {isMobile ? mobileContent : desktopContent}
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={confirmOpen} onOpenChange={handleConfirmOpenChange}>
+        <DialogContent
+          className={cn(
+            "flex flex-col gap-0 overflow-hidden p-0",
+            isMobile
+              ? "safe-area-inset !inset-0 !translate-x-0 !translate-y-0 h-dvh max-h-none w-full max-w-none rounded-none border-0 bg-background shadow-none"
+              : "max-h-[calc(100dvh-40px)] w-[560px] max-w-[calc(100vw-32px)] rounded-3xl border border-border/70 bg-background shadow-nf-md",
+          )}
+        >
+          {confirmHeader}
+          {confirmList}
+          {confirmFooter}
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

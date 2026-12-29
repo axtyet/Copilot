@@ -182,6 +182,12 @@ func fromSingBox(o sbObj, byTag map[string]sbObj, carried map[string]bool) (*Nod
 	if typ == "linker-anytls" { // Linker's AnyTLS with a pinned certificate, as it exports it
 		typ = TypeAnyTLS
 	}
+	if typ == "linker-mieru" { // Linker's mieru outbound; forks of sing-box call it mieru
+		typ = TypeMieru
+	}
+	if typ == TypeMieru && !MieruBuilt {
+		return nil, errNoMieru(fmt.Sprintf("outbound %q", sbName(o)))
+	}
 	n := &Node{Name: sbName(o), Type: typ, Server: o.str("server"), Port: o.int("server_port")}
 	switch typ {
 	case TypeShadowsocks:
@@ -224,6 +230,13 @@ func fromSingBox(o sbObj, byTag map[string]sbObj, carried map[string]bool) (*Nod
 		n.Password = o.str("password")
 		n.IdleSessionCheckInterval, n.IdleSessionTimeout = o.str("idle_session_check_interval"), o.str("idle_session_timeout")
 		n.MinIdleSession = o.int("min_idle_session")
+	case TypeMieru:
+		n.Username, n.Password = o.str("username"), o.str("password")
+		n.Ports = sbPorts(o.strs("server_ports"))
+		if n.Port == 0 && len(n.Ports) > 0 {
+			n.Port, _, _ = PortRange(n.Ports[0])
+		}
+		n.Mieru = mieruOf(o.str("transport"), o.str("multiplexing"), o.str("handshake_mode"), o.str("traffic_pattern"), o.int("mtu"))
 	case TypeSnell:
 		n.Password, n.Version = o.str("psk"), o.int("version")
 		n.Obfs, n.ObfsHost = o.str("obfs_mode"), o.str("obfs_host")

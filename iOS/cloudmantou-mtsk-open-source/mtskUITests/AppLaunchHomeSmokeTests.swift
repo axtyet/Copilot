@@ -87,7 +87,7 @@ final class AppLaunchHomeSmokeTests: XCTestCase {
             return
         }
 
-        for identifier in ["home.dock.bookshelf", "home.dock.discover", "home.dock.stats", "home.dock.settings", "home.dock.search"] {
+        for identifier in ["home.dock.bookshelf", "home.dock.discover", "home.dock.recommend", "home.dock.stats", "home.dock.search"] {
             XCTAssertTrue(
                 app.dockItem(identifier).waitForExistence(timeout: 5),
                 "Missing dock item: \(identifier)"
@@ -167,7 +167,14 @@ final class AppLaunchHomeSmokeTests: XCTestCase {
         let manage = app.buttons["管理书源"].firstMatch
         XCTAssertTrue(manage.waitForExistence(timeout: 5))
         manage.tap()
-        let back = app.buttons["source.manager.back.button"].firstMatch
+        // 部分系统版本的原生返回键只暴露本地化标签。限定在书源管理的导航栏内，
+        // 点击后仍需验证回到可交互的发现页。
+        let manager = app.navigationBars.containing(.button, identifier: "source.import.button").firstMatch
+        XCTAssertTrue(manager.waitForExistence(timeout: 8))
+        let back = manager.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label IN %@",
+            "source.manager.back.button", ["返回", "Back", "后退"]
+        )).firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 8))
         XCTAssertTrue(back.isHittable)
         back.tap()

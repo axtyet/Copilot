@@ -11,6 +11,15 @@ import UIKit
 #endif
 
 enum AppAccessibility {
+    /// VoiceOver 是否正在运行。自动轮播等自动运动应据此暂停。
+    static var isVoiceOverRunning: Bool {
+        #if canImport(UIKit)
+        UIAccessibility.isVoiceOverRunning
+        #else
+        false
+        #endif
+    }
+
     /// 让 VoiceOver 朗读一条短暂出现的提示（Toast 没有焦点，不公告就会被漏掉）。
     @MainActor
     static func announce(_ message: String) {

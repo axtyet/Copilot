@@ -42,9 +42,13 @@ const (
 	pluginNetMaxBytes = 40 << 20
 	// pluginNetMaxRedirects 最多跟随 3 次重定向，每次重定向目标都重新校验。
 	pluginNetMaxRedirects = 3
-	// pluginNetRatePerMinute / pluginNetBurst 单插件限速（令牌桶）：每分钟 60 次、突发 20 次。
+	// pluginNetRatePerMinute / pluginNetBurst 普通插件单插件限速（令牌桶）：每分钟 60 次、突发 20 次。
 	pluginNetRatePerMinute = 60
 	pluginNetBurst         = 20
+	// pluginNetRelaxedRatePerMinute / pluginNetRelaxedBurst 已授予 sync.source（订阅源）权限的插件
+	// 放宽到每分钟 600 次、突发 120：它要轮询多个订阅源，普通评论插件那档会误伤正常刷新（§2.5 限速分支）。
+	pluginNetRelaxedRatePerMinute = 600
+	pluginNetRelaxedBurst         = 120
 	// pluginNetCooldown 撞到限速后的冷却窗口：窗口内该插件的代抓一律拒。
 	pluginNetCooldown = 5 * time.Second
 	// pluginNetUpstreamCooldown 上游回 429 时的冷却（上游没给 Retry-After 时用）；Retry-After 上限见下。
@@ -84,6 +88,21 @@ type PluginNetAuditEntry struct {
 	// Outcome ok | denied | rate_limited | error
 	Outcome string `json:"outcome"`
 	Reason  string `json:"reason,omitempty"`
+	// ViaUserHost 本次放行是否走「用户显式新增的主机」（受控私网）；审计据此区分声明主机与用户主机。
+	ViaUserHost bool `json:"viaUserHost,omitempty"`
+}
+
+// permSyncSource 订阅源能力词（引用 SDK 常量，合并后与 A 树统一）。
+const permSyncSource = plugin.PermissionSyncSource
+
+// pluginNetAllowedMethods 代抓允许的 HTTP 方法（§2.5：GET/POST/PUT/PATCH/DELETE/HEAD 全放开）。
+var pluginNetAllowedMethods = map[string]bool{
+	http.MethodGet:    true,
+	http.MethodPost:   true,
+	http.MethodPut:    true,
+	http.MethodPatch:  true,
+	http.MethodDelete: true,
+	http.MethodHead:   true,
 }
 
 // basePluginNetRequestHeaders 基础请求头白名单：其余一律丢弃。
@@ -152,6 +171,12 @@ type PluginNetService struct {
 	// authorize 逐域名授权门（K0 · F2/F3）：能力词 network + 逐域名授权，两道都要过。
 	// nil = 没接授权存储，沿用「manifest 声明即放行」。
 	authorize PluginNetAuthorizer
+	// userHosts 读取某插件「用户显式放行主机」（迁移 82 表，归一化后的完整 origin 列表）。
+	// nil = 不读用户主机（测试路径）。受控私网目标仅当 origin 精确命中这里才放行。
+	userHosts func(ctx context.Context, pluginID string) []string
+	// permissionProbe 判断某插件是否已授予某能力词；用于限速放宽分支（sync.source）。
+	// nil = 不探测，一律走普通档。
+	permissionProbe func(ctx context.Context, pluginID, perm string) bool
 	// 限速与冷却（K0 · F2）。
 	ratePerMinute int
 	burst         int
@@ -167,13 +192,15 @@ type PluginNetService struct {
 }
 
 // PluginNetAuthorizer 出网授权门：返回 nil = 放行；返回错误 = 拒绝（service 层的授权哨兵）。
-type PluginNetAuthorizer func(ctx context.Context, pluginID, host string) error
+// origin 是本次请求的规范来源（scheme://host[:port]），供授权门识别用户显式主机。
+type PluginNetAuthorizer func(ctx context.Context, pluginID, host, origin string) error
 
 // pluginNetLimiter 单插件的令牌桶 + 冷却窗口。
 type pluginNetLimiter struct {
 	tokens       float64
 	last         time.Time
 	cooldownTill time.Time
+	seeded       bool
 }
 
 // PluginNetOption 可选装配（便于单测注入白名单 / 超时 / 大小 / 允许私网）。
@@ -242,6 +269,17 @@ func WithPluginNetMaxBytes(n int64) PluginNetOption {
 // WithPluginNetAuthorizer 接上逐域名授权门（K0 · F2/F3）。
 func WithPluginNetAuthorizer(fn PluginNetAuthorizer) PluginNetOption {
 	return func(s *PluginNetService) { s.authorize = fn }
+}
+
+// WithPluginNetUserHostsProvider 注入「用户显式放行主机」读取源（迁移 82 表）。
+// 返回归一化后的完整 origin 列表；nil = 不读用户主机（测试路径）。
+func WithPluginNetUserHostsProvider(fn func(ctx context.Context, pluginID string) []string) PluginNetOption {
+	return func(s *PluginNetService) { s.userHosts = fn }
+}
+
+// WithPluginNetPermissionProbe 注入「某插件是否已授予某能力词」的探测；用于限速放宽分支。
+func WithPluginNetPermissionProbe(fn func(ctx context.Context, pluginID, perm string) bool) PluginNetOption {
+	return func(s *PluginNetService) { s.permissionProbe = fn }
 }
 
 // WithPluginNetResolver 覆盖主机名解析（**仅供单测**模拟 DNS rebinding：checkTarget 看到公网记录，
@@ -368,7 +406,7 @@ func (s *PluginNetService) Fetch(ctx context.Context, pluginID string, req Plugi
 	if method == "" {
 		method = http.MethodGet
 	}
-	if method != http.MethodGet && method != http.MethodPost {
+	if !pluginNetAllowedMethods[method] {
 		return out, ErrInvalid
 	}
 	parsed, err := url.Parse(strings.TrimSpace(req.URL))
@@ -380,29 +418,40 @@ func (s *PluginNetService) Fetch(ctx context.Context, pluginID string, req Plugi
 		return out, ErrInvalid
 	}
 	entry.Host = parsed.Hostname()
+
+	// 用户显式放行主机（迁移 82 表，归一化完整 origin）；与 manifest 声明主机是两套允许集。
+	userHosts := s.listUserHosts(ctx, pluginID)
+	origin := pluginNetOriginOf(parsed)
+	// 审计区分是否走用户主机放行。
+	entry.ViaUserHost = pluginNetOriginExactMatch(origin, userHosts)
+
 	// 代抓允许集只认插件自己的 manifest（network.hosts）；宿主不再按 id 内置白名单。
-	// WithPluginNetHosts 只给单测覆盖，生产不装。空 = 该插件不能代抓。
+	// WithPluginNetHosts 只给单测覆盖，生产不装。声明主机与用户主机都为空 = 该插件不能代抓。
 	allowedHosts := s.allowedHosts(meta)
-	if len(allowedHosts) == 0 {
+	if len(allowedHosts) == 0 && len(userHosts) == 0 {
 		return out, ErrPluginNetHostsRequired
 	}
 	// 逐域名授权（K0 · F2/F3）：声明 ≠ 授权，能力词 network 与该域名都要在插件页被授过。
 	if s.authorize != nil {
-		if err := s.authorize(ctx, pluginID, parsed.Hostname()); err != nil {
+		if err := s.authorize(ctx, pluginID, parsed.Hostname(), origin); err != nil {
 			return out, err
 		}
 	}
-	if err := s.checkTarget(ctx, parsed, allowedHosts); err != nil {
+	if err := s.checkTarget(ctx, parsed, allowedHosts, userHosts); err != nil {
 		return out, err
 	}
-	// 限速与冷却（K0 · F2）。
-	if retryAfter, allowed := s.limiterFor(pluginID).allow(start, s.ratePerMinute, s.burst, s.cooldown); !allowed {
+	// 限速与冷却（K0 · F2）：sync.source 已授权的插件放宽额度，其余走普通档。
+	ratePerMinute, burst := s.ratePerMinute, s.burst
+	if s.permissionProbe != nil && s.permissionProbe(ctx, pluginID, permSyncSource) {
+		ratePerMinute, burst = pluginNetRelaxedRatePerMinute, pluginNetRelaxedBurst
+	}
+	if retryAfter, allowed := s.limiterFor(pluginID).allow(start, ratePerMinute, burst, s.cooldown); !allowed {
 		return out, PluginNetRateLimitError{RetryAfter: retryAfter}
 	}
 
-	// body 只对 POST 生效（GET 的 body 按 HTTP 语义忽略）。
+	// body 对写方法生效（GET/HEAD 的 body 按 HTTP 语义忽略）。
 	var bodyReader io.Reader
-	if method == http.MethodPost && req.Body != "" {
+	if (method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch) && req.Body != "" {
 		bodyReader = strings.NewReader(req.Body)
 	}
 	httpReq, err := http.NewRequest(method, parsed.String(), bodyReader)
@@ -424,10 +473,12 @@ func (s *PluginNetService) Fetch(ctx context.Context, pluginID string, req Plugi
 	// 连接守卫（审查 P2-6）：统一出网工厂的每条腿（直连 / HTTP 代理 / SOCKS / 智能档）建连成功后
 	// 都对**实际连上的**远端再复核一次，堵住「checkTarget 通过之后、拨号之前」的 DNS rebinding 窗口。
 	// 挂在请求 context 上：重定向每一跳的请求都继承同一个 context，所以每一跳的连接都会被复核。
+	// 用户显式主机放行标记随 context 传给守卫：拨号期复核到私网/回环时，该 origin 已被用户放行才放行。
+	callCtx = withNetUserAllowed(callCtx, entry.ViaUserHost)
 	callCtx = network.WithConnGuard(callCtx, s.guardConn)
 	httpReq = httpReq.WithContext(callCtx)
 
-	resp, err := s.clientFor(callCtx, pluginID, req.FeedID, allowedHosts).Do(httpReq)
+	resp, err := s.clientFor(callCtx, pluginID, req.FeedID, allowedHosts, userHosts).Do(httpReq)
 	if err != nil {
 		// 重定向 / 白名单 / SSRF 的拒绝被 http.Client 包成 url.Error，这里还原成对应哨兵保住 4xx。
 		switch {
@@ -516,6 +567,12 @@ func (l *pluginNetLimiter) allow(now time.Time, ratePerMinute, burst int, cooldo
 	if ratePerMinute <= 0 {
 		ratePerMinute = pluginNetRatePerMinute
 	}
+	// 令牌桶首次取用按本次有效突发额度初始化（放宽档 120 / 普通档 20）；
+	// 不能在构造器写死默认突发，否则放宽档拿到的初始池子仍是普通档大小。
+	if !l.seeded {
+		l.tokens = float64(burst)
+		l.seeded = true
+	}
 	if !l.last.IsZero() {
 		elapsed := now.Sub(l.last).Seconds()
 		if elapsed > 0 {
@@ -602,13 +659,31 @@ func (s *PluginNetService) allowedHosts(meta plugin.Meta) []string {
 	return plugin.NormalizeHosts(meta.Network.Hosts)
 }
 
-// checkTarget 校验目标 URL：scheme 仅 http/https、host 过本次允许集、解析 IP 不是私网 / loopback 等。
-// allowPrivate=true（仅单测）时跳过 IP 检查（但仍校验 scheme + 允许主机集）。
+// listUserHosts 取某插件的用户显式放行主机（归一化完整 origin）；provider 未装或为空返回 nil。
+func (s *PluginNetService) listUserHosts(ctx context.Context, pluginID string) []string {
+	if s.userHosts == nil {
+		return nil
+	}
+	hosts := s.userHosts(ctx, pluginID)
+	if len(hosts) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		if h = strings.TrimSpace(h); h != "" {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// checkTarget 校验目标 URL：scheme 仅 http/https、host 过本次允许集（manifest 后缀 ∪ 用户精确 origin）、
+// 解析 IP 不是私网 / loopback 等。allowPrivate=true（仅单测）时跳过 IP 检查（但仍校验 scheme + 允许主机集）。
 //
 // 直连腿与代理腿都在出网前过这一层：代理腿上宿主只看到代理主机 IP，看不到代理最终连上的
 // 目标 IP（见 guardConn 与 security.md §4），所以这里的「宿主本地解析 + 逐个校验」是代理腿
 // 能落地的唯一前置 SSRF 缓解；拨号期复核只对直连腿有效，代理腿的 rebinding 窗口是残留边界。
-func (s *PluginNetService) checkTarget(ctx context.Context, u *url.URL, hosts []string) error {
+func (s *PluginNetService) checkTarget(ctx context.Context, u *url.URL, hosts, userHosts []string) error {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return ErrInvalid
 	}
@@ -616,24 +691,27 @@ func (s *PluginNetService) checkTarget(ctx context.Context, u *url.URL, hosts []
 	if host == "" {
 		return ErrInvalid
 	}
-	if !hostAllowed(host, hosts) {
+	origin := pluginNetOriginOf(u)
+	if !hostAllowed(host, hosts) && !pluginNetOriginExactMatch(origin, userHosts) {
 		return ErrInvalid
 	}
 	if s.allowPrivate {
 		return nil
 	}
-	return s.checkHostIPs(ctx, host)
+	return s.checkHostIPs(ctx, host, origin, userHosts)
 }
 
-// checkHostIPs 对目标 hostname 做宿主本地解析并逐个校验：拒绝 loopback / private /
-// link-local / ULA / unspecified / multicast 及保留段。IP 字面量直接判定；域名走解析器，
-// 解析失败按 fail-closed 拒绝（不把「查不到」当成公网放行）。
-func (s *PluginNetService) checkHostIPs(ctx context.Context, host string) error {
+// checkHostIPs 对目标 hostname 做宿主本地解析并逐个校验：
+//   - 云元数据地址（169.254.169.254 / 169.254.170.2 / fd00:ec2::254）永远拒绝，即使 origin 在用户主机里；
+//   - 其余 loopback / private / link-local / ULA / unspecified / multicast 及保留段，仅当请求
+//     origin 精确命中用户显式主机才放行；
+//   - 多 IP 必须全部满足（fail-closed，避免多 A 记录混入内网）。
+//
+// IP 字面量直接判定；域名走解析器，解析失败按 fail-closed 拒绝（不把「查不到」当成公网放行）。
+func (s *PluginNetService) checkHostIPs(ctx context.Context, host, origin string, userHosts []string) error {
+	userAllowed := pluginNetOriginExactMatch(origin, userHosts)
 	if ip := net.ParseIP(host); ip != nil {
-		if isBlockedIP(ip) {
-			return ErrPluginNetBlocked
-		}
-		return nil
+		return checkIP(ip, userAllowed)
 	}
 	lookup := s.lookupIP
 	if lookup == nil {
@@ -647,9 +725,20 @@ func (s *PluginNetService) checkHostIPs(ctx context.Context, host string) error 
 		return fmt.Errorf("%w: resolve %s returned no records", ErrPluginNetFetchFailed, host)
 	}
 	for _, ipAddr := range ips {
-		if isBlockedIP(ipAddr.IP) {
-			return ErrPluginNetBlocked
+		if err := checkIP(ipAddr.IP, userAllowed); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// checkIP 单条 IP 判定：元数据永拒；被 IsBlockedIP 判为受限的地址仅用户放行 origin 可过。
+func checkIP(ip net.IP, userAllowed bool) error {
+	if isPluginMetadataIP(ip) {
+		return fmt.Errorf("%w: metadata %s", ErrPluginNetBlocked, ip.String())
+	}
+	if isBlockedIP(ip) && !userAllowed {
+		return ErrPluginNetBlocked
 	}
 	return nil
 }
@@ -657,9 +746,9 @@ func (s *PluginNetService) checkHostIPs(ctx context.Context, host string) error 
 // clientFor 选出网客户端：装了统一 ClientFactory 就按订阅（FeedID）解析代理，
 // 否则退回简易客户端（env / 显式 proxyHosts 覆盖，供单测与独立部署）。
 // 两种客户端都挂同一份本次允许主机集做重定向校验。
-func (s *PluginNetService) clientFor(ctx context.Context, pluginID string, feedID int64, hosts []string) *http.Client {
+func (s *PluginNetService) clientFor(ctx context.Context, pluginID string, feedID int64, hosts, userHosts []string) *http.Client {
 	if s.clientFactory == nil {
-		return s.newClient(pluginID, hosts)
+		return s.newClient(pluginID, hosts, userHosts)
 	}
 	var client *http.Client
 	if feedID > 0 {
@@ -669,28 +758,29 @@ func (s *PluginNetService) clientFor(ctx context.Context, pluginID string, feedI
 		// 否则智能代理会退化成强制代理（youtube 之外的目标也被推去海外节点）。
 		client = s.clientFactory.NewHTTPClientGlobal(ctx, s.timeout)
 	}
-	client.CheckRedirect = s.checkRedirect(pluginID, hosts)
+	client.CheckRedirect = s.checkRedirect(pluginID, hosts, userHosts)
 	return client
 }
 
-// checkRedirect 每跳重定向都按**本次抓取的同一份 hosts** 重新做白名单 + SSRF 校验
+// checkRedirect 每跳重定向都按**本次抓取的同一份允许集** 重新做白名单 + SSRF 校验
 // （防「先给公网、再 302 到内网 / 未声明主机」），并重新过一遍逐域名授权
 // （防「先给已授权域名、再 302 到声明了但没授权的域名」）。
-func (s *PluginNetService) checkRedirect(pluginID string, hosts []string) func(*http.Request, []*http.Request) error {
+func (s *PluginNetService) checkRedirect(pluginID string, hosts, userHosts []string) func(*http.Request, []*http.Request) error {
 	return func(next *http.Request, via []*http.Request) error {
 		if len(via) >= pluginNetMaxRedirects {
 			return fmt.Errorf("stopped after %d redirects", pluginNetMaxRedirects)
 		}
+		nextOrigin := pluginNetOriginOf(next.URL)
 		if s.authorize != nil {
-			if err := s.authorize(next.Context(), pluginID, next.URL.Hostname()); err != nil {
+			if err := s.authorize(next.Context(), pluginID, next.URL.Hostname(), nextOrigin); err != nil {
 				return err
 			}
 		}
-		return s.checkTarget(next.Context(), next.URL, hosts)
+		return s.checkTarget(next.Context(), next.URL, hosts, userHosts)
 	}
 }
 
-func (s *PluginNetService) newClient(pluginID string, hosts []string) *http.Client {
+func (s *PluginNetService) newClient(pluginID string, hosts, userHosts []string) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	// 拨的是代理时不复核 SSRF：用户自己的代理常在 127.0.0.1 / 192.168.x.x，那是他主动配的出网通道，
 	// 不是插件借它去摸内网。Transport 先问 Proxy(req) 再拨号，所以这里记下本次见过的代理主机，拨号时对号入座。
@@ -724,20 +814,35 @@ func (s *PluginNetService) newClient(pluginID string, hosts []string) *http.Clie
 			ResponseHeaderTimeout: s.timeout,
 			ExpectContinueTimeout: time.Second,
 		},
-		CheckRedirect: s.checkRedirect(pluginID, hosts),
+		CheckRedirect: s.checkRedirect(pluginID, hosts, userHosts),
 	}
+}
+
+// netUserAllowedKey 把「本次请求 origin 已被用户显式主机放行」标记挂到 context 上，供连接守卫读取。
+type netUserAllowedKey struct{}
+
+// withNetUserAllowed 把用户放行标记写入 context。
+func withNetUserAllowed(ctx context.Context, allowed bool) context.Context {
+	return context.WithValue(ctx, netUserAllowedKey{}, allowed)
+}
+
+// netUserAllowedFromContext 读回用户放行标记；缺省 false。
+func netUserAllowedFromContext(ctx context.Context) bool {
+	allowed, _ := ctx.Value(netUserAllowedKey{}).(bool)
+	return allowed
 }
 
 // guardConn 连接守卫（审查 P2-6）：checkTarget 通过之后到真正连上之间，DNS 记录可能已经被换成
 // 私网地址（rebinding）。这里对**实际连上的 IP** 再跑一次 isBlockedIP，与 checkTarget 共用同一函数。
 // 拨的是代理主机时放行（那是用户自己配的出网通道，不是插件借它去摸内网）。
-// allowPrivate（仅单测）时与 checkTarget 一致地跳过。
+// allowPrivate（仅单测）时与 checkTarget 一致地跳过；受控私网目标（用户显式主机放行）拨号期复核也放行。
+// 云元数据地址即使在用户主机里也仍拒绝。
 //
 // 形状就是 network.ConnGuard：简易客户端（newClient）与统一出网工厂（WithPluginNetClientFactory）
 // 两条路径共用这一份判定，区别只在「这条连接是不是拨给代理的」由谁告诉它。
 var _ network.ConnGuard = (&PluginNetService{}).guardConn
 
-func (s *PluginNetService) guardConn(_ context.Context, _ string, _ string, conn net.Conn, viaProxy bool) error {
+func (s *PluginNetService) guardConn(ctx context.Context, _ string, _ string, conn net.Conn, viaProxy bool) error {
 	if s.allowPrivate || viaProxy {
 		return nil
 	}
@@ -745,8 +850,12 @@ func (s *PluginNetService) guardConn(_ context.Context, _ string, _ string, conn
 	if !ok || remote == nil {
 		return nil
 	}
-	if isBlockedIP(remote.IP) {
-		return fmt.Errorf("%w: dial-time address %s", ErrPluginNetBlocked, remote.IP)
+	ip := remote.IP
+	if isPluginMetadataIP(ip) {
+		return fmt.Errorf("%w: dial-time metadata %s", ErrPluginNetBlocked, ip)
+	}
+	if isBlockedIP(ip) && !netUserAllowedFromContext(ctx) {
+		return fmt.Errorf("%w: dial-time address %s", ErrPluginNetBlocked, ip)
 	}
 	return nil
 }
@@ -777,9 +886,21 @@ func isBlockedIP(ip net.IP) bool {
 	return network.IsBlockedIP(ip)
 }
 
-// isTextContentType 只回文本类（content-type 含 json / text / javascript）的 body。
+// isTextContentType 判定响应体是否可按文本读取：
+//   - 空 Content-Type 放行：常见于 204/205/304 等无 body 响应（Miniflux 回写即返回 204 且不带 Content-Type）；
+//   - 显式二进制类型（image/audio/video、octet-stream）拒绝；
+//   - 其余按含 json / text / javascript 判定。
 func isTextContentType(contentType string) bool {
-	ct := strings.ToLower(contentType)
+	ct := strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0]))
+	if ct == "" {
+		return true
+	}
+	if strings.HasPrefix(ct, "image/") ||
+		strings.HasPrefix(ct, "audio/") ||
+		strings.HasPrefix(ct, "video/") ||
+		strings.HasPrefix(ct, "application/octet-stream") {
+		return false
+	}
 	return strings.Contains(ct, "json") ||
 		strings.Contains(ct, "text") ||
 		strings.Contains(ct, "javascript")

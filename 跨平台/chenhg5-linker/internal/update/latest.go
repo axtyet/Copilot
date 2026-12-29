@@ -199,6 +199,10 @@ func releaseFromSums(body []byte) (*Release, error) {
 			return nil, errors.New("SHA256SUMS: invalid asset name")
 		}
 		names = append(names, name)
+		// The Android app's versions are not Linker's for computers.
+		if strings.Contains(strings.ToLower(name), "android") {
+			continue
+		}
 		for _, candidate := range assetTag.FindAllString(name, -1) {
 			if _, ok := Parse(candidate); ok && (tag == "" || Newer(tag, candidate)) {
 				tag = candidate

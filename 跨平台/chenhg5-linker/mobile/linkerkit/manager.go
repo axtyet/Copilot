@@ -63,6 +63,7 @@ func newManagerWithCore(dir string, host Host, platform string, c core.Core) (*M
 		Platform: platform,
 		Region:   startRegion,
 	}
+	cfg.AppVersion, cfg.UpdateAPI = appUpdate()
 	if host != nil {
 		cfg.Secrets = newHostSecrets(host, cfg.Home)
 		cfg.ReadNetwork = func(context.Context) (netinfo.Snapshot, error) {
@@ -102,6 +103,11 @@ func (m *Manager) Call(method, path string, body []byte) (*Response, error) {
 	}
 	rec := &recorder{header: http.Header{}, code: http.StatusOK}
 	m.handler.ServeHTTP(rec, req)
+	if method != http.MethodGet && rec.code < 300 {
+		// While the VPN is off, what changed goes into the config it starts
+		// from: the widget, the tile and the system start it without the app.
+		m.svc.SaveStoppedConfig()
+	}
 	return &Response{Status: rec.code, Body: rec.body.Bytes()}, nil
 }
 

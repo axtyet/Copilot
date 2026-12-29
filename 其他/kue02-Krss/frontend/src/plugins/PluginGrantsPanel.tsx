@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { fetchPluginGrants, savePluginGrants } from "./api";
+import { PluginNetHostsPanel } from "./PluginNetHostsPanel";
 import { refreshPluginAreas } from "./useAreas";
 import {
   describePluginPermission,
@@ -276,6 +277,9 @@ export function PluginGrantsPanel({ pluginId }: { pluginId: string }) {
                 {renderSection("plugin_grants.replaces", "replace", replaceEntries)}
               </div>
             )}
+            <div className="mt-3">
+              <PluginNetHostsPanel pluginId={pluginId} />
+            </div>
           </Disclosure.Body>
         </Disclosure.Content>
       </Disclosure>

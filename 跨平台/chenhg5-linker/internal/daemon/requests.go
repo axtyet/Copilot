@@ -146,7 +146,7 @@ func toRequest(c core.Connection, active bool) api.Request {
 	if c.ErrorCode != "" && !connReasons[c.ErrorCode] {
 		c.ErrorCode = api.ReasonConnFailed
 	}
-	r := api.Request{Connection: c, Via: viaOf(c.Chain), Active: active}
+	r := api.Request{Connection: c, Via: viaOf(c.Chain), Active: active, Site: siteOf(c.Host)}
 	if c.Process != "" {
 		r.App = displayName(c.Process)
 	}

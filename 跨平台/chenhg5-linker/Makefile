@@ -2,18 +2,24 @@
 # need with_quic, uTLS/REALITY need with_utls, TUN needs with_gvisor.
 # with_xhttp links Xray (xray-core, MPL-2.0; NOTICE) for VLESS over XHTTP
 # lines, which sing-box lacks (core/singbox xhttp_xray.go); without it
-# such lines refuse connections.
-TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api,with_dhcp,with_xhttp
+# such lines refuse connections. with_mieru links mieru's client (GPL-3.0)
+# for mieru lines (core/singbox mieru.go); without it their links are refused
+# at import and lines already in a profile refuse connections. with_dnstt
+# links the dnstt client (CC0) for lines over a DNS tunnel (core/singbox
+# dnstt.go, internal/dnstt); the same goes for them without it.
+TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_clash_api,with_dhcp,with_xhttp,with_mieru,with_dnstt
 # The iOS Packet Tunnel: no Clash API (stats are counted in process) and no
 # DHCP DNS (iOS keeps the system resolver), plus sing-box's low-memory
 # buffers for the extension's ~50 MiB limit (docs/ios-plan.md).
-# with_low_memory also caps XHTTP's buffers (core/singbox xhttp_lowmem.go).
-IOS_TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_low_memory,with_xhttp
+# with_low_memory also caps XHTTP's and DNS tunnels' buffers (core/singbox
+# xhttp_lowmem.go, dnstt_lowmem.go).
+IOS_TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_low_memory,with_xhttp,with_mieru,with_dnstt
 # Android's VpnService: the same, without the low-memory buffers (Android
 # sets no 50 MiB limit on it; docs/android-plan.md).
-ANDROID_TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_xhttp
+ANDROID_TAGS ?= with_gvisor,with_quic,with_utls,with_wireguard,with_xhttp,with_mieru,with_dnstt
 SINGBOX_VERSION := $(shell go list -m -f '{{.Version}}' github.com/sagernet/sing-box)
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+# Only Linker's own tags: the Android app's are android-v*.
+VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)
 # Info.plist wants a plain number: v0.1.0 -> 0.1.0, anything else -> 0.0.0.
 APP_VERSION ?= $(shell echo "$(VERSION)" | sed -nE 's/^v?([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | grep . || echo 0.0.0)
 LDFLAGS := -s -w \
@@ -43,7 +49,7 @@ test:
 	# xray-core's XHTTP code has data races of its own, so its end-to-end
 	# tests skip under -race and run here without it.
 	go test -count=1 -tags "$(TAGS)" -run XHTTP ./internal/core/singbox
-	go test -count=1 -tags "$(TAGS),with_low_memory" -run XHTTP ./internal/core/singbox
+	go test -count=1 -tags "$(TAGS),with_low_memory" -run 'XHTTP|DNSTT' ./internal/core/singbox
 
 check: vet test
 

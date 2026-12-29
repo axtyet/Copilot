@@ -1,5 +1,91 @@
 # Changelog
 
+## v0.8.0
+
+**Downloads.**
+- **Windows:** [`Linker_v0.8.0_windows_amd64.exe`](https://github.com/chenhg5/linker/releases/download/v0.8.0/Linker_v0.8.0_windows_amd64.exe). Open it directly; there is nothing to unzip. The `linker_…_windows_….zip` files hold only the command-line tool, which has no window.
+- **Mac:** [`Linker_v0.8.0_macos.dmg`](https://github.com/chenhg5/linker/releases/download/v0.8.0/Linker_v0.8.0_macos.dmg)
+- **Android:** the Android app now has releases of its own: [Linker for Android 1.0.0](https://github.com/chenhg5/linker/releases/tag/android-v1.0.0). This release has no APKs. If you have the Android app v0.7.30, install 1.0.0 over it by hand once: it keeps your lines and settings, and tells you about later versions itself.
+- **All files:** `Linker_v0.8.0_macos.dmg` is the Mac app for Apple silicon and Intel (also zipped as `_macos_universal.zip`, `_macos_arm64.zip` and `_macos_amd64.zip`). `Linker_v0.8.0_windows_amd64.exe` and `_windows_arm64.exe` are the Windows app. `Linker_v0.8.0_linux_amd64.deb` / `_arm64.deb`, `.rpm` and `.AppImage` are the Linux app (Ubuntu 24.04, Debian 13, Fedora 39 or newer). `linker_v0.8.0_openwrt_arm64.ipk`, `_armv7.ipk` and `_amd64.ipk` are Linker for OpenWrt 24.10 and older routers, and `linker_v0.8.0_openwrt_arm64.apk`, `_armv7.apk` and `_amd64.apk` are for OpenWrt 25.12 and later (pick your router's CPU). The `linker_v0.8.0_<os>_<arch>` archives hold the command-line tool alone; the Linux ones can also run Linker as a server. `SHA256SUMS` lists checksums.
+
+This release adds chained lines, subscriptions that bring their own rules and policy groups, and two new kinds of lines.
+
+- **Chained lines:** a line made of two, an entry and an exit. Traffic goes to the entry first and leaves through the exit, so the exit's server sees the entry's address, not yours. Make one under **Policy groups > Chained lines > New chain**; the entry can be a line, a group or another chain. The chain is a line of its own: groups, rules and Home can use it, and the exit line stays as it is. On the command line: `linker chain add`. (#438)
+- **Rules and policy groups from a subscription:** when your provider's subscription is a whole Clash config, turn on **Also use its rules and policy groups** in the subscription's settings. Its rules, policy groups and rule lists then come with every update, as an entry on the Modules page. Your own groups and rules are never overwritten: editing one of its groups keeps your own copy, and **Re-attach** goes back to the subscription's. Off by default. (#552)
+- **Mieru lines:** lines with the mieru protocol work, from share links and subscriptions.
+- **Lines over a DNS tunnel (DNSTT):** for networks where little but DNS gets through. Add one from a SlipNet (`slipnet://`) link. They are slow.
+- **Menu bar speed:** **Settings > General > Speed counts** chooses whether the speed in the menu bar or tray counts **All traffic** (as before) or only what goes **Through lines**. (#549)
+- **IPv6 off in enhanced mode:** with IPv6 off, some apps could stall for a while, for example when WeChat sends a picture on Windows. Linker now always refuses their IPv6 attempts at once, so they move to IPv4 straight away. (#573)
+- **Backups in "Add lines":** choosing a Linker backup there failed with a message that did not say what was wrong. Linker now says it is a backup, and a button opens Backup & restore.
+- This version updates the Linker Helper.
+
+**中文**
+
+**下载。**
+- **Windows：** [`Linker_v0.8.0_windows_amd64.exe`](https://github.com/chenhg5/linker/releases/download/v0.8.0/Linker_v0.8.0_windows_amd64.exe)，直接打开，不用解压。`linker_…_windows_….zip` 里只有命令行工具，没有界面。
+- **Mac：** [`Linker_v0.8.0_macos.dmg`](https://github.com/chenhg5/linker/releases/download/v0.8.0/Linker_v0.8.0_macos.dmg)
+- **安卓：** 安卓版现在单独发布：[Linker 安卓版 1.0.0](https://github.com/chenhg5/linker/releases/tag/android-v1.0.0)。这一版里没有 APK。装着 v0.7.30 安卓版的话，请手动覆盖安装一次 1.0.0：线路和设置都会保留，之后有新版本它会自己提醒。
+- **全部文件：** `Linker_v0.8.0_macos.dmg` 是 Mac 版，Apple 芯片和 Intel 都能用（也有 `_macos_universal.zip`、`_macos_arm64.zip`、`_macos_amd64.zip`）。`Linker_v0.8.0_windows_amd64.exe` 和 `_windows_arm64.exe` 是 Windows 版。`Linker_v0.8.0_linux_amd64.deb` / `_arm64.deb`、`.rpm` 和 `.AppImage` 是 Linux 版（Ubuntu 24.04、Debian 13、Fedora 39 及更新的版本）。`linker_v0.8.0_openwrt_arm64.ipk`、`_armv7.ipk`、`_amd64.ipk` 是 OpenWrt 24.10 及更早版本的路由器版，`linker_v0.8.0_openwrt_arm64.apk`、`_armv7.apk`、`_amd64.apk` 用于 OpenWrt 25.12 及以后（按路由器的 CPU 选）。`linker_v0.8.0_<系统>_<架构>` 压缩包里只有命令行工具，Linux 的也可以把 Linker 装成服务器。`SHA256SUMS` 是校验和。
+
+这一版新增链式线路、订阅自带的规则和策略组，以及两种新线路。
+
+- **链式线路：** 由入口和出口两条线路组成。流量先到入口，再从出口出去，所以出口服务器看到的是入口的地址，而不是你的。在「策略组 → 链式线路 → 新建链式线路」里创建，入口可以是线路、策略组或另一条链式线路。链式线路本身就是一条线路，策略组、规则和首页都能用它，出口线路保持不变。命令行：`linker chain add`。(#438)
+- **订阅自带的规则和策略组：** 如果机场的订阅是一整份 Clash 配置，在订阅设置里打开「同时使用它的规则和策略组」。它的规则、策略组和规则列表会随每次更新一起来，显示为「模块」页里的一项。你自己的策略组和规则不会被覆盖：改了它的某个策略组，就保留你自己的副本；「恢复为订阅版本」可以改回订阅里的。默认关闭。(#552)
+- **Mieru 线路：** 支持 mieru 协议的线路，可以来自分享链接或订阅。
+- **DNS 隧道线路（DNSTT）：** 用于几乎只有 DNS 能通的网络。可以用 SlipNet 的 `slipnet://` 链接添加，速度较慢。
+- **菜单栏网速：** 「设置 → 通用 → 网速统计」可以选菜单栏或托盘里的网速算「全部流量」（和以前一样），还是「只算走线路的」。(#549)
+- **增强模式下关闭 IPv6：** 关闭 IPv6 时，有些 App 会卡一阵，比如 Windows 上微信发图片。现在 Linker 会立刻拒绝它们的每一次 IPv6 连接，让它们马上改用 IPv4。(#573)
+- **在「添加线路」里选了备份：** 以前会报一个看不出原因的错误。现在 Linker 会说明这是一份备份，并有按钮打开「配置备份」页。
+- 这一版会更新 Linker Helper。
+
+## android-v1.0.0
+
+**Downloads.**
+- **Android phones and tablets (8.0 or newer):** [`Linker_v1.0.0_android_arm64-v8a.apk`](https://github.com/chenhg5/linker/releases/download/android-v1.0.0/Linker_v1.0.0_android_arm64-v8a.apk). Open it on the phone to install it. It installs over the version you have and keeps your lines and settings.
+- **All files:** `_arm64-v8a.apk` fits almost every phone. `_x86_64.apk` is for emulators and Intel devices, and `_universal.apk` holds both. `SHA256SUMS` has their checksums.
+
+The Android app now has its own versions, apart from the desktop's, and tells you when a new one is out.
+
+- **Own versions:** Linker for Android starts at 1.0.0 and has its own releases. It holds a Linker core newer than v0.7.30. Settings > About shows the app's version and the core's.
+- **New versions:** the app asks GitHub once a day whether a newer Android version is out. If there is one, a row at the top of Settings opens its download page. You can also check by hand in Settings > About, or turn the daily check off there.
+- **Requests by app:** Requests has a **By app** view with each app's connections, data and current speed. Tap an app to see only its requests.
+- **Mieru lines:** lines with the mieru protocol work, from share links and subscriptions.
+- **Lines over a DNS tunnel (DNSTT):** for networks where little but DNS gets through. Add one from a SlipNet (`slipnet://`) link. They are slow.
+- **32-bit phones:** the universal APK no longer installs on 32-bit phones, where it could not run.
+
+**中文**
+
+**下载。**
+- **安卓手机和平板（Android 8.0 及以上）：** [`Linker_v1.0.0_android_arm64-v8a.apk`](https://github.com/chenhg5/linker/releases/download/android-v1.0.0/Linker_v1.0.0_android_arm64-v8a.apk)，在手机上打开即可安装。可以直接覆盖安装，线路和设置都会保留。
+- **全部文件：** `_arm64-v8a.apk` 适合几乎所有手机；`_x86_64.apk` 用于模拟器和 Intel 设备；`_universal.apk` 两种都能装。校验和在 `SHA256SUMS` 里。
+
+安卓版从这一版起有了自己的版本号，和电脑版分开发布，有新版本时会提醒你。
+
+- **独立版本：** Linker 安卓版从 1.0.0 开始，单独发布。内置的 Linker 核心比 v0.7.30 更新。「设置 → 关于」里能看到 App 版本和核心版本。
+- **新版本提醒：** App 每天向 GitHub 查询一次有没有新的安卓版。有的话，设置页顶部会出现一行，点开就是下载页。也可以在「设置 → 关于」里手动检查，或者关掉每天的检查。
+- **按应用看请求：** 「请求」页新增「按应用」视图，列出每个应用的连接数、流量和实时速度。点一个应用，就只看它的请求。
+- **Mieru 线路：** 支持 mieru 协议的线路，可以来自分享链接或订阅。
+- **DNS 隧道线路（DNSTT）：** 用于几乎只有 DNS 能通的网络。可以用 SlipNet 的 `slipnet://` 链接添加，速度较慢。
+- **32 位手机：** 通用安装包不再能装到 32 位手机上，以前装上也无法运行。
+
+## ios-v0.2.0 (build 202612280510)
+
+For testers on TestFlight: what changed since 0.1.0 (build 202612280021). This build shows your connections and data by site. It holds a Linker core newer than v0.7.30.
+
+- **By site:** **Requests** and **Data usage** have a **By site** view: each site with its data, and how much of it went through which line. Tap a site in Requests to see only its requests. iOS does not tell Linker which app opened a connection, so there is no view by app.
+- **Clear site history:** in **Data usage**, makes Linker forget which sites used data. The totals and the data by line stay.
+- **Mieru lines:** lines with the mieru protocol work, from share links and subscriptions.
+- **Versions:** **About** in Settings shows **App version** and **Linker core**.
+
+**中文**
+
+给 TestFlight 测试用户：以下是相比 0.1.0（build 202612280021）的变化。这一版可以按网站查看连接和流量。内置的 Linker 核心比 v0.7.30 更新。
+
+- **按网站：** **请求**和**流量统计**新增**按网站**视图，列出每个网站的流量，以及各条线路分别走了多少。在请求页点一个网站，就只看它的请求。iOS 不会告诉 Linker 连接来自哪个 App，所以没有按应用的视图。
+- **清除网站记录：** 在**流量统计**里，可以让 Linker 忘掉哪些网站用过流量。总量和按线路的数据会保留。
+- **Mieru 线路：** 支持 mieru 协议的线路，可以来自分享链接或订阅。
+- **版本号：** 设置里的**关于**会显示 **App 版本**和 **Linker 核心**。
+
 ## v0.7.30
 
 **Downloads.**

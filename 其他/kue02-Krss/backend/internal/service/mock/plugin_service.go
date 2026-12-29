@@ -190,6 +190,21 @@ func (mr *MockPluginServiceMockRecorder) ListData(ctx, pluginID, collection, pre
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListData", reflect.TypeOf((*MockPluginService)(nil).ListData), ctx, pluginID, collection, prefix, limit, entryID)
 }
 
+// PluginSetting mocks base method.
+func (m *MockPluginService) PluginSetting(ctx context.Context, pluginID, key string) (string, bool) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PluginSetting", ctx, pluginID, key)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(bool)
+	return ret0, ret1
+}
+
+// PluginSetting indicates an expected call of PluginSetting.
+func (mr *MockPluginServiceMockRecorder) PluginSetting(ctx, pluginID, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PluginSetting", reflect.TypeOf((*MockPluginService)(nil).PluginSetting), ctx, pluginID, key)
+}
+
 // PutData mocks base method.
 func (m *MockPluginService) PutData(ctx context.Context, pluginID, collection, key, value string, entryID int64) error {
 	m.ctrl.T.Helper()

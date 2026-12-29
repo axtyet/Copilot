@@ -22,7 +22,7 @@ func (p *remotePlugin) TaskHandlers() []TaskHandler {
 	out := make([]TaskHandler, 0, len(p.meta.TaskHandlers))
 	for _, t := range p.meta.TaskHandlers {
 		if t.ID != "" {
-			out = append(out, &remoteTaskHandler{client: p.client, id: t.ID})
+			out = append(out, &remoteTaskHandler{client: p.client, id: t.ID, schedule: t.Schedule})
 		}
 	}
 	return out
@@ -41,11 +41,15 @@ func (p *remotePlugin) PipelineStages() []PipelineStage {
 
 // remoteTaskHandler 把一个外部插件任务处理器包成进程内 TaskHandler。
 type remoteTaskHandler struct {
-	client *RemoteClient
-	id     string
+	client   *RemoteClient
+	id       string
+	schedule *TaskSchedule
 }
 
 func (h *remoteTaskHandler) HandlerID() string { return h.id }
+
+// TaskSchedule 实现 ScheduledTaskHandler：周期声明来自 /meta.taskHandlers 条目。
+func (h *remoteTaskHandler) TaskSchedule() *TaskSchedule { return h.schedule }
 
 func (h *remoteTaskHandler) Run(ctx context.Context, req TaskRequest) (TaskResult, error) {
 	return h.client.runTask(ctx, h.id, req)

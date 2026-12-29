@@ -39,6 +39,9 @@ var (
 
 // PluginModuleError plugin 模块（55 批）。
 var (
+	// ErrPluginFeedManaged 同步源插件托管的订阅（source_type='plugin'）是只读的：
+	// 删除订阅 / 改 URL / 删除含它的文件夹一律拒绝（请在同步源中管理）。
+	ErrPluginFeedManaged       = errors.New("同步源订阅请在同步源中管理")
 	ErrPluginNotFound          = errors.New("plugin not found")
 	ErrPluginDisabled          = errors.New("plugin disabled")
 	ErrPluginActionNotTestable = errors.New("plugin action not testable")
@@ -90,6 +93,10 @@ var (
 	ErrPluginNoNetworkPermission       = errors.New("plugin has no network permission")
 	ErrPluginNetHostsRequired          = errors.New("plugin net hosts required")
 	ErrPluginNetBlocked                = errors.New("plugin net target blocked")
+	// ErrPluginNetHostQuota 该插件的用户显式放行主机已到上限（每插件 50 条）—— 409。
+	ErrPluginNetHostQuota = errors.New("plugin net user hosts quota exceeded")
+	// ErrPluginNetHostStoreUnavailable 该部署没接用户主机仓储（迁移 82 表）—— 500。
+	ErrPluginNetHostStoreUnavailable = errors.New("plugin net user hosts store is not available")
 	ErrPluginNetUnsupportedContentType = errors.New("unsupported content-type")
 	ErrPluginNetFetchFailed            = errors.New("plugin net fetch failed")
 	// 站点共享凭证（契约 v2，/api/plugins/:id/credentials）：

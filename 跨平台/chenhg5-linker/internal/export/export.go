@@ -142,6 +142,10 @@ func Export(items []Item, format string, secrets bool) (*Result, error) {
 				res.Skipped = append(res.Skipped, Skipped{Name: n.Name, Reason: "sing-box has no xhttp transport", Code: SkipUnsupported})
 				continue
 			}
+			if n.DNSTT != nil {
+				res.Skipped = append(res.Skipped, Skipped{Name: n.Name, Reason: node.ErrDNSTTExport.Error(), Code: SkipUnsupported})
+				continue
+			}
 			if n.WireGuard != nil && !n.WireGuard.Amnezia.Plain() {
 				// Linker's own endpoint type: no other sing-box reads it.
 				res.Skipped = append(res.Skipped, Skipped{Name: n.Name, Code: SkipUnsupported,

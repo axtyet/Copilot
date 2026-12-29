@@ -38,6 +38,11 @@ export interface ProfileGroup {
 export interface GroupConfigList {
   groups: ProfileGroup[];
   subscriptions: string[];
+  // Groups that subscriptions bring (rules_and_groups) as used now; not in
+  // groups, which are the profile's own.
+  subscription_groups?: { subscription: string; group: ProfileGroup }[];
+  // Group name -> the subscription whose group the person's own copy replaces.
+  detached?: Record<string, string>;
 }
 
 export interface GroupState {
@@ -55,6 +60,10 @@ export interface GroupState {
   // Smart groups: how many sites moved to a line faster for them in the
   // last hour (a count; never which sites).
   site_moves?: number;
+  // The subscription the group comes from (rules_and_groups).
+  subscription?: string;
+  // The subscription whose group of this name the person's own copy replaces.
+  detached?: string;
 }
 
 export interface MemberScore {
@@ -229,13 +238,33 @@ export interface StartIssue {
 }
 
 
+// A chained line (GET /v1/chains): traffic goes to entry first and leaves
+// through exit. name is the line's name; named is false when it is the
+// default "<entry> → <exit>". missing is a member a subscription dropped:
+// the chain is unavailable until it is back.
+export interface Chain {
+  name: string;
+  named?: boolean;
+  entry: string;
+  exit: string;
+  missing?: string;
+  why?: "wireguard" | string; // missing is there, but a WireGuard line (cannot be chained)
+}
+
+export interface ChainList {
+  chains: Chain[];
+}
+
 export interface NodeInfo {
   name: string;
   type: string;
   server: string;
   port: number;
-  source: string;
+  source: string; // "profile", "subscription:<name>" or "chain"
   via?: string;
+  // A chained line (source "chain"): a copy of exit that goes via entry.
+  // Not a server of its own: it is not shared, exported or removed as one.
+  chain?: { entry: string; exit: string };
   missing_credentials?: boolean; // restored without its password or key: refuses connections until given
   tls?: { enabled: boolean; sni?: string; reality?: unknown };
   transport?: { type: string };
@@ -392,6 +421,13 @@ export interface Subscription {
   // Set when update_via is system_proxy but the last update went
   // automatically: "linker", "none", "pac" or "unreadable".
   update_via_note?: string;
+  // Also use the rules and policy groups of a Clash config it serves.
+  rules_and_groups?: boolean;
+  skip_groups?: string[]; // its groups the person removed
+  // Its last download had rules or groups (counted).
+  routing?: boolean;
+  routing_groups?: number;
+  routing_rules?: number;
   nodes: number;
   updated_at?: string; // last successful update
   last_attempt?: string;
@@ -413,6 +449,8 @@ export interface SubscriptionSet {
   flag?: boolean;
   user_agent?: string; // "" goes back to Linker's own
   update_via?: string; // "" (automatic) or "system_proxy"
+  rules_and_groups?: boolean;
+  skip_groups?: string[]; // [] brings removed groups back
   // Renames the subscription; groups, the lines setting and overrides that name it follow.
   new_name?: string;
   dry_run?: boolean;
@@ -456,6 +494,8 @@ export interface Traffic {
   running: boolean;
   up_bps: number;
   down_bps: number;
+  proxied_up_bps?: number; // the part that goes through a line
+  proxied_down_bps?: number;
   up_total: number;
   down_total: number;
   connections: number;
@@ -485,6 +525,7 @@ export interface Connection {
 // (active) or a recently closed one.
 export interface Request extends Connection {
   app?: string;
+  site?: string; // registrable domain of host: youtube.com for www.youtube.com
   via?: "direct" | "proxy" | "reject";
   active?: boolean;
   // Where the matched rule comes from: override:<name>, module:<name>
@@ -544,10 +585,11 @@ export interface UsageSeriesItem {
   down: number;
   series: UsagePoint[];
   other?: boolean;
+  lines?: UsageItem[]; // by site (iPhone only): its bytes by line
 }
 
 export interface UsageSeries {
-  by: UsageBy;
+  by: UsageBy | "site";
   range: UsageRange;
   buckets: string[];
   total: UsagePoint[];
@@ -698,6 +740,7 @@ export interface Settings {
   launch_at_login_supported: boolean;
   menu_bar_speed?: boolean; // only in the app: speed next to the menu-bar icon
   menu_bar_style?: "icon" | "icon-speed" | "speed"; // only in the app on macOS
+  menu_bar_speed_traffic?: "all" | "proxied"; // only in the app: what that speed counts
   menu_bar_speed_lines?: 1 | 2; // only in the app on macOS: that speed on two lines, or one
   launch_silently?: boolean; // only in the app: opened at login, start in the tray without the window
   lightweight_window?: boolean; // only in the app: closing the window frees it
@@ -924,7 +967,8 @@ export interface ModulePreview {
 export interface ModuleInfo {
   name: string;
   description?: string;
-  source: string; // "text", or the https address (masked)
+  source: string; // "text", "subscription", or the https address (masked)
+  subscription?: string; // source "subscription": the subscription it comes from
   remote: boolean;
   interval?: string;
   enabled: boolean;
@@ -1156,6 +1200,12 @@ export interface AssistantInfo {
   model: string;
   base_url?: string;
   effort?: string;
+  // openai only: auto, chat_completions or responses; the reasoning
+  // effort ("" for the service's default); the models auto sends to the
+  // Responses API.
+  openai_api?: string;
+  reasoning_effort?: string;
+  responses_models?: string[];
   key_set: boolean;
   key_sets: Record<string, boolean>;
   ready: boolean;
@@ -1173,6 +1223,8 @@ export interface AssistantSettings {
   model?: string;
   base_url?: string;
   effort?: string;
+  openai_api?: string;
+  reasoning_effort?: string;
   budget_usd_month?: number;
   lan_web?: boolean;
 }
@@ -1370,6 +1422,11 @@ export const api = {
   diagnose: () => call<Diagnosis>("POST", "/v1/diagnose", {}),
   setNickname: (name: string, nickname: string) => call<Change>("POST", "/v1/nodes/nickname", { name, nickname }),
   setVia: (name: string, via: string) => call<Change>("POST", "/v1/nodes/via", { name, via }),
+  chains: () => call<ChainList>("GET", "/v1/chains"),
+  // old names the chain to change; leave it out to add one. An empty name
+  // names the line "<entry> → <exit>".
+  setChain: (req: { old?: string; name?: string; entry: string; exit: string; dry_run?: boolean }) => call<Change>("POST", "/v1/chains/set", req),
+  removeChain: (name: string, dry_run = false) => call<Change>("POST", "/v1/chains/remove", { name, dry_run }),
   routeApp: (name: string, via: string, tmp: Temporary = {}) => call<Change>("POST", "/v1/apps/route", { name, via, ...tmp }),
   appBlock: () => call<AppBlockStatus>("GET", "/v1/appblock"),
   blockApp: (name: string, on: boolean) => call<AppBlockChange>("POST", "/v1/appblock", { name, off: !on }),
@@ -1522,7 +1579,7 @@ export const api = {
     if (!s?.url) throw new Error(`no subscription named ${name}`);
     return s.url;
   },
-  addSubscription: (s: { name: string; url: string; filter?: string; interval?: string; group?: string; user_agent?: string; update_via?: string }) =>
+  addSubscription: (s: { name: string; url: string; filter?: string; interval?: string; group?: string; user_agent?: string; update_via?: string; rules_and_groups?: boolean }) =>
     call<Change>("POST", "/v1/subscriptions/add", { ...s, update: true }),
   updateSubscriptions: (names?: string[]) =>
     call<{ name: string; nodes: number; error?: string; error_code?: string; error_args?: Record<string, string> }[]>("POST", "/v1/subscriptions/update", { names }),

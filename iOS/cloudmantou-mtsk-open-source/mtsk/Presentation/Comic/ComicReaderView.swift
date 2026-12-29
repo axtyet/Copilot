@@ -23,6 +23,7 @@ import UIKit
     /// 动效与文字阅读器统一（AppMotion.panel + ReduceMotion 降级）。
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.bookInteractiveCloseAction) private var bookInteractiveCloseAction
     @Environment(\.colorScheme) private var inheritedColorScheme
     @Environment(\.readerSystemColorScheme) private var readerSystemColorScheme
     @Environment(\.appRootColorScheme) private var appRootColorScheme
@@ -35,6 +36,7 @@ import UIKit
     /// 与小说 barsHidden=true 一致：进书默认不展示工具栏，点按正文中央显示。
     @State private var isChromeVisible = false
     @State private var didRequestReaderExit = false
+    @State private var swipeGestureFeedback = ReaderSwipeGestureFeedbackState()
     @AppStorage(ReaderPopGestureMode.comicPopGestureKey) private var popGestureType = ReaderPopGestureMode.guarded.rawValue
     /// 底部面板（翻页方式／漫画阅读／更多）统一走阅读器的三段状态机与面板外壳，
     /// 面板锚定在底栏工具栏上方，不遮挡底部四个菜单项。
@@ -50,6 +52,8 @@ import UIKit
 
     /// 离线下载进度文案（装配层驱动；nil 时不显示）。
     var downloadProgressText: String?
+    /// 全屏目录覆层展示期间阻止正文返回手势，交由 `ReaderCatalogSwipeDismissContainer` 处理右滑回正文。
+    var isCatalogPresented: Bool
 
     var onOpenCatalog: (() -> Void)?
     var onRequestCacheCurrent: (() -> Void)?
@@ -68,6 +72,7 @@ import UIKit
         bookTitle: String,
         sessionSourceID: String = "",
         downloadProgressText: String? = nil,
+        isCatalogPresented: Bool = false,
         onOpenCatalog: (() -> Void)? = nil,
         onRequestCacheCurrent: (() -> Void)? = nil,
         onRequestCancelDownload: (() -> Void)? = nil,
@@ -83,6 +88,7 @@ import UIKit
         self.bookTitle = bookTitle
         self.sessionSourceID = sessionSourceID
         self.downloadProgressText = downloadProgressText
+        self.isCatalogPresented = isCatalogPresented
         self.onOpenCatalog = onOpenCatalog
         self.onRequestCacheCurrent = onRequestCacheCurrent
         self.onRequestCancelDownload = onRequestCancelDownload
@@ -181,6 +187,20 @@ import UIKit
                     .environment(\.colorScheme, panelColorScheme)
                     .zIndex(8)
             }
+
+            ReaderSwipeGestureHintOverlay(
+                hint: swipeGestureFeedback.hint,
+                context: ReaderSwipeActionContext(
+                    isDarkMode: readerChromeColorScheme == .dark,
+                    isMenuVisible: isChromeVisible
+                ),
+                topInset: comicSafeAreaTopInset,
+                isDarkTheme: readerChromeColorScheme == .dark,
+                onThresholdHaptic: {
+                    swipeGestureFeedback.recordThresholdHaptic()
+                }
+            )
+            .zIndex(45)
         }
         .modifier(ReaderSafeAreaObserver(insets: $viewportSafeAreaInsets, hasMeasured: .constant(true)))
         .readerSystemStatusBar(
@@ -199,7 +219,21 @@ import UIKit
             sessionSourceID.isEmpty ? "comic.session" : "comic.session.\(sessionSourceID)"
         )
         .hidesNavigationBarCompat(
-            allowsBackGesture: allowsReaderBackGesture
+            allowsBackGesture: allowsReaderBackGesture,
+            interactiveClose: bookInteractiveCloseAction,
+            onEdgeBackDismiss: exitReader,
+            onBackSwipeProgress: { progress in
+                swipeGestureFeedback.updateHint(
+                    progress.map {
+                        ReaderSwipeGestureHintState(
+                            direction: .right,
+                            action: .exitReader,
+                            progress: $0.progress,
+                            isArmed: $0.isArmed
+                        )
+                    }
+                )
+            }
         )
         .alert("加入书架失败", isPresented: Binding(
             get: { bookshelfSaveError != nil },
@@ -222,7 +256,10 @@ import UIKit
             syncPageTurn()
             viewModel.prefetchNextChapterImages()
         }
-        .onDisappear { viewModel.cancelImagePrefetch() }
+        .onDisappear {
+            swipeGestureFeedback.updateHint(nil)
+            viewModel.cancelImagePrefetch()
+        }
         .modifier(ComicChangeModifier(value: settings.prefetchingEnabled) {
             viewModel.prefetchNextChapterImages()
         })
@@ -705,9 +742,9 @@ import UIKit
 
     private var allowsReaderBackGesture: Bool {
         ReaderChromePolicy.allowsComicBackGesture(
-            mode: ReaderPopGestureMode(rawValue: popGestureType) ?? .always,
+            mode: ReaderPopGestureMode(rawValue: popGestureType) ?? .guarded,
             isChromeVisible: isChromeVisible,
-            isBlockedByPanel: activePanel != nil || renderedPanel != nil,
+            isBlockedByPanel: activePanel != nil || renderedPanel != nil || isCatalogPresented,
             isExiting: didRequestReaderExit
         )
     }

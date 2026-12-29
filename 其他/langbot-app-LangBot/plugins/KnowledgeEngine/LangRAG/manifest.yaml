@@ -1,0 +1,42 @@
+apiVersion: v1
+kind: Plugin
+metadata:
+  author: langbot-team
+  name: LangRAG
+  repository: https://github.com/langbot-app/LangBot/tree/master/plugins/KnowledgeEngine/LangRAG
+  version: 0.3.0
+  description:
+    en_US: LangRAG uses full-text search by default. You can also enable vector or hybrid search.
+    zh_Hans: 默认使用全文检索查找文档内容，可按需启用向量或混合检索。
+    zh_Hant: 預設使用全文檢索查找文件內容，可視需要啟用向量或混合檢索。
+    ja_JP: 既定では文書を全文検索します。必要に応じてベクトル検索やハイブリッド検索も利用できます。
+    vi_VN: Mặc định tìm kiếm toàn văn trong tài liệu. Bạn có thể bật tìm kiếm vectơ hoặc kết hợp khi cần.
+    th_TH: ค้นหาเอกสารแบบเต็มข้อความเป็นค่าเริ่มต้น และเปิดใช้การค้นหาแบบเวกเตอร์หรือแบบผสมได้ตามต้องการ
+    es_ES: Busca en el texto completo de los documentos de forma predeterminada. Puedes activar la búsqueda vectorial o híbrida.
+    ru_RU: По умолчанию используется полнотекстовый поиск по документам. При необходимости можно включить векторный или гибридный поиск.
+  label:
+    en_US: LangRAG
+    zh_Hans: LangRAG
+    zh_Hant: LangRAG
+    ja_JP: LangRAG
+    vi_VN: LangRAG
+    th_TH: LangRAG
+    es_ES: LangRAG
+    ru_RU: LangRAG
+  icon: assets/icon.svg
+spec:
+  config: []
+  components:
+    KnowledgeEngine:
+      fromFiles:
+      - components/knowledge_engine/langrag.yaml
+    Page:
+      fromDirs:
+      - path: components/pages/
+        maxDepth: 1
+execution:
+  sharedRuntime: shared-runtime-v1
+  componentModel: stateless-v1
+  python:
+    path: main.py
+    attr: LangRAG

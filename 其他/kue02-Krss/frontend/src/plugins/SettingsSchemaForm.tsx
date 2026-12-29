@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { normalizeSettings } from "./settings-schema";
 import { URL_REWRITE_RESULT } from "./useFeedUrlRewrite";
+import { SYNC_ADD_POLICY_QUERY_KEY } from "./syncSourceKeys";
 import type { CredentialSiteLabels } from "./settings-schema";
 import { CredentialField } from "./CredentialField";
 import { ActionResultView, parseActionResult } from "./action-result";
@@ -183,6 +184,8 @@ export function SettingsSchemaForm({ plugin }: SettingsSchemaFormProps) {
         await savePluginCredential(plugin.id, site, fields);
       }
       setSnapshot({ values: { ...values }, credentials: cloneCredentials(credentials) });
+      // 插件设置（含开关 / 凭证）变化会影响新增订阅路由策略，保存后失效策略缓存让新增页重拉。
+      void queryClient.invalidateQueries({ queryKey: SYNC_ADD_POLICY_QUERY_KEY });
       showToast(t("plugins.settings_saved"));
       return true;
     } catch (error) {

@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 import { createPluginBridge } from "./bridge";
 import type {
   PluginBridgeEntry,
+  PluginBridgeFeed,
   PluginBridgeView,
 } from "./bridge";
 
@@ -36,6 +37,8 @@ export type SandboxFrameProps = {
   permissions?: readonly string[];
   /** 当前条目（可选）：只给身份，正文要插件自己按权限走 bridge 拿 */
   entry?: PluginBridgeEntry;
+  /** 当前订阅（可选，feed.edit 弹窗面板上下文）：只给身份，按权限再走 bridge 拉细节 */
+  feed?: PluginBridgeFeed;
   /** 当前插件视图（可选） */
   view?: PluginBridgeView;
   /** 语言，缺省 `zh`（与 i18n 一致时由调用方传 `i18n.language`） */
@@ -65,6 +68,7 @@ export function SandboxFrame({
   title,
   permissions,
   entry,
+  feed,
   view,
   locale = "zh",
   onNavigate,
@@ -92,6 +96,10 @@ export function SandboxFrame({
   const entryTitle = entry?.title ?? "";
   const entryUrl = entry?.url ?? "";
   const entryFeedId = entry?.feedId;
+  const feedId = feed?.id ?? "";
+  const feedTitle = feed?.title ?? "";
+  const feedUrl = feed?.url ?? "";
+  const feedType = feed?.type ?? "";
   const viewId = view?.id ?? "";
   const viewTitle = view?.title ?? "";
 
@@ -127,6 +135,14 @@ export function SandboxFrame({
               ...(entryFeedId ? { feedId: entryFeedId } : {}),
             }
           : undefined,
+        feed: feedId
+          ? {
+              id: feedId,
+              ...(feedTitle ? { title: feedTitle } : {}),
+              ...(feedUrl ? { url: feedUrl } : {}),
+              ...(feedType ? { type: feedType } : {}),
+            }
+          : undefined,
         view: viewId
           ? { id: viewId, ...(viewTitle ? { title: viewTitle } : {}) }
           : undefined,
@@ -144,6 +160,10 @@ export function SandboxFrame({
       entryTitle,
       entryUrl,
       entryFeedId,
+      feedId,
+      feedTitle,
+      feedUrl,
+      feedType,
       viewId,
       viewTitle,
       onNavigate,

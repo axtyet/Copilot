@@ -1,0 +1,292 @@
+---
+title: "コンポーネント：ページ"
+---
+
+Pageコンポーネントを使用すると、プラグインはLangBot WebUIのサイドバーにカスタムビジュアルページを登録できます。ページはiframeサンドボックス内で実行され、Page SDKを介してホストと通信し、プラグインのバックエンドAPIを呼び出すことができます。
+
+## ユースケース
+
+- **管理パネル**：プラグインに視覚的な設定やデータ管理インターフェースを提供（例：FAQ管理、分析ダッシュボード）
+- **データ表示**：ランタイムの統計データ、ログ、チャートなどを表示
+- **インタラクティブツール**：フォーム、エディタなどの対話式インターフェースを提供
+
+<img width="600" src="/images/zh/plugin/dev/components/plugin-page-demo.png" />
+
+## ページコンポーネントの追加
+
+プラグインディレクトリでコマンドを実行します：
+
+```bash
+lbp comp Page
+```
+
+ページ名に `dashboard` を指定すると、次のファイルが生成されます。画面だけを作る場合は HTML だけを編集できます。API を呼び出さないページでも、Runtime が起動時に読み込む Python クラスは残してください。
+
+```text
+components/pages/
+├── dashboard.yaml   # ページマニフェスト
+├── dashboard.py     # バックエンドハンドラー
+└── dashboard.html   # ページのエントリーポイント
+```
+
+`manifest.yaml`にもコンポーネント検出設定が追加されます：
+
+```yaml
+spec:
+  components:
+    Page:
+      fromDirs:
+      - path: components/pages/
+```
+
+## マニフェストファイル：ページ
+
+```yaml
+apiVersion: v1  # 変更しないでください
+kind: Page  # 変更しないでください
+metadata:
+  name: dashboard  # プラグイン内で一意のページID
+  label:
+    en_US: Dashboard  # WebUIサイドバーに表示される名前、多言語対応
+    ja_JP: ダッシュボード
+spec:
+  path: dashboard.html  # HTMLエントリファイル（このYAMLファイルからの相対パス）
+execution:
+  python:
+    path: dashboard.py  # バックエンドハンドラーファイル
+    attr: DashboardPage  # ハンドラークラス名
+```
+
+## バックエンド処理
+
+Pageコンポーネントのバックエンドハンドラーは`Page`基底クラスを継承し、`handle_api`メソッドを実装してフロントエンドページからのAPIリクエストを処理します。
+
+```python
+from langbot_plugin.api.definition.components.page import Page, PageRequest, PageResponse
+
+
+class DashboardPage(Page):
+
+    async def handle_api(self, request: PageRequest) -> PageResponse:
+        # request.endpoint: APIエンドポイントパス（例：'/stats'）
+        # request.method:   HTTPメソッド（GET、POST、PUT、DELETE）
+        # request.body:     リクエストボディ（解析済みJSON、またはNone）
+
+        if request.endpoint == '/stats' and request.method == 'GET':
+            # Host storage から現在の installation のデータを読む
+            entries = await self.load_entries_for_current_installation()
+            return PageResponse.ok({'total': len(entries)})
+
+        return PageResponse.fail(f'不明なエンドポイント: {request.endpoint}')
+```
+
+### PageRequestフィールド
+
+| フィールド | 型 | 説明 |
+|-----------|------|------|
+| `endpoint` | `str` | APIエンドポイントパス（例：`'/entries'`） |
+| `method` | `str` | HTTPメソッド（`GET`、`POST`、`PUT`、`DELETE`） |
+| `body` | `Any` | リクエストボディ（解析済みJSON、または`None`） |
+
+### PageResponseの構築
+
+| メソッド | 説明 |
+|---------|------|
+| `PageResponse.ok(data)` | 成功レスポンス。`data`はJSON変換可能な任意の値 |
+| `PageResponse.fail(error)` | エラーレスポンス。`error`はエラーメッセージ文字列 |
+
+## フロントエンドページ開発
+
+Page SDK はプラグインのバックエンドと通信し、WebUI のライトテーマとダークテーマをページに反映します。必要に応じて Page UI のスタイルシートを読み込むと、HTML だけで LangBot のスタイルを使えます。次のダッシュボードはエントリの総数を表示し、ボタンで再取得できます。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ダッシュボード</title>
+  <link rel="stylesheet" href="/api/v1/plugins/_sdk/page-ui.css">
+</head>
+<body class="lb-page">
+  <main class="lb-card lb-stack">
+    <h1 class="lb-title" data-i18n="title">ダッシュボード</h1>
+    <div class="lb-row">
+      <button class="lb-button lb-primary" id="refresh" type="button" disabled>更新</button>
+      <span id="stats" role="status"></span>
+    </div>
+  </main>
+
+  <script src="/api/v1/plugins/_sdk/page-sdk.js"></script>
+  <script>
+    const button = document.getElementById('refresh');
+    const stats = document.getElementById('stats');
+    async function refresh() {
+      button.disabled = true;
+      stats.className = 'lb-loading';
+      stats.textContent = '読み込み中…';
+      try {
+        const data = await langbot.api('/stats', null, 'GET');
+        stats.className = 'lb-badge lb-success';
+        stats.textContent = '合計 ' + data.total + ' 件';
+      } catch {
+        stats.className = 'lb-badge lb-danger';
+        stats.textContent = '総数を取得できませんでした';
+      } finally {
+        button.disabled = false;
+      }
+    }
+    langbot.onReady(() => {
+      button.addEventListener('click', refresh);
+      refresh();
+    });
+  </script>
+</body>
+</html>
+```
+
+### Page UI
+
+例にある 2 つのパスはそのまま使ってください。WebUI はサンドボックス内のページを読み込む際に、両方のパスを API サーバーの URL に書き換えます。`<link>` を追加しないページでは、独自のスタイルと従来の 6 つの `--langbot-*` 変数を引き続き使えます。古いホストにはスタイルシートがない場合があるため、ラベルが見えるネイティブの HTML 要素を使ってください。
+
+| 要素 | クラスと使い方 |
+|------|----------------|
+| レイアウト | `<body>` に `lb-page` を付けるとページの基本スタイルが適用されます。`lb-stack` は縦並び、`lb-row` は折り返し可能な横並びです。 |
+| カード | `lb-card` を使い、見出しには `lb-title`、補足説明には `lb-muted` を付けます。 |
+| ボタン | `lb-button` を単独で使うか、`lb-primary` または `lb-danger` を追加します。`disabled` でクリックを無効にします。 |
+| フォーム | ラベルには `lb-field`、入力欄とテキストエリアには `lb-input`、選択欄には `lb-select` を使います。スイッチにはラベル付きの `<input class="lb-switch" type="checkbox" role="switch">` を使います。 |
+| ステータス | `lb-badge` に `lb-success`、`lb-warning`、`lb-danger` のいずれかを追加します。結果が空の場合は `lb-empty`、読み込み中は `lb-loading` と `role="status"` に説明文を添えます。 |
+| ダイアログ | `<dialog class="lb-dialog">` にアクセシブルな名前を付け、`showModal()` で開き、`<form method="dialog">` 内のボタンで閉じます。 |
+| タブ | `tablist` に `lb-tabs`、各 `tab` に `lb-tab` を付けます。キーボード操作、フォーカスの移動、`aria-selected` の更新、非アクティブなパネルの非表示はプラグインのスクリプトで処理します。 |
+
+共通スタイルは `langbot` カスケードレイヤーにあります。古いホスト用の既定値を用意する場合は、スタイルシートのリンクの前に `@layer page-defaults, langbot;` を宣言し、既定のルールを `@layer page-defaults { … }` に入れます。ページ固有のレイアウトはその外に記述します。
+
+ダイアログとタブの操作については [HTML の実装例](https://github.com/langbot-app/LangBot/blob/master/examples/plugin-page-ui/index.html)を参照してください。
+
+### Page SDK API
+
+| メソッド | 説明 |
+|---------|------|
+| `langbot.onReady(callback)` | SDK準備完了時に呼ばれる。`callback`は`ctx`（`theme`と`language`を含む）を受け取る |
+| `langbot.api(endpoint, body?, method?)` | プラグインの`handle_api`を呼び出す。Promiseを返す |
+| `langbot.t(key, fallback?)` | 翻訳文字列を取得 |
+| `langbot.onThemeChange(callback)` | テーマ変更時のコールバック |
+| `langbot.onLanguageChange(callback)` | 言語変更時のコールバック |
+| `langbot.applyI18n()` | `data-i18n`翻訳を手動で再適用 |
+
+### ダークモード
+
+SDKはページにCSSカスタムプロパティを自動設定します。直接使用できます：
+
+| CSS変数 | 用途 |
+|---------|------|
+| `--langbot-bg` | ページ背景色 |
+| `--langbot-bg-card` | カード背景色 |
+| `--langbot-text` | メインテキスト色 |
+| `--langbot-text-muted` | サブテキスト色 |
+| `--langbot-border` | ボーダー色 |
+| `--langbot-accent` | アクセント色 |
+
+### ページi18n
+
+ページディレクトリ内に`i18n/`ディレクトリを作成し、JSON翻訳ファイルを配置します：
+
+```
+pages/dashboard/
+├── index.html
+└── i18n/
+    ├── en_US.json
+    └── ja_JP.json
+```
+
+翻訳ファイルはフラットなJSONキーバリューペアです：
+
+```json
+{
+  "title": "ダッシュボード",
+  "totalEntries": "エントリ数"
+}
+```
+
+HTML要素に`data-i18n`属性を追加すると、SDKが自動的にテキストを翻訳します：
+
+```html
+<h1 data-i18n="title">Dashboard</h1>
+```
+
+## 完全な例：FAQ管理ページ
+
+FAQエントリのCRUD操作を実装した完全なPageコンポーネントの例です。
+
+**バックエンドハンドラー**（`components/pages/manager/manager.py`）：
+
+```python
+from langbot_plugin.api.definition.components.page import Page, PageRequest, PageResponse
+
+
+class ManagerPage(Page):
+
+    async def handle_api(self, request: PageRequest) -> PageResponse:
+        if request.endpoint == '/entries' and request.method == 'GET':
+            entries = await self.load_entries_for_current_installation()
+            return PageResponse.ok({'entries': entries})
+
+        if request.endpoint == '/entries' and request.method == 'POST':
+            question = (request.body or {}).get('question', '').strip()
+            answer = (request.body or {}).get('answer', '').strip()
+            if not question or not answer:
+                return PageResponse.fail('質問と回答は必須です')
+            entry = {'question': question, 'answer': answer}
+            await self.save_entry_for_current_installation(entry)
+            return PageResponse.ok({'entry': entry})
+
+        if request.endpoint == '/entries' and request.method == 'DELETE':
+            entry_id = (request.body or {}).get('id', '')
+            if await self.delete_entry_for_current_installation(entry_id):
+                return PageResponse.ok({'deleted': entry_id})
+            return PageResponse.fail('エントリが見つかりません')
+
+        return PageResponse.fail(f'不明: {request.method} {request.endpoint}')
+```
+
+**フロントエンドページ**（`components/pages/manager/index.html`）では`langbot.api()`でバックエンドを呼び出します：
+
+```javascript
+// エントリを読み込む
+var data = await langbot.api('/entries', null, 'GET');
+
+// エントリを追加
+await langbot.api('/entries', { question: '...', answer: '...' }, 'POST');
+
+// エントリを削除
+await langbot.api('/entries', { id: '...' }, 'DELETE');
+```
+
+完全なサンプルコードは[FAQManagerプラグイン](https://github.com/langbot-app/LangBot/tree/master/plugins/misc/FAQManager)を参照してください。
+
+[エージェントチーム](https://github.com/langbot-app/LangBot/tree/master/plugins/misc/AgentTeam)はインストール単位のストレージと Workspace API を使った共有タスク画面です。チームなしでプロジェクトとタスクを作成でき、後でエージェント、リーダーのいるチーム、有効なメッセージワークフローのいずれかに依頼できます。チームの担当範囲や役割を設定しても、ツール権限は追加されません。
+
+繰り返しの依頼は LangBot の標準スケジュールで設定します。対象のエージェントにチーム検索、タスク作成、割り当ての各ツールを明示的に許可します。指定時刻にエージェントが所属チームを担当範囲で選んで依頼し、チームは非同期で作業します。実行が成功するとタスクは自動的に完了します。タスク詳細で「未着手」「進行中」「完了」を選ぶと、すぐに保存されます。結果はそのまま残り、新しい実行は開始されません。個別の作業は単発スケジュールで実行され、ページを閉じても続行します。
+チーム画面で連携方法を変更できます。待機中と実行中の依頼は元の方式で進みます。エージェントを削除してもチームとタスクは残ります。利用できないメンバーを変更または削除し、必要に応じてリーダーを選び直してください。
+
+**ホストのリソースを開く。** クリック時に `langbot.openResource('agent', uuid, returnState)`、`langbot.openResource('workflow', uuid, returnState)` または `langbot.openResource('schedules')` を呼びます。スケジュールではタスク UUID も指定できます。WebUI は現在のワークスペースでこれらの固定の遷移先とアクセス権を管理します。`true` はリクエストの送信を意味します。`false` の場合はページを維持し、ホストのメニューを案内してください。ブラウザーで戻る際に、`langbot:context` の `pageReturnState` からフィルターやスクロール位置を復元できます。省略可能な状態は機密情報を含まない 2,048 文字以内の文字列です。メモリに保持され、再読み込みで失われる場合があります。
+
+ページから親ウィンドウに `langbot:page-view` メッセージの `view` フィールドを送ると、WebUI はブラウザーの履歴移動時も `langbot:context` の `pageView` で値を通知します。英数字、アンダースコア、ハイフンで最大 90 文字です。空文字で解除します。機密情報を含めず、送信元と値を確認し、リンクだけで処理を実行しないでください。旧版はこのメッセージを無視します。
+
+## 1 つの installation、複数の用途
+
+同じ Page は**複数のページリクエスト**から呼び出されます（同じ installation の別々のリクエスト、別々の Workspace）：
+
+- 前回のリクエストのデータをインスタンスに残さないでください。エンドポイント、メソッド、body、現在の installation の情報は、毎回現在の `PageRequest` / binding から取得します。
+- ページのデータは常に installation スコープの Host ストレージに置いてください。`self.plugin` はプロセスレベルの共有オブジェクトであり、テナントデータを保存できません。
+- 別々の Workspace のリクエストは同じ Page インスタンスを共有するため、インスタンスフィールドの使用が交錯します。リクエストをまたいで保持するデータは Host ストレージに置いてください。
+- installation 単位でプロセス内キャッシュを保持する場合は、`on_installation_revoked(binding)` で解放してください。
+
+完全な仕様は[認証プラグインと共有実行](/ja/plugin/certified-plugins)を参照してください。
+
+## 注意事項
+
+- ページは`sandbox="allow-scripts allow-forms"`のiframe内で実行され、ポップアップを開いたり親ページをナビゲートすることはできません
+- 認証 Page のテナントデータは installation-scoped Host storage に保存します。`self.plugin` はプロセス全体で共有されるため、テナントのエントリを保持してはいけません。上記 helper 名は説明用です。現在の SDK Host storage API を使用してください。
+- `PageResponse.ok()`と`PageResponse.fail()`を使用してレスポンスを構築し、一貫したフォーマットを確保してください
+- Page SDKの`<script>`タグは、`langbot`オブジェクトを使用するコードの前に配置する必要があります

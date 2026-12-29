@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { PluginsSettings } from "./PluginsSettings";
 import { ApiError } from "@/api";
@@ -28,6 +29,11 @@ const mocks = vi.hoisted(() => ({
   fetchPluginCredentials: vi.fn(() => Promise.resolve({})),
   savePluginCredential: vi.fn(() => Promise.resolve({})),
   fetchPluginReadme: vi.fn(() => Promise.resolve("")),
+  fetchProviders: vi.fn(),
+  selectProvider: vi.fn(),
+  fetchSyncSourceStatus: vi.fn(),
+  fetchSyncSourceManagedCounts: vi.fn(() => Promise.resolve({})),
+  convertAllSyncSourceFeedsToLocal: vi.fn(),
   // 贡献项按 surface 过滤：默认空，单条用例可改
   useContributions: vi.fn((_surface: string): unknown[] => []),
   // 插件字典（`GET /api/plugins/areas` 的 `i18n`）：pluginId → lang → key → 文案
@@ -69,6 +75,11 @@ vi.mock("@/plugins/api", () => ({
   fetchPluginCredentials: mocks.fetchPluginCredentials,
   savePluginCredential: mocks.savePluginCredential,
   fetchPluginReadme: mocks.fetchPluginReadme,
+  fetchProviders: mocks.fetchProviders,
+  selectProvider: mocks.selectProvider,
+  fetchSyncSourceStatus: mocks.fetchSyncSourceStatus,
+  fetchSyncSourceManagedCounts: mocks.fetchSyncSourceManagedCounts,
+  convertAllSyncSourceFeedsToLocal: mocks.convertAllSyncSourceFeedsToLocal,
 }));
 
 /**
@@ -143,6 +154,22 @@ beforeEach(() => {
   });
   mocks.savePluginGrants.mockResolvedValue({});
   mocks.useContributions.mockImplementation(() => []);
+  mocks.fetchProviders.mockResolvedValue([]);
+  mocks.selectProvider.mockResolvedValue(undefined);
+  mocks.fetchSyncSourceStatus.mockResolvedValue({
+    configured: false,
+    pluginId: "",
+    providerId: "",
+    label: "",
+    enabled: false,
+    reason: "",
+    syncing: false,
+    lastSyncAt: "",
+    lastAttemptAt: "",
+    lastError: "",
+    lastWarning: "",
+    pendingChanges: 0,
+  });
 });
 
 /** 一份「需要确认」的授权声明：两项能力 + 一个域名，均未授权。 */
@@ -761,5 +788,113 @@ describe("设置 → 插件（55-8）", () => {
     fireEvent.click(screen.getByTestId("plugin-market-item-bare"));
 
     expect(await screen.findByText("plugins.detail_empty")).toBeTruthy();
+  });
+
+  it("已安装页顶部不再渲染全局 Provider 选择 / 同步状态区块", async () => {
+    render(<PluginsSettings />);
+    await screen.findByText("Demo 插件");
+    expect(screen.queryByText("plugins.providers_title")).toBeNull();
+    expect(document.querySelector('[data-slot="providers"]')).toBeNull();
+    expect(document.querySelector('[data-slot="sync-status"]')).toBeNull();
+  });
+
+  it("声明 sync.source 权限的插件：当前生效源卡片内渲染完整同步状态面板", async () => {
+    mocks.fetchPlugins.mockResolvedValue([
+      plugin({
+        id: "miniflux",
+        name: "Miniflux",
+        enabled: true,
+        icon: "miniflux",
+        permissions: ["sync.source"],
+      }),
+    ]);
+    mocks.fetchProviders.mockResolvedValue([
+      {
+        kind: "sync.source",
+        pluginId: "miniflux",
+        id: "default",
+        label: "Miniflux",
+        icon: "miniflux",
+        order: 0,
+        selected: true,
+      },
+    ]);
+    mocks.fetchSyncSourceStatus.mockResolvedValue({
+      configured: true,
+      pluginId: "miniflux",
+      providerId: "default",
+      label: "Miniflux",
+      enabled: true,
+      reason: "",
+      syncing: false,
+      lastSyncAt: "2026-12-28T10:00:00.000Z",
+      lastAttemptAt: "2026-12-28T10:00:00.000Z",
+      lastError: "",
+      lastWarning: "",
+      pendingChanges: 3,
+    });
+
+    render(<PluginsSettings />);
+    const card = await screen.findByTestId("plugin-item-miniflux");
+    await waitFor(() =>
+      expect(card.querySelector('[data-slot="sync-status"]')).toBeTruthy(),
+    );
+    expect(within(card).getByText("plugins.sync_last_sync")).toBeTruthy();
+  });
+
+  it("非当前生效的 sync.source 卡片：只给切换入口，不展示别的插件同步详情", async () => {
+    mocks.fetchPlugins.mockResolvedValue([
+      plugin({
+        id: "miniflux",
+        name: "Miniflux",
+        enabled: true,
+        permissions: ["sync.source"],
+      }),
+      plugin({
+        id: "other",
+        name: "Other Reader",
+        enabled: true,
+        permissions: ["sync.source"],
+      }),
+    ]);
+    mocks.fetchProviders.mockResolvedValue([
+      {
+        kind: "sync.source",
+        pluginId: "miniflux",
+        id: "default",
+        label: "Miniflux",
+        order: 0,
+        selected: true,
+      },
+      {
+        kind: "sync.source",
+        pluginId: "other",
+        id: "default",
+        label: "Other Reader",
+        order: 1,
+        selected: false,
+      },
+    ]);
+    mocks.fetchSyncSourceStatus.mockResolvedValue({
+      configured: true,
+      pluginId: "miniflux",
+      providerId: "default",
+      label: "Miniflux",
+      enabled: true,
+      reason: "",
+      syncing: false,
+      lastSyncAt: "",
+      lastAttemptAt: "",
+      lastError: "",
+      lastWarning: "",
+      pendingChanges: 0,
+    });
+
+    render(<PluginsSettings />);
+    const otherCard = await screen.findByTestId("plugin-item-other");
+    expect(otherCard.querySelector('[data-slot="sync-status"]')).toBeNull();
+    expect(
+      within(otherCard).getByText("plugins.sync_source_set_active"),
+    ).toBeTruthy();
   });
 });

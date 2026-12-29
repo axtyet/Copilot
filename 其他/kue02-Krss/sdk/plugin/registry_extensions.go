@@ -81,10 +81,14 @@ func (r *Registry) TaskDescriptors() []TaskDescriptor {
 			if h == nil || h.HandlerID() == "" {
 				continue
 			}
-			out = append(out, TaskDescriptor{
+			desc := TaskDescriptor{
 				PluginID: id,
 				ID:       h.HandlerID(),
-			})
+			}
+			if scheduled, ok := h.(ScheduledTaskHandler); ok {
+				desc.Schedule = scheduled.TaskSchedule()
+			}
+			out = append(out, desc)
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {

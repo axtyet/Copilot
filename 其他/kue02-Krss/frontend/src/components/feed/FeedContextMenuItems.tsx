@@ -13,6 +13,7 @@ import { CONTENT_TYPE_ORDER, contentTypeMeta } from "@/lib/content-type-meta";
 import { FeedAvatar } from "@/components/ui/feed-avatar";
 import {
   Copy,
+  Download,
   ExternalLink,
   FolderInput,
   Globe,
@@ -26,6 +27,7 @@ import { copyToClipboard } from "@/stores/toast-store";
 import { queryClient } from "@/lib/queryClient";
 import { openFilterEditorForFeed } from "@/stores/filter-editor-store";
 import { PluginSlot } from "@/plugins/PluginSlot";
+import { openConvertToLocalDialog } from "@/plugins/ConvertToLocalDialog";
 import type { ContentType, Feed, Folder } from "@/types/api";
 import type { FilterRule } from "@/types/filters";
 
@@ -75,6 +77,9 @@ export function FeedContextMenuItems({
     () => resolveFeedSiteUrl({ siteUrl: feed.siteUrl, url: feed.url }),
     [feed.siteUrl, feed.url],
   );
+  // 宿主原生转换入口：仅同步源插件托管的订阅显示（本地普通 RSS 不显示）。
+  const canConvertToLocal =
+    feed.sourceType === "plugin" && Boolean(feed.syncSource?.pluginId);
 
   /**
    * 「为此订阅新建规则」：打开规则编辑器抽屉并预填 scope = 这个订阅。
@@ -189,6 +194,12 @@ export function FeedContextMenuItems({
           </ContextMenuItem>
         </>
       )}
+      {canConvertToLocal && (
+        <ContextMenuItem onClick={() => openConvertToLocalDialog(feed)}>
+          <Download className="size-4 shrink-0 text-muted-foreground" />
+          {t("actions.convert_to_local")}
+        </ContextMenuItem>
+      )}
       {/* 规则入口与上面的订阅操作同组；删除是破坏性操作，仍单独分组压在下面 */}
       <ContextMenuItem onClick={handleNewRuleFromFeed}>
         <BoltIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -196,7 +207,7 @@ export function FeedContextMenuItems({
       </ContextMenuItem>
       {onDelete && (
         <>
-          {/* 删除是破坏性操作：单独一组，避免误点 */}
+          {/* 删除是破坏性操作：单独一组，避免误点；远端失败时由调用方回显错误原文 */}
           <ContextMenuSeparator />
           <ContextMenuItem
             className="text-destructive focus:text-destructive"
@@ -208,7 +219,8 @@ export function FeedContextMenuItems({
         </>
       )}
       {/* 56-13：插件往订阅右键菜单里加的项（这个挂点没有贡献就不占位）。
-          放在菜单内容末尾 —— 宿主既有分组（含破坏性的「删除」）的顺序不因插件而变。
+          放在菜单内容末尾 —— 宿主既有分组（含破坏性的「删除」）的顺序不因插件而变；
+          「转换为订阅」已是宿主原生项，不再由插件提供。
           selection 带 feedIds：订阅 id 在接口上是数字（后端 Selection.FeedIDs 是 []int64），
           前端 Feed.id 是字符串，这里按同一口径转一次。 */}
       <PluginSlot

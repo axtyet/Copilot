@@ -1,0 +1,262 @@
+---
+title: "コンポーネント: Runner"
+---
+
+Runner は Agent の実行ロジック、または「プラグインプロセッサー」用のイベント処理関数を実装するコンポーネントです。どちらも `RunnerContext` を受け取り、インストール後にユーザーがコンポーネントを選択・設定します。
+
+[Command コンポーネント](/ja/plugin/dev/components/command)のマニフェストで `spec.runner` を指定すると、この Runner 専用のコマンドを宣言できます。
+
+環境の準備は[プラグイン開発チュートリアル](/ja/plugin/dev/tutor)を参照してください。
+
+`RunnerContext` の完全なフィールドとメソッドは[コンテキスト API](/ja/plugin/dev/apis/agent-run#runner)を参照してください。
+
+## Runner コンポーネントの追加
+
+1 つのプラグインに複数のイベントプロセッサーを追加できます。プラグインのディレクトリで `lbp comp Runner` を実行し、名前に `welcome`、説明に `Welcome new members` を入力します。
+
+```bash
+lbp comp Runner
+```
+
+生成される `components/runner/welcome.yaml` はコンポーネントを定義するファイルで、`welcome.py` に処理を記述します。
+
+## モデルを使う Runner を試す
+
+開発版テンプレートでは `spec.usages: [agent]` と `spec.permissions.models: [invoke]` を宣言し、`model` の選択を必須にしています。プラグイン直下の `manifest.yaml` の `spec.permissions.capabilities` に `models.invoke` を追加します。`lbp build` を実行して `dist/` のパッケージをインストールし、[インストール時の権限](/ja/plugin/dev/permissions)を承認します。
+
+Agent でこの Runner とモデルを選び、短い質問を送ります。テンプレートは `ctx.get_turn_input()` を一度呼び、そのテキストをユーザーメッセージとして `await ctx.api.invoke_llm_with_usage(...)` に渡します。`RunnerResult.run_completed` はモデルの回答と報告された使用量を返します。モデルの呼び出しはプロバイダーの利用枠を消費する場合があります。
+
+入力が空の場合は `runner.empty_input`、モデルが未選択の場合は `runner.no_model` で実行が失敗します。
+
+`message.completed` は 1 つのメッセージの終了を示します。モデル、ツール、状態更新の処理がすべて終わってから、`run.completed`、`run.failed`、`run.cancelled` で Run の終了を明示してください。Host は終端イベントの検証と内部処理を終えた後、結果ストリームを閉じる前に終端状態を保存します。下流へのメッセージ配信は、その後に完了する場合があります。有効な終端イベント以降の結果は処理されません。
+
+会話または独立した Agent の定期タスクで `run.cancelled` または `code="cancelled"` を含む `run.failed` を受け取ると、今回の実行は `cancelled`（理由は `runner_cancelled`）と記録されます。スケジューラは再試行せず、`message.completed` を受け取った後でも未送信の返信を破棄します。正常に終了し、返信しないことを選んだ場合は成功として扱います。
+
+## 外部 Agent に実行中のリソースを提供する
+
+`run(ctx)` 内で Host を呼び出すには `ctx.api` を使います。外部 Agent が MCP に対応していれば、呼び出しの間だけ `AgentRunMCPAccess` を開きます。以下の `client.run` は利用するクライアントの例です。サーバー設定をクライアントの仕様に合わせ、`with` ブロック内で呼び出しを完了してください。この設定をログに記録したり、別の実行で再利用したりしないでください。
+
+テキスト入力だけを使う場合は、コマンドと添付ファイルを先に処理し、`ctx.get_turn_input()` を一度呼び出します。加工した文があれば `ctx.get_turn_input(text)` を使います。タスクと今回の参考情報が含まれます。構造化 Runner は `ctx.get_scheduled_task()` と `await ctx.get_prompt()` を使い、同じテキストを追加しません。両方のメソッドに `langbot-plugin>=0.7.37,<0.8` が必要です。Core、Plugin Runtime、開発版 SDK は同じチェックアウトのものを使ってください。Runtime は Runner の読み込み前に SDK のバージョンを確認します。`lbp` で Runner を生成すると、この依存関係が `requirements.txt` に追加されます。既存の Runner を更新する場合は手動で追加します。
+
+外部ワークフローに入力の原文を渡す場合は、`turn = ctx.get_provider_input()` を呼び出して `turn.text` を送ります。Host が検証したタスクを使い、明示された入力や通常のチャットの書式を維持します。`turn.allow_commands` が真の場合のみチャットコマンドを解析します。従来のセッションでは `turn.legacy_session_id` をインストール単位で分離し、識別子がなければ設定エラーを返します。`langbot-plugin>=0.7.37,<0.8` が必要です。
+
+```python
+from langbot_plugin.api.agent_tools import AgentRunMCPAccess
+
+
+async def ask_agent(ctx, client):
+    with AgentRunMCPAccess(ctx.api, ctx) as access:
+        server = access.server_config.to_dict()
+        return await client.run(ctx.get_turn_input(), mcp_servers=[server])
+```
+
+- まず外部 Agent に `langbot_list_assets` を呼び出させ、`mcp_tools` で今回使えるツールを確認します。静的なゲートウェイの `tools/list` には、それ以外のツールも表示される場合があります。`include_schemas=true` で入力スキーマを取得できます。スキーマがない場合は、許可されていれば `langbot_get_tool_detail` を使います。
+- Skill を読み込むには、コンポーネントに `spec.capabilities.tool_calling: true` と `spec.permissions.tools: [call]` を指定し、インストール時に `sandbox` 権限を付与します。プロセッサーで対象の Skill と Host の `activate` ツールを選択します。一覧の `skill_name` を `langbot_activate_skill` に渡すと、説明とリビジョンを取得できます。関連ファイルを読むには `read_skill_resource` の権限も必要です。`langbot_call_tool` 経由で名前、相対パス、リビジョンを渡します。
+- [ワークスペース操作](/ja/plugin/dev/apis/workspace)にはプラグインでの宣言、インストール時の権限付与、プロセッサーでの選択が必要です。モデルには `ctx.resources.workspace_operations` の操作だけを提供します。`langbot_call_workspace_operation` に `operation_id` と `arguments` を渡します。独自のブリッジでは `await ctx.api.workspace.call_selected(operation_id, arguments)` を使い、`ok` を確認します。一覧が空ならモデルは操作できません。
+- `ctx.context.available_apis.interactions` が偽なら、次のターンで不足情報を入力するよう伝えます。`ctx.delivery.supports_streaming` が偽なら最終回答だけを送ります。`spec.resume: true` と `spec.resume_checkpoint: committed_events` を併用すると、復元時にメッセージの差分、進捗、ログが省略されます。それらなしで再開できる場合にだけ設定してください。
+- 再開時に質問を再送できる Runner は、対話権限に加えて `spec.resume_questions: true` を宣言します。明示的な再開で復元できるのは、元のユーザーが未回答のテキスト質問 1 件だけです。新しい対話 ID で回答を求め、以前の承認は再利用しないでください。 SDK の `steering.run_with_steering` はこの再送を処理します。独自のループでは `ctx.runtime.metadata.get("recovery", {}).get("interrupted_question")` から `title` と `label` を取得し、新しい回答を待ってから処理を続けてください。
+
+LangBot リポジトリの `sdk/` ディレクトリでテンプレートと MCP ツールを検証できます。
+
+```bash
+uv run pytest -q tests/cli/test_gencomponent.py tests/api/test_agent_tools_mcp_bridge.py
+```
+
+## イベントハンドラーに切り替える
+
+メンバーの参加と `/hello` に応答する場合は、`welcome.yaml` を次の内容に変更します。
+
+```yaml
+apiVersion: langbot/v1
+kind: Runner
+metadata:
+  name: welcome
+  label:
+    en_US: Welcome members
+    zh_Hans: 欢迎新成员
+    ja_JP: 新しいメンバーを歓迎
+  description:
+    en_US: Welcome new members and respond to /hello.
+    zh_Hans: 欢迎新成员，并响应 /hello 消息。
+    ja_JP: 新しいメンバーを歓迎し、/hello に返信します。
+spec:
+  usages: [event]
+  events:
+    - group.member_joined
+    - message.received
+  capabilities:
+    tool_calling: true
+  permissions:
+    tools: [detail, call]
+  config:
+    - name: greeting
+      type: string
+      label:
+        en_US: Greeting
+        zh_Hans: 欢迎语
+        ja_JP: 歓迎メッセージ
+      required: true
+      default: Welcome aboard!
+    - name: reply_enabled
+      type: boolean
+      label:
+        en_US: Send replies
+        zh_Hans: 发送回复
+        ja_JP: 返信する
+      default: true
+execution:
+  python:
+    path: ./welcome.py
+    attr: Welcome
+```
+
+`spec.events` は対応するイベント、`spec.config` は詳細画面でユーザーが変更できる設定です。この例ではメンバー参加とメッセージ受信に対応し、歓迎メッセージと返信の有効・無効を設定できます。返信には、上記の `tool_calling` と `permissions.tools` の指定が必要です。
+
+
+`spec.usages` は必須で、デフォルト値はありません。`spec.usages` は選択先を指定します。`agent` は Agent とチャット、`event` はプラグインプロセッサーです。`[agent, event]` の併記も可能です。`event` には `spec.events` が必要です。以下はイベント処理関数の例です。独自の `run(ctx)` から `await super().run(ctx)` で呼び出すこともできます。
+
+## プラグインの実装
+
+`Welcome` クラスの `initialize` メソッド内で処理関数を登録します。`welcome.py` を次の内容に変更してください。
+
+```python
+from langbot_plugin.api.definition.components.runner import (
+    Runner,
+    RunnerContext,
+)
+from langbot_plugin.api.entities.builtin.platform.events import (
+    MemberJoinedEvent,
+    MessageReceivedEvent,
+)
+from langbot_plugin.api.entities.builtin.platform.message import Plain
+
+
+class Welcome(Runner):
+    async def initialize(self):
+        await super().initialize()
+
+        @self.handler(MemberJoinedEvent)
+        async def on_join(ctx: RunnerContext):
+            name = ctx.platform_event.member.nickname or str(ctx.platform_event.member.id)
+            await ctx.log(f"Member joined: {name}")
+            if not ctx.config.get("reply_enabled", True):
+                await ctx.log("Replies are disabled for this processor")
+                return
+            greeting = ctx.config.get("greeting", "Welcome aboard!")
+            await ctx.reply(f"{name}, {greeting}")
+            await ctx.log("Welcome action completed")
+
+        @self.handler(MessageReceivedEvent)
+        async def on_message(ctx: RunnerContext):
+            text = "".join(
+                item.text for item in ctx.platform_event.message_chain if isinstance(item, Plain)
+            ).strip()
+            if text != "/hello":
+                await ctx.log("Message ignored: expected /hello")
+                return
+            if ctx.config.get("reply_enabled", True):
+                await ctx.reply(ctx.config.get("greeting", "Welcome aboard!"))
+            else:
+                await ctx.log("Replies are disabled for this processor")
+```
+
+`on_join` は参加したメンバーに挨拶し、`on_message` は `/hello` に返信します。「返信する」を無効にすると、ログだけを記録します。
+
+`ctx.platform_event` は現在のイベント、`ctx.config` はこのプロセッサーの設定です。返信には `ctx.reply()`、ログの記録には `ctx.log()` を使います。関数の実行が終わると、イベントの処理も終了します。
+
+## ストリーミング返信
+
+`ctx.reply_stream()` で同じ返信を更新します。`update(text)` には、その時点の全文を渡します。
+
+```python
+async with ctx.reply_stream() as reply:
+    await reply.update("処理中…")
+    await reply.update("完了しました。")
+```
+
+`async with` ブロックが正常終了すると返信が完了します。ストリーミングが未対応・無効の場合やメッセージ以外のイベントでは、最後に全文を一度だけ送信します。例外時には、バッファ内の未完成テキストを送信しません。デバッグでは送信をシミュレーションします。
+
+
+## イベントの登録
+
+`@self.handler(イベントクラス)` で処理関数を登録し、対応する識別子を `spec.events` に追加します。例えば `MemberJoinedEvent` は `group.member_joined` に対応します。
+
+| イベント | マニフェストの識別子 | SDK のイベントクラス |
+| --- | --- | --- |
+| メッセージ受信 | `message.received` | `MessageReceivedEvent` |
+| メッセージ編集 | `message.edited` | `MessageEditedEvent` |
+| メッセージ削除 | `message.deleted` | `MessageDeletedEvent` |
+| メッセージへのリアクション | `message.reaction` | `MessageReactionEvent` |
+| フィードバック受信 | `feedback.received` | `FeedbackReceivedEvent` |
+| メンバー参加 | `group.member_joined` | `MemberJoinedEvent` |
+| メンバー退出 | `group.member_left` | `MemberLeftEvent` |
+| メンバーのミュート | `group.member_banned` | `MemberBannedEvent` |
+| グループ情報更新 | `group.info_updated` | `GroupInfoUpdatedEvent` |
+| 友達申請受信 | `friend.request_received` | `FriendRequestReceivedEvent` |
+| 友達追加 | `friend.added` | `FriendAddedEvent` |
+| 友達削除 | `friend.removed` | `FriendRemovedEvent` |
+| Bot のグループ招待 | `bot.invited_to_group` | `BotInvitedToGroupEvent` |
+| Bot のグループからの削除 | `bot.removed_from_group` | `BotRemovedFromGroupEvent` |
+| Bot のミュート | `bot.muted` | `BotMutedEvent` |
+| Bot のミュート解除 | `bot.unmuted` | `BotUnmutedEvent` |
+| プラットフォーム固有のイベント | `platform.specific` | `PlatformSpecificEvent` |
+
+利用できるイベントとフィールドは、SDK の [events.py](https://github.com/langbot-app/LangBot/blob/master/sdk/src/langbot_plugin/api/entities/builtin/platform/events.py)を参照してください。対応イベントはプラットフォームによって異なります。
+
+## イベントプロセッサーのテスト
+
+[プラグイン開発チュートリアル](/ja/plugin/dev/tutor)に従ってデバッグ接続を設定し、プラグインのディレクトリで `lbp run` を実行します。LangBot で次の操作を行ってください。
+
+1. 「プラグインプロセッサー」を作成し、詳細画面で「新しいメンバーを歓迎」を選び、設定を保存します。
+2. 左側でメンバー参加を選択し、ニックネーム、メンバー ID、グループ ID を入力してテストを実行します。
+3. 返信とログを確認します。メッセージ受信を選んで `/hello` を入力すると、返信のテストもできます。
+
+デバッグ中の返信は Mock で再現され、実際のメッセージは送信されません。コンポーネントの YAML を変更したら `lbp run` を再起動してください。
+
+インストール後、ボット詳細の「プラグインプロセッサー」でこの設定を追加して保存します。この画面でコンポーネントを選択し、設定を入力して新規作成・紐付けすることもできます。宣言されたイベントは自動で配信され、イベントごとのルート設定は不要です。
+
+プラグインの購読は Agent／チャットのルートと独立して実行されます。同じイベントを複数のプロセッサーが処理でき、一つが失敗しても他の実行を妨げません。同じ設定を使用するボットは設定内容と実行状態を共有します。個別に設定する場合は、新しい設定を作成してください。返信などの任意の動作はコンポーネントの設定として提供し、重複返信を避けてください。
+
+## 1 つの installation、複数の用途
+
+1 つの Workspace でプラグインをインストールできるのは 1 回ですが、その installation は**複数のプロセッサ**（Agent / チャット）から再利用されます。Runner はプロセッサ間でデータが混ざらないよう自分で保証する必要があります：
+
+- `ctx.state.*` はすでにプロセッサ単位で分離されています。スコープに `binding_identity`（Agent UUID 由来）が含まれるため、同じ installation の別プロセッサが互いを上書きしません。
+- プラットフォームのストレージキーは `(instance, Workspace, owner type, plugin, key)` で、**プロセッサの次元を含みません**。したがって自分で Host ストレージやキャッシュに書くキーには、プロセッサまたは会話の識別子も含めてください。
+- `RunnerContext`（`ctx`）は 1 回の実行でのみ有効です。インスタンスに保存して呼び出しをまたいで再利用しないでください。呼び出しをまたいで保持する会話状態は `ctx.state_get()` / `ctx.state_set()` を使います。
+- 複数のプロセッサは同じ Runner インスタンスを共有するため、現在の実行のデータをインスタンスフィールドに蓄積しないでください。長期常駐の外部セッションプロセスのように、プロセス内に呼び出しをまたぐ状態を持つ必要がある Runner は、共有実行を宣言せず専用のままにしてください。
+- installation 単位でプロセス内キャッシュを保持する場合は、`on_installation_revoked(binding)` で解放してください。
+
+完全な仕様は[認証プラグインと共有実行](/ja/plugin/certified-plugins)を参照してください。
+
+## オプションのセッション管理
+
+専用のプライベートボットでは、対応するコマンドを `spec.session_controls` に宣言し、`async def manage_session(self, ctx, request)` を実装します。`owners_config` で指定した設定項目に、ボット UUID と送信者 ID の対応を明示します。Runner でも呼び出し元と対象セッションへのアクセス権を確認します。
+
+```yaml
+spec:
+  session_controls:
+    owners_config: private-owners
+    commands:
+      sessions: {en_US: List sessions}
+      current: {en_US: Show the active session}
+      resume: {en_US: Select a session}
+      new: {en_US: Start fresh}
+      effort: {en_US: View or change effort}
+```
+
+同じ Runner のコマンド名には一つのハンドラーを割り当てます。プラグインがここで `/sessions` を宣言し、同じ Runner 向けまたはスコープ未指定の同名 Command も定義すると、SDK は登録を拒否します。別の Runner では同じ名前を使えます。
+
+SDK の `SessionSettingKey` と `SESSION_SETTING_KEYS` は `model`、`effort`、`fast` を定義します。ヘルプと入力検証には、コマンドとして宣言され、かつ `describe` が返した設定を使います。`high` などの値をプロバイダーの形式に変換し、変更後の値を確認するのは Runner の役割です。
+
+ホストは通常の `run()` と別に `SessionRequest` を渡します。`sessions` では有効期限付きの一覧を `SessionReply.changes` に返します。`resume` では直前の一覧から番号を解決し、権限を確認してから変更を返します。ホストは `ctx.state.conversation` に変更を保存してから切り替えを通知します。次の通常メッセージも同じ選択を参照します。`new` では選択を解除し、次のメッセージでセッションを作成できます。
+
+`describe` は `SessionReply.settings` に読み取り専用の情報を返します。各 `SessionSetting` は現在値、選択肢、適用範囲、変更可否を示します。未対応の設定は省略します。ホストはヘルプを絞り込み、変更要求を検証します。書き込み直前に Runner でも対象を再確認します。アカウント設定は読み取り専用です。同じチャットで処理が進行中の場合、ビジー応答を確認し、終了後に再送してください。
+
+## 次のステップ
+
+- [`RunnerContext` API リファレンス](/ja/plugin/dev/apis/agent-run#runner)を確認します。
+- モデル、ツール、ナレッジベース、ストレージについては [LangBot API](/ja/plugin/dev/apis/common)を確認します。
+- メッセージ送信などについては[プラットフォーム API](/ja/plugin/dev/apis/platform)を確認します。
+- [RunnerDemo](https://github.com/langbot-app/LangBot/tree/master/plugins/Runner/RunnerDemo)で他の実装例を確認できます。
+- チャットの前処理やモデル呼び出し完了時などに機能を追加する場合は、[イベントリスナー](/ja/plugin/dev/components/event-listener)を使用してください。

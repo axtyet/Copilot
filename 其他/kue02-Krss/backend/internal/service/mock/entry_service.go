@@ -449,3 +449,17 @@ func (mr *MockEntryServiceMockRecorder) WithPlugins(registry any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithPlugins", reflect.TypeOf((*MockEntryService)(nil).WithPlugins), registry)
 }
+
+// WithSyncSourceOutbox mocks base method.
+func (m *MockEntryService) WithSyncSourceOutbox(outbox service.EntrySyncOutbox) service.EntryService {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithSyncSourceOutbox", outbox)
+	ret0, _ := ret[0].(service.EntryService)
+	return ret0
+}
+
+// WithSyncSourceOutbox indicates an expected call of WithSyncSourceOutbox.
+func (mr *MockEntryServiceMockRecorder) WithSyncSourceOutbox(outbox any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithSyncSourceOutbox", reflect.TypeOf((*MockEntryService)(nil).WithSyncSourceOutbox), outbox)
+}

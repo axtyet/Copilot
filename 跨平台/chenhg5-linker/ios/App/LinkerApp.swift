@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 @main
 struct LinkerApp: App {
@@ -9,14 +10,25 @@ struct LinkerApp: App {
     /// opened; the tests render screens from fixture data.
     private static let testing = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
+    init() {
+        // Before the app finishes launching, or a tap that opened it is lost.
+        UNUserNotificationCenter.current().delegate = NotificationTaps.shared
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environmentObject(model)
                 .onChange(of: scenePhase) { _, phase in
-                    if !Self.testing { model.setActive(phase == .active) }
+                    guard !Self.testing else { return }
+                    model.setActive(phase == .active)
+                    if phase == .background { SubscriptionRefresh.schedule() }
                 }
-                .onAppear { if !Self.testing { model.setActive(true) } }
+                .onAppear {
+                    NotificationTaps.shared.onTap = { model.tab = .settings }
+                    if !Self.testing { model.setActive(true) }
+                }
         }
+        .backgroundTask(.appRefresh(SubscriptionRefresh.task)) { await SubscriptionRefresh.run() }
     }
 }

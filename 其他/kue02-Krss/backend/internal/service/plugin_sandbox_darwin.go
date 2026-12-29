@@ -4,8 +4,10 @@ package service
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -74,6 +76,11 @@ func (h *PluginHost) writeSandboxProfile(pluginDir string) (string, error) {
 	b.WriteString("; 网络：封回环出站与任意 TCP 入站，只放行宿主 <-> 插件自身 plugin.sock 的 Unix socket；\n")
 	b.WriteString("; 公网直连保留（bark 推送、B 站/知乎扫码登录等官方插件直接用 net/http，不走宿主 /net）。\n")
 	b.WriteString("(deny network-outbound (remote ip \"localhost:*\"))\n")
+	b.WriteString("; 唯一例外：宿主自身 HTTP API 的回环端口（插件走 KRSS_PLUGIN_API 回调 /api/plugins/<自己>/{data,net}，\n")
+	b.WriteString("; 入站由 token 中间件限制只能访问自己；其它回环端口仍然拒绝）。\n")
+	if hostPort := hostAPILoopbackPort(h.apiBase); hostPort != "" {
+		fmt.Fprintf(&b, "(allow network-outbound (remote ip \"localhost:%s\"))\n", hostPort)
+	}
 	b.WriteString("(deny network-inbound)\n")
 	fmt.Fprintf(&b, "(allow network-inbound (local unix-socket (path %q)))\n", socketPath)
 	fmt.Fprintf(&b, "(allow network-outbound (remote unix-socket (path %q)))\n", socketPath)
@@ -88,6 +95,25 @@ func (h *PluginHost) writeSandboxProfile(pluginDir string) (string, error) {
 }
 
 // evalRealPath 解析符号链接后的真实绝对路径；解析失败时退回原路径。
+// hostAPILoopbackPort 从宿主 API 基址里取回环端口；仅 http + localhost/127.0.0.1/::1 才放行，
+// 非回环地址不做额外规则（seatbelt 默认允许公网/非回环直连）。解析失败返回空串。
+func hostAPILoopbackPort(apiBase string) string {
+	u, err := url.Parse(strings.TrimSpace(apiBase))
+	if err != nil || u.Scheme != "http" {
+		return ""
+	}
+	host := u.Hostname()
+	if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+		return ""
+	}
+	port := u.Port()
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return ""
+	}
+	return strconv.Itoa(n)
+}
+
 func evalRealPath(p string) string {
 	if resolved, err := filepath.EvalSymlinks(p); err == nil {
 		return resolved

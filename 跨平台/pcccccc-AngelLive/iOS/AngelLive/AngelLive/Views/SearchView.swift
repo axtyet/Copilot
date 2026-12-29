@@ -44,6 +44,12 @@ struct PlatformRoomSearchView: View {
 }
 
 struct SearchView: View {
+    private var posterEnvironment = PosterGridEnvironment()
+
+    private var searchesPosters: Bool {
+        let type = platform?.liveType ?? searchPlatformOptions.first { $0.pluginId == selectedSearchPluginID }?.liveType
+        return type.map { PlatformHostBehavior.isOnDemand($0) } ?? false
+    }
     @Environment(SearchViewModel.self) private var viewModel
     @Environment(PluginAvailabilityService.self) private var pluginAvailability
     @Environment(\.applicationCapabilities) private var capabilities
@@ -55,7 +61,7 @@ struct SearchView: View {
     @State private var submittedStreamSearch: RoomSearchRequest?
     @State private var authenticationRecoveryRequest: AuthenticationRecoveryRequest?
     @FocusState private var platformFieldFocused: Bool
-    private var horizontalPadding: CGFloat { horizontalSizeClass == .regular ? 20 : 16 }
+    private static let posterRadius: CGFloat = 14
     private enum KindChangeBehavior {
         case normal
         case preserveTextOnly
@@ -85,6 +91,14 @@ struct SearchView: View {
 
     var body: some View {
         searchPage
+            #if DEBUG
+            .task {
+                if PosterDemoPage.current != nil, !searchRequest.hasSearched {
+                    viewModel.searchText = "演示"
+                    performSearch()
+                }
+            }
+            #endif
             .roomPlayerZoomCover(navigationState, namespace: roomTransitionNamespace) { route in
                 playerDestination(route)
             }
@@ -108,7 +122,7 @@ struct SearchView: View {
         if activeSearchKind == .share {
             return platform == nil ? String(localized: "输入链接、分享口令或房间号") : String(localized: "输入分享链接或口令")
         }
-        return String(localized: "输入关键词搜索")
+        return searchesPosters ? "搜索片名或剧名" : String(localized: "输入关键词搜索")
     }
 
     private var searchPlatformOptions: [LiveParseJSPlatform] {
@@ -177,35 +191,8 @@ struct SearchView: View {
                     )
                     .onSubmit(of: .search) { performSearch() }
             } else {
-                VStack(spacing: 0) {
-                    HStack {
-                        KubaiLineIcon(.search, progress: 0, size: 18, strokeWidth: 2.1,
-                                      variant: .outline, color: .secondary)
-                            .accessibilityHidden(true)
-                        TextField(searchPrompt, text: $viewModel.searchText)
-                            .focused($platformFieldFocused)
-                            .submitLabel(.search)
-                            .onSubmit { performSearch() }
-                        if !viewModel.searchText.isEmpty {
-                            Button {
-                                viewModel.searchText = ""
-                                platformFieldFocused = true
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .accessibilityLabel("清除搜索内容")
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 44)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal, horizontalPadding)
-                    searchLayout
-                }
-                .onAppear { platformFieldFocused = !searchRequest.hasSearched }
+                searchLayout
+                    .onAppear { platformFieldFocused = !searchRequest.hasSearched }
             }
         }
         .navigationTitle(searchTitle)
@@ -284,11 +271,43 @@ struct SearchView: View {
         }
     }
 
+    private var platformSearchField: some View {
+        @Bindable var viewModel = viewModel
+        return HStack {
+            KubaiLineIcon(.search, progress: 0, size: 18, strokeWidth: 2.1,
+                          variant: .outline, color: .secondary)
+                .accessibilityHidden(true)
+            TextField(searchPrompt, text: $viewModel.searchText)
+                .focused($platformFieldFocused)
+                .submitLabel(.search)
+                .onSubmit { performSearch() }
+            if !viewModel.searchText.isEmpty {
+                Button {
+                    viewModel.searchText = ""
+                    platformFieldFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("清除搜索内容")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+    }
+
     private var searchLayout: some View {
         GeometryReader { geometry in
+            let horizontalPadding = PosterGridMetrics.pageMargin(for: geometry.size.width)
             VStack(spacing: 0) {
+                if platform != nil {
+                    platformSearchField.padding(.horizontal, horizontalPadding)
+                }
                 if searchKinds.count > 1 {
-                    searchTypePicker(selection: $selectedKind) {
+                    searchTypePicker(selection: $selectedKind, horizontalPadding: horizontalPadding) {
                         ForEach(searchKinds, id: \.self) { kind in
                             Text(kind == .share ? "链接/口令" : "关键词")
                                 .tag(kind)
@@ -319,7 +338,7 @@ struct SearchView: View {
                         if searchRequest.hasSearched {
                             searchNoResultsState()
                         } else {
-                            searchEmptyState()
+                            searchEmptyState(horizontalPadding: horizontalPadding)
                         }
                     } else {
                         searchResultsGrid(geometry: geometry)
@@ -333,7 +352,7 @@ struct SearchView: View {
     }
 
     private func searchTypePicker<Selection: Hashable, Options: View>(
-        selection: Binding<Selection>,
+        selection: Binding<Selection>, horizontalPadding: CGFloat,
         @ViewBuilder options: () -> Options
     ) -> some View {
         Picker("搜索类型", selection: selection, content: options)
@@ -399,12 +418,12 @@ struct SearchView: View {
     }
 
     @ViewBuilder
-    private func searchEmptyState() -> some View {
+    private func searchEmptyState(horizontalPadding: CGFloat) -> some View {
         let entries = visibleHistoryEntries
         if entries.isEmpty {
             AppEmptyStateView(
                 icon: .search, tone: .accent, surface: .page,
-                title: String(localized: "搜索直播间"),
+                title: searchesPosters ? "搜索片名或剧名" : String(localized: "搜索直播间"),
                 message: searchEmptyMessage
             )
             .verticalOpticalOffset(0)
@@ -516,6 +535,9 @@ struct SearchView: View {
 
     
     private func searchResultsGrid(geometry: GeometryProxy) -> some View {
+        let sections = RoomSearchSection.sections(for: searchRequest.rooms)
+        let poster = posterEnvironment.metrics(in: geometry.size.width)
+        let horizontalPadding = poster.horizontalPadding
         let columns = horizontalSizeClass == .regular ? 3 : 2
         let horizontalSpacing: CGFloat = 15
         let verticalSpacing: CGFloat = 24
@@ -543,26 +565,47 @@ struct SearchView: View {
             }
 
             ScrollView {
-                LazyVGrid(
-                    columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: horizontalSpacing), count: columns),
-                    spacing: verticalSpacing
-                ) {
-                    ForEach(searchRequest.rooms, id: \.id) { room in
-                        LiveRoomCard(room: room, referenceWidth: cardWidth, showsCoverBadge: true)
-                            .environment(\.liveRoomNavigationState, navigationState)
-                            .environment(\.roomTransitionNamespace, roomTransitionNamespace)
-                            .frame(width: cardWidth, height: cardHeight)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
+                ForEach(sections) { section in
+                    VStack(alignment: .leading, spacing: AppConstants.Spacing.md) {
+                        if sections.count > 1 {
+                            Text(section.displayTitle).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                        }
+                        if section.usesPosters {
+                            LazyVGrid(columns: poster.gridItems, spacing: poster.lineSpacing) {
+                                ForEach(section.items) { item in
+                                    Button { navigationState.navigate(to: item.room) } label: {
+                                        PosterCardView(room: item.room, compact: poster.compact,
+                                                       namespace: roomTransitionNamespace, showsSource: platform == nil,
+                                                       cornerRadius: Self.posterRadius)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .liveRoomCardContextMenu(for: item.room)
+                                }
+                            }
+                        } else {
+                            LazyVGrid(
+                                columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: horizontalSpacing), count: columns),
+                                spacing: verticalSpacing
+                            ) {
+                                ForEach(section.items) { item in
+                                    LiveRoomCard(room: item.room, referenceWidth: cardWidth, showsCoverBadge: true)
+                                        .environment(\.liveRoomNavigationState, navigationState)
+                                        .environment(\.roomTransitionNamespace, roomTransitionNamespace)
+                                        .frame(width: cardWidth, height: cardHeight)
+                                        .transition(.opacity.combined(with: .move(edge: .top)))
+                                }
+                            }
+                        }
                     }
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.bottom, AppConstants.Spacing.md)
                 }
-                .padding(.horizontal, horizontalPadding)
-                .padding(.vertical, AppConstants.Spacing.md)
 
                 if platform != nil && searchRequest.hasMore {
                     Group {
                         if searchRequest.isLoading {
                             ProgressView()
-                                .accessibilityLabel("正在加载更多直播间")
+                                .accessibilityLabel("正在加载更多内容")
                         } else {
                             Button("加载更多") { searchRequest.loadMore() }
                                 .buttonStyle(.bordered)
@@ -571,14 +614,35 @@ struct SearchView: View {
                     .padding(.bottom, AppConstants.Spacing.md)
                 }
             }
+            .contentMargins(.top, AppConstants.Spacing.md, for: .scrollContent)
+            .defaultScrollAnchor(.top)
+            .appNavigationStyle()
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .toolbar {
+            if sections.contains(where: \.usesPosters) {
+                ToolbarItem(placement: .topBarTrailing) { LiveRoomDensityToolbarMenu() }
+            }
+        }
     }
 
     @ViewBuilder
     private func searchSkeletonGrid(geometry: GeometryProxy) -> some View {
+        if searchesPosters {
+            ScrollView {
+                posterEnvironment.metrics(in: geometry.size.width).skeletonRows(cornerRadius: Self.posterRadius)
+            }
+            .contentMargins(.vertical, AppConstants.Spacing.md, for: .scrollContent)
+            .scrollDisabled(true)
+        } else {
+            liveSkeletonGrid(geometry: geometry)
+        }
+    }
+
+    private func liveSkeletonGrid(geometry: GeometryProxy) -> some View {
+        let horizontalPadding = PosterGridMetrics.pageMargin(for: geometry.size.width)
         let columns = horizontalSizeClass == .regular ? 3 : 2
         let horizontalSpacing: CGFloat = 15
         let verticalSpacing: CGFloat = 24
@@ -586,7 +650,7 @@ struct SearchView: View {
         let totalHorizontalSpacing = horizontalPadding * 2 + horizontalSpacing * CGFloat(columns - 1)
         let cardWidth = (screenWidth - totalHorizontalSpacing) / CGFloat(columns)
 
-        ScrollView {
+        return ScrollView {
             LazyVGrid(
                 columns: Array(repeating: GridItem(.fixed(cardWidth), spacing: horizontalSpacing), count: columns),
                 spacing: verticalSpacing
@@ -679,6 +743,9 @@ struct SearchView: View {
     }
 
     private func inspectPasteboardForShareLink() {
+        #if DEBUG
+        if PosterDemoPage.current != nil { return }
+        #endif
         guard searchKinds.contains(.share) else {
             clipboardBannerChangeCount = nil
             return
@@ -786,6 +853,8 @@ private struct SearchPlatformFilter: View {
                     .frame(minHeight: 44, alignment: .trailing)
                     .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
             .accessibilityLabel("平台")
             .accessibilityValue(selectedPlatformAccessibilityValue)
             .accessibilityHint("选择搜索平台")

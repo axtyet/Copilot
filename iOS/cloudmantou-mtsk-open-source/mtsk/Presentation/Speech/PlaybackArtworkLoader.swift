@@ -37,9 +37,13 @@ extension RemoteCoverPipeline {
                     data: data, identity: sourceID + "|" + (salt ?? ""), size: size, scale: 1, sizing: .fit, rejectsPlaceholder: true
                 )
             case .cachedFile(let path, let salt):
-                return await DisplayImageDecoder.shared.image(
+                let image = await DisplayImageDecoder.shared.image(
                     contentsOfFile: path, identity: sourceID + "|" + (salt ?? ""), size: size, scale: 1, sizing: .fit, rejectsPlaceholder: true
                 )
+                if image == nil, !Task.isCancelled {
+                    await coverStore.discardUndecodableCover(atPath: path)
+                }
+                return image
             }
         }
     }

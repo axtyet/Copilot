@@ -242,8 +242,7 @@ final class NetworkReconnectRecoveryTests: XCTestCase {
                 nextChapterURL: req.nextChapterURL,
                 forceRefresh: req.forceRefresh,
                 chapterTitle: req.chapter.title,
-                bookContext: req.bookContext,
-                validateReadability: false
+                bookContext: req.bookContext
             )
             return content
         }
@@ -270,19 +269,23 @@ final class NetworkReconnectRecoveryTests: XCTestCase {
         monitor.notifyPathChangeForTesting(isSatisfied: false, interfaceMask: 0)
         monitor.notifyPathChangeForTesting(isSatisfied: true, interfaceMask: 2)
 
+        let freshBody = String(repeating: "重连后的新章节正文内容，记录网络恢复后新代次拉取的完整段落。", count: 6)
+        let staleBody = String(repeating: "断网前的旧章节正文内容，属于已过期网络代次不应覆盖持久化缓存。", count: 6)
+        let sharedBody = String(repeating: "稳态共享章节正文内容，验证同代次并发请求合并与单订阅取消隔离。", count: 6)
+
         // 2) Normal load B bypasses stale A in both coordinator and use case.
         let freshTask = Task { try await coordinator.load(makeRequest(chapter1, ch1Key), loader: loadContent) }
         try await runner.waitUntilStarted(callNumber: 2)
-        await runner.complete(callNumber: 2, sourceID: sourceID, url: chapter1.url, text: "重连后的新章节正文内容。")
+        await runner.complete(callNumber: 2, sourceID: sourceID, url: chapter1.url, text: freshBody)
         let freshContent = try await freshTask.value
-        XCTAssertEqual(freshContent.cleanContent, "重连后的新章节正文内容。")
+        XCTAssertEqual(freshContent.cleanContent, freshBody)
 
         // 3) Stale load A finishes late; memory and persisted caches keep NEW content.
-        await runner.complete(callNumber: 1, sourceID: sourceID, url: chapter1.url, text: "断网前的旧章节正文内容。")
+        await runner.complete(callNumber: 1, sourceID: sourceID, url: chapter1.url, text: staleBody)
         _ = try await staleTask.value
-        XCTAssertEqual(coordinator.readyContent(cacheKey: ch1Key)?.cleanContent, "重连后的新章节正文内容。")
+        XCTAssertEqual(coordinator.readyContent(cacheKey: ch1Key)?.cleanContent, freshBody)
         let persisted = try await cacheRepo.fetch(sourceID: sourceID, chapterURL: chapter1.url, bookURL: bookURL)
-        XCTAssertEqual(persisted?.cleanContent, "重连后的新章节正文内容。")
+        XCTAssertEqual(persisted?.cleanContent, freshBody)
         let countAfterReconnect = await runner.totalCalls
         XCTAssertEqual(countAfterReconnect, 2)
 
@@ -293,11 +296,79 @@ final class NetworkReconnectRecoveryTests: XCTestCase {
         let sharedTask2 = Task { try await coordinator.load(makeRequest(chapter2, ch2Key), loader: loadContent) }
         try await Task.sleep(nanoseconds: 20_000_000)
         sharedTask1.cancel()
-        await runner.complete(callNumber: 3, sourceID: sourceID, url: chapter2.url, text: "稳态共享章节正文内容。")
+        await runner.complete(callNumber: 3, sourceID: sourceID, url: chapter2.url, text: sharedBody)
         let sharedResult = try await sharedTask2.value
-        XCTAssertEqual(sharedResult.cleanContent, "稳态共享章节正文内容。")
+        XCTAssertEqual(sharedResult.cleanContent, sharedBody)
         let finalCallCount = await runner.totalCalls
         XCTAssertEqual(finalCallCount, 3)
+    }
+
+    func testChapterRequestsShareOnlyWithinTheSameCachePolicy() async throws {
+        let sourceID = "policy-test"
+        let chapterURL = "https://entry-test.example/ch/1"
+        let bookURL = "https://entry-test.example/book/1"
+        let monitor = NetworkPathGenerationMonitor(startsSystemMonitor: false)
+        let cache = EntryCacheRepoStub()
+        let runner = EntryChapterRunnerStub()
+        let store = SharedAsyncRequestStore<(ChapterContentModel, SourceRunReport)>(failureTTL: 0)
+        let useCase = FetchChapterContentUseCase(
+            environment: .current,
+            sourceRepository: EntrySourceRepoStub(source: makeStoredSource(alias: sourceID)),
+            cacheRepository: cache, runner: runner, contentCleaner: ContentCleaner(),
+            pathMonitor: monitor, inFlightStore: store
+        )
+        func start(_ policy: ChapterContentCachePolicy, expectedCalls: Int, subscribers: Int = 1) async -> Task<String, Error> {
+            let task = Task {
+                let (content, _) = try await useCase.execute(
+                    sourceID: sourceID, chapterURL: chapterURL, bookContext: ["bookUrl": bookURL],
+                    cachePolicy: policy, prepareDisplayRichText: false
+                )
+                return content.cleanContent
+            }
+            let key = ChapterContentInFlightStore.key(
+                sourceID: sourceID, bookURL: bookURL, chapterURL: chapterURL,
+                generation: monitor.currentGeneration, policy: policy
+            )
+            let deadline = DispatchTime.now() + .seconds(3)
+            while DispatchTime.now() < deadline {
+                if await runner.totalCalls >= expectedCalls, store.subscriberCount(for: key) >= subscribers {
+                    break
+                }
+                await Task.yield()
+            }
+            let calls = await runner.totalCalls
+            XCTAssertEqual(calls, expectedCalls)
+            XCTAssertEqual(store.subscriberCount(for: key), subscribers)
+            return task
+        }
+
+        // 先挂起临时媒体，再加入两个文字订阅和漫画，按逆序完成。
+        let media = await start(.ephemeralMedia, expectedCalls: 1)
+        let first = await start(.text, expectedCalls: 2)
+        let second = await start(.text, expectedCalls: 2, subscribers: 2)
+        let comic = await start(.comic, expectedCalls: 3)
+        // 合并失效时也要释放多出的请求，让失败断言能正常结束。
+        if await runner.totalCalls > 3 {
+            await runner.complete(callNumber: 4, sourceID: sourceID, url: chapterURL, text: "图")
+        }
+        let body = String(repeating: "同一章的正文请求应当合并，只持久化一份可读的小说正文。", count: 6)
+        await runner.complete(callNumber: 3, sourceID: sourceID, url: chapterURL, text: "图")
+        await runner.complete(callNumber: 2, sourceID: sourceID, url: chapterURL, text: body)
+        await runner.complete(callNumber: 1, sourceID: sourceID, url: chapterURL, text: "流")
+        let mediaResult = try await media.value
+        let comicResult = try await comic.value
+        let firstResult = try await first.value
+        let secondResult = try await second.value
+        XCTAssertEqual(mediaResult, "流")
+        XCTAssertEqual(comicResult, "图")
+        XCTAssertEqual(firstResult, body)
+        XCTAssertEqual(secondResult, body)
+        let calls = await runner.totalCalls
+        let saves = await cache.saveCount
+        let saved = try await cache.fetch(sourceID: sourceID, chapterURL: chapterURL)
+        XCTAssertEqual(calls, 3)
+        XCTAssertEqual(saves, 1)
+        XCTAssertEqual(saved?.cleanContent, body)
     }
 
     private func makeStoredSource(alias: String) -> StoredSource {
@@ -433,12 +504,14 @@ private actor EntrySourceRepoStub: SourceRepositoryProtocol {
 }
 
 private actor EntryCacheRepoStub: CacheRepositoryProtocol {
+    private(set) var saveCount = 0
     private var entries: [String: ChapterCacheEntry] = [:]
     func fetch(sourceID: String, chapterURL: String) async throws -> ChapterCacheEntry? {
         entries["\(sourceID)::\(chapterURL)"]
     }
     func cachedChapterIDs(sourceID: String, chapterIDs: [String]) async throws -> Set<String> { [] }
     func save(_ entry: ChapterCacheEntry) async throws {
+        saveCount += 1
         entries["\(entry.sourceID)::\(entry.chapterURL)"] = entry
     }
     func remove(sourceID: String, chapterURL: String) async throws {

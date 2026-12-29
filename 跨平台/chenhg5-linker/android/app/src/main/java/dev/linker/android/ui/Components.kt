@@ -348,7 +348,7 @@ fun <T> Segmented(
                 val w = (size.width - gap * (n - 1)) / n
                 val r = CornerRadius(8.dp.toPx())
                 val at = Offset((w + gap) * slide, 0f)
-                drawRoundRect(c.panel, at, Size(w, size.height), r)
+                drawRoundRect(c.raised, at, Size(w, size.height), r)
                 val sw = 1.dp.toPx()
                 drawRoundRect(c.line, at + Offset(sw / 2, sw / 2), Size(w - sw, size.height - sw), r, style = Stroke(sw))
             },
@@ -571,11 +571,12 @@ fun NavRow(title: String, subtitle: String? = null, @DrawableRes icon: Int? = nu
 
 /** The desktop's switch: accent2 when on, a quiet grey track when off, a white knob. */
 @Composable
-fun LinkerSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, enabled: Boolean = true) {
+fun LinkerSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, enabled: Boolean = true, modifier: Modifier = Modifier) {
     val c = linkerColors
     Switch(
         checked = checked,
         onCheckedChange = onCheckedChange,
+        modifier = modifier,
         enabled = enabled,
         colors = SwitchDefaults.colors(
             checkedTrackColor = c.accent2,

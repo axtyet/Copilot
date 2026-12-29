@@ -118,7 +118,8 @@ alerts and anything drawn before the accent is known.
   latency colours. A standard search field under the title; Test speed leading,
   ⋯ (Locate, filters) and Add trailing; pull to refresh tests
   the lines shown; one-line row details (place, then exit IP).
-- **Requests:** a segmented All / Open / Ended / Failed control with
+- **Requests:** Connections / By site (each site with its lines and data; a
+  site opens its own requests), a segmented All / Open / Ended / Failed control with
   counts, search, and Line and Rule in the toolbar's filter menu.
 - **Sites:** every route menu has the same width, so they line up.
 - **Policy group, Subscriptions, Rules, Modules, Requests, Settings,
@@ -144,8 +145,10 @@ alerts and anything drawn before the accent is known.
   Today / 7 days / 30 days; three total tiles (the range, today or
   yesterday, this month); a bar chart per hour or day (download in the
   accent, upload `soft`, Swift Charts); the lines that used the most with
-  their share; per month. By line only: iOS does not say which app made a
-  connection.
+  their share; per month. By site or by line (`by=site`): iOS does not say
+  which app made a connection, so the site (its registrable domain) stands
+  in for the desktop's By app, with how much went through which line. By
+  site ends with Clear site history, which asks first.
 - **Scan QR code** (Add subscription, and the guide's add-lines step): a
   full-screen camera with a dimmed surround and a rounded viewfinder. A
   subscription address is added as a subscription, share links are

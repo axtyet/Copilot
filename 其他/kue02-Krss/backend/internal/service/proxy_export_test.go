@@ -8,5 +8,5 @@ func ProxyFetchWithFreshSessionForTest(svc ProxyService, ctx context.Context, im
 	if !ok {
 		return nil, ErrInvalidURL
 	}
-	return impl.fetchWithFreshSession(ctx, imageURL, refererURL, cookie, retryCount)
+	return impl.fetchWithFreshSession(ctx, imageURL, refererURL, cookie, retryCount, proxyTimeout)
 }

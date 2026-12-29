@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { HeadphonesIcon } from "@/components/ui/icons";
+import { useAuthedImageUrl } from "@/lib/use-authed-image";
 import {
   usePodcastPlayerStore,
   type PodcastAutoPlayMode,
@@ -59,6 +60,22 @@ const MODE_META: {
     descKey: "podcast.autoplay_queue_desc",
   },
 ];
+
+/** 队列封面：走统一鉴权/并发调度，不直连代理地址 */
+function QueueCover({ coverUrl }: { coverUrl?: string }) {
+  const authed = useAuthedImageUrl(coverUrl);
+  if (!authed) {
+    return <HeadphonesIcon className="size-4 text-muted-foreground/50" />;
+  }
+  return (
+    <img
+      src={authed}
+      alt=""
+      className="size-full object-cover"
+      loading="lazy"
+    />
+  );
+}
 
 /**
  * 自动续播设置 + 播放队列（issue #13 续播增强）：
@@ -185,16 +202,7 @@ export function PodcastAutoPlayPopover({
                     {index + 1}
                   </span>
                   <span className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-md bg-secondary">
-                    {item.coverUrl ? (
-                      <img
-                        src={item.coverUrl}
-                        alt=""
-                        className="size-full object-cover"
-                        loading="lazy"
-                      />
-                    ) : (
-                      <HeadphonesIcon className="size-4 text-muted-foreground/50" />
-                    )}
+                    <QueueCover coverUrl={item.coverUrl} />
                   </span>
                   <button
                     type="button"

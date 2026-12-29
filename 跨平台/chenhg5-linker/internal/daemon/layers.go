@@ -2,11 +2,14 @@ package daemon
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/chenhg5/linker/internal/api"
+	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/profile"
 	"github.com/chenhg5/linker/internal/route"
 )
@@ -37,7 +40,10 @@ type layer struct {
 	// Lines are whole rules, each with its own policy (a module's); they
 	// follow Matches. DNSHosts and DNSPolicy are hosts entries and
 	// per-domain DNS servers: the profile's own entries win.
-	Lines     []string                     `json:"lines,omitempty"`
+	Lines []string `json:"lines,omitempty"`
+	// RuleSets are rule lists the lines name that the profile may not
+	// have (a subscription's); the profile's own win.
+	RuleSets  []profile.RuleSet            `json:"rule_sets,omitempty"`
 	DNSHosts  map[string]profile.HostValue `json:"dns_hosts,omitempty"`
 	DNSPolicy []profile.DNSPolicy          `json:"dns_policy,omitempty"`
 	// Hosts are domains whose fallback (where they go without this layer)
@@ -81,6 +87,11 @@ func layOver(p *profile.Profile, layers []layer, fb map[string]string) (out *pro
 			if !have[g.Name] {
 				cp.Groups = append(cp.Groups, g)
 				have[g.Name] = true
+			}
+		}
+		for _, rs := range l.RuleSets {
+			if !slices.ContainsFunc(cp.RuleSets, func(x profile.RuleSet) bool { return x.Name == rs.Name }) {
+				cp.RuleSets = append(cp.RuleSets, rs)
 			}
 		}
 		policy := l.Via
@@ -159,9 +170,14 @@ func (s *Service) withLayers(p *profile.Profile) *profile.Profile {
 	// Linker was off) are left out from now on.
 	if n := len(s.st.Layers); n > 0 {
 		s.pruneLayers()
-		if len(s.st.Layers) != n {
+		if len(s.st.Layers) != n && !s.trial {
 			s.saveState()
 		}
+	}
+	// A subscription's rules and groups are a module of the list. A trial
+	// build changes the list for itself only (restoreViews).
+	if s.syncSubModules(p) && !s.trial {
+		s.saveState()
 	}
 	// Modules follow the temporary rules, in list order.
 	live := append(s.liveLayers(), s.moduleLayers(p)...)
@@ -298,4 +314,49 @@ func matchOf(r profile.Rule) string {
 		body += ",no-resolve"
 	}
 	return body
+}
+
+// buildViews is what a build changes besides the core's configuration:
+// the module list it syncs and what it lays over. A trial build's are put
+// back (restoreViews), so a dry run or a refused change leaves them.
+type buildViews struct {
+	modules     []moduleMeta
+	layerList   []layer
+	modView     map[string]modView
+	subSets     []profile.RuleSet
+	subGroups   []api.SubscriptionGroup
+	subDetached map[string]string
+	subOut      map[string]string
+	layers      layerView
+	ovr         overrideView
+	fixedFor    string
+}
+
+// saveViews notes the build views. Callers hold s.mu.
+func (s *Service) saveViews() buildViews {
+	return buildViews{modules: slices.Clone(s.st.Modules), layerList: slices.Clone(s.st.Layers), modView: s.modView,
+		subSets: s.subSets, subGroups: s.subGroups, subDetached: s.subDetached, subOut: s.subOut,
+		layers: s.layers, ovr: s.ovr, fixedFor: s.fixedFor}
+}
+
+// restoreViews puts back what saveViews noted. Callers hold s.mu.
+func (s *Service) restoreViews(v buildViews) {
+	s.st.Modules, s.st.Layers, s.modView = v.modules, v.layerList, v.modView
+	s.subSets, s.subGroups, s.subDetached, s.subOut = v.subSets, v.subGroups, v.subDetached, v.subOut
+	s.layers, s.ovr, s.fixedFor = v.layers, v.ovr, v.fixedFor
+}
+
+// changedState says whether the build since v changed what state.json
+// keeps (the module list, the layers).
+func (v buildViews) changedState(s *Service) bool {
+	return !slices.EqualFunc(v.modules, s.st.Modules, func(a, b moduleMeta) bool { return reflect.DeepEqual(a, b) }) ||
+		len(v.layerList) != len(s.st.Layers)
+}
+
+// trialBuild builds p without saving state: see Service.trial. Callers
+// hold s.mu and put the views back unless p is kept.
+func (s *Service) trialBuild(p *profile.Profile) (*profile.Resolved, *compile.Result, []byte, error) {
+	s.trial = true
+	defer func() { s.trial = false }()
+	return s.build(p)
 }

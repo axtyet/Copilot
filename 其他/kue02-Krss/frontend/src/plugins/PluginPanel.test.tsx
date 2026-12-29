@@ -13,8 +13,18 @@ vi.mock("./useContributions", () => ({
 }));
 
 vi.mock("./SandboxFrame", () => ({
-  SandboxFrame: (props: { pluginId: string; page: string }) => (
-    <iframe data-testid="sandbox" data-plugin={props.pluginId} data-page={props.page} />
+  SandboxFrame: (props: {
+    pluginId: string;
+    page: string;
+    feed?: { id: string; title?: string; url?: string; type?: string };
+  }) => (
+    <iframe
+      data-testid="sandbox"
+      data-plugin={props.pluginId}
+      data-page={props.page}
+      data-feed-id={props.feed?.id ?? ""}
+      data-feed-title={props.feed?.title ?? ""}
+    />
   ),
 }));
 
@@ -97,6 +107,26 @@ describe("PluginPanel 基础渲染", () => {
     const frame = screen.getByTestId("sandbox");
     expect(frame.getAttribute("data-plugin")).toBe("bilicomments");
     expect(frame.getAttribute("data-page")).toBe("index.html");
+  });
+
+  it("feed 上下文透传给沙箱面板（feed.edit）；未传时不带 feed", () => {
+    setContributions([panel({ surface: "feed.edit" })]);
+    const { rerender } = render(
+      <PluginPanel
+        surface="feed.edit"
+        entry={{ id: "1", url: "https://vimeo.com/1" }}
+        feed={{ id: "f1", title: "B站", url: "https://b", type: "rss" }}
+      />,
+    );
+    const frame = screen.getByTestId("sandbox");
+    expect(frame.getAttribute("data-feed-id")).toBe("f1");
+    expect(frame.getAttribute("data-feed-title")).toBe("B站");
+
+    // 未传 feed：旧调用方行为不变
+    rerender(
+      <PluginPanel surface="feed.edit" entry={{ id: "1", url: "https://vimeo.com/1" }} />,
+    );
+    expect(screen.getByTestId("sandbox").getAttribute("data-feed-id")).toBe("");
   });
 
   it("没写 match 的贡献对所有条目都显示", () => {

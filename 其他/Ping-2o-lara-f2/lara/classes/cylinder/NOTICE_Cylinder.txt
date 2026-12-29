@@ -1,0 +1,78 @@
+Cylinder port — credits and license notice
+==========================================
+
+Feature/tweak logic, bundled Lua effect scripts and UI ported from
+Cylinder-Reborn (https://github.com/ryannair05/Cylinder-Reborn, branch master),
+originally Cylinder (https://github.com/rweichler/cylinder).
+
+Upstream maintainers / authors:
+- Ryan Nair (ryannair05) — Cylinder-Reborn maintainer — https://github.com/ryannair05
+- Reed Weichler (rweichler) — original Cylinder author — https://github.com/rweichler
+
+Bundled Lua effect script contributors (from Cylinder-Reborn scripts/):
+- Beta382 (Beta382's personal Rubik's Cube, Cube (inside/outside) (no zoom),
+  Curl and Roll Away, Curl and Roll Away Alternate, Page Squeeze, Rubik's Cube,
+  Rubik's Cube (complex), Snake, Vertical Scrolling, Vortex, Wave)
+- JGTweaks (Cube overlap)
+- KnifeOfPi (Burst, Focus, Helix, Radar)
+- Qaanol (Dominoes, Foosball, Roadrunner, Spinners, include/flick,
+  include/slideVelocity)
+- ViktorX11 (Stretch, Turn, Wheel, Wheel Simple)
+- cylgom (Hyperspace, Psychospiral, Suck)
+- gertab (Backwards, Double Door)
+- r_idn (Bubble, Carousel (left/right), Checkerboard scatter,
+  Zoom and Fade, Zoom and Fade (alt))
+- rweichler (Blinds, Card (horizontal/vertical), Chomp, Cube (inside/outside),
+  Hella Far, Hinge, Icon Collection, Page Fade, Shrink, Shrink completely, Spin,
+  Stairs (left/right down), Stay put, include/cube, include/icon_random,
+  include/stairs)
+- supermamon (Alternate Spin, Ant Lines (Horizontal/Vertical), Explosion,
+  Flip icons (horizontal/vertical), Icon Roll, Page Twist, Page flip, Page spin,
+  include/fade, include/iconFlip, include/iconSpin, include/stayPut)
+- plus any other Cylinder script contributors whose scripts are included in
+  CylinderBundledScripts.json; each script retains its own header comments.
+
+Embedded Lua runtime:
+- Lua 5.5.1 — Copyright (C) 1994-2026 Lua.org, PUC-Rio — https://www.lua.org
+  MIT License (see LICENSE_Lua_MIT.txt).
+
+Cylinder MIT License
+--------------------
+Copyright (c) 2014 Reed Weichler
+Copyright (c) 2021-2026 Ryan Nair
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The full MIT text is also in LICENSE_Cylinder_MIT.txt (Cylinder) and
+LICENSE_Lua_MIT.txt (Lua).
+
+Settings → Credits wiring suggestion
+------------------------------------
+The device agent can wire these into lara/views/app/settings/CreditsView.swift
+(shared file, not edited by this port):
+
+LinkCreditCell(name: "Ryan Nair (ryannair05)", description: "Cylinder-Reborn (MIT)", url: "https://github.com/ryannair05") {
+    LinkCreditIcon(url: "https://github.com/ryannair05.png")
+}
+LinkCreditCell(name: "Reed Weichler (rweichler)", description: "Original Cylinder (MIT)", url: "https://github.com/rweichler") {
+    LinkCreditIcon(url: "https://github.com/rweichler.png")
+}
+
+and a text credit listing the bundled script contributors: Beta382, JGTweaks,
+KnifeOfPi, Qaanol, ViktorX11, cylgom, gertab, r_idn, supermamon, rweichler.

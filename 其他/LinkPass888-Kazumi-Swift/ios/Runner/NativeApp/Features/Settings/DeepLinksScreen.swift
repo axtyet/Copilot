@@ -61,6 +61,7 @@ struct DeepLinksScreen: View {
             .frame(maxWidth: 700)
             .frame(maxWidth: .infinity)
         }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("深链")
         .navigationBarTitleDisplayMode(.inline)

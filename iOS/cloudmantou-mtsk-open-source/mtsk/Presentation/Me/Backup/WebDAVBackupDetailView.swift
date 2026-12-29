@@ -14,6 +14,7 @@ import SwiftUI
 
 struct WebDAVBackupDetailView: View {
     @EnvironmentObject private var container: DependencyContainer
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var viewModel: MeViewModel
     @Binding var credentialState: WebDAVCredentialFormState
     @Binding var isActive: Bool
@@ -53,7 +54,7 @@ struct WebDAVBackupDetailView: View {
     }
 
     private var showsProBadge: Bool {
-        !container.entitlementStore.isUnlocked(.backupExport)
+        !container.entitlementStore.isUnlocked(.webDAVAutoSync)
     }
 
     var body: some View {
@@ -71,6 +72,15 @@ struct WebDAVBackupDetailView: View {
         .tint(XiangseStyle.accent)
         .navigationTitle("WebDAV 备份")
         .navigationBarTitleDisplayMode(.inline)
+        .immersiveNavigationBarCompat()
+        .task {
+            if !container.premiumGate.allows(.webDAVAutoSync) {
+                dismiss()
+            }
+        }
+        .onReceive(container.premiumGate.accessChanges(for: .webDAVAutoSync)) { allowed in
+            if !allowed { dismiss() }
+        }
         .onAppear {
             isActive = true
             isDetailVisible = true
@@ -142,8 +152,8 @@ struct WebDAVBackupDetailView: View {
             Button("取消", role: .cancel) { deleteCandidate = nil }
             Button("删除", role: .destructive) {
                 deleteCandidate = nil
-                Task {
-                    await viewModel.deleteWebDAVBackup(file, configuration: configuration)
+                runProAction {
+                    _ = await viewModel.deleteWebDAVBackup(file, configuration: configuration)
                 }
             }
         } message: { file in
@@ -160,8 +170,8 @@ struct WebDAVBackupDetailView: View {
             Button("取消", role: .cancel) { retryDeleteCandidate = nil }
             Button("确认删除", role: .destructive) {
                 retryDeleteCandidate = nil
-                Task {
-                    await viewModel.confirmRetryWebDAVDelete(item, configuration: configuration)
+                runProAction {
+                    _ = await viewModel.confirmRetryWebDAVDelete(item, configuration: configuration)
                 }
             }
         } message: { item in
@@ -241,7 +251,7 @@ struct WebDAVBackupDetailView: View {
                 }
                 Spacer()
                 Button("编辑") {
-                    showsAccountEditor = true
+                    runProAction { showsAccountEditor = true }
                 }
                 .foregroundStyle(XiangseStyle.accent)
             }
@@ -254,18 +264,11 @@ struct WebDAVBackupDetailView: View {
     private var optionsSection: some View {
         Section {
             Button {
-                Task {
-                    do {
-                        try await PremiumBackupAccess.requireExport(using: container.premiumGate)
-                        let current = configuration
-                        let succeeded = await viewModel.uploadBackupToWebDAV(configuration: current)
-                        if succeeded {
-                            credentialState.commitConfirmedPassword(for: current)
-                        }
-                    } catch let required as PremiumRequiredError {
-                        paywallFeature = required.feature
-                    } catch {
-                        localMessage = String(localized: "WebDAV 备份未执行：\(error.localizedDescription)")
+                runProAction {
+                    let current = configuration
+                    let succeeded = await viewModel.uploadBackupToWebDAV(configuration: current)
+                    if succeeded {
+                        credentialState.commitConfirmedPassword(for: current)
                     }
                 }
             } label: {
@@ -280,7 +283,16 @@ struct WebDAVBackupDetailView: View {
             .disabled(viewModel.isSyncingBackup || !isConfigured)
             .accessibilityIdentifier("webdav.backup.now")
 
-            Toggle(isOn: $autoSync) {
+            Toggle(isOn: Binding(
+                get: { autoSync },
+                set: { enabled in
+                    if !enabled {
+                        autoSync = false
+                        return
+                    }
+                    runProAction { autoSync = true }
+                }
+            )) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("自动备份")
                     if autoSync {
@@ -396,7 +408,28 @@ struct WebDAVBackupDetailView: View {
 
     // MARK: - 动作
 
+    /// 所有 WebDAV 操作复用同一 Pro 权益校验入口，免费版统一拉起付费墙。
+    private func requireWebDAVPro() async -> Bool {
+        do {
+            try await PremiumBackupAccess.require(.webDAVAutoSync, using: container.premiumGate)
+            return true
+        } catch let required as PremiumRequiredError {
+            paywallFeature = required.feature
+        } catch {
+            localMessage = String(localized: "WebDAV 操作未执行：\(error.localizedDescription)")
+        }
+        return false
+    }
+
+    private func runProAction(_ action: @escaping @MainActor () async -> Void) {
+        Task { @MainActor in
+            guard await requireWebDAVPro() else { return }
+            await action()
+        }
+    }
+
     private func verifyAndCommitSetupDraft() async {
+        guard await requireWebDAVPro() else { return }
         let submitted = setupDraft
         guard submitted.isUsable else { return }
         setupVerificationGeneration &+= 1
@@ -450,6 +483,7 @@ struct WebDAVBackupDetailView: View {
     }
 
     private func verifyAndRefresh() async {
+        guard await requireWebDAVPro() else { return }
         let current = configuration
         let succeeded = await viewModel.refreshWebDAVBackups(configuration: current)
         if succeeded, configuration == current {
@@ -458,6 +492,7 @@ struct WebDAVBackupDetailView: View {
     }
 
     private func startPreview(for file: WebDAVBackupRemoteFile) async {
+        guard await requireWebDAVPro() else { return }
         await viewModel.previewWebDAVBackup(
             file,
             configuration: configuration,
@@ -469,6 +504,7 @@ struct WebDAVBackupDetailView: View {
     }
 
     private func retryPreview(for item: WebDAVRetryItem) async {
+        guard await requireWebDAVPro() else { return }
         let ok = await viewModel.retryWebDAVOperation(
             item,
             configuration: configuration,

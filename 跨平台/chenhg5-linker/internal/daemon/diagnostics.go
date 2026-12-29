@@ -24,6 +24,7 @@ import (
 
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/core"
+	"github.com/chenhg5/linker/internal/node"
 	"github.com/chenhg5/linker/internal/version"
 )
 
@@ -219,14 +220,22 @@ func (s *Service) serverMaskLocked() *strings.Replacer {
 		}
 		ports[host] = append(ports[host], port)
 	}
+	addNode := func(n node.Node) {
+		addServer(n.Server, n.Port)
+		if n.DNSTT != nil {
+			// A DNS tunnel's domain names its server, and log lines carry
+			// it in the names asked for.
+			addServer(strings.TrimSuffix(strings.TrimSpace(n.DNSTT.Domain), "."), 53)
+		}
+	}
 	for _, e := range s.prof.Proxies {
 		if n, err := e.Resolve(); err == nil {
-			addServer(n.Server, n.Port)
+			addNode(n)
 		}
 	}
 	for _, sub := range s.prof.Subscriptions {
 		for _, n := range s.loadSub(sub.Name).Nodes {
-			addServer(n.Server, n.Port)
+			addNode(n)
 		}
 	}
 	name := map[string]string{}

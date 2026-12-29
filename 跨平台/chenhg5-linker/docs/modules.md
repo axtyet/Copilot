@@ -4,6 +4,8 @@ A module is a set of rules, hosts entries and per-domain DNS servers that you tu
 
 Modules never change your profile. Their rules are laid over it while they are on, after the device rules and temporary rules and before your own rules, in the order of the module list (the first module wins). Their hosts entries and DNS servers come after yours: where you set the same name, yours wins.
 
+A subscription whose provider serves a whole Clash configuration can also bring its rules, policy groups and rule lists ([profile.md](profile.md#rules-and-groups-from-a-subscription)). They show here as one entry per subscription, marked as coming from it. You can switch that entry off or move it, but it follows the subscription's updates and is not edited or removed here.
+
 ## What Linker takes from a Surge module
 
 | Part | Taken |

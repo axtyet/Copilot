@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import AngelLiveCore
 import AngelLiveDependencies
 
 struct LiveRoomCardSkeleton: View {
@@ -67,6 +68,7 @@ struct LiveRoomCardSkeleton: View {
 
 /// UIKit 房间列表的骨架网格。列数、卡片尺寸和间距由调用方按真实 cell 传入。
 struct RoomListSkeletonGrid: View {
+    var posterCompact: Bool? = nil
     let cardSize: CGSize
     let columns: Int
     let horizontalSpacing: CGFloat
@@ -84,12 +86,19 @@ struct RoomListSkeletonGrid: View {
                 spacing: verticalSpacing
             ) {
                 ForEach(0..<columnCount * 3, id: \.self) { _ in
-                    LiveRoomCardSkeleton(width: cardSize.width, shimmers: false)
-                        .frame(width: cardSize.width, height: cardSize.height)
+                    Group {
+                        if let posterCompact {
+                            PosterCardSkeleton(compact: posterCompact)
+                        } else {
+                            LiveRoomCardSkeleton(width: cardSize.width, shimmers: false)
+                        }
+                    }
+                    .frame(width: cardSize.width, height: cardSize.height, alignment: .top)
                 }
             }
             .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, AppConstants.Spacing.xl)
+            .padding(.top, posterCompact == nil ? AppConstants.Spacing.xl : CategoryBarMetrics.gridTopInset)
+            .padding(.bottom, AppConstants.Spacing.xl)
         }
         .safeShimmering()
         .accessibilityElement(children: .ignore)

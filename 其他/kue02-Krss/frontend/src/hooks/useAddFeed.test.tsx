@@ -10,8 +10,7 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-// Mock API functions
-vi.mock("@/api", () => ({
+const { ApiError } = vi.hoisted(() => ({
   ApiError: class ApiError extends Error {
     status: number;
     constructor(message: string, status: number) {
@@ -19,10 +18,22 @@ vi.mock("@/api", () => ({
       this.status = status;
     }
   },
+}));
+
+// Mock API functions
+vi.mock("@/api", () => ({
+  ApiError,
   createFeed: vi.fn(),
   createFolder: vi.fn(),
   listFolders: vi.fn(),
+  listFeeds: vi.fn().mockResolvedValue([]),
   previewFeed: vi.fn(),
+  getSyncAddPolicy: vi.fn().mockResolvedValue({
+    active: false,
+    allowNestedFolders: true,
+    feedOperations: [],
+    feedFields: [],
+  }),
   getGeneralSettings: vi.fn().mockResolvedValue({
     fallbackUserAgent: "",
     autoReadability: false,
@@ -249,6 +260,89 @@ describe("useAddFeed", () => {
       await waitFor(() => {
         expect(result.current.error).toBeTruthy();
       });
+    });
+
+    it("策略开启且不允许嵌套文件夹：多层路径被拦截，不创建订阅", async () => {
+      vi.mocked(api.getSyncAddPolicy).mockResolvedValueOnce({
+        active: true,
+        pluginId: "miniflux",
+        pluginName: "Miniflux",
+        allowNestedFolders: false,
+        feedOperations: ["create"],
+        feedFields: [],
+      });
+      vi.mocked(api.listFolders).mockResolvedValue([]);
+
+      const { result } = renderHook(() => useAddFeed("article"), { wrapper });
+      await waitFor(() => expect(result.current.addPolicy?.active).toBe(true));
+
+      let success: boolean = false;
+      await act(async () => {
+        success = await result.current.subscribeFeed("https://example.com/feed", {
+          folderName: "Tech / Sub",
+        });
+      });
+
+      expect(success).toBe(false);
+      expect(api.createFeed).not.toHaveBeenCalled();
+      expect(result.current.error).toBe(
+        "add_feed.sync_nested_folder_unsupported",
+      );
+    });
+
+    it("托管订阅（plugin）创建成功：跳过域名自动分组", async () => {
+      vi.mocked(api.createFeed).mockResolvedValue({
+        id: "123",
+        url: "https://example.com/feed",
+        title: "Test Feed",
+        type: "article",
+        sourceType: "plugin",
+        createdAt: "2024-01-01T00:00:00Z",
+        updatedAt: "2024-01-01T00:00:00Z",
+      });
+
+      const { result } = renderHook(() => useAddFeed("article"), { wrapper });
+      await waitFor(() => expect(result.current).toBeDefined());
+
+      let success: boolean = false;
+      await act(async () => {
+        success = await result.current.subscribeFeed("https://example.com/feed", {});
+      });
+
+      expect(success).toBe(true);
+      // 自动分组会先 listFeeds；plugin 源跳过，listFeeds 不应被调用
+      expect(api.listFeeds).not.toHaveBeenCalled();
+    });
+
+    it("远端 / 上游错误原文回显，feed_exists 特判保留", async () => {
+      vi.mocked(api.listFolders).mockResolvedValue([]);
+      vi.mocked(api.createFeed).mockRejectedValueOnce(
+        new ApiError("Miniflux 拒绝请求：分类不存在", 400),
+      );
+
+      const { result } = renderHook(() => useAddFeed("article"), { wrapper });
+      await waitFor(() => expect(result.current).toBeDefined());
+
+      let success: boolean = false;
+      await act(async () => {
+        success = await result.current.subscribeFeed("https://example.com/feed", {});
+      });
+
+      expect(success).toBe(false);
+      await waitFor(() =>
+        expect(result.current.error).toBe("Miniflux 拒绝请求：分类不存在"),
+      );
+
+      vi.mocked(api.createFeed).mockRejectedValueOnce(
+        new ApiError("feed_exists", 409),
+      );
+      await act(async () => {
+        success = await result.current.subscribeFeed("https://example.com/feed", {});
+      });
+      expect(success).toBe(false);
+      await waitFor(() =>
+        expect(result.current.error).toBe("add_feed.feed_exists"),
+      );
     });
   });
 });

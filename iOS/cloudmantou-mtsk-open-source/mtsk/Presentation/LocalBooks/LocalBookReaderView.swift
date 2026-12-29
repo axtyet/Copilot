@@ -2816,7 +2816,8 @@ struct LocalBookReaderView: View {
                 wallpaperActionTask?.cancel()
                 preferences.setAppearanceMode(mode)
             },
-            onError: { message in appearanceMessage = message }
+            onError: { message in appearanceMessage = message },
+            onOpenBackgroundManager: { appearanceManagerMode = .backgrounds }
         )
     }
     private func settingsAction(_ title: String, selected: Bool = false, action: @escaping () -> Void) -> some View {

@@ -109,6 +109,7 @@ const uiOverride = vi.hoisted(() => ({
   viewSwitcherStyle: undefined as unknown,
   viewSwitcherOverflow: undefined as unknown,
   componentRadius: undefined as unknown,
+  mobileEntrySwipeMode: undefined as unknown,
 }));
 
 vi.mock("@/hooks/useReadDecisionSetting", () => ({
@@ -196,6 +197,7 @@ vi.mock("@/hooks/useUISettings", async () => {
     uiScale: 1,
     componentRadius: 8,
     readDecisionByView: {},
+    mobileEntrySwipeMode: "horizontal",
   };
   return {
     ...actual,
@@ -357,6 +359,7 @@ describe("AppearanceSettings 设置页精简第二批", () => {
     uiOverride.experimentalArticleRows = undefined;
     uiOverride.experimentalPictureHover = undefined;
     uiOverride.componentRadius = undefined;
+    uiOverride.mobileEntrySwipeMode = undefined;
   });
 
   it("外观顶部有「主题 / 阅读 / 视图」三个子标签，默认只显示主题", () => {
@@ -403,7 +406,7 @@ describe("AppearanceSettings 设置页精简第二批", () => {
     expect(
       screen.queryByTestId("appearance-toolbar-manage-button"),
     ).toBeNull();
-    // 移动端样式折叠卡：默认收起，点开显示 3 项，再点收起
+    // 移动端样式折叠卡：默认收起，点开显示 4 项（含滑动切篇模式），再点收起
     const collapsible = screen.getByTestId("appearance-mobile-collapsible");
     const toggle = within(collapsible).getByRole("button", {
       name: /appearance_mobile\.title/,
@@ -415,6 +418,19 @@ describe("AppearanceSettings 设置页精简第二批", () => {
     expect(screen.getByText("appearance_mobile.sidebar_views")).toBeTruthy();
     expect(screen.getByText("appearance_mobile.entry_menu")).toBeTruthy();
     expect(screen.getByText("appearance_mobile.swipe_action_style")).toBeTruthy();
+    expect(screen.getByText("appearance_mobile.swipe_mode")).toBeTruthy();
+    // 滑动切篇是单一模式设置：左右滑动（默认）/ 上下滑动，不再是开/关布尔开关
+    const swipeModeRow = rowOf("appearance_mobile.swipe_mode");
+    expect(
+      swipeModeRow.querySelector("[data-value]")?.getAttribute("data-value"),
+    ).toBe("horizontal");
+    expect(within(swipeModeRow).getByText("horizontal")).toBeTruthy();
+    expect(within(swipeModeRow).getByText("vertical")).toBeTruthy();
+    fireEvent.click(within(swipeModeRow).getByText("vertical"));
+    expect(uiMocks.setUISetting).toHaveBeenCalledWith(
+      "mobileEntrySwipeMode",
+      "vertical",
+    );
     fireEvent.click(toggle);
     expect(screen.queryByText("appearance_mobile.sidebar_views")).toBeNull();
   });

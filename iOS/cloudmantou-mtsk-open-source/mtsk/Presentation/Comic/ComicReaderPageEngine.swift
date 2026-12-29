@@ -92,7 +92,7 @@ protocol ComicZoomPageViewDelegate: AnyObject {
 final class ComicZoomPageView: UIView {
     weak var delegate: ComicZoomPageViewDelegate?
 
-    private let scrollView = UIScrollView()
+    let scrollView = UIScrollView()
     private let imageView = ComicPageImageView()
     private let placeholderLabel = UILabel()
     private let errorView = UIStackView()
@@ -527,6 +527,7 @@ final class ComicReaderPageEngine: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         pager.view.frame = view.bounds
+        syncBackGesturePriority()
         if isCardMode || observedCardScrollView != nil {
             refreshCardEffect()
         }
@@ -535,7 +536,10 @@ final class ComicReaderPageEngine: UIViewController {
 
     override func didMove(toParent parent: UIViewController?) {
         super.didMove(toParent: parent)
-        guard parent == nil else { return }
+        guard parent == nil else {
+            syncBackGesturePriority()
+            return
+        }
         cardScrollObservation = nil
         observedCardScrollView = nil
         if isCardMode { resetCardEffect() }
@@ -543,8 +547,18 @@ final class ComicReaderPageEngine: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        syncBackGesturePriority()
         if let current = pager.viewControllers?.first as? ComicReaderPageContentViewController {
             confirmVisibleImageIfCurrent(current)
+        }
+    }
+
+    private func syncBackGesturePriority() {
+        if let pagingScrollView {
+            NavigationBackGesture.requireBackGesturesToFail(for: pagingScrollView, in: self)
+        }
+        for page in pageControllers.allObjects {
+            NavigationBackGesture.requireBackGesturesToFail(for: page.zoomView.scrollView, in: self)
         }
     }
 
@@ -656,6 +670,7 @@ final class ComicReaderPageEngine: UIViewController {
         pageControllers.add(vc)
         vc.applyComicBackgroundColor(comicBackground.resolvedColor(systemIsDark: comicBackgroundSystemIsDark))
         vc.zoomView.delegate = self
+        NavigationBackGesture.requireBackGesturesToFail(for: vc.zoomView.scrollView, in: self)
         // 创建即加载：滑动到位时首屏已就绪（管线按稳定身份去重，不重复下载）。
         loadPageContent(vc)
         return vc

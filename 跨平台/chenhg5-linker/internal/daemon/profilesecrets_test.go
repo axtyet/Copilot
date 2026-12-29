@@ -151,6 +151,7 @@ func TestProfilePlaceholdersWithoutOriginalsAreRefused(t *testing.T) {
 		"node moved to another port":   strings.Replace(m.YAML, "8388", "8389", 1),
 		// Or via a node the caller runs.
 		"node sent via another node": strings.Replace(m.YAML, "groups:\n", "via:\n    ss1: vl1\ngroups:\n", 1),
+		"node as a chain's exit":     strings.Replace(m.YAML, "groups:\n", "chains:\n    - {entry: vl1, exit: ss1}\ngroups:\n", 1),
 	} {
 		if yaml == m.YAML {
 			t.Fatalf("%s: fixture changed:\n%s", name, m.YAML)

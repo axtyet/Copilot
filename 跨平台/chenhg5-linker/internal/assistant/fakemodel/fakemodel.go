@@ -1,6 +1,7 @@
 // Package fakemodel is a stand-in model service for tests and UI smoke
-// runs: it speaks the streaming Anthropic Messages API and the OpenAI
-// Chat Completions API well enough for internal/assistant, answers from
+// runs: it speaks the streaming Anthropic Messages API, the OpenAI Chat
+// Completions API and the OpenAI Responses API well enough for
+// internal/assistant, answers from
 // a script, and keeps every request body so tests can check what would
 // have been sent.
 package fakemodel
@@ -24,8 +25,13 @@ type Call struct {
 type Reply struct {
 	Text  string
 	Calls []Call
-	// Status, when not 0 or 200, answers with this HTTP error instead.
+	// Status, when not 0 or 200, answers with this HTTP error instead,
+	// with Error as its message when set.
 	Status int
+	Error  string
+	// Reasoning, for the Responses API, adds a reasoning item with this
+	// as its encrypted content before the answer.
+	Reasoning string
 }
 
 // Server answers model calls with Script. Script gets the call's number
@@ -36,6 +42,14 @@ type Server struct {
 	mu     sync.Mutex
 	bodies [][]byte
 	heads  []http.Header
+	paths  []string
+}
+
+// Paths returns every request's URL path.
+func (s *Server) Paths() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.paths...)
 }
 
 // Bodies returns every request body received so far.
@@ -58,6 +72,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	n := len(s.bodies)
 	s.bodies = append(s.bodies, body)
 	s.heads = append(s.heads, r.Header.Clone())
+	s.paths = append(s.paths, r.URL.Path)
 	s.mu.Unlock()
 	rep := Reply{Text: "OK"}
 	if s.Script != nil {
@@ -66,7 +81,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rep.Status != 0 && rep.Status != http.StatusOK {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(rep.Status)
-		fmt.Fprintf(w, `{"type":"error","error":{"type":"error","message":"fake error %d"}}`, rep.Status)
+		msg, typ := rep.Error, "invalid_request_error"
+		if msg == "" {
+			msg, typ = fmt.Sprintf("fake error %d", rep.Status), "error"
+		}
+		b, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]any{"type": typ, "message": msg}})
+		w.Write(b)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -75,6 +95,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		anthropicStream(w, n, rep)
 	case strings.HasSuffix(r.URL.Path, "/chat/completions"):
 		openAIStream(w, n, rep)
+	case strings.HasSuffix(r.URL.Path, "/responses"):
+		responsesStream(w, n, rep)
 	default:
 		http.NotFound(w, r)
 	}
@@ -150,4 +172,46 @@ func openAIStream(w io.Writer, n int, rep Reply) {
 	sse(w, "", map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": finish}}})
 	sse(w, "", map[string]any{"choices": []any{}, "usage": map[string]any{"prompt_tokens": 100, "completion_tokens": 20}})
 	fmt.Fprint(w, "data: [DONE]\n\n")
+}
+
+// ChatToolsRefused is what OpenAI answers a newer reasoning model's Chat
+// Completions call with function tools.
+const ChatToolsRefused = "Function tools conflict with the default reasoning_effort in Chat Completions for this model. To use function tools, check /v1/responses."
+
+func responsesStream(w io.Writer, n int, rep Reply) {
+	sse(w, "response.created", map[string]any{"type": "response.created", "response": map[string]any{"id": fmt.Sprintf("resp_%d", n), "status": "in_progress"}})
+	i := 0
+	if rep.Reasoning != "" {
+		sse(w, "response.output_item.done", map[string]any{"type": "response.output_item.done", "output_index": i, "item": map[string]any{
+			"id": fmt.Sprintf("rs_%d", n), "type": "reasoning", "summary": []any{}, "encrypted_content": rep.Reasoning}})
+		i++
+	}
+	if rep.Text != "" {
+		id := fmt.Sprintf("msg_%d", n)
+		sse(w, "response.output_item.added", map[string]any{"type": "response.output_item.added", "output_index": i, "item": map[string]any{"id": id, "type": "message", "role": "assistant", "content": []any{}}})
+		half := len(rep.Text) / 2
+		for half > 0 && half < len(rep.Text) && (rep.Text[half]&0xC0) == 0x80 {
+			half++
+		}
+		for _, part := range []string{rep.Text[:half], rep.Text[half:]} {
+			if part != "" {
+				sse(w, "response.output_text.delta", map[string]any{"type": "response.output_text.delta", "item_id": id, "output_index": i, "content_index": 0, "delta": part})
+			}
+		}
+		sse(w, "response.output_item.done", map[string]any{"type": "response.output_item.done", "output_index": i, "item": map[string]any{
+			"id": id, "type": "message", "role": "assistant", "status": "completed",
+			"content": []any{map[string]any{"type": "output_text", "text": rep.Text, "annotations": []any{}}}}})
+		i++
+	}
+	for k, c := range rep.Calls {
+		item := map[string]any{"id": fmt.Sprintf("fc_%d_%d", n, k), "type": "function_call", "call_id": fmt.Sprintf("call_%d_%d", n, k), "name": c.Name, "arguments": ""}
+		sse(w, "response.output_item.added", map[string]any{"type": "response.output_item.added", "output_index": i, "item": item})
+		sse(w, "response.function_call_arguments.delta", map[string]any{"type": "response.function_call_arguments.delta", "item_id": item["id"], "output_index": i, "delta": input(c.Input)})
+		item["arguments"], item["status"] = input(c.Input), "completed"
+		sse(w, "response.output_item.done", map[string]any{"type": "response.output_item.done", "output_index": i, "item": item})
+		i++
+	}
+	sse(w, "response.completed", map[string]any{"type": "response.completed", "response": map[string]any{
+		"id": fmt.Sprintf("resp_%d", n), "status": "completed",
+		"usage": map[string]any{"input_tokens": 100, "input_tokens_details": map[string]any{"cached_tokens": 40}, "output_tokens": 20}}})
 }

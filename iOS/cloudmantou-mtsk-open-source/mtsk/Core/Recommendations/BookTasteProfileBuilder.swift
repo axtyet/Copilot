@@ -13,6 +13,9 @@ enum BookTasteProfileBuilder {
         stats: any ReadingStatsRepositoryProtocol,
         history: ReadingHistoryViewModel,
         candidates: [SearchBookItem],
+        engagement: [String: Double] = [:],
+        localCategories: [String: String] = [:],
+        fingerprint: String? = nil,
         now: Date = Date()
     ) async -> UserTasteProfile {
         let calendar = Calendar.current
@@ -62,7 +65,10 @@ enum BookTasteProfileBuilder {
             let daysAgo = max(0, now.timeIntervalSince(item.lastReadAt) / 86_400)
             let decay = exp(-daysAgo / halfLifeDays)
             let durationScore = min(6.0, log1p(Double(entry.seconds) / 60.0))
+            // 强正信号按成本分级叠加（笔记 > 书签 > 阅读进度，由调用方聚合为 engagement，
+            // 键为归一化书名）；与时长同乘时间衰减，避免旧笔记永久霸榜。
             entry.weight = durationScore * decay + (item.isInBookshelf ? 0.35 * decay : 0)
+                + (engagement[key] ?? 0) * decay
             books[key] = entry
         }
 
@@ -91,15 +97,21 @@ enum BookTasteProfileBuilder {
         let ranked = books.values.sorted { $0.weight > $1.weight }
         for entry in ranked {
             guard entry.weight > 0.01 else { continue }
-            var matched = candidateByTitle[normalizeTitle(entry.title)]
-            if matched == nil, !entry.author.isEmpty {
-                matched = candidateByAuthor[entry.author.lowercased()]
+            // 本地分类优先（book_category 表回填，键为归一化书名+作者）；
+            // 无本地分类的老数据回退候选池反查，不丢已有画像信号。
+            let localKey = normalizeTitle(entry.title) + "\u{1F}" + normalizeTitle(entry.author)
+            let matches: [(name: String, confidence: Double)]
+            if let localCategory = localCategories[localKey] {
+                matches = BookRecommendationGenre.match(category: localCategory)
+            } else {
+                var matched = candidateByTitle[normalizeTitle(entry.title)]
+                if matched == nil, !entry.author.isEmpty {
+                    matched = candidateByAuthor[entry.author.lowercased()]
+                }
+                matches = BookRecommendationGenre.match(category: matched?.category, description: matched?.desc)
             }
-            if let genre = BookRecommendationGenre.normalize(
-                matched?.category,
-                description: matched?.desc
-            ) {
-                profile.genreWeights[genre, default: 0] += entry.weight
+            for match in matches {
+                profile.genreWeights[match.name, default: 0] += entry.weight * match.confidence
             }
             if !entry.author.isEmpty {
                 profile.authorWeights[entry.author, default: 0] += entry.weight * 0.8
@@ -117,6 +129,7 @@ enum BookTasteProfileBuilder {
         profile.representativeTitles = Array(ranked.prefix(6).map(\.title))
         profile.recentBookTitles = Array(ranked.prefix(40).map { normalizeTitle($0.title) })
 
+        profile.fingerprint = fingerprint
         BookTasteProfileStore.save(profile)
         return profile
     }

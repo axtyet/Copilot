@@ -366,4 +366,144 @@ describe("VideoCard · 透明悬浮与推荐视图标签/摘要", () => {
       "这条视频讲清了核心结论",
     );
   });
+
+  it("推荐视图头像左列（avatarAside）：顶行=订阅名+类型徽标+理由+反馈+日期，缩略图/标题都在头像右侧；原生视图不传时维持原样", () => {
+    useEntryBriefStore.setState({
+      language: "zh-CN",
+      featureEnabled: true,
+      items: { "aside-video": { brief: "视频的一句话在订阅名下面", status: "ready" } },
+      pending: {},
+    });
+    const recFeed = { ...feed, type: "video" } as unknown as Feed;
+    const { container, unmount } = render(
+      <VideoCard
+        entry={makeEntry({
+          id: "aside-video",
+          publishedAt: "2026-12-16T00:00:00Z",
+          durationSeconds: 125,
+          reasons: [{ type: "interest", label: "符合画像", impact: "positive" }],
+        })}
+        feed={recFeed}
+        onOpen={() => undefined}
+        layout="list"
+        showContentTypeBadge
+        avatarAside
+        feedUnreadCount={5}
+      />,
+    );
+    const root = container.querySelector<HTMLElement>('[data-testid="video-card"]')!;
+    expect(root.className).toContain("flex-row");
+    expect(root.getAttribute("data-layout")).toBe("list");
+    const avatarCol = root.querySelector("[data-entry-avatar-col]")!;
+    const contentCol = root.querySelector("[data-entry-content-col]")!;
+    expect(avatarCol).not.toBeNull();
+    expect(contentCol).not.toBeNull();
+    expect(avatarCol.textContent ?? "").toBe("");
+    // 统一顶行：订阅名 → 类型徽标 → 理由 chips → 感兴趣/不感兴趣 → 时间（贴右）
+    const sourceRow = contentCol.querySelector("[data-entry-source-row]")!;
+    expect(sourceRow.textContent).toContain("频道名");
+    expect(sourceRow.querySelector("[data-entry-time]")?.textContent).toBe("2 天前");
+    const badge = sourceRow.querySelector('[data-content-type-badge="video"]');
+    const chips = sourceRow.querySelector('[data-testid="entry-reason-chips"]');
+    const feedback = sourceRow.querySelector('[data-testid="entry-feedback-actions"]');
+    const time = sourceRow.querySelector("[data-entry-time]");
+    expect(badge).not.toBeNull();
+    expect(chips).not.toBeNull();
+    expect(feedback).not.toBeNull();
+    // 顶行两组：左组（订阅名 + 标签图标 + 理由 chips）/ 右组（只有反馈 + 时间，桌面与移动端一致贴右、时间最右）
+    const main = sourceRow.querySelector("[data-entry-source-main]")!;
+    const meta = sourceRow.querySelector("[data-entry-source-meta]")!;
+    expect(meta.className).toContain("ml-auto");
+    expect(meta.className).not.toContain("sm:contents");
+    expect(main.contains(chips!)).toBe(true);
+    expect(main.contains(badge!)).toBe(true);
+    expect(main.contains(feedback!)).toBe(false);
+    expect(meta.contains(badge!)).toBe(false);
+    expect(meta.contains(feedback!)).toBe(true);
+    expect(meta.contains(time!)).toBe(true);
+    expect(badge!.compareDocumentPosition(chips!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(feedback!.compareDocumentPosition(time!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 桌面端与移动端同构：不再用 sm:order-* 拼桌面顺序，反馈在右组、时间左边，时间不再单独 sm:ml-auto
+    expect(main.className).not.toContain("sm:contents");
+    expect(feedback!.className).not.toMatch(/sm:order-/);
+    expect(time!.className).not.toContain("sm:ml-auto");
+    // 一句话摘要在标题上面（顶行订阅名下方），不再放标题下面
+    const brief = contentCol.querySelector("[data-entry-brief]")!;
+    expect(brief).not.toBeNull();
+    expect(brief.textContent).toContain("视频的一句话在订阅名下面");
+    expect(
+      sourceRow.compareDocumentPosition(brief) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(contentCol.querySelectorAll("[data-entry-brief]")).toHaveLength(1);
+    // 移动端标签只留图标：文字 hidden sm:inline，aria-label / title 补文字
+    expect(badge!.getAttribute("aria-label")).not.toBeNull();
+    expect(badge!.getAttribute("title")).not.toBeNull();
+    expect(badge!.querySelector("span")!.className).toContain("hidden");
+    // 反馈按钮在顶行用紧凑档（size-5），不撑高 20px 行
+    expect(
+      sourceRow.querySelector<HTMLButtonElement>('[data-testid="entry-interested-button"]')!
+        .className,
+    ).toContain("size-5");
+    // 缩略图（含时长角标）+ 标题在内容列
+    const thumb = contentCol.querySelector<HTMLButtonElement>(
+      "button[data-long-press-root][aria-label]",
+    )!;
+    expect(thumb.className).toContain("aspect-video");
+    expect(thumb.textContent).toContain("2:05");
+    expect(contentCol.textContent).toContain("一个视频标题");
+    // 内容区不重复：顶行之外没有第二份类型徽标 / 理由 / 反馈
+    expect(contentCol.querySelectorAll('[data-content-type-badge="video"]')).toHaveLength(1);
+    expect(contentCol.querySelectorAll('[data-testid="entry-reason-chips"]')).toHaveLength(1);
+    expect(contentCol.querySelectorAll('[data-testid="entry-feedback-actions"]')).toHaveLength(1);
+    expect(contentCol.textContent).not.toContain("·");
+    // 左图右文：缩略图在左，标题所在的文字列在右、同一行 flex 排布；摘要排在标题上面
+    const titleEl = contentCol.querySelector("button.line-clamp-2")!;
+    const textCol = titleEl.parentElement!.parentElement!;
+    const layoutRow = thumb.parentElement!;
+    expect(layoutRow.className).toContain("flex");
+    expect(layoutRow.className).toContain("items-start");
+    expect(layoutRow.contains(textCol)).toBe(true);
+    expect(textCol.contains(titleEl)).toBe(true);
+    expect(
+      thumb.compareDocumentPosition(textCol) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      brief.compareDocumentPosition(titleEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      brief.compareDocumentPosition(layoutRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(layoutRow.contains(brief)).toBe(false);
+    unmount();
+
+    // 即使视频视图设置是 grid（默认），推荐视图头像左列形态也固定左图右文
+    const gridAside = render(
+      <VideoCard
+        entry={makeEntry({ id: "aside-video-grid" })}
+        feed={recFeed}
+        onOpen={() => undefined}
+        avatarAside
+        showContentTypeBadge
+      />,
+    );
+    const gridContent = gridAside.container.querySelector("[data-entry-content-col]")!;
+    const gridThumb = gridContent.querySelector<HTMLButtonElement>(
+      "button[data-long-press-root][aria-label]",
+    )!;
+    const gridTitle = gridContent.querySelector("button.line-clamp-2")!;
+    expect(gridThumb.parentElement!.className).toContain("flex");
+    expect(gridThumb.className).toContain("w-32");
+    expect(gridThumb.parentElement!.contains(gridTitle)).toBe(true);
+    gridAside.unmount();
+
+    // 原生视频视图（不传 avatarAside）：无头像列，仍是原来的卡片壳
+    const native = render(
+      <VideoCard entry={makeEntry({})} feed={recFeed} onOpen={() => undefined} />,
+    );
+    expect(native.container.querySelector("[data-entry-avatar-col]")).toBeNull();
+    expect(native.container.querySelector("[data-entry-content-col]")).toBeNull();
+    expect(
+      native.container.querySelector<HTMLElement>('[data-testid="video-card"]')!.className,
+    ).toContain("rounded-xl");
+  });
 });

@@ -82,7 +82,7 @@ fun AddLinesDialogs(state: AppState, open: AddLines?, onOpen: (AddLines?) -> Uni
 }
 
 /** Updates these subscriptions (all of them without names) and says how each went, as on iOS. */
-fun updateSubscriptions(context: Context, scope: CoroutineScope, state: AppState, names: List<String>? = null) {
+fun updateSubscriptions(context: Context, scope: CoroutineScope, state: AppState, names: List<String>? = null) =
     scope.launch {
         val results = state.run { updateSubscriptions(names) } ?: return@launch
         val failed = results.filter { it.error != null }
@@ -98,7 +98,6 @@ fun updateSubscriptions(context: Context, scope: CoroutineScope, state: AppState
             Toasts.fail(lines, failed.map { problemOf(context, it.error.orEmpty(), it.errorCode, it.errorArgs).hint }.distinct().singleOrNull())
         }
     }
-}
 
 private fun importLines(context: Context, scope: CoroutineScope, state: AppState, text: String) {
     scope.launch {
@@ -228,6 +227,20 @@ private fun PasteDialog(onDismiss: () -> Unit, onAsSubscription: (String) -> Uni
             }
         }
     }
+}
+
+/** The ways to add lines, behind the Lines page's + (as on iOS). */
+@Composable
+fun AddLinesMenu(enabled: Boolean, onOpen: (AddLines) -> Unit) {
+    AddMenu(
+        stringResource(R.string.sub_add),
+        listOf(
+            MenuChoice(stringResource(R.string.add_subscription), icon = R.drawable.lc_rss) { onOpen(AddLines.Sub()) },
+            MenuChoice(stringResource(R.string.paste_links), icon = R.drawable.lc_clipboard_paste) { onOpen(AddLines.Paste) },
+            MenuChoice(stringResource(R.string.scan_qr), icon = R.drawable.lc_scan_line) { onOpen(AddLines.Scan) },
+        ),
+        enabled = enabled,
+    )
 }
 
 /** The ways to add lines, as a row of buttons under the subscriptions. */

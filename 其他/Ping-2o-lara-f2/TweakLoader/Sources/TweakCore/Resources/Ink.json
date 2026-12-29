@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "id": "example.ink",
+  "name": "Ink",
+  "author": "LaraKit",
+  "summary": "Monochrome icons with a blue accent.",
+  "params": [
+    "@param:switch|grayscale|Monochrome|true",
+    "@param:color|accent|Ink color|#4262DB"
+  ]
+}

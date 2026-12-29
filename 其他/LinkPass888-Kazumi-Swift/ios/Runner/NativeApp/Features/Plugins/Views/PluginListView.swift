@@ -17,6 +17,7 @@ struct PluginListView: View {
     @State private var isEditingSelection = false
     @State private var selection: Set<String> = []
     @State private var isUpdating = false
+    @State private var updatingRuleIDs: Set<String> = []
     @State private var updateSummary: String?
     @State private var errorMessage: String?
     @State private var ruleFilter: RuleFilter = .all
@@ -179,7 +180,7 @@ struct PluginListView: View {
         .environment(\.defaultMinListRowHeight, 48)
         .environment(\.editMode, editModeBinding)
         .scrollContentBackground(.hidden)
-        .background(KazumiPalette.heroBackground(for: colorScheme).ignoresSafeArea())
+        .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("规则管理")
         .navigationBarTitleDisplayMode(.large)
         .scrollEdgeEffectStyle(.soft, for: .top)
@@ -246,12 +247,16 @@ struct PluginListView: View {
                     status: plugins.pluginUpdateStatus(plugin),
                     isSearchValid: plugins.validityTracker.isSearchValid(plugin.name),
                     isSelecting: isEditingSelection,
-                    isSelected: selection.contains(plugin.name)
+                    isSelected: selection.contains(plugin.name),
+                    sourceName: plugins.catalogSourceName(for: plugin.name)
                 )
             }
             .buttonStyle(.plain)
 
             if !isEditingSelection {
+                if plugins.pluginUpdateStatus(plugin) == .updatable {
+                    ruleUpdateButton(plugin)
+                }
                 rowMenu(plugin)
             }
         }
@@ -272,8 +277,39 @@ struct PluginListView: View {
         ))
     }
 
+    private func ruleUpdateButton(_ plugin: Plugin) -> some View {
+        let isThisUpdating = updatingRuleIDs.contains(plugin.id)
+        let isDisabled = isUpdating || isThisUpdating
+        let tint = KazumiPalette.accent(for: colorScheme)
+        return Button {
+            Task { await checkUpdate(plugin) }
+        } label: {
+            Group {
+                if isThisUpdating {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(tint)
+                } else {
+                    Text("更新")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(tint)
+                }
+            }
+            .frame(minWidth: 44, minHeight: 32)
+            .background(tint.opacity(0.14), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isUpdating && !isThisUpdating ? 0.55 : 1)
+        .hitTarget44()
+        .accessibilityLabel(String(localized: "更新规则「\(plugin.name)」"))
+    }
+
     private func rowMenu(_ plugin: Plugin) -> some View {
-        Menu {
+        let isUpdatable = plugins.pluginUpdateStatus(plugin) == .updatable
+        let isBusy = isUpdating || updatingRuleIDs.contains(plugin.id)
+        return Menu {
             Button {
                 selectedRule = plugin
             } label: {
@@ -287,9 +323,9 @@ struct PluginListView: View {
             Button {
                 Task { await checkUpdate(plugin) }
             } label: {
-                Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
+                Label(isUpdatable ? "更新规则" : "检查更新", systemImage: "arrow.triangle.2.circlepath")
             }
-            .disabled(isUpdating)
+            .disabled(isBusy)
             Button {
                 UIPasteboard.general.string = PluginImportExport.ruleLink(for: plugin)
                 updateSummary = String(localized: "已复制「\(plugin.name)」的分享链接")
@@ -328,8 +364,9 @@ struct PluginListView: View {
     }
 
     private func checkUpdate(_ plugin: Plugin) async {
-        isUpdating = true
-        defer { isUpdating = false }
+        guard !isUpdating, !updatingRuleIDs.contains(plugin.id) else { return }
+        updatingRuleIDs.insert(plugin.id)
+        defer { updatingRuleIDs.remove(plugin.id) }
         let result = await plugins.tryUpdatePlugin(named: plugin.name)
         switch result {
         case .updated:
@@ -445,7 +482,7 @@ struct PluginListView: View {
     private var hasUpdatableRules: Bool { plugins.updatablePluginCount > 0 }
 
     private func updateAllCapsule(fullWidth: Bool) -> some View {
-        let isDisabled = isUpdating || !hasUpdatableRules
+        let isDisabled = isUpdating || !updatingRuleIDs.isEmpty || !hasUpdatableRules
         let tint = isDisabled
             ? KazumiPalette.secondaryText(for: colorScheme)
             : KazumiPalette.accent(for: colorScheme)
@@ -506,6 +543,7 @@ struct PluginListView: View {
     }
 
     private func checkForUpdates() async {
+        guard !isUpdating, updatingRuleIDs.isEmpty else { return }
         isUpdating = true
         defer { isUpdating = false }
         do {
@@ -591,6 +629,7 @@ private struct PluginRowView: View {
     let isSearchValid: Bool
     let isSelecting: Bool
     let isSelected: Bool
+    var sourceName: String? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -617,15 +656,25 @@ private struct PluginRowView: View {
                         text: plugin.version.isEmpty ? "-" : plugin.version,
                         systemImage: "tag"
                     )
+                    .layoutPriority(1)
                     RuleMetadataLabel(
                         text: plugin.searchMode == .api ? "API" : "XPath",
                         systemImage: plugin.searchMode == .api ? "curlybraces" : "chevron.left.forwardslash.chevron.right"
                     )
+                    .layoutPriority(1)
                     if plugin.antiCrawlerConfig.enabled {
                         RuleMetadataLabel(
                             text: String(localized: "验证"),
                             systemImage: "checkmark.shield"
                         )
+                        .layoutPriority(1)
+                    }
+                    if let sourceName, !sourceName.isEmpty {
+                        RuleMetadataLabel(
+                            text: sourceName,
+                            systemImage: "shippingbox"
+                        )
+                        .lineLimit(1)
                     }
                 }
                 .font(.caption)

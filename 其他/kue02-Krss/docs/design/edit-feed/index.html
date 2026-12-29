@@ -1,0 +1,910 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Krss × Tone UI · 编辑订阅弹窗重构（设计稿）</title>
+<style>
+  :root{
+    --ink:#09090b;
+    --ink-2:#27272a;
+    --ink-3:#3f3f46;
+    --muted:#6f6e6a;
+    --muted-2:#a1a19c;
+    --line:#e6e3dd;
+    --line-2:#efede8;
+    --line-strong:#d7d3cb;
+    --paper:#ffffff;
+    --canvas:#f8f6f2;
+    --rail:#f2f0eb;
+    --soft:#efede7;
+    --active:rgba(9,9,11,.075);
+    --hover:rgba(9,9,11,.045);
+    --accent:#cc3a1d;
+    --danger:#d03110;
+    --r-shell:18px;
+    --r-card:14px;
+    --r-field:10px;
+    --r-btn:9px;
+    --shadow-modal:0 32px 64px -24px rgba(20,18,14,.35), 0 12px 24px -12px rgba(20,18,14,.18), 0 0 0 1px rgba(9,9,11,.06);
+    --shadow-card:0 1px 2px rgba(9,9,11,.03);
+    --ease:cubic-bezier(.23,1,.32,1);
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  html,body{margin:0;padding:0}
+  body{
+    background:#eae7e0;color:var(--ink);
+    font-family:"MiSans VF","MiSans","PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+  }
+  button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+  input,textarea{font:inherit;color:inherit}
+  .ico{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;display:block}
+
+  /* ---------- Stage & overview ---------- */
+  .stage{padding:40px;display:flex;flex-direction:column;align-items:center;gap:28px}
+  body[data-view="overview"] .stage{align-items:flex-start}
+  body[data-view="desktop"] .stage,body[data-view="mobile"] .stage{padding:0;display:block;background:#eae7e0;min-height:100vh}
+  body[data-view="desktop"]{background:#eae7e0}
+  body[data-view="mobile"]{background:#eae7e0}
+
+  .note{width:100%;max-width:1280px;background:var(--paper);border-radius:var(--r-shell);box-shadow:0 0 0 1px rgba(9,9,11,.06), 0 18px 40px -24px rgba(20,18,14,.25);padding:32px 36px 28px}
+  .kicker{font-size:12px;font-weight:600;letter-spacing:.05em;color:var(--muted);margin:0 0 10px}
+  .note h1{font-size:23px;font-weight:650;letter-spacing:-.015em;margin:0 0 10px}
+  .note .lead{font-size:14.5px;line-height:1.7;color:var(--ink-2);margin:0 0 22px;max-width:1080px}
+  .note .lead b{font-weight:650;color:var(--ink)}
+  .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:36px}
+  .sect-title{font-size:11.5px;font-weight:650;color:var(--muted);letter-spacing:.06em;margin:0 0 10px;text-transform:uppercase}
+  .rule-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:9px}
+  .rule-list li{font-size:13.5px;line-height:1.65;color:var(--ink-2);padding-left:16px;position:relative}
+  .rule-list li::before{content:"";position:absolute;left:0;top:9px;width:5px;height:1.5px;background:var(--muted-2)}
+  .rule-list li b{font-weight:650;color:var(--ink)}
+  .anat{display:flex;gap:14px;align-items:stretch;margin-top:10px}
+  .anat-box{border:1px solid var(--line);border-radius:12px;background:var(--canvas);padding:10px 12px;font-size:12px;line-height:1.55;color:var(--muted)}
+  .anat-box b{display:block;color:var(--ink);font-size:12.5px;font-weight:650;margin-bottom:3px}
+  .anat-box.railw{width:120px}
+  .anat-box.mainw{flex:1}
+  .note-table{width:100%;border-collapse:collapse;margin-top:24px}
+  .note-table th{font-size:11.5px;font-weight:650;color:var(--muted);text-align:left;letter-spacing:.03em;padding:0 12px 8px 0;border-bottom:1px solid var(--line)}
+  .note-table td{font-size:13px;line-height:1.55;color:var(--ink-2);padding:9px 12px 9px 0;border-bottom:1px solid var(--line-2);vertical-align:top}
+  .note-table td:first-child{width:240px;font-weight:600;color:var(--ink)}
+  .note-table td:nth-child(2){width:210px;color:var(--ink-2)}
+  .note-table td b{font-weight:650;color:var(--ink)}
+  .note-table td .dim{color:var(--muted)}
+  .note-foot{display:flex;align-items:center;gap:14px;margin-top:20px;padding-top:16px;border-top:1px solid var(--line-2);font-size:12.5px;color:var(--muted);flex-wrap:wrap}
+  .note-foot b{font-weight:600;color:var(--ink-2)}
+  .note-foot .links{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+  .note-foot .links span{height:26px;padding:0 10px;border-radius:999px;display:inline-flex;align-items:center;font-size:12px;color:var(--ink-2);background:var(--canvas);box-shadow:0 0 0 1px var(--line)}
+
+  .board{display:none}
+  body[data-view="desktop"] .note,body[data-view="mobile"] .note{display:none}
+  body[data-view="desktop"] .board[data-board="desktop"]{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:40px}
+  body[data-view="mobile"] .board[data-board="mobile"]{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:0}
+
+  /* ============================================================
+     Shell — 双栏编辑订阅（desktop 800×720）
+     ============================================================ */
+  .modal{
+    width:800px;height:680px;border-radius:var(--r-shell);overflow:hidden;
+    background:var(--canvas);box-shadow:var(--shadow-modal);
+    display:flex;position:relative;
+  }
+  /* ---------- Left rail ---------- */
+  .rail{
+    width:200px;flex:none;background:var(--rail);border-right:1px solid var(--line);
+    padding:14px 10px 12px;display:flex;flex-direction:column;min-height:0;
+  }
+  .rail-eyebrow{font-size:12.5px;font-weight:500;color:var(--muted);letter-spacing:.02em;padding:4px 8px 12px}
+  .identity{display:flex;flex-direction:column;gap:10px;padding:0 8px 16px}
+  .feed-mark{
+    width:38px;height:38px;border-radius:11px;background:var(--paper);
+    box-shadow:0 0 0 1px var(--line);display:flex;align-items:center;justify-content:center;color:var(--ink-3);
+  }
+  .feed-mark svg{width:20px;height:20px;fill:currentColor}
+  .rail-title{font-size:17px;font-weight:650;line-height:1.28;letter-spacing:-.01em;color:var(--ink);word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .rail-domain{font-size:11.5px;line-height:1.3;color:var(--muted);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .nav{display:flex;flex-direction:column;gap:2px}
+  .nav-btn{
+    width:100%;height:32px;border-radius:8px;padding:0 10px;display:flex;align-items:center;gap:9px;
+    font-size:13.5px;font-weight:450;color:var(--muted);text-align:left;transition:background .15s var(--ease),color .15s var(--ease);
+  }
+  .nav-btn:hover{background:var(--hover);color:var(--ink-2)}
+  .nav-btn.is-active{background:var(--active);color:var(--ink);font-weight:600}
+  .nav-btn .ico{width:15px;height:15px}
+  .rail-spacer{flex:1}
+
+  /* ---------- Right main ---------- */
+  .main{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
+  .main-head{
+    height:56px;flex:none;padding:0 14px 0 22px;display:flex;align-items:center;justify-content:space-between;
+    border-bottom:1px solid var(--line-2);background:var(--canvas);
+  }
+  .main-head h2{margin:0;font-size:15.5px;font-weight:650;letter-spacing:-.005em;color:var(--ink)}
+  .icon-btn{
+    width:32px;height:32px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;
+    color:var(--muted);transition:background .15s var(--ease),color .15s var(--ease);
+  }
+  .icon-btn:hover{background:var(--hover);color:var(--ink)}
+  .main-scroll{flex:1;min-height:0;overflow-y:auto;padding:18px 20px 22px;display:flex;flex-direction:column;gap:14px}
+  .pane{display:flex;flex-direction:column;gap:14px}
+  .main-foot{display:none;
+    flex:none;min-height:60px;padding:12px 20px;display:flex;align-items:center;justify-content:flex-end;gap:8px;
+    border-top:1px solid var(--line-2);background:var(--canvas);
+  }
+
+  /* ---------- Cards & rows ---------- */
+  .card{
+    background:var(--paper);border:1px solid var(--line);border-radius:var(--r-card);
+    padding:16px 16px 14px;box-shadow:var(--shadow-card);
+  }
+  .card.flush{padding:4px 16px 6px}
+  .card-title-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:2px 0 8px}
+  .card-title{font-size:12px;font-weight:650;letter-spacing:.03em;color:var(--muted)}
+  .card-counter{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:52px;padding:10px 0;border-bottom:1px solid var(--line-2)}
+  .row:last-child{border-bottom:0}
+  .row-label{font-size:13.5px;font-weight:500;color:var(--ink);line-height:1.4}
+  .row-desc{font-size:12px;line-height:1.55;color:var(--muted);margin-top:3px;max-width:360px}
+  .row-main{min-width:0}
+  .field{display:flex;flex-direction:column;gap:6px;position:relative}
+  .field + .field{margin-top:14px}
+  .field-label{font-size:12.5px;font-weight:600;color:var(--ink-3);letter-spacing:.005em}
+  .input{
+    width:100%;height:40px;border-radius:var(--r-field);border:1px solid var(--line);
+    background:var(--paper);padding:0 12px;font-size:13.5px;color:var(--ink);outline:none;
+  }
+  .input:focus{border-color:var(--line-strong);box-shadow:0 0 0 3px rgba(9,9,11,.06)}
+  .input::placeholder{color:var(--muted-2)}
+  .url-group{
+    display:flex;align-items:stretch;height:40px;border-radius:var(--r-field);border:1px solid var(--line);
+    background:var(--paper);overflow:hidden;transition:border-color .15s var(--ease),box-shadow .15s var(--ease);
+  }
+  .url-group:focus-within{border-color:var(--line-strong);box-shadow:0 0 0 3px rgba(9,9,11,.06)}
+  .url-group input{flex:1;min-width:0;border:0;background:transparent;padding:0 12px;font-size:13.5px;outline:none;color:var(--ink-2);white-space:nowrap;text-overflow:ellipsis}
+  .url-group input[readonly]{color:var(--ink-2);cursor:default}
+  .url-group.is-editing input{color:var(--ink)}
+  .url-btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:6px;border-left:1px solid var(--line-2);
+    padding:0 14px;font-size:13px;font-weight:500;color:var(--ink-2);flex:none;transition:background .15s var(--ease);
+  }
+  .url-btn.icon{width:40px;padding:0;color:var(--muted)}
+  .url-btn:hover{background:var(--soft)}
+  .hint{font-size:12px;line-height:1.55;color:var(--muted);margin:0}
+  .switch{width:40px;height:23px;border-radius:999px;background:#d6d3cc;position:relative;flex:none;transition:background .18s var(--ease)}
+  .switch::after{content:"";position:absolute;top:2.5px;left:2.5px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18);transition:transform .18s var(--ease)}
+  .switch.is-on{background:var(--ink)}
+  .switch.is-on::after{transform:translateX(17px)}
+
+  /* tri-state segmented (bordered pill, like current Krss) */
+  .tri{display:inline-flex;align-items:center;gap:2px;border:1px solid var(--line);border-radius:999px;padding:2px;background:var(--paper);flex:none}
+  .tri button{height:24px;padding:0 10px;border-radius:999px;font-size:12px;color:var(--muted);white-space:nowrap;transition:background .15s var(--ease),color .15s var(--ease)}
+  .tri button:hover{color:var(--ink-2)}
+  .tri button.is-active{background:var(--active);color:var(--ink);font-weight:600}
+
+  textarea.input{height:auto;min-height:126px;padding:10px 12px;line-height:1.65;resize:vertical}
+  .effective-row{display:flex;justify-content:flex-end;padding-top:10px;border-top:1px solid var(--line-2);margin-top:2px}
+  .pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:11.5px;color:var(--muted);background:var(--paper);white-space:nowrap}
+  .pill b{font-weight:600;color:var(--ink-2)}
+
+  /* footer buttons */
+  .btn{height:36px;padding:0 16px;border-radius:var(--r-btn);font-size:13.5px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:7px;transition:background .15s var(--ease),opacity .15s var(--ease)}
+  .btn.ghost{background:var(--paper);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
+  .btn.ghost:hover{background:var(--soft)}
+  .btn.primary{background:var(--ink);color:#fff;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.18)}
+  .btn.primary:hover{opacity:.88}
+
+  /* MCP mini card */
+  .mcp{display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .mcp-summary{font-size:12px;color:var(--muted);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .btn.small{height:30px;padding:0 12px;font-size:12.5px;border-radius:8px}
+
+  /* conflict state */
+  .conflict-card{background:var(--paper);border:1px solid var(--line);border-radius:var(--r-card);padding:20px 18px;box-shadow:var(--shadow-card)}
+  .conflict-card h3{margin:0 0 8px;font-size:15px;font-weight:650}
+  .conflict-card p{margin:0;font-size:13px;line-height:1.65;color:var(--muted)}
+  .conflict-card p b{color:var(--ink-2);font-weight:600}
+
+  /* error banner */
+  .banner-error{border-radius:10px;background:rgba(208,49,16,.08);border:1px solid rgba(208,49,16,.22);color:var(--danger);font-size:12.5px;line-height:1.5;padding:9px 12px}
+
+  /* ============================================================
+     Mobile 390×844
+     ============================================================ */
+  .phone{
+    width:390px;height:844px;flex:none;border-radius:0;overflow:hidden;background:var(--canvas);
+    box-shadow:0 24px 60px -20px rgba(20,18,14,.35), 0 0 0 1px rgba(9,9,11,.08);
+    display:flex;flex-direction:column;position:relative;
+  }
+  .m-head{padding:14px 12px 6px 16px;display:flex;align-items:center;justify-content:space-between;flex:none}
+  .m-eyebrow{font-size:12px;font-weight:500;color:var(--muted);letter-spacing:.02em}
+  .m-identity{display:flex;align-items:center;gap:10px;padding:2px 16px 14px;flex:none}
+  .m-identity .feed-mark{width:38px;height:38px;border-radius:11px;flex:none}
+  .m-identity .rail-title{font-size:17px;display:block;white-space:nowrap;text-overflow:ellipsis;-webkit-line-clamp:unset;overflow:hidden}
+  .m-identity .rail-domain{margin-top:2px}
+  .m-ident-text{min-width:0;flex:1}
+  .m-tabs{
+    margin:0 14px 12px;padding:3px;border-radius:11px;background:var(--soft);display:flex;gap:2px;flex:none;
+  }
+  .m-tab{
+    flex:1;height:32px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+    font-size:13px;color:var(--muted);white-space:nowrap;
+  }
+  .m-tab .ico{width:14px;height:14px}
+  .m-tab.is-active{background:var(--paper);color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(9,9,11,.08),0 0 0 1px rgba(9,9,11,.04)}
+  .m-scroll{flex:1;min-height:0;overflow-y:auto;padding:0 14px 18px;display:flex;flex-direction:column;gap:12px}
+  .phone .pane{gap:12px}
+  .phone .card{padding:14px 14px 12px;border-radius:13px}
+  .phone .card.flush{padding:2px 14px 4px}
+  .phone .row{min-height:50px;gap:12px}
+  .phone .row-desc{max-width:none}
+  .phone .tri button{padding:0 8px;font-size:11.5px}
+  .phone .url-btn{padding:0 11px}
+  .phone .url-btn.icon{width:38px}
+  .m-foot{display:none;
+    flex:none;display:flex;align-items:center;gap:8px;padding:10px 14px calc(10px + env(safe-area-inset-bottom,0px));
+    border-top:1px solid var(--line-2);background:var(--paper);
+  }
+  .m-foot .btn{height:42px;font-size:14px}
+  .m-foot .btn.ghost{flex:none;width:92px;box-shadow:0 0 0 1px var(--line)}
+  .m-foot .btn.primary{flex:1}
+
+  /* ===== phase 2: stats strip / name+folder / rules pane ===== */
+  .stats{display:grid;grid-template-columns:1.1fr .9fr .95fr 1.15fr;gap:0;padding:2px 2px 0;margin:0 0 2px}
+  .stat-cell{padding:0 14px;border-left:1px solid var(--line-2);min-width:0;display:flex;flex-direction:column;justify-content:flex-start}
+  .stat-cell:first-child{padding-left:2px;border-left:0}
+  .stat-label{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);letter-spacing:.01em;white-space:nowrap}
+  .stat-value{margin-top:4px;font-size:14px;font-weight:600;color:var(--ink);line-height:1.25;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dot{width:6px;height:6px;border-radius:50%;background:#22a06b;display:inline-block;flex:none}
+  .stat-value .dot{margin-right:6px;vertical-align:middle}
+  .main-head .save-state{margin-right:auto;margin-left:8px;font-size:11.5px;color:var(--muted)}
+  .m-head .save-state{font-size:11px;color:var(--muted);margin-left:6px}
+  .folder-menu{position:absolute;top:46px;left:0;right:0;z-index:5;background:var(--paper);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 22px rgba(9,9,11,.12);padding:4px}
+  .folder-opt{padding:6px 10px 6px calc(10px + var(--depth,0)*14px);font-size:12.5px;color:var(--ink-2);border-radius:7px}
+  .folder-opt.is-selected{background:var(--soft);font-weight:600;color:var(--ink)}
+  .plugin-head{display:flex;align-items:center;gap:8px;min-width:0}
+  .plugin-icon{width:24px;height:24px;border-radius:7px;border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center;font-size:12px;background:var(--soft)}
+  .plugin-row{padding:11px 2px;border-top:1px solid var(--line-2);font-size:13px;color:var(--ink-2)}
+  .plugin-sandbox{margin:4px 0 8px;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .plugin-sandbox-head{padding:8px 10px;font-size:12px;font-weight:600;background:var(--soft);border-bottom:1px solid var(--line-2)}
+  .plugin-sandbox-body{padding:10px;font-size:12px;color:var(--muted);height:120px;display:flex;align-items:center;justify-content:center}
+  .plugin-empty-card{border-style:dashed;text-align:center;padding:22px 16px;display:flex;flex-direction:column;align-items:center;gap:7px}
+  .plugin-empty-icon{width:34px;height:34px;border-radius:10px;background:var(--soft);display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:16px}
+  .plugin-empty-title{font-size:13px;font-weight:600;color:var(--ink)}
+  .phone .m-tab .ico{display:none}
+  .phone .m-tab{font-size:11.5px;padding:0 2px;gap:0}
+  .bars{display:flex;align-items:flex-end;gap:3px;height:26px;width:72px;margin-top:3px}
+  .bars span{flex:1;border-radius:2px 2px 1px 1px;background:var(--ink);opacity:.82;min-height:2px}
+  .bars span:last-child{opacity:1}
+  .field-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+  .field-grid .field + .field{margin-top:0}
+  .field-grid + .field{margin-top:14px}
+  .select{width:100%;height:40px;border-radius:var(--r-field);border:1px solid var(--line);background:var(--paper);padding:0 11px 0 12px;font-size:13.5px;color:var(--ink);display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer}
+  .select .ico{width:14px;height:14px;color:var(--muted);flex:none}
+  .select-placeholder{color:var(--muted-2)}
+  .nav-badge{margin-left:auto;font-size:11px;font-weight:600;color:var(--muted);background:var(--soft);border-radius:999px;min-width:18px;height:18px;padding:0 5px;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+  .m-badge{margin-left:1px;font-size:10px;font-weight:600;color:var(--muted);background:rgba(9,9,11,.07);border-radius:999px;min-width:15px;height:15px;padding:0 4px;display:inline-flex;align-items:center;justify-content:center;line-height:1}
+  .m-tab.is-active .m-badge{background:rgba(9,9,11,.09);color:var(--ink-2)}
+  .card-title-row .btn.small{flex:none}
+  .rule-item{padding:12px 14px 11px;border-top:1px solid var(--line-2)}
+  .rule-item:first-of-type{border-top:1px solid var(--line-2)}
+  .rule-head{display:flex;align-items:center;gap:10px;min-width:0}
+  .rule-head .switch{width:34px;height:20px}
+  .rule-head .switch::after{width:15px;height:15px;top:2.5px;left:2.5px}
+  .rule-head .switch.is-on::after{transform:translateX(14px)}
+  .rule-name{border:0;background:none;padding:0;font-size:13.5px;font-weight:600;color:var(--ink);text-align:left;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;flex:1}
+  .rule-name:hover{text-decoration:underline;text-underline-offset:3px}
+  .rule-hit{font-size:11.5px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums;flex:none}
+  .rule-edit{width:28px;height:28px;flex:none}
+  .rule-edit .ico{width:14px;height:14px}
+  .rule-desc{margin-top:5px;font-size:12.5px;line-height:1.5;color:var(--ink-3);overflow-wrap:anywhere}
+  .rule-desc .arr{color:var(--muted-2);padding:0 2px}
+  .rule-meta{margin-top:3px;font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .rule-scope{display:inline-flex;align-items:center;font-size:11px;color:var(--muted);background:var(--soft);border-radius:6px;padding:2px 6px;white-space:nowrap;flex:none}
+  .rule-item.is-inherited .rule-head{cursor:pointer}
+  .rule-disabled{opacity:.62}
+  .rule-inherit-row{width:100%;border:0;background:none;text-align:left;cursor:pointer}
+  .count-pill{margin-left:6px;font-size:11px;font-weight:600;color:var(--muted);background:var(--soft);border-radius:999px;min-width:18px;height:18px;padding:0 5px;display:inline-flex;align-items:center;justify-content:center}
+  .rule-inherit-row .ico{width:14px;height:14px;color:var(--muted);margin-left:auto}
+  .rules-live-hint{padding:0 2px 2px}
+  .phone .stats-m{display:grid;grid-template-columns:1fr 1fr;gap:14px 12px;padding:13px 14px}
+  .phone .stats-m .stat-cell{padding:0;border-left:0}
+  .phone .stats-m .stat-value{font-size:14.5px}
+  .phone .stats-m .bars{height:24px;width:84px}
+  .phone .field-grid{grid-template-columns:1fr;gap:14px}
+  .phone .rule-hit{display:none}
+  .phone .rule-item{padding:11px 12px 10px}
+  .phone .rule-scope{font-size:10.5px;padding:1px 5px}
+
+</style>
+</head>
+<body>
+<div class="stage">
+
+  <!-- ======================= OVERVIEW ======================= -->
+  <section class="note" data-board="overview">
+    <p class="kicker">KRSS × TONE UI · DESIGN SKETCH · 2026-12-28（三期：层级文件夹 / 即时保存 / 来自插件）</p>
+    <h1>编辑订阅弹窗重构 · 左身份栏 + 分区导航 + 右侧卡片</h1>
+    <p class="lead">
+      排版参考 <b>Feeder 的「编辑订阅」</b>（图一入口：订阅 / 条目的右键菜单「编辑订阅」；图二：左侧订阅身份与分区导航、右侧单分区卡片内容）。
+      <b>只借排版，不照抄样式，也不新增功能</b>：把 Krss 现有「编辑订阅」里的字段按自然分组放进四个分区，样式沿用 Krss 现有的
+      HeroUI v3 / Nextflux / Tone UI 语汇（墨黑单焦点、纸白卡片、发丝边框、暖灰画布）。
+    </p>
+    <div class="cols">
+      <div>
+        <h2 class="sect-title">布局解剖</h2>
+        <ul class="rule-list">
+          <li><b>双栏壳 800×680：</b>左栏 200px 固定（暖灰底 + 右侧发丝线），承载「编辑订阅」眉题、订阅身份块与 4 个分区导航；右栏 600px 是标题栏 + 独立滚动内容 + 常驻操作条。</li>
+          <li><b>身份块 = 既有的订阅头像 / 名称 / 域名：</b>用 <code>FeedAvatar</code>（38px 白底圆角盒）+ 当前编辑中的标题（输入时实时联动）+ 从 <code>siteUrl || url</code> 推导的域名。</li>
+          <li><b>分区切换不是新功能：</b>只是把现有的一长串表单拆成 6 个可切换分区（常规 / 规则 / AI / 阅读 / 网络 / 来自插件），所有 state 留在弹窗顶层，跨分区编辑汇总一次保存。</li>
+          <li><b>单焦点与常驻操作：</b>顶部右侧只有关闭 X；普通态不再有底部「取消 / 保存」footer：字段即时保存，标题栏仅显示轻量「保存中… / 已保存」反馈；冲突态「取消 / 确认合并」放入内联冲突卡片。</li>
+          <li><b>移动端全屏：</b>390×844 下变成全屏壳：顶栏（编辑订阅 + 关闭）→ 身份块 → 横向 6 项分段导航（可隐藏图标）→ 滚动卡片（无底部操作条）；控件均 ≥ 36–44px 触控。</li>
+        </ul>
+        <div class="anat">
+          <div class="anat-box railw"><b>左栏 200</b>编辑订阅<br>身份块（38 头像 / 名称 / 域名）<br>导航 6 项（32px 行）</div>
+          <div class="anat-box mainw"><b>右栏 600</b>标题栏 56（分区名 + X）<br>滚动内容：卡片 14px 圆角，14px 间距<br>无普通操作条（即时保存）</div>
+        </div>
+        <h2 class="sect-title" style="margin-top:22px">分区 → 既有功能映射</h2>
+        <ul class="rule-list">
+          <li><b>常规：</b>顶部统计条（最新帖子 / 文章每天 / 未读 / 过去 4 周柱状图）；名字（留空恢复默认）、文件夹（当前订阅类型的文件夹，可空）、订阅源地址（只读 / 复制 / 修改、校验、冲突预检、合并、保存后立即刷新）；MCP 订阅额外显示「MCP 取数配置」小卡。
+          <li><b>规则：</b>弹内直接管理此订阅的规则：行内启停、条件 → 动作摘要、命中数/最近命中；新建或点行打开现有规则抽屉（叠加在弹窗之上，防误关）；下方折叠区展示来自文件夹链 / 全部订阅的继承规则（只读摘要 + 编辑入口）；说明「规则即时生效，不用保存」。</li>
+          <li><b>AI：</b>订阅级覆盖三行（自动翻译 / 自动摘要 / 自动质量打分，三态「跟随全局 / 开 / 关」）+「摘要自定义提示词」卡（2000 字计数、超限禁用保存）。</li>
+          <li><b>阅读：</b>正文打开方式（跟随全局 / 阅读模式 / 原文）与 R18 内容开关（含现有说明）。</li>
+          <li><b>网络：</b>代理覆盖（跟随上级 / 走代理 / 直连）+ 现有「实际生效结果」胶囊。</li>
+        </ul>
+      </div>
+      <div>
+        <h2 class="sect-title">状态与边界</h2>
+        <ul class="rule-list">
+          <li><b>URL 修改态：</b>点铅笔切换可编辑，按钮变 X（取消修改，复位已保存地址），下方出现既有提示「修改后会用新地址立即抓取一次…」。</li>
+          <li><b>地址冲突：</b>保留弹内确认（不套弹窗）。右栏内容区显示单张确认卡，操作条换成「取消 / 确认合并」；取消回到表单并复位 URL。</li>
+          <li><b>错误条：</b>URL 不合法、保存失败等错误统一显示在当前分区内容顶部（danger 浅底），不挤占操作条。</li>
+          <li><b>MCP 取数配置小卡：</b>只在 <code>sourceType === "mcp"</code> 时出现在常规分区地址下方，保留「编辑取数配置…」入口与当前摘要。</li>
+          <li><b>不新增 Feeder 的那些功能：</b>删除订阅源、颜色、更新频率、通知、「来源 / 导出」分区——Krss 这个弹窗原先没有，就不放上来；文件夹与规则因为已有能力而纳入二期。</li>
+          <li><b>既有行为全部保留：</b>名称留空恢复默认、URL 合法性校验（http/https + 主机名）、改地址撞车合并流程、保存后 force 刷新、AI/代理 PATCH、超长禁用。</li>
+        </ul>
+        <h2 class="sect-title" style="margin-top:22px">可查看画板</h2>
+        <ul class="rule-list">
+          <li><code>?view=desktop</code> — 桌面 1440×900（5 分区可点，URL 可切修改态；二期增加统计条、名字+文件夹、规则分区）</li>
+          <li><code>?view=mobile</code> — 移动 390×844 全屏壳（分段导航可点）</li>
+          <li>截图：<code>docs/design/edit-feed/shots/</code></li>
+        </ul>
+      </div>
+    </div>
+
+    <table class="note-table">
+      <thead>
+        <tr><th>既有功能（EditFeedDialog.tsx）</th><th>新位置</th><th>交互 / 行为</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>名称 <span class="dim">feeds.feed_title</span></td><td>常规 · 基本信息卡</td><td>原样受控输入；留空显示「恢复默认名称」提示；输入实时同步左栏标题</td></tr>
+        <tr><td>订阅源地址 <span class="dim">feeds.feed_url</span></td><td>常规 · 地址字段（拼接组）</td><td>只读 → 点铅笔编辑（X 取消）；拼接「复制」按钮；编辑态显示既有 hint</td></tr>
+        <tr><td>地址校验 / 冲突合并 / 刷新</td><td>常规 · 保存流程 / 冲突确认卡</td><td>校验失败 → 错误条；409 / 预检 target → 冲突卡 + 取消/确认合并；成功后刷新</td></tr>
+        <tr><td>MCP 取数配置 <span class="dim">（仅 mcp 订阅）</span></td><td>常规 · 地址下方条件小卡</td><td>标题 + 工具/资源摘要 + 「编辑取数配置…」按钮打开既有向导</td></tr>
+        <tr><td>自动翻译 / 自动摘要 / 自动质量打分</td><td>AI · 订阅级覆盖卡 三行</td><td>现有 <code>TriStateControl</code> 原样（跟随全局 / 开 / 关）</td></tr>
+        <tr><td>摘要自定义提示词</td><td>AI · 摘要提示词卡</td><td>标题行右对齐计数 <code>n / 2000</code>；超限红字 + 禁用保存</td></tr>
+        <tr><td>正文打开方式 / R18 内容</td><td>阅读 · 两行卡</td><td>三态（跟随全局 / 阅读模式 / 原文）+ 开关（含既有说明）</td></tr>
+        <tr><td>代理覆盖 + 生效结果</td><td>网络 · 代理卡</td><td>三态（跟随上级 / 走代理 / 直连）+ 右下 <code>ProxyEffectiveLine</code> 胶囊</td></tr>
+        <tr><td>统计条 <span class="dim">（二期）</span></td><td>常规 · 顶部</td><td>最新帖子（相对时间）、文章 / 天（近 28 天日均）、未读数（复用 unread-counts）、过去 4 周柱状图（4 个 7 天桶，旧→新，hover 看每周篇数）</td></tr>
+        <tr><td>文件夹 <span class="dim">（二期）</span></td><td>常规 · 名字右侧（移动端堆叠）</td><td>只列与当前订阅同类型的文件夹，空 = 无文件夹；随「保存」与名字、地址一起提交</td></tr>
+        <tr><td>规则 <span class="dim">（二期）</span></td><td>规则 · 独立分区</td><td>此订阅规则：行内启停、条件→动作摘要、命中统计、编辑/新建打开现有抽屉；继承规则折叠展示；规则即时生效不随保存</td></tr>
+        <tr><td>取消 / 保存 / 错误提示</td><td>右下操作条 / 内容顶部</td><td>跨分区 state 不丢；保存一次提交全部既有接口；提交中禁用</td></tr>
+      </tbody>
+    </table>
+
+    <div class="note-foot">
+      <span>参考：<b>Feeder 编辑订阅</b>（feeder.co/reader，用户已登录）· <b>Tone UI</b> tonenote.chendahuang.com/zh · Krss 现有设置页 / <code>TriStateControl</code> / <code>FeedAvatar</code></span>
+      <span class="links"><span>桌面 1440×900</span><span>移动 390×844</span><span>新增 GET /api/feeds/:id/stats</span></span>
+    </div>
+  </section>
+
+  <!-- ======================= DESKTOP BOARD ======================= -->
+  <div class="board" data-board="desktop">
+    <div class="modal" data-modal="desktop">
+      <aside class="rail">
+        <div class="rail-eyebrow">编辑订阅</div>
+        <div class="identity">
+          <div class="feed-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M6.18 15.64a2.18 2.18 0 1 1 0 4.36 2.18 2.18 0 0 1 0-4.36zM4 4.44A15.56 15.56 0 0 1 19.56 20h-2.83A12.73 12.73 0 0 0 4 7.27V4.44zm0 5.66a9.9 9.9 0 0 1 9.9 9.9h-2.83A7.07 7.07 0 0 0 4 12.93V10.1z"/></svg>
+          </div>
+          <div>
+            <div class="rail-title" data-rail-title>小众软件</div>
+            <div class="rail-domain">appinn.com</div>
+          </div>
+        </div>
+        <nav class="nav" aria-label="编辑订阅分区">
+          <button type="button" class="nav-btn is-active" data-nav="general" data-title="常规">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>常规</span>
+          </button>
+          <button type="button" class="nav-btn" data-nav="rules" data-title="规则">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>
+            <span>规则</span>
+            <span class="nav-badge">2</span>
+          </button>
+          <button type="button" class="nav-btn" data-nav="ai" data-title="AI">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09zM18.259 8.715L18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456z"/></svg>
+            <span>AI</span>
+          </button>
+          <button type="button" class="nav-btn" data-nav="reading" data-title="阅读">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></svg>
+            <span>阅读</span>
+          </button>
+          <button type="button" class="nav-btn" data-nav="network" data-title="网络">
+            <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
+            <span>网络</span>
+          </button>
+          <button type="button" class="nav-btn" data-nav="plugins" data-title="来自插件">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/></svg>
+            <span>来自插件</span>
+          </button>
+        </nav>
+        <div class="rail-spacer"></div>
+      </aside>
+
+      <section class="main">
+        <header class="main-head">
+          <h2 data-section-title>常规</h2>
+          <span class="save-state" aria-live="polite">已保存</span>
+          <button type="button" class="icon-btn" aria-label="关闭" title="关闭">
+            <svg class="ico" style="width:17px;height:17px" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </header>
+
+        <div class="main-scroll">
+          <!-- 常规 -->
+          <div class="pane" data-pane="general">
+            <div class="stats" role="group" aria-label="订阅统计">
+              <div class="stat-cell">
+                <div class="stat-label">最新帖子</div>
+                <div class="stat-value"><span class="dot"></span>3 小时前</div>
+              </div>
+              <div class="stat-cell">
+                <div class="stat-label">文章 / 天</div>
+                <div class="stat-value">12.4</div>
+              </div>
+              <div class="stat-cell">
+                <div class="stat-label">未读</div>
+                <div class="stat-value">27 条未读</div>
+              </div>
+              <div class="stat-cell">
+                <div class="stat-label">过去 4 周</div>
+                <div class="bars" role="img" aria-label="过去 4 周每周文章数：42、58、61、73"><span style="height:58%" title="4 周前 · 42 篇"></span><span style="height:79%" title="3 周前 · 58 篇"></span><span style="height:84%" title="2 周前 · 61 篇"></span><span style="height:100%" title="本周 · 73 篇"></span></div>
+              </div>
+            </div>
+            <section class="card">
+              <div class="field-grid">
+                <div class="field">
+                  <label class="field-label" for="d-feed-title">名字</label>
+                  <input class="input" id="d-feed-title" data-title-input type="text" value="小众软件" placeholder="小众软件">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="d-feed-folder">文件夹</label>
+                  <div class="select" id="d-feed-folder" role="button" tabindex="0"><span>技术</span><svg class="ico" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div>
+                  <div class="folder-menu" role="listbox" aria-label="文件夹选项">
+                    <div class="folder-opt">无文件夹</div>
+                    <div class="folder-opt is-selected" style="--depth:0">技术</div>
+                    <div class="folder-opt" style="--depth:1">前端</div>
+                    <div class="folder-opt" style="--depth:2">框架</div>
+                    <div class="folder-opt" style="--depth:0">生活</div>
+                  </div>
+                </div>
+              </div>
+              <div class="field">
+                <label class="field-label" for="d-feed-url">订阅源地址</label>
+                <div class="url-group">
+                  <input id="d-feed-url" type="text" value="https://www.appinn.com/feed/" readonly spellcheck="false">
+                  <button type="button" class="url-btn" title="复制订阅地址">
+                    <svg class="ico" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                    复制
+                  </button>
+                  <button type="button" class="url-btn icon" data-url-toggle aria-label="修改" title="修改">
+                    <svg class="ico" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>
+                  </button>
+                </div>
+                <p class="hint" data-url-hint hidden>修改后会用新地址立即抓取一次，已有文章保留、不受影响。</p>
+              </div>
+            </section>
+            <!-- MCP (conditional) -->
+            <section class="card" hidden>
+              <div class="mcp">
+                <div style="min-width:0">
+                  <div class="row-label">MCP 取数配置</div>
+                  <div class="mcp-summary">工具 / 资源：search_entries</div>
+                </div>
+                <button type="button" class="btn ghost small">编辑取数配置…</button>
+              </div>
+            </section>
+          </div>
+
+          <!-- 规则 -->
+          <div class="pane" data-pane="rules" hidden>
+            <section class="card flush">
+              <div class="card-title-row" style="padding-top:2px">
+                <span class="card-title">此订阅的规则</span>
+                <button type="button" class="btn ghost small"><svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></svg>新建规则</button>
+              </div>
+              <div class="rule-item">
+                <div class="rule-head">
+                  <span class="switch is-on" role="switch" aria-checked="true" aria-label="启用 只看评测与教程"></span>
+                  <button type="button" class="rule-name">只看评测与教程</button>
+                  <span class="rule-hit">命中 128 次</span>
+                  <button type="button" class="icon-btn rule-edit" aria-label="编辑规则" title="编辑规则"><svg class="ico" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg></button>
+                </div>
+                <div class="rule-desc">标题 包含「评测」或「教程」 <span class="arr">→</span> 加星标、标记为「精选」</div>
+                <div class="rule-meta"><span>最近命中：2 小时前</span></div>
+              </div>
+              <div class="rule-item rule-disabled">
+                <div class="rule-head">
+                  <span class="switch" role="switch" aria-checked="false" aria-label="启用 跳过快讯"></span>
+                  <button type="button" class="rule-name">跳过快讯</button>
+                  <span class="rule-hit">命中 312 次</span>
+                  <button type="button" class="icon-btn rule-edit" aria-label="编辑规则" title="编辑规则"><svg class="ico" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg></button>
+                </div>
+                <div class="rule-desc">标题 包含「快讯」 <span class="arr">→</span> 标记为已读</div>
+                <div class="rule-meta"><span>已停用</span><span>最近命中：3 天前</span></div>
+              </div>
+            </section>
+            <section class="card flush">
+              <button type="button" class="card-title-row rule-inherit-row" style="padding-top:2px">
+                <span class="card-title">来自文件夹或全部订阅</span><span class="count-pill">1</span>
+                <svg class="ico" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg>
+              </button>
+              <div class="rule-item is-inherited">
+                <div class="rule-head">
+                  <span class="rule-scope">文件夹 · 技术</span>
+                  <button type="button" class="rule-name">过滤广告与推广</button>
+                  <button type="button" class="icon-btn rule-edit" aria-label="编辑规则" title="编辑规则"><svg class="ico" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg></button>
+                </div>
+                <div class="rule-desc">标题 或 正文 包含「赞助」「广告」 <span class="arr">→</span> 标记为已读</div>
+              </div>
+            </section>
+            <p class="hint rules-live-hint">规则即时生效，不需要保存；名字、文件夹等字段也会自动保存。</p>
+          </div>
+
+          <!-- AI -->
+          <div class="pane" data-pane="ai" hidden>
+            <section class="card flush">
+              <div class="card-title-row"><span class="card-title">订阅级覆盖</span></div>
+              <div class="row">
+                <div class="row-main"><div class="row-label">自动翻译</div></div>
+                <div class="tri" role="group" aria-label="自动翻译">
+                  <button type="button" class="is-active">跟随全局</button><button type="button">开</button><button type="button">关</button>
+                </div>
+              </div>
+              <div class="row">
+                <div class="row-main"><div class="row-label">自动摘要</div></div>
+                <div class="tri" role="group" aria-label="自动摘要">
+                  <button type="button" class="is-active">跟随全局</button><button type="button">开</button><button type="button">关</button>
+                </div>
+              </div>
+              <div class="row">
+                <div class="row-main"><div class="row-label">自动质量打分</div></div>
+                <div class="tri" role="group" aria-label="自动质量打分">
+                  <button type="button" class="is-active">跟随全局</button><button type="button">开</button><button type="button">关</button>
+                </div>
+              </div>
+            </section>
+            <section class="card">
+              <div class="card-title-row">
+                <span class="card-title">摘要自定义提示词</span>
+                <span class="card-counter">0 / 2000</span>
+              </div>
+              <textarea class="input" placeholder="" aria-label="摘要自定义提示词"></textarea>
+            </section>
+          </div>
+
+          <!-- 阅读 -->
+          <div class="pane" data-pane="reading" hidden>
+            <section class="card flush">
+              <div class="row">
+                <div class="row-main"><div class="row-label">正文打开方式</div></div>
+                <div class="tri" role="group" aria-label="正文打开方式">
+                  <button type="button" class="is-active">跟随全局</button><button type="button">阅读模式</button><button type="button">原文</button>
+                </div>
+              </div>
+              <div class="row">
+                <div class="row-main">
+                  <div class="row-label">R18 内容</div>
+                  <div class="row-desc">开启后，该订阅的条目在列表和预览里整卡模糊，只有点开详情才清晰</div>
+                </div>
+                <span class="switch" role="switch" aria-checked="false" aria-label="R18 内容"></span>
+              </div>
+            </section>
+          </div>
+
+          <!-- 网络 -->
+          <div class="pane" data-pane="network" hidden>
+            <section class="card">
+              <div class="row" style="border-bottom:0;padding-bottom:4px">
+                <div class="row-main"><div class="row-label">代理</div></div>
+                <div class="tri" role="group" aria-label="代理">
+                  <button type="button" class="is-active">跟随上级</button><button type="button">走代理</button><button type="button">直连</button>
+                </div>
+              </div>
+              <div class="effective-row">
+                <span class="pill"><b>直连</b> · 来自：全局</span>
+              </div>
+            </section>
+          </div>
+
+          <!-- 来自插件 -->
+          <div class="pane" data-pane="plugins" hidden>
+            <section class="card flush">
+              <button type="button" class="card-title-row rule-inherit-row" style="padding-top:4px" aria-expanded="true">
+                <span class="plugin-head"><span class="plugin-icon">❖</span><span class="card-title">示例插件</span><span class="count-pill">2</span></span>
+                <svg class="ico" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg>
+              </button>
+              <div class="plugin-row">统一贡献 · 订阅外观设置（AreaEntry · settings · feedIds: [当前订阅]）</div>
+              <div class="plugin-sandbox">
+                <div class="plugin-sandbox-head">插件自定义编辑页 · SandboxFrame（host:init feed）</div>
+                <div class="plugin-sandbox-body">稳定高度 240–280px · 内部滚动</div>
+              </div>
+            </section>
+            <section class="card plugin-empty-card">
+              <div class="plugin-empty-icon">❖</div>
+              <div class="plugin-empty-title">还没有插件提供编辑订阅设置</div>
+              <p class="hint">安装并启用带有编辑订阅设置的插件后，会按插件显示在这里。</p>
+            </section>
+          </div>
+        </div>
+        <!-- 三期：无普通 footer，字段即时保存；仅标题栏显示保存反馈 -->
+      </section>
+    </div>
+  </div>
+
+  <!-- ======================= MOBILE BOARD ======================= -->
+  <div class="board" data-board="mobile">
+    <div class="phone modal" data-modal="mobile">
+      <div class="m-head">
+        <span class="m-eyebrow">编辑订阅</span>
+        <span class="save-state" aria-live="polite">已保存</span>
+        <button type="button" class="icon-btn" aria-label="关闭" title="关闭">
+          <svg class="ico" style="width:17px;height:17px" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+      <div class="m-identity">
+        <div class="feed-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M6.18 15.64a2.18 2.18 0 1 1 0 4.36 2.18 2.18 0 0 1 0-4.36zM4 4.44A15.56 15.56 0 0 1 19.56 20h-2.83A12.73 12.73 0 0 0 4 7.27V4.44zm0 5.66a9.9 9.9 0 0 1 9.9 9.9h-2.83A7.07 7.07 0 0 0 4 12.93V10.1z"/></svg>
+        </div>
+        <div class="m-ident-text">
+          <div class="rail-title" data-rail-title>小众软件</div>
+          <div class="rail-domain">appinn.com</div>
+        </div>
+      </div>
+      <div class="m-tabs" role="tablist" aria-label="编辑订阅分区">
+        <button type="button" class="m-tab is-active" data-nav="general" data-title="常规">
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/></svg>
+          <span>常规</span>
+        </button>
+        <button type="button" class="m-tab" data-nav="rules" data-title="规则">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>
+          <span>规则</span><span class="m-badge">2</span>
+        </button>
+        <button type="button" class="m-tab" data-nav="ai" data-title="AI">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09z"/></svg>
+          <span>AI</span>
+        </button>
+        <button type="button" class="m-tab" data-nav="reading" data-title="阅读">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></svg>
+          <span>阅读</span>
+        </button>
+        <button type="button" class="m-tab" data-nav="network" data-title="网络">
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
+          <span>网络</span>
+        </button>
+        <button type="button" class="m-tab" data-nav="plugins" data-title="来自插件">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/></svg>
+          <span>来自插件</span>
+        </button>
+      </div>
+
+      <div class="m-scroll">
+        <div class="pane" data-pane="general">
+          <section class="card stats-m" aria-label="订阅统计">
+            <div class="stat-cell">
+              <div class="stat-label">最新帖子</div>
+              <div class="stat-value"><span class="dot"></span>3 小时前</div>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-label">文章 / 天</div>
+              <div class="stat-value">12.4</div>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-label">未读</div>
+              <div class="stat-value">27 条未读</div>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-label">过去 4 周</div>
+              <div class="bars" role="img" aria-label="过去 4 周每周文章数：42、58、61、73"><span style="height:58%"></span><span style="height:79%"></span><span style="height:84%"></span><span style="height:100%"></span></div>
+            </div>
+          </section>
+          <section class="card">
+            <div class="field">
+              <label class="field-label" for="m-feed-title">名字</label>
+              <input class="input" id="m-feed-title" data-title-input type="text" value="小众软件" placeholder="小众软件">
+            </div>
+            <div class="field">
+              <label class="field-label" for="m-feed-folder">文件夹</label>
+              <div class="select" id="m-feed-folder" role="button" tabindex="0"><span>技术</span><svg class="ico" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div>
+              <div class="folder-menu" style="position:static;margin-top:6px" role="listbox" aria-label="文件夹选项">
+                <div class="folder-opt">无文件夹</div>
+                <div class="folder-opt is-selected" style="--depth:0">技术</div>
+                <div class="folder-opt" style="--depth:1">前端</div>
+                <div class="folder-opt" style="--depth:2">框架</div>
+                <div class="folder-opt" style="--depth:0">生活</div>
+              </div>
+            </div>
+            <div class="field">
+              <label class="field-label" for="m-feed-url">订阅源地址</label>
+              <div class="url-group">
+                <input id="m-feed-url" type="text" value="https://www.appinn.com/feed/" readonly spellcheck="false">
+                <button type="button" class="url-btn icon" aria-label="复制" title="复制">
+                  <svg class="ico" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                </button>
+                <button type="button" class="url-btn icon" data-url-toggle aria-label="修改" title="修改">
+                  <svg class="ico" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>
+                </button>
+              </div>
+              <p class="hint" data-url-hint hidden>修改后会用新地址立即抓取一次，已有文章保留、不受影响。</p>
+            </div>
+          </section>
+        </div>
+<div class="pane" data-pane="rules" hidden>
+          <section class="card flush">
+            <div class="card-title-row" style="padding-top:2px">
+              <span class="card-title">此订阅的规则</span>
+              <button type="button" class="btn ghost small">+ 新建规则</button>
+            </div>
+            <div class="rule-item">
+              <div class="rule-head">
+                <span class="switch is-on" role="switch" aria-checked="true"></span>
+                <button type="button" class="rule-name">只看评测与教程</button>
+                <button type="button" class="icon-btn rule-edit" aria-label="编辑规则" title="编辑规则"><svg class="ico" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg></button>
+              </div>
+              <div class="rule-desc">标题 包含「评测」或「教程」 → 加星标</div>
+              <div class="rule-meta"><span>命中 128 次</span><span>2 小时前</span></div>
+            </div>
+            <div class="rule-item rule-disabled">
+              <div class="rule-head">
+                <span class="switch" role="switch" aria-checked="false"></span>
+                <button type="button" class="rule-name">跳过快讯</button>
+                <button type="button" class="icon-btn rule-edit" aria-label="编辑规则" title="编辑规则"><svg class="ico" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg></button>
+              </div>
+              <div class="rule-desc">标题 包含「快讯」 → 标记为已读</div>
+              <div class="rule-meta"><span>已停用</span><span>命中 312 次</span></div>
+            </div>
+          </section>
+          <section class="card flush">
+            <div class="card-title-row" style="padding-top:2px">
+              <span class="card-title">来自文件夹或全部订阅</span><span class="count-pill">1</span>
+              <svg class="ico" style="width:14px;height:14px;margin-left:auto;color:var(--muted)" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg>
+            </div>
+            <div class="rule-item is-inherited">
+              <div class="rule-head">
+                <span class="rule-scope">文件夹 · 技术</span>
+                <button type="button" class="rule-name">过滤广告与推广</button>
+                <button type="button" class="icon-btn rule-edit" aria-label="编辑规则" title="编辑规则"><svg class="ico" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg></button>
+              </div>
+              <div class="rule-desc">标题 或 正文 包含「赞助」「广告」 → 标记为已读</div>
+            </div>
+          </section>
+          <p class="hint rules-live-hint">规则即时生效，不需要保存；其它字段会自动保存。</p>
+        </div>
+
+        <div class="pane" data-pane="ai" hidden>
+          <section class="card flush">
+            <div class="card-title-row"><span class="card-title">订阅级覆盖</span></div>
+            <div class="row">
+              <div class="row-main"><div class="row-label">自动翻译</div></div>
+              <div class="tri"><button type="button" class="is-active">跟随全局</button><button type="button">开</button><button type="button">关</button></div>
+            </div>
+            <div class="row">
+              <div class="row-main"><div class="row-label">自动摘要</div></div>
+              <div class="tri"><button type="button" class="is-active">跟随全局</button><button type="button">开</button><button type="button">关</button></div>
+            </div>
+            <div class="row">
+              <div class="row-main"><div class="row-label">自动质量打分</div></div>
+              <div class="tri"><button type="button" class="is-active">跟随全局</button><button type="button">开</button><button type="button">关</button></div>
+            </div>
+          </section>
+          <section class="card">
+            <div class="card-title-row">
+              <span class="card-title">摘要自定义提示词</span>
+              <span class="card-counter">0 / 2000</span>
+            </div>
+            <textarea class="input" aria-label="摘要自定义提示词"></textarea>
+          </section>
+        </div>
+        <div class="pane" data-pane="reading" hidden>
+          <section class="card flush">
+            <div class="row">
+              <div class="row-main"><div class="row-label">正文打开方式</div></div>
+              <div class="tri"><button type="button" class="is-active">跟随全局</button><button type="button">阅读模式</button><button type="button">原文</button></div>
+            </div>
+            <div class="row">
+              <div class="row-main">
+                <div class="row-label">R18 内容</div>
+                <div class="row-desc">开启后，该订阅的条目在列表和预览里整卡模糊，只有点开详情才清晰</div>
+              </div>
+              <span class="switch" role="switch" aria-checked="false"></span>
+            </div>
+          </section>
+        </div>
+        <div class="pane" data-pane="network" hidden>
+          <section class="card">
+            <div class="row" style="border-bottom:0;padding-bottom:4px">
+              <div class="row-main"><div class="row-label">代理</div></div>
+              <div class="tri"><button type="button" class="is-active">跟随上级</button><button type="button">走代理</button><button type="button">直连</button></div>
+            </div>
+            <div class="effective-row">
+              <span class="pill"><b>直连</b> · 来自：全局</span>
+            </div>
+          </section>
+        </div>
+
+        <div class="pane" data-pane="plugins" hidden>
+          <section class="card flush">
+            <button type="button" class="card-title-row rule-inherit-row" style="padding-top:4px" aria-expanded="true">
+              <span class="plugin-head"><span class="plugin-icon">❖</span><span class="card-title">示例插件</span><span class="count-pill">2</span></span>
+              <svg class="ico" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg>
+            </button>
+            <div class="plugin-row">统一贡献 · 订阅外观设置（AreaEntry · settings · feedIds）</div>
+            <div class="plugin-sandbox">
+              <div class="plugin-sandbox-head">插件自定义编辑页 · SandboxFrame</div>
+              <div class="plugin-sandbox-body">稳定高度 · 内部滚动</div>
+            </div>
+          </section>
+          <section class="card plugin-empty-card">
+            <div class="plugin-empty-icon">❖</div>
+            <div class="plugin-empty-title">还没有插件提供编辑订阅设置</div>
+            <p class="hint">安装并启用带有编辑订阅设置的插件后，会按插件显示在这里。</p>
+          </section>
+        </div>
+      </div>
+      <!-- 三期：无普通 footer，字段即时保存；仅标题栏显示保存反馈 -->
+    </div>
+  </div>
+</div>
+
+<script>
+  const p = new URLSearchParams(location.search);
+  const view = p.get("view");
+  if (view) document.body.dataset.view = view;
+
+  document.querySelectorAll(".modal").forEach((modal) => {
+    modal.addEventListener("click", (e) => {
+      const nav = e.target.closest("[data-nav]");
+      if (nav) {
+        modal.querySelectorAll("[data-nav]").forEach((b) => b.classList.toggle("is-active", b === nav));
+        modal.querySelectorAll("[data-pane]").forEach((pane) => { pane.hidden = pane.dataset.pane !== nav.dataset.nav; });
+        modal.querySelectorAll("[data-section-title]").forEach((t) => { t.textContent = nav.dataset.title || nav.textContent.trim(); });
+        return;
+      }
+      const toggle = e.target.closest("[data-url-toggle]");
+      if (toggle) {
+        const group = toggle.closest(".url-group");
+        const editing = !group.classList.contains("is-editing");
+        group.classList.toggle("is-editing", editing);
+        const input = group.querySelector("input");
+        if (input) input.readOnly = !editing;
+        const hint = group.parentElement.querySelector("[data-url-hint]");
+        if (hint) hint.hidden = !editing;
+        toggle.title = editing ? "取消修改" : "修改";
+        toggle.setAttribute("aria-label", editing ? "取消修改" : "修改");
+        toggle.innerHTML = editing
+          ? '<svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>'
+          : '<svg class="ico" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>';
+      }
+    });
+    const titleInput = modal.querySelector("[data-title-input]");
+    if (titleInput) {
+      titleInput.addEventListener("input", () => {
+        const v = titleInput.value.trim() || "默认名称";
+        modal.querySelectorAll("[data-rail-title]").forEach((el) => { el.textContent = v; });
+      });
+    }
+  });
+</script>
+</body>
+</html>

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -40,10 +41,13 @@ type FeedService interface {
 	AddWithoutFetch(ctx context.Context, feedURL string, folderID *int64, titleOverride string, feedType string) (model.Feed, bool, error)
 	Preview(ctx context.Context, feedURL string) (FeedPreview, error)
 	List(ctx context.Context, folderID *int64) ([]model.Feed, error)
+
 	// Update 改标题/文件夹/摘要提示；sortOrder 非 nil 时一并写拖动排序（迁移 39）。
 	// 只传 sortOrder（title 为空）时视为「纯拖动排序」：只改 sort_order，
 	// 不走「空标题=恢复默认名」（52-3）与移动文件夹的逻辑。
 	Update(ctx context.Context, id int64, title string, folderID *int64, summaryPromptReminder *string, sortOrder *int64) (model.Feed, error)
+	// UpdateFeed 统一编辑入口（PUT /feeds/:id）：托管订阅先远端后本地，本地 RSS/MCP 沿用原逻辑。
+	UpdateFeed(ctx context.Context, input FeedUpdateInput) (model.Feed, error)
 	// MoveToFolder 只挪文件夹、不动标题（52-5 自动分组用）。
 	// 为什么不复用 Update：Update 的语义是「空标题=恢复默认名」（52-3），
 	// 而分组时标题原样保留 —— 走 Update 会白白重抓一次，还可能覆盖用户起的名字。
@@ -56,6 +60,9 @@ type FeedService interface {
 	MergePreview(ctx context.Context, sourceID int64, targetURL string) (FeedMergePreview, error)
 	// MergeInto 把 source 订阅并入 target（条目改归属、去重、补分类，然后删掉 source）
 	MergeInto(ctx context.Context, sourceID, targetID int64) (FeedMergeResult, error)
+	// GetStats 订阅条目统计（编辑订阅弹窗顶部统计条）：最新条目时间、近 28 天日均、过去 4 周曲线。
+	// feed 不存在返回 ErrNotFound。
+	GetStats(ctx context.Context, id int64) (FeedStats, error)
 	// UpdateAIOverrides 单独设置某个订阅的自动翻译/自动摘要/正文打开方式/质量打分/R18。
 	// 每个字段都是 TriStateBool：不修改（保持原值）/ 清空覆盖（跟随全局）/ 写入具体值。
 	UpdateAIOverrides(ctx context.Context, id int64, autoTranslate, autoSummary, readerMode, isR18, qualityAutoScore TriStateBool) (model.Feed, error)
@@ -74,6 +81,8 @@ type FeedService interface {
 	WithPipeline(runner *PipelineRunner) FeedService
 	// WithPluginDataCleaner 装上条目级插件数据清理器（P4-1 级联：合并订阅删掉重复条目后清残留）。
 	WithPluginDataCleaner(cleaner PluginDataEntryCleaner) FeedService
+	// WithSyncSourceFeedGateway 装上同步源托管订阅写网关（可选；nil = 本地 RSS/MCP 行为不变）。
+	WithSyncSourceFeedGateway(gateway SyncSourceFeedGateway) FeedService
 }
 
 type FeedPreview struct {
@@ -128,6 +137,18 @@ type MCPFeedAddInput struct {
 	FeedType    string
 }
 
+// FeedUpdateInput 统一编辑订阅（PUT /feeds/:id）的入参。
+// URL 为 nil = 不改地址；SyncFields 为 nil = 不改额外字段；非 nil（含空 map）= 回传覆盖。
+type FeedUpdateInput struct {
+	ID                    int64
+	Title                 string
+	FolderID              *int64
+	SummaryPromptReminder *string
+	SortOrder             *int64
+	URL                   *string
+	SyncFields            map[string]string
+}
+
 type feedService struct {
 	feeds         repository.FeedRepository
 	folders       repository.FolderRepository
@@ -147,6 +168,8 @@ type feedService struct {
 	pipeline *PipelineRunner
 	// dataCleaner 条目删除后清理残留的条目级插件数据（P4-1 级联）；nil = 不清理（老行为）。
 	dataCleaner PluginDataEntryCleaner
+	// syncFeeds 同步源托管订阅写网关（可选）；nil = 不启用托管订阅路由，本地 RSS/MCP 行为不变。
+	syncFeeds SyncSourceFeedGateway
 }
 
 // NewFeedService 建订阅服务。mcpService 是可选依赖（变参，16 批加进来）——
@@ -196,10 +219,26 @@ func (s *feedService) WithPluginDataCleaner(cleaner PluginDataEntryCleaner) Feed
 	return s
 }
 
+// WithSyncSourceFeedGateway 装上同步源托管订阅写网关；nil = 不启用（本地 RSS/MCP 行为不变）。
+func (s *feedService) WithSyncSourceFeedGateway(gateway SyncSourceFeedGateway) FeedService {
+	s.syncFeeds = gateway
+	return s
+}
+
 func (s *feedService) Add(ctx context.Context, feedURL string, folderID *int64, titleOverride string, feedType string, isR18 bool) (model.Feed, error) {
 	trimmedURL := strings.TrimSpace(feedURL)
 	if !isValidURL(trimmedURL) {
 		return model.Feed{}, ErrInvalid
+	}
+	// 同步源托管订阅路由：策略开启时先交插件在远端创建，本地只落 plugin 托管订阅（不抓取）。
+	if s.syncFeeds != nil {
+		policy, err := s.syncFeeds.AddPolicy(ctx)
+		if err != nil {
+			return model.Feed{}, err
+		}
+		if policy.Active {
+			return s.addManagedFeed(ctx, trimmedURL, folderID, titleOverride, feedType, isR18, policy)
+		}
 	}
 	if existing, err := s.feeds.FindByURL(ctx, trimmedURL); err != nil {
 		return model.Feed{}, fmt.Errorf("check feed url: %w", err)
@@ -475,6 +514,17 @@ func (s *feedService) AddWithoutFetch(ctx context.Context, feedURL string, folde
 	} else if existing != nil {
 		return *existing, false, nil // Feed already exists, not an error
 	}
+	// 同步源托管订阅路由（OPML 导入同样走插件分支）。
+	if s.syncFeeds != nil {
+		policy, err := s.syncFeeds.AddPolicy(ctx)
+		if err != nil {
+			return model.Feed{}, false, err
+		}
+		if policy.Active {
+			created, err := s.addManagedFeed(ctx, trimmedURL, folderID, titleOverride, feedType, false, policy)
+			return created, true, err
+		}
+	}
 	if folderID != nil {
 		folder, err := s.folders.GetByID(ctx, *folderID)
 		if err != nil {
@@ -510,6 +560,127 @@ func (s *feedService) AddWithoutFetch(ctx context.Context, feedURL string, folde
 
 	logger.Info("feed created without fetch", "module", "service", "action", "create", "resource", "feed", "result", "ok", "feed_id", created.ID, "feed_title", created.Title, "host", network.ExtractHost(created.URL))
 	return created, true, nil
+}
+
+// addManagedFeed 同步源托管订阅新建：先调插件在远端创建，成功后本地落 plugin 源订阅并建立映射。
+// 远端失败不残留本地行；映射建立失败 best-effort 删掉刚建的本地订阅。本地不抓取、不拉图标、不入库条目。
+func (s *feedService) addManagedFeed(ctx context.Context, trimmedURL string, folderID *int64, titleOverride, feedType string, isR18 bool, policy SyncSourceAddPolicy) (model.Feed, error) {
+	if policy.UnavailableReason != "" {
+		return model.Feed{}, &SyncSourceError{Code: plugin.SyncErrorCodeDisabled, Message: policy.UnavailableReason}
+	}
+	var folder *model.Folder
+	var folderName *string
+	if folderID != nil {
+		loaded, err := s.folders.GetByID(ctx, *folderID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return model.Feed{}, ErrNotFound
+			}
+			return model.Feed{}, fmt.Errorf("check folder: %w", err)
+		}
+		folder = &loaded
+		if err := s.syncFeeds.ValidateManagedFolder(ctx, policy.PluginID, folder); err != nil {
+			return model.Feed{}, err
+		}
+		name := folder.Name
+		folderName = &name
+	}
+
+	if existing, err := s.feeds.FindByURL(ctx, trimmedURL); err != nil {
+		return model.Feed{}, fmt.Errorf("check feed url: %w", err)
+	} else if existing != nil {
+		return model.Feed{}, &FeedConflictError{ExistingFeed: *existing}
+	}
+
+	remote, err := s.syncFeeds.CreateRemoteFeed(ctx, policy, plugin.SyncFeedCreateRequest{
+		URL:    trimmedURL,
+		Title:  strings.TrimSpace(titleOverride),
+		Folder: folderName,
+	})
+	if err != nil {
+		return model.Feed{}, err
+	}
+
+	title := strings.TrimSpace(remote.Feed.Title)
+	if title == "" {
+		title = strings.TrimSpace(titleOverride)
+	}
+	if title == "" {
+		title = fallbackFeedTitle(trimmedURL, remote.Feed.SiteURL)
+	}
+	remoteURL := strings.TrimSpace(remote.Feed.URL)
+	if remoteURL == "" {
+		remoteURL = trimmedURL
+	}
+	// 类型跟随所选文件夹：文件夹类型非空时采用 folder.Type，避免订阅在所选文件夹不可见；
+	// 未选文件夹或文件夹无类型时退回请求类型，再缺省 article。
+	finalType := feedType
+	if folder != nil && strings.TrimSpace(folder.Type) != "" {
+		finalType = folder.Type
+	}
+	if finalType == "" {
+		finalType = "article"
+	}
+
+	created, err := s.feeds.Create(ctx, model.Feed{
+		FolderID:    folderID,
+		Title:       title,
+		URL:         remoteURL,
+		SiteURL:     optionalString(remote.Feed.SiteURL),
+		Description: optionalString(remote.Feed.Description),
+		Type:        finalType,
+		SourceType:  model.FeedSourcePlugin,
+		SyncFields:  cloneStringMap(remote.Feed.Fields),
+		IsR18:       isR18,
+	})
+	if err != nil {
+		logger.Error("managed feed local create failed after remote create", "module", "service", "action", "create", "resource", "feed", "result", "failed", "plugin_id", remote.PluginID, "remote_key", remote.Feed.Key, "remote_url", remoteURL, "error", err)
+		return model.Feed{}, err
+	}
+	if err := s.syncFeeds.LinkManagedFeed(ctx, remote.PluginID, remote.Feed.Key, created.ID); err != nil {
+		_ = s.feeds.Delete(ctx, created.ID)
+		logger.Warn("managed feed link failed after local create; remote subscription may remain until next reconcile", "module", "service", "action", "create", "resource", "feed", "result", "failed", "feed_id", created.ID, "plugin_id", remote.PluginID, "remote_key", remote.Feed.Key, "error", err)
+		return model.Feed{}, err
+	}
+	logger.Info("managed feed created", "module", "service", "action", "create", "resource", "feed", "result", "ok", "feed_id", created.ID, "feed_title", created.Title, "plugin_id", remote.PluginID)
+	return created, nil
+}
+
+// cloneStringMap 深拷贝额外字段 map（避免共享远端返回的切片/ map 被后续修改影响）。
+func cloneStringMap(m map[string]string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+// stringMapsEqual 比较两个字段映射（nil 与空 map 等价），用于判断托管订阅请求是否试图改远端字段。
+func stringMapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
+}
+
+// managedFeedUnavailableActionError 在同步源插件停用/不可用时补全动作说明（保留底层动态插件名与错误码）。
+func managedFeedUnavailableActionError(err error, action string) error {
+	var syncErr *SyncSourceError
+	if errors.As(err, &syncErr) {
+		return &SyncSourceError{
+			Code:    syncErr.Code,
+			Message: fmt.Sprintf("%s，%s；请先启用并恢复同步源插件后重试", syncErr.Message, action),
+		}
+	}
+	return err
 }
 
 func (s *feedService) Preview(ctx context.Context, feedURL string) (FeedPreview, error) {
@@ -577,6 +748,207 @@ func (s *feedService) List(ctx context.Context, folderID *int64) ([]model.Feed, 
 	return feeds, nil
 }
 
+func (s *feedService) UpdateFeed(ctx context.Context, input FeedUpdateInput) (model.Feed, error) {
+	feed, err := s.feeds.GetByID(ctx, input.ID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.Feed{}, ErrNotFound
+		}
+		return model.Feed{}, fmt.Errorf("get feed: %w", err)
+	}
+	if !feed.IsPluginSource() {
+		return s.Update(ctx, input.ID, input.Title, input.FolderID, input.SummaryPromptReminder, input.SortOrder)
+	}
+	if s.syncFeeds == nil {
+		return model.Feed{}, &SyncSourceError{Code: plugin.SyncErrorCodeUpstream, Message: "宿主未接同步源订阅写能力"}
+	}
+	return s.updateManagedFeed(ctx, feed, input)
+}
+
+// updateManagedFeed 托管订阅的统一编辑：先调插件更新远端，成功后才落本地；远端失败本地任何字段都不改。
+func (s *feedService) updateManagedFeed(ctx context.Context, feed model.Feed, input FeedUpdateInput) (model.Feed, error) {
+	folderUnchanged := folderIDsEqual(feed.FolderID, input.FolderID)
+	// 纯拖动排序：只传 sortOrder、不带标题/地址/额外字段/文件夹变更 → 只改本地排序，不触发远端。
+	if strings.TrimSpace(input.Title) == "" && input.SortOrder != nil && input.URL == nil && input.SyncFields == nil && folderUnchanged {
+		if err := s.feeds.UpdateSortOrder(ctx, feed.ID, *input.SortOrder); err != nil {
+			logger.Error("feed sort order update failed", "module", "service", "action", "update", "resource", "feed", "result", "failed", "feed_id", feed.ID, "error", err)
+			return model.Feed{}, err
+		}
+		return s.feeds.GetByID(ctx, feed.ID)
+	}
+
+	// 通用插件生命周期：同步源插件停用/不可用时不再向远端写入。
+	// 仅本地字段（摘要提示、排序等）可更新；请求若试图改标题/URL/文件夹/同步字段则返回清晰 409。
+	if err := s.syncFeeds.ManagedFeedUnavailableError(ctx, feed.ID); err != nil {
+		return s.updateManagedFeedLocalOnly(ctx, feed, input, err)
+	}
+
+	var folderName *string
+	folderChanged := !folderUnchanged
+	if input.FolderID != nil {
+		folder, err := s.folders.GetByID(ctx, *input.FolderID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return model.Feed{}, ErrNotFound
+			}
+			return model.Feed{}, fmt.Errorf("check folder: %w", err)
+		}
+		pluginID, err := s.syncFeeds.ManagedPluginID(ctx, feed.ID)
+		if err != nil {
+			return model.Feed{}, err
+		}
+		if err := s.syncFeeds.ValidateManagedFolder(ctx, pluginID, &folder); err != nil {
+			return model.Feed{}, err
+		}
+		name := folder.Name
+		folderName = &name
+	} else if folderChanged {
+		// 移到根目录：显式空串，是否支持由插件决定并回显错误。
+		root := ""
+		folderName = &root
+	}
+
+	var remoteURL *string
+	if input.URL != nil {
+		trimmed := strings.TrimSpace(*input.URL)
+		parsed, perr := url.Parse(trimmed)
+		if perr != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return model.Feed{}, ErrInvalid
+		}
+		if trimmed != feed.URL {
+			existing, err := s.feeds.FindByURL(ctx, trimmed)
+			if err != nil {
+				return model.Feed{}, fmt.Errorf("find feed by url: %w", err)
+			}
+			if existing != nil && existing.ID != feed.ID {
+				return model.Feed{}, &FeedURLConflictError{Feed: *existing}
+			}
+			remoteURL = &trimmed
+		}
+	}
+
+	title := strings.TrimSpace(input.Title)
+	req := plugin.SyncFeedUpdateRequest{Title: &title, URL: remoteURL}
+	if folderChanged {
+		req.Folder = folderName
+	}
+	if input.SyncFields != nil {
+		req.Fields = input.SyncFields
+	}
+
+	remote, err := s.syncFeeds.UpdateRemoteFeed(ctx, feed, req)
+	if err != nil {
+		return model.Feed{}, err
+	}
+
+	updated := feed
+	if t := strings.TrimSpace(remote.Feed.Title); t != "" {
+		updated.Title = t
+	}
+	if u := strings.TrimSpace(remote.Feed.URL); u != "" {
+		updated.URL = u
+	}
+	if remote.Feed.Fields != nil {
+		updated.SyncFields = cloneStringMap(remote.Feed.Fields)
+	}
+	if remote.Feed.SiteURL != "" {
+		updated.SiteURL = optionalString(remote.Feed.SiteURL)
+	}
+	if remote.Feed.Description != "" {
+		updated.Description = optionalString(remote.Feed.Description)
+	}
+	if remoteFolder := strings.TrimSpace(remote.Feed.Folder); remoteFolder != "" {
+		folderID, err := s.resolveManagedFolderID(ctx, remoteFolder)
+		if err != nil {
+			return model.Feed{}, err
+		}
+		updated.FolderID = folderID
+	} else {
+		updated.FolderID = input.FolderID
+	}
+	if input.SummaryPromptReminder != nil {
+		normalized, err := normalizeSummaryPromptReminder(*input.SummaryPromptReminder)
+		if err != nil {
+			return model.Feed{}, err
+		}
+		updated.SummaryPromptReminder = normalized
+	}
+	if _, err := s.feeds.Update(ctx, updated); err != nil {
+		logger.Error("managed feed update failed", "module", "service", "action", "update", "resource", "feed", "result", "failed", "feed_id", feed.ID, "error", err)
+		return model.Feed{}, err
+	}
+	if input.SortOrder != nil {
+		if err := s.feeds.UpdateSortOrder(ctx, feed.ID, *input.SortOrder); err != nil {
+			logger.Error("feed sort order update failed", "module", "service", "action", "update", "resource", "feed", "result", "failed", "feed_id", feed.ID, "error", err)
+			return model.Feed{}, err
+		}
+	}
+	return s.feeds.GetByID(ctx, feed.ID)
+}
+
+// updateManagedFeedLocalOnly 插件不可用时只允许更新本地字段；远端字段有变更则明确拒绝，避免半写。
+func (s *feedService) updateManagedFeedLocalOnly(ctx context.Context, feed model.Feed, input FeedUpdateInput, unavailableErr error) (model.Feed, error) {
+	titleChanged := strings.TrimSpace(input.Title) != strings.TrimSpace(feed.Title)
+	urlChanged := input.URL != nil && strings.TrimSpace(*input.URL) != feed.URL
+	folderChanged := !folderIDsEqual(feed.FolderID, input.FolderID)
+	fieldsChanged := input.SyncFields != nil && !stringMapsEqual(input.SyncFields, feed.SyncFields)
+	if titleChanged || urlChanged || folderChanged || fieldsChanged {
+		return model.Feed{}, managedFeedUnavailableActionError(unavailableErr, "当前无法修改标题、订阅地址、文件夹或同步字段")
+	}
+
+	updated := feed
+	if input.SummaryPromptReminder != nil {
+		normalized, err := normalizeSummaryPromptReminder(*input.SummaryPromptReminder)
+		if err != nil {
+			return model.Feed{}, err
+		}
+		updated.SummaryPromptReminder = normalized
+	}
+	if _, err := s.feeds.Update(ctx, updated); err != nil {
+		logger.Error("managed feed local-only update failed", "module", "service", "action", "update", "resource", "feed", "result", "failed", "feed_id", feed.ID, "error", err)
+		return model.Feed{}, err
+	}
+	if input.SortOrder != nil {
+		if err := s.feeds.UpdateSortOrder(ctx, feed.ID, *input.SortOrder); err != nil {
+			logger.Error("feed sort order update failed", "module", "service", "action", "update", "resource", "feed", "result", "failed", "feed_id", feed.ID, "error", err)
+			return model.Feed{}, err
+		}
+	}
+	return s.feeds.GetByID(ctx, feed.ID)
+}
+
+// resolveManagedFolderID 按远端分类名解析本地顶层文件夹；不存在则按 article 建一个。
+func (s *feedService) resolveManagedFolderID(ctx context.Context, name string) (*int64, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return nil, nil
+	}
+	folder, err := s.folders.FindByName(ctx, trimmed, nil)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if folder != nil {
+		id := folder.ID
+		return &id, nil
+	}
+	created, err := s.folders.Create(ctx, trimmed, nil, "article")
+	if err != nil {
+		return nil, fmt.Errorf("创建文件夹 %q 失败: %w", trimmed, err)
+	}
+	id := created.ID
+	return &id, nil
+}
+
+func folderIDsEqual(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
 func (s *feedService) Update(ctx context.Context, id int64, title string, folderID *int64, summaryPromptReminder *string, sortOrder *int64) (model.Feed, error) {
 	feed, err := s.feeds.GetByID(ctx, id)
 	if err != nil {
@@ -584,6 +956,10 @@ func (s *feedService) Update(ctx context.Context, id int64, title string, folder
 			return model.Feed{}, ErrNotFound
 		}
 		return model.Feed{}, fmt.Errorf("get feed: %w", err)
+	}
+	// 托管订阅不允许绕过网关直接改标题/文件夹：统一走 UpdateFeed（先远端后本地）。
+	if feed.IsPluginSource() && s.syncFeeds != nil {
+		return s.UpdateFeed(ctx, FeedUpdateInput{ID: id, Title: title, FolderID: folderID, SummaryPromptReminder: summaryPromptReminder, SortOrder: sortOrder})
 	}
 
 	// 纯拖动排序：前端只传 sortOrder、不带 title。只改 sort_order，
@@ -664,19 +1040,67 @@ func (s *feedService) MoveToFolder(ctx context.Context, id int64, folderID *int6
 		}
 		return model.Feed{}, fmt.Errorf("get feed: %w", err)
 	}
+	if feed.IsPluginSource() && s.syncFeeds != nil {
+		if err := s.syncFeeds.ManagedFeedUnavailableError(ctx, id); err != nil {
+			return model.Feed{}, managedFeedUnavailableActionError(err, "无法移动订阅所属文件夹")
+		}
+	}
+
+	var folder *model.Folder
 	if folderID != nil {
-		folder, err := s.folders.GetByID(ctx, *folderID)
+		loaded, err := s.folders.GetByID(ctx, *folderID)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return model.Feed{}, ErrNotFound
 			}
 			return model.Feed{}, fmt.Errorf("check folder: %w", err)
 		}
-		// 与 Update 同一口径：订阅类型必须和文件夹类型一致，否则挪进去就看不见这条了
-		if folder.Type != feed.Type {
-			logger.Warn("feed type mismatch with folder type", "module", "service", "action", "move", "resource", "feed", "result", "failed", "feed_id", id, "folder_id", *folderID, "folder_type", folder.Type, "feed_type", feed.Type)
-			return model.Feed{}, ErrInvalid
+		folder = &loaded
+	}
+
+	if feed.IsPluginSource() {
+		if s.syncFeeds == nil {
+			return model.Feed{}, &SyncSourceError{Code: plugin.SyncErrorCodeUpstream, Message: "宿主未接同步源订阅写能力"}
 		}
+		var folderName *string
+		if folder != nil {
+			pluginID, err := s.syncFeeds.ManagedPluginID(ctx, id)
+			if err != nil {
+				return model.Feed{}, err
+			}
+			if err := s.syncFeeds.ValidateManagedFolder(ctx, pluginID, folder); err != nil {
+				return model.Feed{}, err
+			}
+			name := folder.Name
+			folderName = &name
+		} else {
+			root := ""
+			folderName = &root
+		}
+		remote, err := s.syncFeeds.UpdateRemoteFeed(ctx, feed, plugin.SyncFeedUpdateRequest{Folder: folderName})
+		if err != nil {
+			return model.Feed{}, err
+		}
+		targetID := folderID
+		if remoteFolder := strings.TrimSpace(remote.Feed.Folder); remoteFolder != "" {
+			targetID, err = s.resolveManagedFolderID(ctx, remoteFolder)
+			if err != nil {
+				return model.Feed{}, err
+			}
+		}
+		feed.FolderID = targetID
+		updated, err := s.feeds.Update(ctx, feed)
+		if err != nil {
+			logger.Error("managed feed move failed", "module", "service", "action", "move", "resource", "feed", "result", "failed", "feed_id", id, "error", err)
+			return model.Feed{}, err
+		}
+		logger.Info("managed feed moved", "module", "service", "action", "move", "resource", "feed", "result", "ok", "feed_id", updated.ID, "folder_id", targetID)
+		return updated, nil
+	}
+
+	if folder != nil && folder.Type != feed.Type {
+		logger.Warn("feed type mismatch with folder type", "module", "service", "action", "move", "resource", "feed", "result", "failed", "feed_id", id, "folder_id", *folderID, "folder_type", folder.Type, "feed_type", feed.Type)
+		return model.Feed{}, ErrInvalid
 	}
 	feed.FolderID = folderID
 	updated, err := s.feeds.Update(ctx, feed)
@@ -866,6 +1290,40 @@ func (s *feedService) UpdateURL(ctx context.Context, id int64, feedURL string) (
 		}
 		return model.Feed{}, fmt.Errorf("get feed: %w", err)
 	}
+	if feed.IsPluginSource() {
+		if s.syncFeeds == nil {
+			return model.Feed{}, &SyncSourceError{Code: plugin.SyncErrorCodeUpstream, Message: "宿主未接同步源订阅写能力"}
+		}
+		if feed.URL == trimmed {
+			return feed, nil
+		}
+		if err := s.syncFeeds.ManagedFeedUnavailableError(ctx, id); err != nil {
+			return model.Feed{}, managedFeedUnavailableActionError(err, "无法修改订阅地址")
+		}
+		existing, err := s.feeds.FindByURL(ctx, trimmed)
+		if err != nil {
+			return model.Feed{}, fmt.Errorf("find feed by url: %w", err)
+		}
+		if existing != nil && existing.ID != id {
+			return model.Feed{}, &FeedURLConflictError{Feed: *existing}
+		}
+		remote, err := s.syncFeeds.UpdateRemoteFeed(ctx, feed, plugin.SyncFeedUpdateRequest{URL: &trimmed})
+		if err != nil {
+			return model.Feed{}, err
+		}
+		if u := strings.TrimSpace(remote.Feed.URL); u != "" {
+			feed.URL = u
+		} else {
+			feed.URL = trimmed
+		}
+		updated, err := s.feeds.Update(ctx, feed)
+		if err != nil {
+			logger.Error("managed feed url update failed", "module", "service", "action", "update", "resource", "feed", "result", "failed", "feed_id", id, "error", err)
+			return model.Feed{}, err
+		}
+		logger.Info("managed feed url updated", "module", "service", "action", "update", "resource", "feed", "result", "ok", "feed_id", updated.ID)
+		return updated, nil
+	}
 	if feed.URL == trimmed {
 		return feed, nil
 	}
@@ -902,15 +1360,33 @@ func normalizeSummaryPromptReminder(raw string) (*string, error) {
 }
 
 func (s *feedService) Delete(ctx context.Context, id int64) error {
-	if _, err := s.feeds.GetByID(ctx, id); err != nil {
+	feed, err := s.feeds.GetByID(ctx, id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		return fmt.Errorf("get feed: %w", err)
 	}
+	if feed.IsPluginSource() {
+		if s.syncFeeds != nil {
+			if err := s.syncFeeds.ManagedFeedUnavailableError(ctx, id); err != nil {
+				return managedFeedUnavailableActionError(err, "无法删除该订阅")
+			}
+			// 先删远端；插件停用/未授权/不可达等失败保留本地订阅，不静默丢。
+			if err := s.syncFeeds.DeleteRemoteFeed(ctx, feed); err != nil {
+				return err
+			}
+		}
+	}
 	if err := s.feeds.Delete(ctx, id); err != nil {
 		logger.Error("feed delete failed", "module", "service", "action", "delete", "resource", "feed", "result", "failed", "feed_id", id, "error", err)
 		return err
+	}
+	if feed.IsPluginSource() && s.syncFeeds != nil {
+		// 级联兜底：显式清掉映射（FK 已级联，这里防孤儿映射）。
+		if err := s.syncFeeds.UnlinkManagedFeed(ctx, id); err != nil {
+			logger.Warn("managed feed unlink cleanup failed", "module", "service", "action", "delete", "resource", "feed", "feed_id", id, "error", err)
+		}
 	}
 	// P4-1 级联：订阅删除连带级联删掉的条目，其条目级插件数据一并清掉（best-effort）。
 	s.cleanupOrphanPluginData(ctx)
@@ -937,20 +1413,52 @@ func (s *feedService) DeleteBatch(ctx context.Context, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	// Delete and check affected rows to detect missing IDs
-	affected, err := s.feeds.DeleteBatch(ctx, ids)
+	feeds, err := s.feeds.GetByIDs(ctx, ids)
 	if err != nil {
-		logger.Error("feed batch delete failed", "module", "service", "action", "delete", "resource", "feed", "result", "failed", "count", len(ids), "error", err)
+		return fmt.Errorf("get feeds for delete: %w", err)
+	}
+	// 两阶段：托管订阅先逐个删远端（失败保留本地），成功的连同本地一起删；本地 RSS/MCP 直接进本地批次。
+	localIDs := make([]int64, 0, len(feeds))
+	var firstRemoteErr error
+	for _, feed := range feeds {
+		if feed.IsPluginSource() && s.syncFeeds != nil {
+			if err := s.syncFeeds.ManagedFeedUnavailableError(ctx, feed.ID); err != nil {
+				if firstRemoteErr == nil {
+					firstRemoteErr = managedFeedUnavailableActionError(err, "无法删除该订阅")
+				}
+				continue
+			}
+			if err := s.syncFeeds.DeleteRemoteFeed(ctx, feed); err != nil {
+				if firstRemoteErr == nil {
+					firstRemoteErr = err
+				}
+				continue
+			}
+		}
+		localIDs = append(localIDs, feed.ID)
+	}
+	// Delete and check affected rows to detect missing IDs
+	affected, err := s.feeds.DeleteBatch(ctx, localIDs)
+	if err != nil {
+		// 远端已删的托管订阅若本地删除失败，远端残留会在下一轮 pull 对账时重新拉回（自愈合），这里记可对账错误。
+		logger.Error("feed batch delete failed; remote-managed feeds may already be deleted and will reconcile on next sync", "module", "service", "action", "delete", "resource", "feed", "result", "failed", "count", len(ids), "error", err)
 		return err
 	}
-	if affected != int64(len(ids)) {
-		logger.Warn("feed batch delete missing", "module", "service", "action", "delete", "resource", "feed", "result", "failed", "count", len(ids), "affected", affected)
+	if affected != int64(len(localIDs)) {
+		logger.Warn("feed batch delete missing", "module", "service", "action", "delete", "resource", "feed", "result", "failed", "count", len(localIDs), "affected", affected)
 		return ErrNotFound
+	}
+	if s.syncFeeds != nil {
+		for _, id := range localIDs {
+			if err := s.syncFeeds.UnlinkManagedFeed(ctx, id); err != nil {
+				logger.Warn("managed feed unlink cleanup failed", "module", "service", "action", "delete", "resource", "feed", "feed_id", id, "error", err)
+			}
+		}
 	}
 	// P4-1 级联：批量删除连带级联删掉的条目，其条目级插件数据一并清掉（best-effort）。
 	s.cleanupOrphanPluginData(ctx)
-	logger.Info("feed batch deleted", "module", "service", "action", "delete", "resource", "feed", "result", "ok", "count", len(ids))
-	return nil
+	logger.Info("feed batch deleted", "module", "service", "action", "delete", "resource", "feed", "result", "ok", "count", len(localIDs))
+	return firstRemoteErr
 }
 
 // cleanupOrphanPluginData 清扫已删条目残留的条目级插件数据；清理器未接或扫库失败都不回滚主流程。
@@ -1621,6 +2129,41 @@ type FeedURLConflictError struct {
 
 func (e *FeedURLConflictError) Error() string {
 	return "feed url already used by another subscription"
+}
+
+// FeedStats：订阅条目统计（编辑订阅弹窗顶部统计条）。
+// LatestEntryAt 为 nil 表示该订阅没有可解析发布时间的条目（前端显示 —）。
+// WeeklyCounts 为过去 4 个 7 天桶的条目数（旧→新，索引 0 最旧、3 本周）。
+type FeedStats struct {
+	LatestEntryAt *string `json:"latestEntryAt"`
+	EntriesPerDay float64 `json:"entriesPerDay"`
+	WeeklyCounts  [4]int  `json:"weeklyCounts"`
+}
+
+// GetStats 统计订阅条目概况。口径：只看 published_at（未读/已读不计入）；
+// 近 28 天日均 = 窗口内条数 / 28，四舍五入保留 1 位小数；feed 不存在返回 ErrNotFound。
+func (s *feedService) GetStats(ctx context.Context, id int64) (FeedStats, error) {
+	if _, err := s.feeds.GetByID(ctx, id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return FeedStats{}, ErrNotFound
+		}
+		return FeedStats{}, fmt.Errorf("get feed: %w", err)
+	}
+	snapshot, err := s.feeds.GetStats(ctx, id, time.Now().UTC())
+	if err != nil {
+		return FeedStats{}, fmt.Errorf("get feed stats: %w", err)
+	}
+	var latest *string
+	if snapshot.LatestEntryAt != nil {
+		formatted := snapshot.LatestEntryAt.UTC().Format(time.RFC3339)
+		latest = &formatted
+	}
+	perDay := math.Round((float64(snapshot.RecentCount)/28)*10) / 10
+	return FeedStats{
+		LatestEntryAt: latest,
+		EntriesPerDay: perDay,
+		WeeklyCounts:  snapshot.WeeklyCounts,
+	}, nil
 }
 
 // FeedMergeSide：弹框里一侧的情况

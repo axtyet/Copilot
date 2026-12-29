@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ENTRY_VIEW_OPTIONS_PANEL_WIDTH,
   useEntryViewOptionsStore,
+  type EntryViewOptionsView,
 } from "@/stores/entry-view-options-store";
 import { EntryViewOptions, EntryViewOptionsPanel } from "./EntryViewOptions";
 
@@ -22,6 +23,28 @@ const state = vi.hoisted(() => ({
   videoLayout: "grid",
   articlePushDirection: "right",
   articleCoverList: false,
+  fetchReadableByView: { article: false } as Record<string, boolean>,
+  expandLongByView: { social: false } as Record<string, boolean>,
+  pictureMultiStack: false,
+  hoverRowHeight: "compact",
+  hoverImageSize: "small",
+  hoverMultiImage: { rowWheel: true, floatWheel: false, hSwipe: false },
+  recommendMediaInlineHeader: false,
+  cardImageSize: "small",
+  cardPreviewLines: 2,
+  articleListRowHeight: "compact",
+  articlePaneFrame: "subtle",
+  articleMobileFullTitle: false,
+  articleQuickActionMode: "expand",
+  timelineSingleSideByView: {} as Record<string, boolean>,
+  timelineGranularityByView: {} as Record<string, string>,
+  timelineTimeBasisByView: {} as Record<string, string>,
+  notificationBodyOnHover: false,
+  videoColumns: "auto",
+  experimentalFeaturesEnabled: false,
+  experimentalPictureHover: false,
+  experimentalArticleRows: false,
+  language: "zh",
 }));
 
 const actions = vi.hoisted(() => ({
@@ -37,6 +60,62 @@ const actions = vi.hoisted(() => ({
   setArticleCoverList: vi.fn((cover: boolean) => {
     state.articleCoverList = cover;
   }),
+  setFetchReadableForView: vi.fn((view: string, enabled: boolean) => {
+    state.fetchReadableByView = { ...state.fetchReadableByView, [view]: enabled };
+  }),
+  setExpandLongForView: vi.fn((view: string, enabled: boolean) => {
+    state.expandLongByView = { ...state.expandLongByView, [view]: enabled };
+  }),
+  setCardImageSize: vi.fn((size: string) => {
+    state.cardImageSize = size;
+  }),
+  setCardPreviewLines: vi.fn((lines: number) => {
+    state.cardPreviewLines = lines;
+  }),
+  setArticleListRowHeight: vi.fn((height: string) => {
+    state.articleListRowHeight = height;
+  }),
+  setArticlePaneFrame: vi.fn((frame: string) => {
+    state.articlePaneFrame = frame;
+  }),
+  setArticleMobileFullTitle: vi.fn((enabled: boolean) => {
+    state.articleMobileFullTitle = enabled;
+  }),
+  setArticleQuickActionMode: vi.fn((mode: string) => {
+    state.articleQuickActionMode = mode;
+  }),
+  setHoverRowHeight: vi.fn((height: string) => {
+    state.hoverRowHeight = height;
+  }),
+  setHoverImageSize: vi.fn((size: string) => {
+    state.hoverImageSize = size;
+  }),
+  setTimelineSingleSideForView: vi.fn((view: string, enabled: boolean) => {
+    state.timelineSingleSideByView = {
+      ...state.timelineSingleSideByView,
+      [view]: enabled,
+    };
+  }),
+  setTimelineGranularityForView: vi.fn((view: string, granularity: string) => {
+    state.timelineGranularityByView = {
+      ...state.timelineGranularityByView,
+      [view]: granularity,
+    };
+  }),
+  setTimelineTimeBasisForView: vi.fn((view: string, basis: string) => {
+    state.timelineTimeBasisByView = {
+      ...state.timelineTimeBasisByView,
+      [view]: basis,
+    };
+  }),
+}));
+
+const readDecision = vi.hoisted(() => ({
+  byView: {} as Record<string, string>,
+  defaults: {} as Record<string, string>,
+  setDecision: vi.fn((view: string, decision: string) => {
+    readDecision.byView[view] = decision;
+  }),
 }));
 
 const setUISetting = vi.hoisted(() =>
@@ -50,6 +129,7 @@ const setUISetting = vi.hoisted(() =>
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string) => key,
+    i18n: { language: state.language },
   }),
 }));
 
@@ -57,10 +137,30 @@ vi.mock("@/hooks/useUISettings", () => ({
   useUISettingKey: (key: string) => state[key as keyof typeof state],
   useUISettingActions: () => actions,
   setUISetting,
+  resolvePictureLayout: (value: unknown) => (value === "hover" ? "hover" : "grid"),
+  resolveExperimentalLayoutVisibility: (input: {
+    experimentalFeaturesEnabled?: boolean;
+    experimentalPictureHover?: boolean;
+    experimentalArticleRows?: boolean;
+  }) => ({
+    articleRows: Boolean(
+      input.experimentalFeaturesEnabled && input.experimentalArticleRows,
+    ),
+    pictureHover: Boolean(
+      input.experimentalFeaturesEnabled && input.experimentalPictureHover,
+    ),
+  }),
+}));
+
+vi.mock("@/hooks/useReadDecisionSetting", () => ({
+  useReadDecisionSetting: () => ({
+    getDecision: (view: string) => readDecision.byView[view] ?? "clickOnly",
+    setDecision: readDecision.setDecision,
+  }),
 }));
 
 function OptionsHarness(props: {
-  view: "article" | "notification" | "picture" | "video";
+  view: EntryViewOptionsView;
   current: string;
   order: readonly string[];
 }) {
@@ -73,7 +173,7 @@ function OptionsHarness(props: {
 }
 
 function renderOptions(props: {
-  view: "article" | "notification" | "picture" | "video";
+  view: EntryViewOptionsView;
   current: string;
   order: readonly string[];
 }) {
@@ -93,6 +193,29 @@ function resetState() {
   state.videoLayout = "grid";
   state.articlePushDirection = "right";
   state.articleCoverList = false;
+  state.fetchReadableByView = { article: false };
+  state.expandLongByView = { social: false };
+  state.pictureMultiStack = false;
+  state.hoverRowHeight = "compact";
+  state.hoverImageSize = "small";
+  state.hoverMultiImage = { rowWheel: true, floatWheel: false, hSwipe: false };
+  state.recommendMediaInlineHeader = false;
+  state.cardImageSize = "small";
+  state.cardPreviewLines = 2;
+  state.articleListRowHeight = "compact";
+  state.articlePaneFrame = "subtle";
+  state.articleMobileFullTitle = false;
+  state.articleQuickActionMode = "expand";
+  state.timelineSingleSideByView = {};
+  state.timelineGranularityByView = {};
+  state.timelineTimeBasisByView = {};
+  state.notificationBodyOnHover = false;
+  state.videoColumns = "auto";
+  state.experimentalFeaturesEnabled = false;
+  state.experimentalPictureHover = false;
+  state.experimentalArticleRows = false;
+  readDecision.byView = {};
+  state.language = "zh";
 }
 
 describe("EntryViewOptions · 布局档位", () => {
@@ -345,29 +468,29 @@ describe("EntryViewOptions · 关闭与样式约束", () => {
     ).not.toMatch(/hover:|group-hover:|transition|scale|translate/);
   });
 
-  it("紧凑尺寸：面板宽 250px、布局缩略图 36×24、方向缩略图 32×20", () => {
+  it("尺寸：面板宽 300px、布局图示放大到 56×35、方向图示放大到 48×30", () => {
     renderOptions({
       view: "article",
       current: "list",
       order: ["list", "inoreader", "rows"],
     });
     const dialog = openPanel();
-    expect(ENTRY_VIEW_OPTIONS_PANEL_WIDTH).toBe(250);
-    expect(dialog.style.width).toBe("250px");
+    expect(ENTRY_VIEW_OPTIONS_PANEL_WIDTH).toBe(300);
+    expect(dialog.style.width).toBe("300px");
     const layoutThumb = within(dialog)
       .getByTestId("view-option-list")
       .querySelector("svg");
-    expect(layoutThumb?.getAttribute("class")).toContain("h-6 w-9");
+    expect(layoutThumb?.getAttribute("class")).toContain("h-[35px] w-14");
     const directionThumb = within(dialog)
       .getByTestId("push-direction-right")
       .querySelector("svg");
-    expect(directionThumb?.getAttribute("class")).toContain("h-5 w-8");
+    expect(directionThumb?.getAttribute("class")).toContain("h-[30px] w-12");
     const layoutBox = within(dialog).getByTestId("view-option-list")
       .firstElementChild as HTMLElement;
-    expect(layoutBox.className).toContain("h-10");
+    expect(layoutBox.className).toContain("h-14");
     const directionBox = within(dialog).getByTestId("push-direction-right")
       .firstElementChild as HTMLElement;
-    expect(directionBox.className).toContain("h-9");
+    expect(directionBox.className).toContain("h-12");
   });
 
   it("打开时按触发按钮 rect 记录 fixed 锚点，后续切选项不改坐标", () => {
@@ -398,7 +521,7 @@ describe("EntryViewOptions · 关闭与样式约束", () => {
       expect(after).toBe(dialog);
       expect(after.style.left).toBe("120px");
       expect(after.style.top).toBe("64px");
-      expect(after.style.width).toBe("250px");
+      expect(after.style.width).toBe("300px");
     } finally {
       getRect.mockRestore();
     }
@@ -650,4 +773,435 @@ describe("EntryViewOptions · 宿主重挂保持与边界", () => {
     ).toBeTruthy();
     expect(within(dialog).queryByRole("radio")).toBeNull();
   });
+});
+
+describe("EntryViewOptions · 视图标签与按视图设置", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetState();
+  });
+
+  it("英文 locale 下 7 个视图标签改为两行网格，避免 300px 面板内横向溢出", () => {
+    state.language = "en";
+    renderOptions({
+      view: "article",
+      current: "list",
+      order: ["list", "inoreader"],
+    });
+    const dialog = openPanel();
+    const tablist = within(dialog).getByRole("tablist", {
+      name: "entry.view_options_switch_view",
+    });
+    expect(tablist.className).toContain("grid-cols-12");
+    expect(tablist.className).not.toContain("[&>button]:flex-1");
+    expect(within(tablist).getAllByRole("tab")).toHaveLength(7);
+  });
+
+  it("中文 locale 下 7 个视图标签保持单行等分", () => {
+    renderOptions({
+      view: "article",
+      current: "list",
+      order: ["list", "inoreader"],
+    });
+    const dialog = openPanel();
+    const tablist = within(dialog).getByRole("tablist", {
+      name: "entry.view_options_switch_view",
+    });
+    expect(tablist.className).not.toContain("grid-cols-12");
+    expect(tablist.className).toContain("[&>button]:flex-1");
+  });
+
+  it("顶部提供 7 个视图标签；切换标签显示对应视图的布局与设置，面板不关闭也不换 DOM", () => {
+    renderOptions({
+      view: "article",
+      current: "list",
+      order: ["list", "inoreader"],
+    });
+    const dialog = openPanel();
+    const tablist = within(dialog).getByRole("tablist", {
+      name: "entry.view_options_switch_view",
+    });
+    const tabs = within(tablist).getAllByRole("tab");
+    expect(tabs).toHaveLength(7);
+    expect(
+      within(tablist).getByRole("tab", {
+        name: "appearance_view.view_tab_article",
+      }).getAttribute("aria-selected"),
+    ).toBe("true");
+
+    // 切到图片视图：布局卡换成图片档位，文章专属的推入方向消失，显示图片视图设置
+    fireEvent.click(
+      within(tablist).getByRole("tab", {
+        name: "appearance_view.view_tab_picture",
+      }),
+    );
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(within(dialog).getByTestId("view-option-grid")).toBeTruthy();
+    expect(within(dialog).queryByTestId("push-direction-right")).toBeNull();
+    expect(within(dialog).getByText("appearance_view.picture_multi_stack")).toBeTruthy();
+    expect(within(dialog).getByRole("tablist", { name: "appearance_view.read_decision" })).toBeTruthy();
+
+    // 切到播客视图：没有布局档位与专属设置，只保留已读判定
+    fireEvent.click(
+      within(tablist).getByRole("tab", {
+        name: "appearance_view.view_tab_podcast",
+      }),
+    );
+    expect(within(dialog).queryByRole("group", { name: "entry.view_options_layout" })).toBeNull();
+    expect(within(dialog).getByRole("tablist", { name: "appearance_view.read_decision" })).toBeTruthy();
+    // 播客的已读判定含「播完自动标已读」
+    fireEvent.click(
+      within(dialog).getByRole("tab", { name: "appearance_view.read_decision_onFinish" }),
+    );
+    expect(readDecision.setDecision).toHaveBeenCalledWith("podcast", "onFinish");
+  });
+
+  it("推荐视图：媒体布局切换写入 recommendMediaInlineHeader，并带已读判定", () => {
+    renderOptions({
+      view: "article",
+      current: "list",
+      order: ["list", "inoreader"],
+    });
+    const dialog = openPanel();
+    const tablist = within(dialog).getByRole("tablist", {
+      name: "entry.view_options_switch_view",
+    });
+    fireEvent.click(
+      within(tablist).getByRole("tab", {
+        name: "appearance_view.view_tab_recommended",
+      }),
+    );
+    expect(within(dialog).queryByRole("group", { name: "entry.view_options_layout" })).toBeNull();
+    fireEvent.click(
+      within(dialog).getByRole("tab", {
+        name: "appearance_view.recommend_media_layout_right",
+      }),
+    );
+    expect(setUISetting).toHaveBeenCalledWith("recommendMediaInlineHeader", true);
+    expect(
+      within(dialog).getByRole("tab", {
+        name: "appearance_view.read_decision_followEntryView",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("文章视图（列表布局）：展示可读正文抓取、配图/摘要行数，切换即写回设置", () => {
+    renderOptions({
+      view: "article",
+      current: "list",
+      order: ["list", "inoreader", "rows"],
+    });
+    const dialog = openPanel();
+    expect(within(dialog).getByText("appearance_view.fetch_readable")).toBeTruthy();
+    expect(within(dialog).getByText("appearance_reading.card_image")).toBeTruthy();
+    expect(within(dialog).getByText("appearance_reading.preview_lines")).toBeTruthy();
+
+    fireEvent.click(
+      within(dialog).getByRole("tab", { name: "appearance_view.on" }),
+    );
+    expect(actions.setFetchReadableForView).toHaveBeenCalledWith("article", true);
+
+    fireEvent.click(
+      within(dialog).getByRole("tab", { name: "appearance_reading.card_image_large" }),
+    );
+    expect(actions.setCardImageSize).toHaveBeenCalledWith("large");
+
+    const previewGroup = within(dialog).getByRole("tablist", {
+      name: "appearance_reading.preview_lines",
+    });
+    fireEvent.click(
+      within(previewGroup).getByRole("tab", { name: "3" }),
+    );
+    expect(actions.setCardPreviewLines).toHaveBeenCalledWith(3);
+  });
+
+  it("文章视图（Inoreader 列表布局）：展示行高、正文面板边框、移动端完整标题、快捷操作", () => {
+    state.articleLayout = "inoreader";
+    renderOptions({
+      view: "article",
+      current: "inoreader",
+      order: ["list", "inoreader"],
+    });
+    const dialog = openPanel();
+    expect(within(dialog).getByText("appearance_view.article_list_row_height")).toBeTruthy();
+    expect(within(dialog).getByText("appearance_view.article_pane_frame")).toBeTruthy();
+    expect(within(dialog).getByText("appearance_view.article_mobile_full_title")).toBeTruthy();
+    expect(within(dialog).getByText("appearance_view.article_quick_actions")).toBeTruthy();
+    expect(within(dialog).queryByText("appearance_reading.card_image")).toBeNull();
+
+    fireEvent.click(
+      within(dialog).getByRole("tab", {
+        name: "appearance_view.article_list_row_height_comfortable",
+      }),
+    );
+    expect(actions.setArticleListRowHeight).toHaveBeenCalledWith("comfortable");
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("tablist", {
+          name: "appearance_view.article_pane_frame",
+        }),
+      ).getByRole("tab", { name: "appearance_view.article_pane_frame_full" }),
+    );
+    expect(actions.setArticlePaneFrame).toHaveBeenCalledWith("full");
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("tablist", {
+          name: "appearance_view.article_mobile_full_title",
+        }),
+      ).getByRole("tab", { name: "appearance_view.on" }),
+    );
+    expect(actions.setArticleMobileFullTitle).toHaveBeenCalledWith(true);
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("tablist", {
+          name: "appearance_view.article_quick_actions",
+        }),
+      ).getByRole("tab", { name: "appearance_view.article_quick_actions_hover" }),
+    );
+    expect(actions.setArticleQuickActionMode).toHaveBeenCalledWith("hover");
+  });
+
+  it("通知视图：时间线单侧、正文、时间粒度与时间基准全部在浮层内可设", () => {
+    renderOptions({
+      view: "notification",
+      current: "timeline",
+      order: ["timeline", "cards"],
+    });
+    const dialog = openPanel();
+    expect(within(dialog).getByText("appearance_view.timeline_single_side")).toBeTruthy();
+    expect(within(dialog).getByText("appearance_view.notification_body")).toBeTruthy();
+    expect(within(dialog).getByText("appearance_view.timeline_granularity")).toBeTruthy();
+    expect(within(dialog).getByText("appearance_view.timeline_time_basis")).toBeTruthy();
+
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("tablist", {
+          name: "appearance_view.timeline_single_side",
+        }),
+      ).getByRole("tab", { name: "appearance_view.off" }),
+    );
+    expect(actions.setTimelineSingleSideForView).toHaveBeenCalledWith(
+      "notification",
+      false,
+    );
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("tablist", {
+          name: "appearance_view.notification_body",
+        }),
+      ).getByRole("tab", { name: "appearance_view.notification_body_hover" }),
+    );
+    expect(setUISetting).toHaveBeenCalledWith("notificationBodyOnHover", true);
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("tablist", {
+          name: "appearance_view.timeline_granularity",
+        }),
+      ).getByRole("tab", { name: "appearance_view.timeline_granularity_day" }),
+    );
+    expect(actions.setTimelineGranularityForView).toHaveBeenCalledWith(
+      "notification",
+      "day",
+    );
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("tablist", {
+          name: "appearance_view.timeline_time_basis",
+        }),
+      ).getByRole("tab", { name: "appearance_view.timeline_time_basis_fetched" }),
+    );
+    expect(actions.setTimelineTimeBasisForView).toHaveBeenCalledWith(
+      "notification",
+      "fetched",
+    );
+  });
+
+  it("图片视图（宫格布局）：展示多图叠放开关；切到悬停布局展示行高/图大小/多图范围", () => {
+    state.experimentalFeaturesEnabled = true;
+    state.experimentalPictureHover = true;
+    renderOptions({
+      view: "picture",
+      current: "grid",
+      order: ["grid", "hover"],
+    });
+    const dialog = openPanel();
+    expect(within(dialog).getByText("appearance_view.picture_multi_stack")).toBeTruthy();
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("tablist", {
+          name: "appearance_view.picture_multi_stack",
+        }),
+      ).getByRole("tab", { name: "appearance_view.on" }),
+    );
+    expect(setUISetting).toHaveBeenCalledWith("pictureMultiStack", true);
+    // 宫格布局下不显示悬停布局的设置
+    expect(within(dialog).queryByText("appearance_view.hover_row_height")).toBeNull();
+
+    fireEvent.click(within(dialog).getByTestId("view-option-hover"));
+    expect(actions.setPictureLayout).toHaveBeenCalledWith("hover");
+  });
+
+  it("图片视图（悬停布局）：展示行高、图大小与多图范围三个开关", () => {
+    state.experimentalFeaturesEnabled = true;
+    state.experimentalPictureHover = true;
+    state.pictureLayout = "hover";
+    renderOptions({
+      view: "picture",
+      current: "hover",
+      order: ["grid", "hover"],
+    });
+    const dialog = openPanel();
+    expect(within(dialog).getByText("appearance_view.hover_row_height")).toBeTruthy();
+    expect(within(dialog).getByText("appearance_view.hover_image_size")).toBeTruthy();
+    expect(within(dialog).getByText("appearance_view.hover_multi_scope")).toBeTruthy();
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("tablist", {
+          name: "appearance_view.hover_row_height",
+        }),
+      ).getByRole("tab", { name: "appearance_view.hover_row_height_comfortable" }),
+    );
+    expect(actions.setHoverRowHeight).toHaveBeenCalledWith("comfortable");
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("tablist", {
+          name: "appearance_view.hover_multi_float_wheel",
+        }),
+      ).getByRole("tab", { name: "appearance_view.on" }),
+    );
+    expect(setUISetting).toHaveBeenCalledWith("hoverMultiImage", {
+      rowWheel: true,
+      floatWheel: true,
+      hSwipe: false,
+    });
+  });
+
+  it("社交视图：展开长文开关；视频视图：网格布局时可设每行视频数，列表布局时隐藏", () => {
+    renderOptions({
+      view: "article",
+      current: "list",
+      order: ["list", "inoreader"],
+    });
+    const dialog = openPanel();
+    const tablist = within(dialog).getByRole("tablist", {
+      name: "entry.view_options_switch_view",
+    });
+
+    fireEvent.click(
+      within(tablist).getByRole("tab", {
+        name: "appearance_view.view_tab_social",
+      }),
+    );
+    expect(within(dialog).getByText("appearance_view.expand_long")).toBeTruthy();
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("tablist", {
+          name: "appearance_view.expand_long",
+        }),
+      ).getByRole("tab", { name: "appearance_view.on" }),
+    );
+    expect(actions.setExpandLongForView).toHaveBeenCalledWith("social", true);
+
+    fireEvent.click(
+      within(tablist).getByRole("tab", {
+        name: "appearance_view.view_tab_video",
+      }),
+    );
+    expect(within(dialog).getByText("appearance_view.video_columns")).toBeTruthy();
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("tablist", {
+          name: "appearance_view.video_columns",
+        }),
+      ).getByRole("tab", { name: "appearance_view.video_columns_3" }),
+    );
+    expect(setUISetting).toHaveBeenCalledWith("videoColumns", 3);
+
+    // 把视频布局设为列表，再回视频视图：列数设置应隐藏
+    fireEvent.click(
+      within(tablist).getByRole("tab", {
+        name: "appearance_view.view_tab_article",
+      }),
+    );
+    state.videoLayout = "list";
+    fireEvent.click(
+      within(tablist).getByRole("tab", {
+        name: "appearance_view.view_tab_video",
+      }),
+    );
+    expect(within(dialog).queryByText("appearance_view.video_columns")).toBeNull();
+  });
+});
+
+describe("EntryViewOptions · 全视图入口与默认标签", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetState();
+  });
+
+  const ALL_VIEWS: EntryViewOptionsView[] = [
+    "recommended",
+    "article",
+    "picture",
+    "notification",
+    "social",
+    "video",
+    "podcast",
+  ];
+  const LAYOUT_VIEWS: EntryViewOptionsView[] = [
+    "article",
+    "notification",
+    "picture",
+    "video",
+  ];
+
+  it.each(ALL_VIEWS)(
+    "%s 视图：触发按钮可打开面板，默认标签落在当前视图",
+    (view) => {
+      renderOptions({ view, current: "", order: [] });
+      const dialog = openPanel();
+      expect(dialog.getAttribute("data-view")).toBe(view);
+      expect(dialog.getAttribute("data-active-view")).toBe(view);
+      const tablist = within(dialog).getByRole("tablist", {
+        name: "entry.view_options_switch_view",
+      });
+      expect(
+        within(tablist)
+          .getByRole("tab", { name: `appearance_view.view_tab_${view}` })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+    },
+  );
+
+  it.each(ALL_VIEWS.filter((v) => !LAYOUT_VIEWS.includes(v)))(
+    "%s 为非布局视图：面板不渲染布局档位区块，缺 VIEW_CONFIG 不崩溃",
+    (view) => {
+      renderOptions({ view, current: "", order: [] });
+      const dialog = openPanel();
+      expect(
+        within(dialog).queryByRole("group", {
+          name: "entry.view_options_layout",
+        }),
+      ).toBeNull();
+      // 非布局视图仍带已读判定
+      expect(
+        within(dialog).getByRole("tablist", {
+          name: "appearance_view.read_decision",
+        }),
+      ).toBeTruthy();
+    },
+  );
+
+  it.each(LAYOUT_VIEWS)(
+    "%s 为布局视图：面板保留布局档位区块",
+    (view) => {
+      renderOptions({ view, current: "", order: [] });
+      const dialog = openPanel();
+      expect(
+        within(dialog).getByRole("group", {
+          name: "entry.view_options_layout",
+        }),
+      ).toBeTruthy();
+    },
+  );
 });

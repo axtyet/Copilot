@@ -8,10 +8,25 @@ const queryState = vi.hoisted(() => ({
   refetch: vi.fn(),
 }));
 
-const { deleteFeeds, refreshAllFeeds } = vi.hoisted(() => ({
-  deleteFeeds: vi.fn().mockResolvedValue(undefined),
-  refreshAllFeeds: vi.fn().mockResolvedValue(undefined),
-}));
+const { deleteFeeds, refreshAllFeeds, ApiError, triggerSyncSourceFeedsSync } =
+  vi.hoisted(() => {
+    class ApiError extends Error {
+      status: number;
+      constructor(status: number, message: string) {
+        super(message);
+        this.status = status;
+      }
+    }
+    return {
+      deleteFeeds: vi.fn().mockResolvedValue(undefined),
+      refreshAllFeeds: vi.fn().mockResolvedValue(undefined),
+      triggerSyncSourceFeedsSync: vi.fn(),
+      ApiError,
+    };
+  });
+
+// 记录弹层收到的 feed prop（真实 EditFeedDialog 在这里桩掉）
+const dialogFeed = vi.hoisted(() => ({ feed: null as Feed | null }));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -33,10 +48,15 @@ vi.mock("react-i18next", () => ({
         "feeds.last_update": "最后更新",
         "feeds.actions": "操作",
         "feeds.edit": "编辑",
+        "feeds.sync_source_badge": "同步源",
+        "feeds.sync_source_tooltip": "同步源：{{name}}",
       };
       let text = map[key] ?? key;
       if (params && typeof params.count !== "undefined") {
         text = text.replace("{{count}}", String(params.count));
+      }
+      if (params && typeof params.name !== "undefined") {
+        text = text.replace("{{name}}", String(params.name));
       }
       return text;
     },
@@ -54,19 +74,21 @@ vi.mock("@/hooks/useFeeds", () => ({
 vi.mock("@/api", () => ({
   deleteFeeds,
   refreshAllFeeds,
-  ApiError: class ApiError extends Error {
-    status: number;
-    constructor(status: number, message: string) {
-      super(message);
-      this.status = status;
-    }
-  },
+  ApiError,
 }));
+
+vi.mock("@/plugins/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/plugins/api")>();
+  return { ...actual, triggerSyncSourceFeedsSync };
+});
 
 vi.mock("@/lib/server-url", () => ({ apiUrl: () => "" }));
 
 vi.mock("@/components/settings/tabs/EditFeedDialog", () => ({
-  EditFeedDialog: () => null,
+  EditFeedDialog: (props: { feed: Feed | null }) => {
+    dialogFeed.feed = props.feed;
+    return null;
+  },
 }));
 
 vi.mock("@tanstack/react-query", async (importOriginal) => {
@@ -126,6 +148,13 @@ describe("FeedsSettings 订阅源设置", () => {
     queryState.refetch.mockReset();
     deleteFeeds.mockClear();
     refreshAllFeeds.mockClear();
+    triggerSyncSourceFeedsSync.mockReset();
+    triggerSyncSourceFeedsSync.mockResolvedValue({
+      synced: true,
+      lastFeedsSyncAt: "",
+      reason: "",
+    });
+    dialogFeed.feed = null;
   });
   afterEach(cleanup);
 
@@ -245,11 +274,136 @@ describe("FeedsSettings 订阅源设置", () => {
     expect(headerCheckbox.querySelector("svg")).toBeNull();
   });
 
+  it("同步源订阅可勾选、可全选、可批量删除；后端错误原文回显", async () => {
+    queryState.feeds = [
+      ...baseFeeds.map((f) => ({ ...f })),
+      makeFeed({
+        id: "f4",
+        title: "Miniflux 订阅",
+        url: "https://reader.example.com/feed.xml",
+        sourceType: "plugin",
+        syncSource: { pluginId: "miniflux", label: "Miniflux", icon: "miniflux" },
+      }),
+    ];
+    render(<FeedsSettings />);
+
+    const table = screen.getByRole("table");
+    const rows = within(table).getAllByRole("row").slice(1);
+    const managedRow = rows.find((row) =>
+      row.textContent?.includes("Miniflux 订阅"),
+    )!;
+    // 同步源改成图标右下角小角标：悬浮 / 读屏显示「同步源：Miniflux」，不再有文字徽标
+    const badge = managedRow.querySelector('[data-slot="sync-source-badge"]');
+    expect(badge).toBeTruthy();
+    expect(badge?.getAttribute("aria-label")).toBe("同步源：Miniflux");
+    expect(badge?.getAttribute("title")).toBe("同步源：Miniflux");
+    expect(within(managedRow).queryByText("同步源")).toBeNull();
+
+    const managedCheckbox = within(managedRow).getAllByRole(
+      "button",
+    )[0] as HTMLButtonElement;
+    // 托管订阅与本地订阅一样可勾选
+    expect(managedCheckbox.disabled).toBe(false);
+    fireEvent.click(managedCheckbox);
+    await waitFor(() =>
+      expect(getDeleteButton("删除 (1)").disabled).toBe(false),
+    );
+
+    // 表头全选纳入托管订阅（4 条）
+    const headerCheckbox = within(table).getAllByRole("button")[0]!;
+    fireEvent.click(headerCheckbox);
+    await waitFor(() =>
+      expect(getDeleteButton("删除 (4)").disabled).toBe(false),
+    );
+    fireEvent.click(getDeleteButton("删除 (4)"));
+    await waitFor(() => expect(deleteFeeds).toHaveBeenCalledTimes(1));
+    expect(new Set(deleteFeeds.mock.calls[0]![0] as string[])).toEqual(
+      new Set(["f1", "f2", "f3", "f4"]),
+    );
+  });
+
+  it("批量删除失败时回显后端错误原文", async () => {
+    queryState.feeds = [
+      makeFeed({ id: "f1", title: "AI News", url: "https://ai-news.example.com/rss" }),
+    ];
+    deleteFeeds.mockRejectedValueOnce(
+      new ApiError(409, "Miniflux 拒绝请求：订阅仍被分类使用"),
+    );
+    render(<FeedsSettings />);
+
+    const table = screen.getByRole("table");
+    const firstRow = within(table).getAllByRole("row")[1]!;
+    fireEvent.click(within(firstRow).getAllByRole("button")[0]!);
+    await waitFor(() =>
+      expect(getDeleteButton("删除 (1)").disabled).toBe(false),
+    );
+    fireEvent.click(getDeleteButton("删除 (1)"));
+
+    await waitFor(() =>
+      expect(
+        screen.getByText("Miniflux 拒绝请求：订阅仍被分类使用"),
+      ).toBeTruthy(),
+    );
+  });
+
   it("未勾选时删除按钮禁用；点击全部更新触发刷新", async () => {
     render(<FeedsSettings />);
     expect(getDeleteButton("删除 (0)").disabled).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "全部更新" }));
     await waitFor(() => expect(refreshAllFeeds).toHaveBeenCalledTimes(1));
+  });
+
+  it("plugin 订阅：点编辑先触发轻量同步，完成后把最新订阅传给弹层", async () => {
+    queryState.feeds = [
+      makeFeed({ id: "f1", title: "AI News", url: "https://ai-news.example.com/rss" }),
+      makeFeed({
+        id: "f4",
+        title: "Miniflux 订阅",
+        url: "https://reader.example.com/feed.xml",
+        sourceType: "plugin",
+        syncSource: { pluginId: "miniflux", label: "Miniflux" },
+      }),
+    ];
+    render(<FeedsSettings />);
+
+    const table = screen.getByRole("table");
+    const rows = within(table).getAllByRole("row").slice(1);
+    const managedRow = rows.find((row) => row.textContent?.includes("Miniflux 订阅"))!;
+    fireEvent.click(within(managedRow).getAllByRole("button")[1]!);
+
+    await waitFor(() => expect(triggerSyncSourceFeedsSync).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(dialogFeed.feed?.id).toBe("f4"));
+  });
+
+  it("本地订阅：点编辑不触发轻量同步，直接把订阅传给弹层", async () => {
+    render(<FeedsSettings />);
+
+    const table = screen.getByRole("table");
+    const firstRow = within(table).getAllByRole("row")[1]!;
+    fireEvent.click(within(firstRow).getAllByRole("button")[1]!);
+
+    expect(triggerSyncSourceFeedsSync).not.toHaveBeenCalled();
+    await waitFor(() => expect(dialogFeed.feed?.id).toBe("f1"));
+  });
+
+  it("plugin 订阅：轻量同步失败静默，仍打开弹层", async () => {
+    triggerSyncSourceFeedsSync.mockRejectedValueOnce(new Error("network"));
+    queryState.feeds = [
+      makeFeed({
+        id: "f4",
+        title: "Miniflux 订阅",
+        url: "https://reader.example.com/feed.xml",
+        sourceType: "plugin",
+        syncSource: { pluginId: "miniflux", label: "Miniflux" },
+      }),
+    ];
+    render(<FeedsSettings />);
+
+    const table = screen.getByRole("table");
+    const row = within(table).getAllByRole("row")[1]!;
+    fireEvent.click(within(row).getAllByRole("button")[1]!);
+
+    await waitFor(() => expect(dialogFeed.feed?.id).toBe("f4"));
   });
 });

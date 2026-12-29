@@ -391,7 +391,7 @@ case "${BOARD:-j417}" in
     j417|j418|j420|j421|j317|j318|j320|j321) ;; # T8027 (A12X/A12Z) uses 47-bit VA (T0SZ=17) -> keep stock 47-bit ISA_MASK
     *) _DSC_ISA_FLAGS=(--narrow-isa-mask) ;;    # T8020 (A12) uses 39-bit VA -> narrow ISA_MASK to 43-bit
 esac
-"$PYTHON" "$REPO/tools/patch_dsc.py" "$TARGET_DYLD" --ref-dsc "$DSC_DIR/dyld_shared_cache_arm64e" --cdhash-out "$SCRATCH_DIR/dsc_mac_${MB}/patched_dsc_cdhashes.txt" "${_DSC_ISA_FLAGS[@]}"
+"$PYTHON" "$REPO/tools/patch_dsc.py" "$TARGET_DYLD" --ref-dsc "$DSC_DIR/dyld_shared_cache_arm64e" --cdhash-out "$SCRATCH_DIR/dsc_mac_${MB}/patched_dsc_cdhashes.txt" ${_DSC_ISA_FLAGS[@]+"${_DSC_ISA_FLAGS[@]}"}
 cp "$SCRATCH_DIR/dsc_mac_${MB}/patched_dsc_cdhashes.txt" "$RETAG_CACHE/patched_dsc_cdhashes_${MB}.txt"
 rm -rf "$TARGET/System/Library/dyld"
 ln -sfn ../Volumes/Preboot/Cryptexes/OS/System/Library/dyld "$TARGET/System/Library/dyld"

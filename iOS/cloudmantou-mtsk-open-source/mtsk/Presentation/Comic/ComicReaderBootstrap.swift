@@ -160,6 +160,7 @@ struct ComicReaderBootstrapView: View {
                     bookTitle: context.title,
                     sessionSourceID: context.sourceID,
                     downloadProgressText: downloadText,
+                    isCatalogPresented: isCatalogPresented,
                     onOpenCatalog: {
                         if let onOpenCatalog {
                             onOpenCatalog()

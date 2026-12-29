@@ -90,7 +90,7 @@ struct PluginEditorView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
-        .background(KazumiPalette.heroBackground(for: colorScheme).ignoresSafeArea())
+        .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle(original.name.isEmpty ? "新建规则" : original.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -123,8 +123,14 @@ struct PluginEditorView: View {
                         .disabled(isSaving)
                     }
                 } label: {
-                    if isSaving { ProgressView() } else { Image(systemName: "ellipsis.circle") }
+                    if isSaving {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "ellipsis.circle")
+                            .foregroundStyle(Color.primary)
+                    }
                 }
+                .tint(.primary)
             }
         }
         .alert("无法保存", isPresented: Binding(

@@ -1,0 +1,1740 @@
+name: Daily Endurance
+
+on:
+  schedule:
+    # 03:23 Asia/Shanghai; GitHub schedules use UTC and may start late.
+    - cron: '23 19 * * *'
+  workflow_dispatch:
+    inputs:
+      validation_scope:
+        description: 'Full matrix, Daily workloads, or only the OpenSandbox database pair'
+        type: choice
+        options: [full, workload_only, opensandbox_only]
+        default: full
+      require_live_dify:
+        description: 'Also require the credentialed Dify Cloud check for a manual run'
+        type: boolean
+        default: false
+      extended_load:
+        description: 'Add sustained pressure and recovery to both database workloads'
+        type: boolean
+        default: false
+      include_long_soak:
+        description: 'Full scope only: also run 70 real minutes of mixed load (always on for scheduled Daily)'
+        type: boolean
+        default: false
+      perf_trace:
+        description: 'Collect local performance spans for the mixed workloads (adds diagnostic overhead)'
+        type: boolean
+        default: false
+      workload:
+        description: 'Run all three lanes (mixed, contracts, faults), or a single lane (both aliases all)'
+        type: choice
+        options: [all, both, mixed, contracts, faults]
+        default: all
+      scenario_groups:
+        description: 'Contracts lane: clean local groups (excludes faults), space separated; empty runs base cases'
+        type: string
+        default: 'resources lifecycle plugins'
+      extra_plugins:
+        description: 'Contracts lane: additional source plugin paths'
+        type: string
+        default: 'misc/EssentialCommands misc/FAQManager'
+      restart_services:
+        description: 'Faults lane: check owned Core and Runtime restarts once'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-endurance-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  core-matrix:
+    name: Core compatibility and regression
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/run-tests.yml
+    with:
+      daily_public: true
+      nightly_matrix: ${{ github.event_name == 'schedule' }}
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  nightly-hypothesis:
+    name: Nightly Hypothesis property and state-machine fuzz
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/nightly-hypothesis.yml
+
+  sdk-matrix:
+    name: SDK compatibility
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/sdk-tests.yml
+    with:
+      nightly_matrix: ${{ github.event_name == 'schedule' }}
+
+  sdk-box:
+    name: Real SDK Docker Box acceptance
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/sdk-box-docker.yml
+
+  lint:
+    name: Core static checks
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/lint.yml
+
+  dependency-contracts:
+    name: Dependency contracts
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/optional-contracts.yml
+
+  migrations:
+    name: SQLite and PostgreSQL migrations
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/test-migrations.yml
+
+  scheduled-tasks:
+    name: Scheduled tasks E2E and soak
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/scheduled-tasks-e2e-soak.yml
+    with:
+      frontend_covers_schedules: true
+      soak_seconds: '600'
+
+  workflow-stack:
+    name: Workflow full stack
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/workflow-e2e.yml
+    with:
+      stack_only: true
+
+  remote-runner-files:
+    name: Remote Runner file exchange
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/remote-runner-files.yml
+
+  frontend:
+    name: Full WebUI and browser regression
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/frontend-tests.yml
+
+  packaging:
+    name: Core packaging boundary and production image
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/core-packaging.yml
+
+  plugin-runner:
+    name: Official Runner compatibility
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/plugins-runner-tests.yml
+
+  plugin-knowledgeengine:
+    name: Official KnowledgeEngine compatibility
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/plugins-knowledgeengine-shared-tests.yml
+
+  plugin-misc:
+    name: Official misc plugin checks
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/plugins-misc-tests.yml
+
+  plugin-catalog:
+    name: Official plugin catalog contract
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/plugins-plugin-catalog.yml
+
+  opensandbox:
+    name: OpenSandbox regression
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full' || inputs.validation_scope == 'opensandbox_only'
+    uses: ./.github/workflows/opensandbox-mixload.yml
+    with:
+      extended_load: ${{ github.event_name == 'schedule' || inputs.extended_load }}
+      perf_trace: ${{ github.event_name == 'workflow_dispatch' && inputs.perf_trace }}
+
+  endurance:
+    if: inputs.validation_scope != 'opensandbox_only'
+    name: Daily mixed load, contracts, and fault drills
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SPACE__DISABLE_TELEMETRY: 'true'
+      ANONYMIZED_TELEMETRY: 'False'
+      WORKLOAD: ${{ github.event_name == 'schedule' && 'all' || inputs.workload }}
+      SCENARIO_GROUPS: ${{ github.event_name == 'schedule' && 'resources lifecycle plugins' || inputs.scenario_groups }}
+      EXTRA_PLUGINS: ${{ github.event_name == 'schedule' && 'misc/EssentialCommands misc/FAQManager' || inputs.extra_plugins }}
+      RESTART_SERVICES: ${{ github.event_name == 'schedule' || inputs.restart_services }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+      - name: Install locked dependencies
+        run: uv sync --dev --frozen
+      - uses: ./.github/actions/build-lbctl
+        id: lbctl
+      - name: Prepare sandbox image
+        run: docker pull python:3.12-alpine
+      - name: Run daily mixed load, contracts, and fault drills
+        id: execute
+        env:
+          LBCTL_BIN: ${{ steps.lbctl.outputs.binary }}
+          EXTENDED_LOAD: ${{ github.event_name == 'schedule' || inputs.extended_load }}
+          PERF_TRACE: ${{ github.event_name == 'workflow_dispatch' && inputs.perf_trace }}
+        run: |
+          case "$WORKLOAD" in
+            all|both|mixed|contracts|faults) ;;
+            *) echo "Unknown workload: $WORKLOAD" >&2; exit 2 ;;
+          esac
+          mkdir -p .qa/daily
+          printf '%s\n' "$WORKLOAD" > .qa/daily-workload.txt
+          rc=0
+          if [[ "$WORKLOAD" == all || "$WORKLOAD" == both || "$WORKLOAD" == mixed ]]; then
+            mkdir -p .qa/daily/mixed
+            printf 'mixed\n' > .qa/daily/mixed/daily-workload.txt
+            load_args=()
+            if [[ "$PERF_TRACE" == true ]]; then
+              load_args+=(--perf-trace)
+            fi
+            if [[ "$EXTENDED_LOAD" == true ]]; then
+              load_args+=(--load-profile tools/profiles/nightly-pressure.json --budget-seconds 2400)
+            fi
+            set +e
+            LANGBOT_QA_BOX_RSS_SHADOW="$EXTENDED_LOAD" uv run --no-sync python -m tools.runners.regression_ci \
+              --suite endurance "${load_args[@]}" --lbctl "$LBCTL_BIN" --plugins plugins --output .qa/daily/mixed/run
+            mixed_rc=$?
+            set -e
+            if (( mixed_rc == 0 )); then
+              printf 'success\n' > .qa/daily/mixed/step-outcome.txt
+            else
+              printf 'failure\n' > .qa/daily/mixed/step-outcome.txt
+              rc=$mixed_rc
+            fi
+          fi
+          if [[ "$WORKLOAD" == all || "$WORKLOAD" == both || "$WORKLOAD" == contracts ]]; then
+            read -r -a groups <<< "$SCENARIO_GROUPS"
+            for group in "${groups[@]}"; do
+              if [[ "$group" == faults ]]; then
+                echo "The contracts lane excludes faults; use workload=faults or workload=all." >&2
+                exit 2
+              fi
+            done
+            read -r -a extras <<< "$EXTRA_PLUGINS"
+            args=(--suite scenarios --scenario-groups "${groups[@]}")
+            if (( ${#extras[@]} > 0 )); then args+=(--extra-plugins "${extras[@]}"); fi
+            mkdir -p .qa/daily/contracts
+            printf 'contracts\n' > .qa/daily/contracts/daily-workload.txt
+            set +e
+            uv run --no-sync python -m tools.runners.regression_ci \
+              "${args[@]}" --lbctl "$LBCTL_BIN" --plugins plugins --output .qa/daily/contracts/run \
+              --collect-coverage
+            contracts_rc=$?
+            set -e
+            if (( contracts_rc == 0 )); then
+              printf 'success\n' > .qa/daily/contracts/step-outcome.txt
+            else
+              printf 'failure\n' > .qa/daily/contracts/step-outcome.txt
+              rc=$contracts_rc
+            fi
+          fi
+          if [[ "$WORKLOAD" == all || "$WORKLOAD" == both || "$WORKLOAD" == faults ]]; then
+            fault_args=(--suite scenarios --scenario-groups faults)
+            if [[ "$RESTART_SERVICES" == true ]]; then fault_args+=(--restart-services); fi
+            mkdir -p .qa/daily/faults
+            printf 'faults\n' > .qa/daily/faults/daily-workload.txt
+            set +e
+            uv run --no-sync python -m tools.runners.regression_ci \
+              "${fault_args[@]}" --lbctl "$LBCTL_BIN" --plugins plugins --output .qa/daily/faults/run
+            faults_rc=$?
+            set -e
+            if (( faults_rc == 0 )); then
+              printf 'success\n' > .qa/daily/faults/step-outcome.txt
+            else
+              printf 'failure\n' > .qa/daily/faults/step-outcome.txt
+              rc=$faults_rc
+            fi
+          fi
+          exit "$rc"
+      - name: Publish observations
+        if: always()
+        env:
+          RUN_OUTCOME: ${{ steps.execute.outcome }}
+        run: |
+          lanes=()
+          case "$WORKLOAD" in
+            all|both) lanes=(mixed contracts faults) ;;
+            mixed|contracts|faults) lanes=("$WORKLOAD") ;;
+            *) echo "Unknown workload: $WORKLOAD" >&2; exit 2 ;;
+          esac
+          status=0
+          for lane in "${lanes[@]}"; do
+            outcome="$RUN_OUTCOME"
+            if [ -f ".qa/daily/$lane/step-outcome.txt" ]; then
+              outcome="$(tr -d '\r\n' < ".qa/daily/$lane/step-outcome.txt")"
+            fi
+            printf '\n### Daily %s workload\n\n' "$lane" >> "$GITHUB_STEP_SUMMARY"
+            set +e
+            python -m tools.runners.regression_report daily ".qa/daily/$lane/run" \
+              --sha "$GITHUB_SHA" --step-outcome "$outcome" >> "$GITHUB_STEP_SUMMARY"
+            lane_rc=$?
+            set -e
+            if (( lane_rc != 0 )); then status=$lane_rc; fi
+          done
+          exit "$status"
+      - name: Publish blackbox contract coverage dashboard
+        if: always()
+        run: |
+          lanes=()
+          case "$WORKLOAD" in
+            all|both) lanes=(mixed contracts faults) ;;
+            mixed|contracts|faults) lanes=("$WORKLOAD") ;;
+            *) echo "Unknown workload: $WORKLOAD" >&2; exit 2 ;;
+          esac
+          run_args=()
+          http_log_args=()
+          missing_lanes=()
+          for lane in "${lanes[@]}"; do
+            suite_dir=".qa/daily/$lane/run/gate/suite"
+            if [ -f "$suite_dir/profile.json" ]; then
+              run_args+=(--run "$suite_dir")
+            else
+              missing_lanes+=("$lane")
+            fi
+            if [ -f ".qa/daily/$lane/run/restart-checks/profile.json" ]; then
+              run_args+=(--run ".qa/daily/$lane/run/restart-checks")
+            fi
+            if [ -f ".qa/daily/$lane/run/core.log" ]; then
+              http_log_args+=(--http-log ".qa/daily/$lane/run/core.log")
+            fi
+          done
+          if (( ${#run_args[@]} == 0 )); then
+            echo "No suite coverage evidence produced for workload=$WORKLOAD" >&2
+            exit 1
+          fi
+          set +e
+          python -m tools.runners.regression_coverage \
+            "${run_args[@]}" "${http_log_args[@]}" --output .qa/daily/coverage
+          status=$?
+          set -e
+          if [ -f .qa/daily/coverage/coverage.md ]; then
+            printf '\n' >> "$GITHUB_STEP_SUMMARY"
+            cat .qa/daily/coverage/coverage.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if (( ${#missing_lanes[@]} > 0 )); then
+            echo "Missing suite coverage evidence for lane(s): ${missing_lanes[*]}" >&2
+            exit 1
+          fi
+          exit "$status"
+      - name: Publish E2E Core coverage report
+        if: always() && (github.event_name == 'schedule' || inputs.workload == 'all' || inputs.workload == 'both' || inputs.workload == 'contracts')
+        run: |
+          coverage_json=.qa/daily/contracts/run/gate/e2e-coverage.json
+          if [ ! -f "$coverage_json" ]; then
+            echo "E2E coverage JSON is missing: $coverage_json" >&2
+            exit 1
+          fi
+          uv run --no-sync python -m tools.runners.e2e_coverage_report \
+            --coverage-json "$coverage_json" \
+            --module-graph scripts/gates/module_graph.json \
+            --storage-boundaries scripts/gates/storage_boundaries_readiness.json \
+            --output .qa/daily/e2e-coverage
+          printf '\n' >> "$GITHUB_STEP_SUMMARY"
+          cat .qa/daily/e2e-coverage/e2e-coverage-report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Scan service logs
+        if: always()
+        run: |
+          shopt -s nullglob
+          lanes=()
+          case "$WORKLOAD" in
+            all|both) lanes=(mixed contracts faults) ;;
+            mixed|contracts|faults) lanes=("$WORKLOAD") ;;
+            *) echo "Unknown workload: $WORKLOAD" >&2; exit 2 ;;
+          esac
+          status=0
+          for lane in "${lanes[@]}"; do
+            run_dir=".qa/daily/$lane/run"
+            for file in "$run_dir/.private/data/logs/"*.log.wf*; do cp "$file" "$run_dir/"; done
+            logs=("$run_dir/core.log" "$run_dir/runtime.log" "$run_dir/box.log")
+            present_logs=()
+            lane_missing=0
+            for log in "${logs[@]}"; do
+              if [ -s "$log" ]; then
+                present_logs+=("$log")
+              else
+                echo "Expected non-empty service log missing for $lane: $log" >&2
+                lane_missing=1
+              fi
+            done
+            if (( ${#present_logs[@]} == 0 )); then
+              status=1
+              continue
+            fi
+            allowlist="tools/log_scan_allowlist.yaml"
+            if [[ "$lane" == faults ]]; then
+              allowlist="tools/log_scan_fault_allowlist.yaml"
+            fi
+            set +e
+            uv run --no-sync python -m tools.runners.log_scan \
+              --input "${present_logs[@]}" \
+              --allowlist "$allowlist" --expected-anomalies "$run_dir/gate/suite/expected-log-anomalies.json" \
+              --output "$run_dir"
+            lane_rc=$?
+            set -e
+            if [ -f "$run_dir/log-anomalies.md" ]; then
+              printf '\n### Service logs (%s)\n\n' "$lane" >> "$GITHUB_STEP_SUMMARY"
+              cat "$run_dir/log-anomalies.md" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            if (( lane_rc != 0 )); then
+              status=$lane_rc
+            elif (( lane_missing != 0 )); then
+              status=1
+            fi
+          done
+          exit "$status"
+      - name: Preserve verdicts and observations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .qa/daily-workload.txt
+            .qa/daily/*/daily-workload.txt
+            .qa/daily/*/step-outcome.txt
+            .qa/daily/coverage/coverage.json
+            .qa/daily/coverage/coverage.md
+            .qa/daily/e2e-coverage/e2e-coverage-report.json
+            .qa/daily/e2e-coverage/e2e-coverage-report.md
+            .qa/daily/contracts/run/gate/e2e-coverage.json
+            .qa/daily/contracts/run/gate/e2e-coverage-errors.json
+            .qa/daily/*/run/gate/mixed.json
+            .qa/daily/*/run/gate/gate.json
+            .qa/daily/*/run/gate/run-manifest.json
+            .qa/daily/*/run/gate/trace-index.json
+            .qa/daily/*/run/gate/observations.jsonl
+            .qa/daily/*/run/gate/actions.jsonl
+            .qa/daily/*/run/gate/**/actions.jsonl
+            .qa/daily/*/run/gate/resources.jsonl
+            .qa/daily/*/run/gate/suite.log
+            .qa/daily/*/run/gate/suite/summary.json
+            .qa/daily/*/run/gate/suite/cases.json
+            .qa/daily/*/run/gate/suite/expected-log-anomalies.json
+            .qa/daily/*/run/gate/suite/health.json
+            .qa/daily/*/run/gate/suite/cleanup-checks.json
+            .qa/daily/*/run/gate/suite/resources.jsonl
+            .qa/daily/*/run/gate/suite/*/summary.json
+            .qa/daily/mixed/run/perf/summary.*
+            .qa/daily/mixed/run/perf/waterfall.json
+            .qa/daily/mixed/run/perf/runs.jsonl
+            .qa/daily/*/run/gate/suite/*/requests.jsonl
+            .qa/daily/*/run/gate/suite/*/resources.jsonl
+            .qa/daily/mixed/run/gate/suite/*/box-rss.jsonl
+            .qa/daily/*/run/gate/suite/profile.json
+            .qa/daily/*/run/gate/suite/workload.json
+            .qa/daily/*/run/gate/suite/cycles.json
+            .qa/daily/*/run/gate/suite/execution.json
+            .qa/daily/*/run/gate/suite/coverage.json
+            .qa/daily/*/run/gate/suite/coverage.md
+            .qa/daily/*/run/plugins/manifest.json
+            .qa/daily/*/run/plugins/*-build.log
+            .qa/daily/*/run/restart-checks/profile.json
+            .qa/daily/*/run/restart-checks/cases.json
+            .qa/daily/*/run/restart-checks/summary.json
+            .qa/daily/*/run/restart-checks/coverage.json
+            .qa/daily/*/run/restart-checks/coverage.md
+            .qa/daily/*/run/restart-checks/cleanup-checks.json
+            .qa/daily/*/run/restart-checks/owned.json
+            .qa/daily/*/run/*.log
+            .qa/daily/*/run/*.log.wf*
+            .qa/daily/*/run/log-anomalies.*
+            .qa/daily/*/run/*-requests.jsonl
+          if-no-files-found: warn
+          retention-days: 30
+
+  api-contracts:
+    if: inputs.validation_scope != 'opensandbox_only'
+    name: Daily API contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/run-api-contracts
+        with:
+          collect-coverage: 'true'
+
+  state-isolation-contracts:
+    if: inputs.validation_scope != 'opensandbox_only'
+    name: Daily state, isolation, CLI, and plugin-lifecycle contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SPACE__DISABLE_TELEMETRY: 'true'
+      ANONYMIZED_TELEMETRY: 'False'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+      - name: Install locked dependencies
+        run: uv sync --dev --frozen
+      - uses: ./.github/actions/build-lbctl
+        id: lbctl
+      - name: Prepare sandbox image
+        run: docker pull python:3.12-alpine
+      - name: Run daily state, isolation, CLI, and plugin-lifecycle suites
+        id: execute
+        env:
+          LBCTL_BIN: ${{ steps.lbctl.outputs.binary }}
+        run: |
+          suites=(state isolation cli plugin-lifecycle)
+          mkdir -p .qa/daily-state-isolation
+          printf '%s\n' "${suites[@]}" > .qa/daily-state-isolation/suites.txt
+          rc=0
+          for suite in "${suites[@]}"; do
+            mkdir -p ".qa/daily-state-isolation/$suite"
+            printf '%s\n' "$suite" > ".qa/daily-state-isolation/$suite/daily-workload.txt"
+            set +e
+            uv run --no-sync python -m tools.runners.regression_ci \
+              --suite "$suite" --collect-coverage --lbctl "$LBCTL_BIN" --plugins plugins \
+              --output ".qa/daily-state-isolation/$suite/run"
+            suite_rc=$?
+            set -e
+            if (( suite_rc == 0 )); then
+              printf 'success\n' > ".qa/daily-state-isolation/$suite/step-outcome.txt"
+            else
+              printf 'failure\n' > ".qa/daily-state-isolation/$suite/step-outcome.txt"
+              rc=$suite_rc
+            fi
+          done
+          exit "$rc"
+      - name: Publish observations
+        if: always()
+        env:
+          RUN_OUTCOME: ${{ steps.execute.outcome }}
+        run: |
+          suites=(state isolation cli plugin-lifecycle)
+          status=0
+          for suite in "${suites[@]}"; do
+            outcome="$RUN_OUTCOME"
+            if [ -f ".qa/daily-state-isolation/$suite/step-outcome.txt" ]; then
+              outcome="$(tr -d '\r\n' < ".qa/daily-state-isolation/$suite/step-outcome.txt")"
+            fi
+            printf '\n### Daily %s workload\n\n' "$suite" >> "$GITHUB_STEP_SUMMARY"
+            set +e
+            python -m tools.runners.regression_report daily ".qa/daily-state-isolation/$suite/run" \
+              --sha "$GITHUB_SHA" --step-outcome "$outcome" >> "$GITHUB_STEP_SUMMARY"
+            suite_rc=$?
+            set -e
+            if (( suite_rc != 0 )); then status=$suite_rc; fi
+          done
+          exit "$status"
+      - name: Scan service logs
+        if: always()
+        run: |
+          shopt -s nullglob
+          suites=(state isolation cli plugin-lifecycle)
+          status=0
+          for suite in "${suites[@]}"; do
+            run_dir=".qa/daily-state-isolation/$suite/run"
+            for file in "$run_dir/.private/data/logs/"*.log.wf*; do cp "$file" "$run_dir/"; done
+            logs=("$run_dir/core.log" "$run_dir/runtime.log" "$run_dir/box.log")
+            present_logs=()
+            suite_missing=0
+            for log in "${logs[@]}"; do
+              if [ -s "$log" ]; then
+                present_logs+=("$log")
+              else
+                echo "Expected non-empty service log missing for $suite: $log" >&2
+                suite_missing=1
+              fi
+            done
+            if (( ${#present_logs[@]} == 0 )); then
+              status=1
+              continue
+            fi
+            allowlist="tools/log_scan_allowlist.yaml"
+            if [[ "$suite" == state ]]; then
+              allowlist="tools/log_scan_fault_allowlist.yaml"
+            fi
+            set +e
+            uv run --no-sync python -m tools.runners.log_scan \
+              --input "${present_logs[@]}" \
+              --allowlist "$allowlist" --expected-anomalies "$run_dir/gate/suite/expected-log-anomalies.json" \
+              --output "$run_dir"
+            suite_rc=$?
+            set -e
+            if [ -f "$run_dir/log-anomalies.md" ]; then
+              printf '\n### Service logs (%s)\n\n' "$suite" >> "$GITHUB_STEP_SUMMARY"
+              cat "$run_dir/log-anomalies.md" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            if (( suite_rc != 0 )); then
+              status=$suite_rc
+            elif (( suite_missing != 0 )); then
+              status=1
+            fi
+          done
+          exit "$status"
+      - name: Preserve state, isolation, CLI, and plugin-lifecycle evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-state-isolation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .qa/daily-state-isolation/suites.txt
+            .qa/daily-state-isolation/*/daily-workload.txt
+            .qa/daily-state-isolation/*/step-outcome.txt
+            .qa/daily-state-isolation/*/run/gate/gate.json
+            .qa/daily-state-isolation/*/run/gate/e2e-coverage.json
+            .qa/daily-state-isolation/*/run/gate/e2e-coverage-errors.json
+            .qa/daily-state-isolation/*/run/gate/run-manifest.json
+            .qa/daily-state-isolation/*/run/gate/trace-index.json
+            .qa/daily-state-isolation/*/run/gate/observations.jsonl
+            .qa/daily-state-isolation/*/run/gate/actions.jsonl
+            .qa/daily-state-isolation/*/run/gate/**/actions.jsonl
+            .qa/daily-state-isolation/*/run/gate/resources.jsonl
+            .qa/daily-state-isolation/*/run/gate/suite.log
+            .qa/daily-state-isolation/*/run/gate/suite/summary.json
+            .qa/daily-state-isolation/*/run/gate/suite/cases.json
+            .qa/daily-state-isolation/*/run/gate/suite/expected-log-anomalies.json
+            .qa/daily-state-isolation/*/run/gate/suite/health.json
+            .qa/daily-state-isolation/*/run/gate/suite/cleanup-checks.json
+            .qa/daily-state-isolation/*/run/gate/suite/resources.jsonl
+            .qa/daily-state-isolation/*/run/gate/suite/profile.json
+            .qa/daily-state-isolation/*/run/gate/suite/coverage.json
+            .qa/daily-state-isolation/*/run/gate/suite/coverage.md
+            .qa/daily-state-isolation/*/run/plugins/manifest.json
+            .qa/daily-state-isolation/*/run/plugins/*-build.log
+            .qa/daily-state-isolation/*/run/*.log
+            .qa/daily-state-isolation/*/run/*.log.wf*
+            .qa/daily-state-isolation/*/run/log-anomalies.*
+            .qa/daily-state-isolation/*/run/*-requests.jsonl
+          if-no-files-found: warn
+          retention-days: 30
+
+  fuzz-contracts:
+    if: inputs.validation_scope != 'opensandbox_only'
+    name: Daily stateful and negative API fuzzing
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SPACE__DISABLE_TELEMETRY: 'true'
+      ANONYMIZED_TELEMETRY: 'False'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+      - name: Install locked dependencies
+        run: uv sync --dev --frozen
+      - uses: ./.github/actions/build-lbctl
+        id: lbctl
+      - name: Prepare sandbox image
+        run: docker pull python:3.12-alpine
+      - name: Run daily stateful and negative API fuzzing
+        id: execute
+        env:
+          LBCTL_BIN: ${{ steps.lbctl.outputs.binary }}
+        run: |
+          mkdir -p .qa/daily-fuzz
+          printf 'fuzz\n' > .qa/daily-fuzz/daily-workload.txt
+          rc=0
+          uv run --no-sync python -m tools.runners.regression_ci \
+            --suite fuzz --fuzz-seed "$GITHUB_RUN_ID" --collect-coverage --lbctl "$LBCTL_BIN" \
+            --plugins plugins --output .qa/daily-fuzz/run || rc=$?
+          outcome=success
+          if (( rc != 0 )); then outcome=failure; fi
+          echo "$outcome" > .qa/daily-fuzz/step-outcome.txt
+          exit "$rc"
+      - name: Publish observations
+        if: always()
+        env:
+          RUN_OUTCOME: ${{ steps.execute.outcome }}
+        run: |
+          outcome="$RUN_OUTCOME"
+          if [[ -f .qa/daily-fuzz/step-outcome.txt ]]; then outcome=$(<.qa/daily-fuzz/step-outcome.txt); fi
+          printf '\n### Daily fuzz workload\n\n' >> "$GITHUB_STEP_SUMMARY"
+          python -m tools.runners.regression_report daily .qa/daily-fuzz/run \
+            --sha "$GITHUB_SHA" --step-outcome "$outcome" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish blackbox contract coverage dashboard
+        if: always()
+        run: |
+          rc=0
+          python -m tools.runners.regression_coverage --run .qa/daily-fuzz/run/gate/suite \
+            --http-log .qa/daily-fuzz/run/core.log --output .qa/daily-fuzz/coverage || rc=$?
+          cat .qa/daily-fuzz/coverage/coverage.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Publish E2E Core coverage report
+        if: always()
+        run: |
+          gate=.qa/daily-fuzz/run/gate
+          if [[ -f "$gate/e2e-coverage-errors.json" || ! -s "$gate/e2e-coverage.json" ]]; then
+            echo "Missing or incomplete fuzz Core coverage in $gate" >&2
+            exit 1
+          fi
+          python -m tools.runners.e2e_coverage_report --coverage-json "$gate/e2e-coverage.json" \
+            --output .qa/daily-fuzz/coverage
+          cat .qa/daily-fuzz/coverage/e2e-coverage-report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Scan service logs
+        if: always()
+        run: |
+          shopt -s nullglob
+          run_dir=.qa/daily-fuzz/run
+          for file in "$run_dir/.private/data/logs/"*.log.wf*; do cp "$file" "$run_dir/"; done
+          logs=()
+          rc=0
+          for log in core runtime box; do
+            if [[ -s "$run_dir/$log.log" ]]; then
+              logs+=("$run_dir/$log.log")
+            else
+              echo "Expected non-empty service log missing: $run_dir/$log.log" >&2
+              rc=1
+            fi
+          done
+          if (( ${#logs[@]} == 0 )); then exit 1; fi
+          uv run --no-sync python -m tools.runners.log_scan --input "${logs[@]}" \
+            --allowlist tools/log_scan_allowlist.yaml --expected-anomalies "$run_dir/gate/suite/expected-log-anomalies.json" \
+            --output "$run_dir" || rc=$?
+          cat "$run_dir/log-anomalies.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Preserve fuzz verdicts, observations, and coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-fuzz-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          path: |
+            .qa/daily-fuzz/daily-workload.txt
+            .qa/daily-fuzz/step-outcome.txt
+            .qa/daily-fuzz/coverage/*
+            .qa/daily-fuzz/run/gate/e2e-coverage.json
+            .qa/daily-fuzz/run/gate/e2e-coverage-errors.json
+            .qa/daily-fuzz/run/gate/gate.json
+            .qa/daily-fuzz/run/gate/suite/*
+            !.qa/daily-fuzz/run/gate/suite/**/.private/**
+            .qa/daily-fuzz/run/gate/suite.log
+            .qa/daily-fuzz/run/gate/*.jsonl
+            .qa/daily-fuzz/run/gate/run-manifest.json
+            .qa/daily-fuzz/run/gate/trace-index.json
+            .qa/daily-fuzz/run/plugins/manifest.json
+            .qa/daily-fuzz/run/plugins/*-build.log
+            .qa/daily-fuzz/run/*.log
+            .qa/daily-fuzz/run/*.log.wf*
+            .qa/daily-fuzz/run/log-anomalies.*
+            .qa/daily-fuzz/run/*-requests.jsonl
+          if-no-files-found: warn
+          retention-days: 30
+
+  postgres-endurance:
+    if: inputs.validation_scope != 'opensandbox_only'
+    name: Daily PostgreSQL mixed load and durable state
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SPACE__DISABLE_TELEMETRY: 'true'
+      ANONYMIZED_TELEMETRY: 'False'
+      # Disposable loopback-only CI service credentials, never external accounts.
+      PG_USER: postgres
+      PG_PASSWORD: langbot_daily_pg
+      PG_MIXED_DB: langbot_daily_pg_mixed
+      PG_STATE_DB: langbot_daily_pg_state
+    services:
+      postgres:
+        # Release migration 0013 installs the pgvector extension in the shared
+        # business database; Daily PG endurance exercises the same image.
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: langbot_daily_pg
+          POSTGRES_DB: langbot_daily_pg_mixed
+          TZ: UTC
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd="pg_isready -U postgres -d langbot_daily_pg_mixed"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+      - name: Install locked dependencies
+        run: uv sync --dev --frozen
+      - uses: ./.github/actions/build-lbctl
+        id: lbctl
+      - name: Prepare sandbox image
+        run: docker pull python:3.12-alpine
+      - name: Prepare isolated PostgreSQL databases
+        run: |
+          docker exec -e PGPASSWORD="$PG_PASSWORD" "${{ job.services.postgres.id }}" \
+            psql -U "$PG_USER" -d postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE DATABASE ${PG_STATE_DB};"
+          max_conns="$(docker exec -e PGPASSWORD="$PG_PASSWORD" "${{ job.services.postgres.id }}" \
+            psql -U "$PG_USER" -d postgres -At -c 'SHOW max_connections;')"
+          echo "PostgreSQL max_connections=${max_conns}"
+          if (( max_conns < 100 )); then
+            echo "PostgreSQL max_connections (${max_conns}) is below the 100-connection safety floor" >&2
+            exit 1
+          fi
+      - name: Run daily PostgreSQL mixed load and durable state suites
+        id: execute
+        env:
+          LBCTL_BIN: ${{ steps.lbctl.outputs.binary }}
+          EXTENDED_LOAD: ${{ github.event_name == 'schedule' || inputs.extended_load }}
+          PERF_TRACE: ${{ github.event_name == 'workflow_dispatch' && inputs.perf_trace }}
+        run: |
+          lanes=(mixed state)
+          mkdir -p .qa/daily-pg
+          printf '%s\n' "${lanes[@]}" > .qa/daily-pg/suites.txt
+          rc=0
+
+          mkdir -p .qa/daily-pg/mixed
+          printf 'mixed\n' > .qa/daily-pg/mixed/daily-workload.txt
+          load_args=()
+          if [[ "$PERF_TRACE" == true ]]; then
+            load_args+=(--perf-trace)
+          fi
+          if [[ "$EXTENDED_LOAD" == true ]]; then
+            load_args+=(--load-profile tools/profiles/nightly-pressure.json --budget-seconds 2400)
+          fi
+          set +e
+          LANGBOT_QA_BOX_RSS_SHADOW="$EXTENDED_LOAD" uv run --no-sync python -m tools.runners.regression_ci \
+            --suite endurance "${load_args[@]}" \
+            --database-url "postgresql+asyncpg://${PG_USER}:${PG_PASSWORD}@127.0.0.1:5432/${PG_MIXED_DB}" \
+            --lbctl "$LBCTL_BIN" --plugins plugins --output .qa/daily-pg/mixed/run
+          mixed_rc=$?
+          set -e
+          if (( mixed_rc == 0 )); then
+            printf 'success\n' > .qa/daily-pg/mixed/step-outcome.txt
+          else
+            printf 'failure\n' > .qa/daily-pg/mixed/step-outcome.txt
+            rc=$mixed_rc
+          fi
+
+          mkdir -p .qa/daily-pg/state
+          printf 'state\n' > .qa/daily-pg/state/daily-workload.txt
+          set +e
+          uv run --no-sync python -m tools.runners.regression_ci \
+            --suite state --collect-coverage \
+            --database-url "postgresql+asyncpg://${PG_USER}:${PG_PASSWORD}@127.0.0.1:5432/${PG_STATE_DB}" \
+            --lbctl "$LBCTL_BIN" --plugins plugins --output .qa/daily-pg/state/run
+          state_rc=$?
+          set -e
+          if (( state_rc == 0 )); then
+            printf 'success\n' > .qa/daily-pg/state/step-outcome.txt
+          else
+            printf 'failure\n' > .qa/daily-pg/state/step-outcome.txt
+            rc=$state_rc
+          fi
+
+          exit "$rc"
+      - name: Publish observations
+        if: always()
+        env:
+          RUN_OUTCOME: ${{ steps.execute.outcome }}
+        run: |
+          lanes=(mixed state)
+          status=0
+          for lane in "${lanes[@]}"; do
+            outcome="$RUN_OUTCOME"
+            if [ -f ".qa/daily-pg/$lane/step-outcome.txt" ]; then
+              outcome="$(tr -d '\r\n' < ".qa/daily-pg/$lane/step-outcome.txt")"
+            fi
+            printf '\n### Daily PostgreSQL %s workload\n\n' "$lane" >> "$GITHUB_STEP_SUMMARY"
+            set +e
+            python -m tools.runners.regression_report daily ".qa/daily-pg/$lane/run" \
+              --sha "$GITHUB_SHA" --step-outcome "$outcome" >> "$GITHUB_STEP_SUMMARY"
+            lane_rc=$?
+            set -e
+            if (( lane_rc != 0 )); then status=$lane_rc; fi
+          done
+          exit "$status"
+      - name: Scan service logs
+        if: always()
+        run: |
+          shopt -s nullglob
+          lanes=(mixed state)
+          status=0
+          for lane in "${lanes[@]}"; do
+            run_dir=".qa/daily-pg/$lane/run"
+            for file in "$run_dir/.private/data/logs/"*.log.wf*; do cp "$file" "$run_dir/"; done
+            logs=("$run_dir/core.log" "$run_dir/runtime.log" "$run_dir/box.log")
+            present_logs=()
+            lane_missing=0
+            for log in "${logs[@]}"; do
+              if [ -s "$log" ]; then
+                present_logs+=("$log")
+              else
+                echo "Expected non-empty service log missing for pg-$lane: $log" >&2
+                lane_missing=1
+              fi
+            done
+            if (( ${#present_logs[@]} == 0 )); then
+              status=1
+              continue
+            fi
+            allowlist="tools/log_scan_allowlist.yaml"
+            if [[ "$lane" == state ]]; then
+              allowlist="tools/log_scan_fault_allowlist.yaml"
+            fi
+            set +e
+            uv run --no-sync python -m tools.runners.log_scan \
+              --input "${present_logs[@]}" \
+              --allowlist "$allowlist" --expected-anomalies "$run_dir/gate/suite/expected-log-anomalies.json" \
+              --output "$run_dir"
+            lane_rc=$?
+            set -e
+            if [ -f "$run_dir/log-anomalies.md" ]; then
+              printf '\n### Service logs (pg-%s)\n\n' "$lane" >> "$GITHUB_STEP_SUMMARY"
+              cat "$run_dir/log-anomalies.md" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            if (( lane_rc != 0 )); then
+              status=$lane_rc
+            elif (( lane_missing != 0 )); then
+              status=1
+            fi
+          done
+          exit "$status"
+      - name: Preserve PostgreSQL endurance and durable state evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-pg-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .qa/daily-pg/suites.txt
+            .qa/daily-pg/*/daily-workload.txt
+            .qa/daily-pg/*/step-outcome.txt
+            .qa/daily-pg/*/run/gate/mixed.json
+            .qa/daily-pg/*/run/gate/gate.json
+            .qa/daily-pg/state/run/gate/e2e-coverage.json
+            .qa/daily-pg/state/run/gate/e2e-coverage-errors.json
+            .qa/daily-pg/*/run/gate/run-manifest.json
+            .qa/daily-pg/*/run/gate/trace-index.json
+            .qa/daily-pg/*/run/gate/observations.jsonl
+            .qa/daily-pg/*/run/gate/actions.jsonl
+            .qa/daily-pg/*/run/gate/**/actions.jsonl
+            .qa/daily-pg/*/run/gate/resources.jsonl
+            .qa/daily-pg/*/run/gate/suite.log
+            .qa/daily-pg/*/run/gate/suite/summary.json
+            .qa/daily-pg/*/run/gate/suite/cases.json
+            .qa/daily-pg/*/run/gate/suite/expected-log-anomalies.json
+            .qa/daily-pg/*/run/gate/suite/health.json
+            .qa/daily-pg/*/run/gate/suite/cleanup-checks.json
+            .qa/daily-pg/*/run/gate/suite/resources.jsonl
+            .qa/daily-pg/*/run/gate/suite/*/summary.json
+            .qa/daily-pg/mixed/run/perf/summary.*
+            .qa/daily-pg/mixed/run/perf/waterfall.json
+            .qa/daily-pg/mixed/run/perf/runs.jsonl
+            .qa/daily-pg/*/run/gate/suite/*/requests.jsonl
+            .qa/daily-pg/*/run/gate/suite/*/resources.jsonl
+            .qa/daily-pg/mixed/run/gate/suite/*/box-rss.jsonl
+            .qa/daily-pg/*/run/gate/suite/profile.json
+            .qa/daily-pg/*/run/gate/suite/workload.json
+            .qa/daily-pg/*/run/gate/suite/cycles.json
+            .qa/daily-pg/*/run/gate/suite/execution.json
+            .qa/daily-pg/*/run/gate/suite/coverage.json
+            .qa/daily-pg/*/run/gate/suite/coverage.md
+            .qa/daily-pg/*/run/plugins/manifest.json
+            .qa/daily-pg/*/run/plugins/*-build.log
+            .qa/daily-pg/*/run/*.log
+            .qa/daily-pg/*/run/*.log.wf*
+            .qa/daily-pg/*/run/log-anomalies.*
+            .qa/daily-pg/*/run/*-requests.jsonl
+          if-no-files-found: warn
+          retention-days: 30
+
+  coverage:
+    name: Daily blackbox coverage and Endurance performance
+    if: always() && inputs.validation_scope != 'opensandbox_only'
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      checkout: ${{ steps.source.outcome }}
+      performance: ${{ steps.performance.outputs.status }}
+    needs:
+      - endurance
+      - api-contracts
+      - state-isolation-contracts
+      - fuzz-contracts
+      - postgres-endurance
+      - opensandbox
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WORKLOAD: ${{ github.event_name == 'schedule' && 'all' || inputs.workload }}
+      RESTART_SERVICES: ${{ github.event_name == 'schedule' || inputs.restart_services }}
+      COMPARE_OPENSANDBOX: ${{ github.event_name == 'schedule' || (inputs.validation_scope == 'full' && inputs.extended_load && !inputs.perf_trace) }}
+      COMPARE_NIGHTLY: ${{ github.event_name == 'schedule' || (inputs.extended_load && !inputs.perf_trace) }}
+    steps:
+      - uses: actions/checkout@v4
+        id: source
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download daily endurance artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: daily-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .qa/artifacts/daily
+      - name: Download daily API artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: daily-api-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .qa/artifacts/api
+      - name: Download daily state and isolation artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: daily-state-isolation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .qa/artifacts/state-isolation
+      - name: Download daily fuzz artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: daily-fuzz-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .qa/artifacts/fuzz
+      - name: Download daily PostgreSQL artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: daily-pg-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .qa/artifacts/pg
+      - name: Aggregate unified daily blackbox coverage dashboard
+        run: |
+          run_args=()
+          http_log_args=()
+          missing_suites=()
+          cov_files=()
+          coverage_errors=()
+
+          resolve_suite_root() {
+            for candidate in "$@"; do
+              if [ -d "$candidate/gate" ]; then
+                printf '%s\n' "$candidate"
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          add_suite() {
+            local label=$1 collect=$2 run_dir
+            shift 2
+            if ! run_dir="$(resolve_suite_root "$@")"; then
+              missing_suites+=("$label")
+              if [[ "$collect" == true ]]; then coverage_errors+=("$label: missing artifact"); fi
+              return
+            fi
+            if [[ "$collect" == true ]]; then
+              if [[ -f "$run_dir/gate/e2e-coverage-errors.json" ]]; then
+                coverage_errors+=("$label: $run_dir/gate/e2e-coverage-errors.json")
+              elif [[ ! -s "$run_dir/gate/e2e-coverage.json" ]]; then
+                coverage_errors+=("$label: missing $run_dir/gate/e2e-coverage.json")
+              else
+                cov_files+=("$run_dir/gate/e2e-coverage.json")
+              fi
+            fi
+            if [[ ! -f "$run_dir/gate/suite/profile.json" ]]; then
+              missing_suites+=("$label")
+              return
+            fi
+            run_args+=(--run "$run_dir/gate/suite")
+            if [[ -f "$run_dir/core.log" ]]; then
+              http_log_args+=(--http-log "$run_dir/core.log")
+            fi
+            if [[ -f "$run_dir/restart-checks/profile.json" ]]; then
+              run_args+=(--run "$run_dir/restart-checks")
+            elif [[ "$label" == faults && "$RESTART_SERVICES" == true ]]; then
+              missing_suites+=("faults/restart-checks")
+            fi
+          }
+
+          case "$WORKLOAD" in
+            all|both) endurance_lanes=(mixed contracts faults) ;;
+            mixed|contracts|faults) endurance_lanes=("$WORKLOAD") ;;
+            *) echo "Unknown workload: $WORKLOAD" >&2; exit 2 ;;
+          esac
+          for lane in "${endurance_lanes[@]}"; do
+            collect=false
+            if [[ "$lane" == contracts ]]; then collect=true; fi
+            add_suite "$lane" "$collect" \
+              ".qa/artifacts/daily/daily/$lane/run" \
+              ".qa/artifacts/daily/$lane/run" \
+              ".qa/artifacts/daily/.qa/daily/$lane/run"
+          done
+          add_suite api true \
+            ".qa/artifacts/api" \
+            ".qa/artifacts/api/api" \
+            ".qa/artifacts/api/.qa/api"
+          add_suite fuzz true \
+            ".qa/artifacts/fuzz/run" \
+            ".qa/artifacts/fuzz/daily-fuzz/run" \
+            ".qa/artifacts/fuzz/.qa/daily-fuzz/run"
+          for suite in state isolation cli plugin-lifecycle; do
+            add_suite "$suite" true \
+              ".qa/artifacts/state-isolation/$suite/run" \
+              ".qa/artifacts/state-isolation/daily-state-isolation/$suite/run" \
+              ".qa/artifacts/state-isolation/.qa/daily-state-isolation/$suite/run"
+          done
+          for lane in mixed state; do
+            collect=false
+            if [[ "$lane" == state ]]; then collect=true; fi
+            add_suite "pg-$lane" "$collect" \
+              ".qa/artifacts/pg/$lane/run" \
+              ".qa/artifacts/pg/daily-pg/$lane/run" \
+              ".qa/artifacts/pg/.qa/daily-pg/$lane/run"
+          done
+
+          priority_args=()
+          if [[ ( "$WORKLOAD" == all || "$WORKLOAD" == both ) && "$RESTART_SERVICES" == true ]]; then
+            priority_args=(--require-priority P0)
+          fi
+
+          status=0
+          if (( ${#run_args[@]} == 0 )); then
+            echo "No suite coverage evidence produced for workload=$WORKLOAD" >&2
+            status=1
+          else
+            python -m tools.runners.regression_coverage \
+              "${run_args[@]}" "${http_log_args[@]}" "${priority_args[@]}" \
+              --output .qa/daily-coverage || status=$?
+          fi
+
+          if [ -f .qa/daily-coverage/coverage.md ]; then
+            printf '\n' >> "$GITHUB_STEP_SUMMARY"
+            cat .qa/daily-coverage/coverage.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if (( ${#coverage_errors[@]} )); then
+            printf 'E2E Core coverage unavailable for %s\n' "${coverage_errors[@]}" >&2
+            status=1
+          elif python -m tools.runners.e2e_coverage_report \
+            --coverage-json "${cov_files[@]}" --output .qa/daily-coverage; then
+            printf '\n' >> "$GITHUB_STEP_SUMMARY"
+            cat .qa/daily-coverage/e2e-coverage-report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            status=1
+          fi
+
+          if (( ${#missing_suites[@]} > 0 )); then
+            echo "Missing suite coverage evidence for suite(s): ${missing_suites[*]}" >&2
+            exit 1
+          fi
+          exit "$status"
+      - name: Preserve unified blackbox coverage dashboard
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .qa/daily-coverage/coverage.json
+            .qa/daily-coverage/coverage.md
+            .qa/daily-coverage/e2e-coverage-report.json
+            .qa/daily-coverage/e2e-coverage-report.md
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Download OpenSandbox pressure evidence
+        if: always() && env.COMPARE_OPENSANDBOX == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: opensandbox-{sqlite,postgresql}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .qa/artifacts/opensandbox
+      - name: Download scheduled Daily baseline
+        if: always() && env.COMPARE_NIGHTLY == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BASELINE_PIN: ${{ vars.DAILY_PERFORMANCE_BASELINE_RUN_ID }}
+        run: |
+          set -euo pipefail
+          mkdir -p .qa/baseline
+          # Retry only reads. A failed page or interrupted download must
+          # never contribute partial results to baseline selection.
+          read_github() {
+            local dest="$1" delay tmp rc
+            shift
+            for delay in 0 2 5; do
+              if (( delay )); then sleep "$delay"; fi
+              tmp=$(mktemp -d .qa/baseline/.read.XXXXXX) || return 1
+              rc=0
+              if [[ "$1" == api ]]; then
+                gh "$@" > "$tmp/result" 2> "$tmp/error" || rc=$?
+              else
+                mkdir "$tmp/result" || return 1
+                gh "$@" --dir "$tmp/result" 2> "$tmp/error" || rc=$?
+              fi
+              cat "$tmp/error" >&2
+              if (( rc == 0 )); then
+                mv -T "$tmp/result" ".qa/baseline/$dest" || return 1
+                rm -rf -- "$tmp"
+                return 0
+              fi
+              if ! grep -Eiq 'HTTP (429|5[0-9]{2})\b|connection reset by peer|i/o timeout|TLS handshake timeout|unexpected EOF' "$tmp/error"; then
+                rm -rf -- "$tmp"
+                return "$rc"
+              fi
+              rm -rf -- "$tmp"
+            done
+            echo "Endurance INCOMPLETE — GitHub read failed for $dest after 3 attempts." >> "$GITHUB_STEP_SUMMARY"
+            return "$rc"
+          }
+          read_github runs.tsv api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/daily-endurance.yml/runs" \
+            -f branch="$DEFAULT_BRANCH" -f event=schedule -f status=completed -F per_page=50 \
+            --jq '.workflow_runs[] | [.id, .run_attempt, .head_sha, .conclusion] | @tsv'
+          baseline=''
+          while read -r id attempt sha conclusion; do
+            [[ "$id" =~ ^[0-9]+$ && "$attempt" =~ ^[0-9]+$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+            if (( id >= GITHUB_RUN_ID )); then continue; fi
+            if [[ -n "$BASELINE_PIN" ]]; then
+              [[ "$id" == "$BASELINE_PIN" ]] || continue
+            elif [[ "$conclusion" != success ]]; then
+              # Unrelated failures (e.g. Core unit tests) need not discard
+              # a good pair. Never roll forward from a failed performance gate.
+              [[ "$conclusion" == failure ]] || continue
+              read_github passed-jobs.txt api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100&filter=latest" \
+                --jq '.jobs[] | select(.conclusion == "success") | .name'
+              passed=.qa/baseline/passed-jobs.txt
+              grep -Fxq 'Daily mixed load, contracts, and fault drills' "$passed" || continue
+              grep -Fxq 'Daily PostgreSQL mixed load and durable state' "$passed" || continue
+              # Before relative comparisons were introduced this job only published coverage.
+              grep -Fxq -e 'Daily blackbox coverage and Endurance performance' \
+                -e 'Daily blackbox contract coverage dashboard' "$passed" || continue
+              echo "Daily $id failed outside the mixed lanes and coverage job." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            baseline="$id"
+            break
+          done < .qa/baseline/runs.tsv
+          if [[ -z "$baseline" ]]; then
+            echo 'Endurance INCOMPLETE — no eligible previous scheduled Daily.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "Baseline Daily $baseline (attempt $attempt) at $sha vs $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          # A partial rerun does not recreate artifacts from successful jobs.
+          read_github artifacts.txt api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$baseline/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.expired == false) | .name'
+          download_lane() {
+            local lane="$1" prefix="$2-$baseline-" selected=0 artifact
+            while read -r artifact; do
+              if [[ "$artifact" =~ ^${prefix}([1-9][0-9]*)$ ]] && \
+                  (( BASH_REMATCH[1] <= attempt && BASH_REMATCH[1] > selected )); then
+                selected="${BASH_REMATCH[1]}"
+              fi
+            done < .qa/baseline/artifacts.txt
+            if (( selected == 0 )); then
+              echo "Missing baseline artifact for $lane" >> "$GITHUB_STEP_SUMMARY"
+              return 1
+            fi
+            echo "Using ${prefix}$selected" >> "$GITHUB_STEP_SUMMARY"
+            read_github "$lane" run download "$baseline" --name "${prefix}$selected"
+          }
+          rc=0
+          if [[ "${COMPARE_OPENSANDBOX:-false}" == true ]]; then
+            if grep -Eq '^opensandbox-(sqlite|postgresql)-' .qa/baseline/artifacts.txt; then
+              for db in sqlite postgresql; do
+                download_lane "opensandbox-$db" "opensandbox-$db" || rc=1
+              done
+            else
+              echo 'OpenSandbox has no prior Daily artifacts. Collecting initial evidence without a relative verdict.' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          download_lane pg daily-pg || rc=1
+          if [[ "$WORKLOAD" == all || "$WORKLOAD" == both || "$WORKLOAD" == mixed ]]; then
+            download_lane daily daily || rc=1
+          fi
+          exit "$rc"
+      - name: Gate mixed load against the previous Daily
+        if: always() && env.COMPARE_NIGHTLY == 'true'
+        env:
+          ALLOW_SERIES_START: ${{ github.event_name == 'schedule' && !vars.DAILY_PERFORMANCE_BASELINE_RUN_ID }}
+          OPENSANDBOX_RESULT: ${{ needs.opensandbox.result }}
+        run: |
+          set -euo pipefail
+          mkdir -p .qa/performance
+          status=0
+          series_args=()
+          if [[ "${ALLOW_SERIES_START:-false}" == true ]]; then series_args+=(--allow-series-start); fi
+          compare_lane() {
+            python -m tools.runners.endurance_baseline ".qa/baseline/$1" ".qa/artifacts/$1" \
+              --backend "$2" --hosted "${series_args[@]}" --output ".qa/performance/$2.json" >> "$GITHUB_STEP_SUMMARY" || status=1
+          }
+          # An older reference may predate OpenSandbox. Never promote a failed
+          # first pair just because there was nothing to compare it against.
+          if [[ "${COMPARE_OPENSANDBOX:-false}" == true && "${OPENSANDBOX_RESULT:-}" != success ]]; then
+            echo 'OpenSandbox did not pass. This Daily cannot supply a new baseline.' >> "$GITHUB_STEP_SUMMARY"
+            status=1
+          fi
+          if [[ "${COMPARE_OPENSANDBOX:-false}" == true && -s .qa/baseline/artifacts.txt ]] && grep -Eq '^opensandbox-(sqlite|postgresql)-' .qa/baseline/artifacts.txt; then
+            for db in sqlite postgresql; do
+              python -m tools.runners.endurance_baseline ".qa/baseline/opensandbox-$db" \
+                ".qa/artifacts/opensandbox/opensandbox-$db-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+                --backend "$db" --box-backend opensandbox --hosted "${series_args[@]}" --output ".qa/performance/opensandbox-$db.json" \
+                >> "$GITHUB_STEP_SUMMARY" || status=1
+            done
+          fi
+          compare_lane pg postgresql
+          if [[ "$WORKLOAD" == all || "$WORKLOAD" == both || "$WORKLOAD" == mixed ]]; then
+            compare_lane daily sqlite
+          fi
+          exit "$status"
+      - name: Preserve Endurance comparisons
+        if: always() && env.COMPARE_NIGHTLY == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-performance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .qa/performance/*.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Distinguish regressions from an unavailable performance comparison
+        id: performance
+        if: always()
+        run: |
+          python3 - <<'PY_STATUS'
+          import json, os
+          from pathlib import Path
+          paths = [Path('.qa/performance') / (name + '.json') for name in ('sqlite', 'postgresql')]
+          if os.environ['COMPARE_OPENSANDBOX'] == 'true':
+              paths += [path.with_name('opensandbox-' + path.name) for path in paths[:2]]
+          statuses = set()
+          for path in paths:
+              try:
+                  statuses.add(json.loads(path.read_text())['status'])
+              except (OSError, ValueError, KeyError, TypeError):
+                  statuses.add('INCOMPLETE')
+          if os.environ['COMPARE_NIGHTLY'] != 'true':
+              status = 'NOT_SELECTED'
+          elif 'REGRESSION' in statuses:
+              status = 'REGRESSION'
+          elif not statuses <= {'BASELINE_ONLY', 'PASS'}:
+              status = 'INCOMPLETE'
+          else:
+              status = 'BASELINE_ONLY' if 'BASELINE_ONLY' in statuses else 'PASS'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print(f'status={status}', file=out)
+          PY_STATUS
+      - name: Identify diagnostic workloads
+        if: always() && env.COMPARE_NIGHTLY != 'true'
+        run: echo 'Short or traced workloads have no nightly performance verdict.' >> "$GITHUB_STEP_SUMMARY"
+
+  dify-cloud:
+    name: Daily Dify Cloud Agent regression
+    if: github.event_name == 'schedule' || (inputs.require_live_dify && inputs.validation_scope != 'opensandbox_only')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: plugins/Runner
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+      - name: Install locked Runner dependencies
+        run: uv sync --dev --frozen
+      - name: Run live Dify Agent regression
+        env:
+          DIFY_AGENT_API_KEY: ${{ secrets.DIFY_AGENT_API_KEY }}
+          DIFY_LIVE_OUTPUT: ${{ github.workspace }}/.qa/dify-live/summary.json
+        run: |
+          if [[ -z "$DIFY_AGENT_API_KEY" ]]; then
+            echo "DIFY_AGENT_API_KEY is required for the selected live Dify regression." >&2
+            exit 1
+          fi
+          uv run --no-sync python http-certification-tests/live_dify_agent.py
+      - name: Publish Dify regression summary
+        if: always()
+        run: |
+          summary="$GITHUB_WORKSPACE/.qa/dify-live/summary.json"
+          if [[ ! -f "$summary" ]]; then
+            echo "No Dify verdict was produced." >&2
+            exit 1
+          fi
+          cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          python -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("passed") is not True)' "$summary"
+      - name: Preserve Dify regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-dify-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .qa/dify-live/summary.json
+          if-no-files-found: warn
+          retention-days: 30
+  n8n-latest:
+    if: inputs.validation_scope != 'opensandbox_only'
+    name: Daily latest n8n Agent Runner regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: plugins/Runner
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start latest n8n container
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.qa/n8n-live"
+          docker pull docker.n8n.io/n8nio/n8n:latest
+          docker image inspect docker.n8n.io/n8nio/n8n:latest --format '{{json .RepoDigests}}' > "$GITHUB_WORKSPACE/.qa/n8n-live/image-digests.json"
+          docker run -d --user node --name langbot-n8n-latest -p 5678:5678 \
+            -e N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=false \
+            -e N8N_SECURE_COOKIE=false \
+            -e N8N_DIAGNOSTICS_ENABLED=false \
+            -e N8N_PERSONALIZATION_ENABLED=false \
+            -e N8N_VERSION_NOTIFICATIONS_ENABLED=false \
+            --entrypoint /bin/sh \
+            docker.n8n.io/n8nio/n8n:latest -c 'tail -f /dev/null'
+      - name: Import and publish n8n regression workflows
+        run: |
+          for fixture in n8n_latest_runner_smoke n8n_latest_runner_error; do
+            docker cp "http-certification-tests/fixtures/$fixture.json" "langbot-n8n-latest:/tmp/$fixture.json"
+            docker exec -u node langbot-n8n-latest n8n import:workflow --input="/tmp/$fixture.json"
+          done
+          docker exec -u node langbot-n8n-latest n8n export:workflow --all --output=/tmp/n8n_export.json
+          docker exec -u node langbot-n8n-latest sh -c 'cat /tmp/n8n_export.json' > /tmp/n8n_export.json
+          while read -r workflow_id; do
+            echo "Imported workflow id: $workflow_id"
+            docker exec -u node langbot-n8n-latest n8n publish:workflow --id="$workflow_id"
+          done < <(python3 -c 'import json; print("\n".join(w["id"] for w in json.load(open("/tmp/n8n_export.json"))))')
+          docker exec -d -u node langbot-n8n-latest n8n start
+          for attempt in {1..60}; do
+            if curl -fsS http://127.0.0.1:5678/healthz >/dev/null; then
+              break
+            fi
+            if [[ "$attempt" == 60 ]]; then
+              echo 'latest n8n did not become ready' >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          docker exec -u node langbot-n8n-latest n8n --version > "$GITHUB_WORKSPACE/.qa/n8n-live/version.txt"
+      - name: Verify production Webhook
+        run: |
+          for attempt in {1..30}; do
+            if curl -fsS -X POST http://127.0.0.1:5678/webhook/langbot-n8n-smoke \
+              -H 'Content-Type: application/json' \
+              -d '{"chatInput":"direct-smoke","message":"direct-smoke","user_id":"direct-user","conversation_id":"direct-conversation","session_id":"direct-session"}' \
+              | tee "$GITHUB_WORKSPACE/.qa/n8n-live/direct-response.json" \
+              | grep -F 'LANGBOT_N8N_DAILY_OK'; then
+              break
+            fi
+            if [[ "$attempt" == 30 ]]; then
+              echo 'latest n8n production Webhook did not become ready' >&2
+              exit 1
+            fi
+            sleep 2
+          done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+      - name: Install Runner dependencies
+        run: uv sync --dev --frozen
+      - name: Run n8n parser and Runner regressions
+        run: uv run --no-sync python -m pytest tests/test_native_parity_n8n.py -q
+      - name: Run LangBot n8n DefaultRunner regression
+        env:
+          N8N_LIVE_OUTPUT: ${{ github.workspace }}/.qa/n8n-live/summary.json
+        run: uv run --no-sync python http-certification-tests/live_n8n_agent.py
+      - name: Collect latest n8n evidence
+        if: always()
+        run: docker logs langbot-n8n-latest > "$GITHUB_WORKSPACE/.qa/n8n-live/container.log" 2>&1 || true
+      - name: Remove latest n8n container
+        if: always()
+        run: docker rm -f langbot-n8n-latest >/dev/null 2>&1 || true
+      - name: Publish latest n8n summary
+        if: always()
+        run: |
+          summary="$GITHUB_WORKSPACE/.qa/n8n-live/summary.json"
+          if [[ ! -f "$summary" ]]; then
+            echo "No n8n verdict was produced." >&2
+            exit 1
+          fi
+          cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          python -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("passed") is not True)' "$summary"
+      - name: Preserve latest n8n evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-n8n-latest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .qa/n8n-live
+          if-no-files-found: warn
+          retention-days: 30
+
+  persistence-runtime:
+    if: inputs.validation_scope != 'opensandbox_only'
+    uses: ./.github/workflows/persistence-acceptance.yml
+    with:
+      uploaded_artifacts: ${{ github.event_name == 'schedule' || inputs.validation_scope == 'full' }}
+
+  external-runners-protocol:
+    if: inputs.validation_scope != 'opensandbox_only'
+    uses: ./.github/workflows/external-runner-protocol.yml
+
+  user-journeys:
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/daily-journeys.yml
+
+  agent-team:
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    uses: ./.github/workflows/daily-agent-team.yml
+
+  real-clock-soak:
+    if: github.event_name == 'schedule' || (inputs.validation_scope == 'full' && inputs.include_long_soak)
+    uses: ./.github/workflows/long-soak.yml
+
+  supplemental:
+    name: Dedicated permission, audio and Docker checks
+    if: github.event_name == 'schedule' || inputs.validation_scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SPACE__DISABLE_TELEMETRY: 'true'
+      ANONYMIZED_TELEMETRY: 'False'
+      LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v4
+      - id: setup
+        run: |
+          mkdir -p .qa/supplemental
+          uv sync --dev --frozen
+      - name: Exercise grants, revocations and reinstallation in a real Core
+        id: permissions
+        env:
+          LANGBOT_PERMISSION_E2E: '1'
+        run: |
+          uv run --no-sync pytest tests/integration/api/test_plugin_permission_lifecycle.py \
+            tests/integration/api/test_application_foundation.py --required-suite p0_permissions \
+            -q --tb=short -rs -o xfail_strict=true --junitxml=.qa/supplemental/permissions.xml
+          python tools/verify_junit.py .qa/supplemental/permissions.xml
+      - name: Check permission service logs
+        if: ${{ !cancelled() && steps.permissions.outcome != 'skipped' }}
+        run: |
+          uv run --no-sync python -m tools.runners.log_scan \
+            --input '.qa/permissions/permissions-e2e-*/core.*.log' \
+            --service-map core.stdout.log=core,core.stderr.log=core \
+            --allowlist tools/log_scan_allowlist.yaml --output .qa/supplemental/log-scan
+      - name: Exercise real audio conversion
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          uv run --no-sync pytest tests/unit_tests/test_audio_utils.py \
+            -q --tb=short -rs --junitxml=.qa/supplemental/audio.xml
+          python tools/verify_junit.py .qa/supplemental/audio.xml
+      - name: Verify Docker workspace limits against the kernel
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          LANGBOT_DAILY_DOCKER_LIMITS: '1'
+        run: |
+          docker pull python:3.12-alpine
+          uv run --no-sync pytest \
+            'tests/integration/api/test_workspace_sandbox_live.py::test_live_workspace_limits_snapshot_capacity_timeout_and_kernel[docker]' \
+            -q --tb=short -rs --junitxml=.qa/supplemental/docker-limits.xml
+          python tools/verify_junit.py .qa/supplemental/docker-limits.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: daily-supplemental
+          path: .qa/supplemental/*.xml
+          include-hidden-files: true
+          if-no-files-found: error
+
+  skip-audit:
+    name: Account for skipped Core tests
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.validation_scope == 'full') }}
+    needs: [core-matrix, sdk-matrix, dependency-contracts, migrations, persistence-runtime, opensandbox, supplemental, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '{core-test-results-*,integration-results,postgres-contract-results,session-summary-results,postgres-daily,migrations-postgres,daily-persistence-runtime-*,box-results,compiled-cli-contract-result,daily-opensandbox-checks,daily-windows-host,daily-supplemental,frontend-browser-*}'
+          path: .qa/skip-inputs
+      - name: Check exact case identities across the current run
+        if: ${{ !cancelled() }}
+        env:
+          CORE_VERSIONS: ${{ needs.core-matrix.outputs.python_versions }}
+        run: |
+          python3 scripts/gates/audit_daily_skips.py .qa/skip-inputs .qa/skip-audit.json \
+            --versions "$CORE_VERSIONS" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: daily-skip-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .qa/skip-audit.json
+          include-hidden-files: true
+          if-no-files-found: error
+
+  verdict:
+    name: Daily regression verdict
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - core-matrix
+      - nightly-hypothesis
+      - sdk-matrix
+      - sdk-box
+      - lint
+      - dependency-contracts
+      - migrations
+      - scheduled-tasks
+      - workflow-stack
+      - remote-runner-files
+      - frontend
+      - packaging
+      - plugin-runner
+      - plugin-knowledgeengine
+      - plugin-misc
+      - plugin-catalog
+      - opensandbox
+      - endurance
+      - api-contracts
+      - state-isolation-contracts
+      - fuzz-contracts
+      - postgres-endurance
+      - coverage
+      - dify-cloud
+      - n8n-latest
+      - external-runners-protocol
+      - persistence-runtime
+      - user-journeys
+      - agent-team
+      - real-clock-soak
+      - supplemental
+      - skip-audit
+    steps:
+      - name: Confirm selected jobs succeeded
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+          VERDICT_FILE: ${{ runner.temp }}/daily-verdict.json
+          LONG_SOAK: ${{ github.event_name == 'schedule' || (inputs.validation_scope == 'full' && inputs.include_long_soak) }}
+          OSB_ONLY: ${{ inputs.validation_scope == 'opensandbox_only' }}
+          FULL_MATRIX: ${{ github.event_name == 'schedule' || inputs.validation_scope == 'full' }}
+          LIVE_DIFY: ${{ github.event_name == 'schedule' || inputs.require_live_dify }}
+        run: |
+          python3 - <<'PY_VERDICT'
+          import json, os
+
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          jobs = json.loads(os.environ['JOB_RESULTS'])
+          full_matrix = os.environ['FULL_MATRIX'] == 'true'
+          osb_only = os.environ.get('OSB_ONLY') == 'true'
+          live_dify = not osb_only and os.environ['LIVE_DIFY'] == 'true'
+          matrix = {'core-matrix', 'nightly-hypothesis', 'sdk-matrix', 'sdk-box', 'lint', 'dependency-contracts',
+                    'migrations', 'scheduled-tasks', 'workflow-stack', 'remote-runner-files',
+                    'frontend', 'packaging', 'plugin-runner',
+                    'plugin-knowledgeengine', 'plugin-misc', 'plugin-catalog', 'opensandbox',
+                    'user-journeys', 'agent-team', 'supplemental', 'skip-audit'}
+          required = {
+              'endurance',
+              'api-contracts',
+              'state-isolation-contracts',
+              'fuzz-contracts',
+              'postgres-endurance',
+              'coverage',
+              'persistence-runtime',
+              'n8n-latest',
+              'external-runners-protocol',
+          }
+          if full_matrix:
+              required |= matrix
+          if live_dify:
+              required.add('dify-cloud')
+          if os.environ['LONG_SOAK'] == 'true':
+              required.add('real-clock-soak')
+          expected = required | matrix | {'dify-cloud', 'real-clock-soak'}
+          if osb_only:
+              required = {'opensandbox'}
+          failures = []
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write(f"## Daily regression\n\nCandidate: `{os.environ['GITHUB_SHA']}`\n\n")
+              summary.write('| Suite | Selected | Result |\n| --- | --- | --- |\n')
+              for job in sorted(expected | jobs.keys()):
+                  result = jobs.get(job, {}).get('result', 'missing')
+                  selected = job in required
+                  summary.write(f"| {job} | {'yes' if selected else 'no'} | {result} |\n")
+                  if job not in expected or result != ('success' if selected else 'skipped'):
+                      failures.append(f'{job}: {result}')
+              if osb_only:
+                  summary.write('\nOpenSandbox only. No other Daily acceptance selected.\n')
+              elif not full_matrix:
+                  summary.write('\nWorkload-only run: no matrix or migration acceptance.\n')
+              if not live_dify:
+                  summary.write('\nManual run did not select credentialed Dify acceptance.\n')
+              evidence = jobs.get('coverage', {}).get('outputs', {})
+              performance = evidence.get('performance') or ('NOT_SELECTED' if osb_only else 'INCOMPLETE')
+              summary.write(f'\nPerformance comparison: {performance}\n')
+              if evidence.get('checkout') == 'failure':
+                  summary.write('\nCoverage checkout failed. Inspect infrastructure before attributing a regression.\n')
+              if performance in ('INCOMPLETE', 'BASELINE_ONLY'):
+                  summary.write('\nNo complete relative performance verdict. See the per-backend evidence.\n')
+          report = {
+              'sha': os.environ['GITHUB_SHA'],
+              'finished_utc': datetime.now(timezone.utc).isoformat(),
+              'selected': sorted(required),
+              'results': {key: jobs.get(key, {}).get('result', 'missing') for key in sorted(expected | jobs.keys())},
+              'checkout': evidence.get('checkout', 'unknown'),
+              'performance': performance,
+              'failures': failures,
+          }
+          path = os.environ.get('VERDICT_FILE') or Path(os.environ['GITHUB_STEP_SUMMARY']).with_name('daily-verdict.json')
+          Path(path).write_text(json.dumps(report, indent=2) + '\n')
+          if failures:
+              raise SystemExit('Selected validation failed or is incomplete: ' + ', '.join(failures))
+          PY_VERDICT
+
+      - name: Keep the selected scope and job outcomes even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-verdict-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/daily-verdict.json
+          if-no-files-found: error
+          retention-days: 30

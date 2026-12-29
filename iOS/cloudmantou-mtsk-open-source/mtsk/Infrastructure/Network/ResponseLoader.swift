@@ -263,7 +263,7 @@ struct ResponseLoader {
         let loadMode = ResponseLoadContext.effectiveMode(for: request)
         let requestGeneration = pathMonitor.currentGeneration
         let proposedVersion = await cache.nextVersion(networkGeneration: requestGeneration)
-        let loaded: LoadedResponse
+        var loaded: LoadedResponse
         let effectiveVersion: ResponseCacheVersion
         if shouldCoalesce {
             let loadID = UUID()
@@ -302,8 +302,99 @@ struct ResponseLoader {
             )
         }
 
+        // HTTP 200 的 JS 验证页不是内容：交给 WebView 执行脚本过验证，
+        // 拿到的正文才进缓存，验证页本身绝不能被缓存下来反复交付。
+        loaded = try await loadJSChallengeFallbackIfNeeded(request: request, loaded: loaded)
+
         if cacheEnabled, effectiveVersion.networkGeneration == pathMonitor.currentGeneration {
             await cache.store(loaded, key: cacheKey, ttl: cacheTime, version: effectiveVersion)
+        }
+        return loaded
+    }
+
+    /// 原生 GET 撞上 JS Challenge（`x-challenge: cn-js`）时转后台 WebView：
+    /// 页面脚本写下的 Cookie 由 `WebViewRunner` 按书源分区同步回 CookieJar，
+    /// 后续原生请求带上即可直达。WebView 失败或仍是验证页时原样返回原生响应，
+    /// 不掩盖书源原本能看到的结果。POST 不回退（重放有副作用），二进制不回退，
+    /// 匿名验证请求不回退（那条链路要证明的是无凭据事务）。
+    private func loadJSChallengeFallbackIfNeeded(
+        request: RequestDescriptor,
+        loaded: LoadedResponse
+    ) async throws -> LoadedResponse {
+        guard request.method == .get,
+              !request.binaryResponseMode,
+              request.verifiesAnonymousHTTP != true,
+              JSChallengeDetector.isJSChallenge(statusCode: loaded.statusCode, headers: loaded.headers)
+        else {
+            return loaded
+        }
+        let targetURL = loaded.finalURL.hasPrefix("http") ? loaded.finalURL : request.url
+        var headers = request.headers
+        // 显式 Cookie 可能带着过期验证值盖住刚同步的新 Cookie；让 CookieJar 权威。
+        headers = headers.filter { $0.key.caseInsensitiveCompare("Cookie") != .orderedSame }
+        if URL(string: targetURL)?.host?.lowercased() != URL(string: request.url)?.host?.lowercased() {
+            let sensitive: Set<String> = ["authorization", "proxy-authorization", "x-api-key", "x-novel-token"]
+            headers = headers.filter { !sensitive.contains($0.key.lowercased()) }
+        }
+        let fallbackRequest = RequestDescriptor(
+            url: targetURL,
+            method: .get,
+            headers: headers,
+            queryItems: [:],
+            bodyParams: [:],
+            bodyData: nil,
+            binaryResponseMode: false,
+            charset: request.charset,
+            forbidCookie: request.forbidCookie,
+            forbidCache: request.forbidCache,
+            allowsInsecureSSL: request.allowsInsecureSSL,
+            cacheTime: nil,
+            sourceRegex: nil,
+            useWebView: true,
+            webViewHTML: nil,
+            webViewJs: "document.documentElement.outerHTML",
+            // 验证页写完 Cookie 会自动刷新；多等一秒让刷新后的正文落定。
+            webViewJsDelay: max(request.webViewJsDelay, 1),
+            webViewSkipUrls: [],
+            webViewSkipUrlsUnless: [],
+            webViewFinishOnCommit: false,
+            overrideURLRegex: nil,
+            sourceConcurrencyKey: request.sourceConcurrencyKey,
+            cookieOwnerKey: request.cookieOwnerKey,
+            concurrentRate: request.concurrentRate,
+            debugStage: request.debugStage,
+            proxy: request.proxy,
+            timeout: request.timeout,
+            followRedirects: request.followRedirects,
+            bodyJs: request.bodyJs,
+            dnsIp: request.dnsIp
+        )
+        let host = URL(string: targetURL)?.host ?? ""
+        for attempt in 1...2 {
+            do {
+                let response = try await webViewRunner.load(fallbackRequest)
+                if let text = response.text, !text.isEmpty,
+                   !JSChallengeDetector.isChallengeDocument(text) {
+                    logger.logRuntime(
+                        "js challenge solved via webview host=\(host) attempt=\(attempt)",
+                        category: "network"
+                    )
+                    return response
+                }
+                logger.logRuntime(
+                    "js challenge webview still challenged host=\(host) attempt=\(attempt)",
+                    category: "network"
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                logger.logRuntime(
+                    "js challenge webview fallback failed host=\(host): \(error.localizedDescription)",
+                    category: "network"
+                )
+                break
+            }
         }
         return loaded
     }

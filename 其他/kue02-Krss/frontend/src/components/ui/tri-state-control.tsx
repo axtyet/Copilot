@@ -18,6 +18,7 @@ export function TriStateControl({
   onLabel,
   offLabel,
   extraOption,
+  disabled = false,
 }: {
   value: boolean | null | "smart";
   onChange: (value: boolean | null | "smart") => void;
@@ -29,6 +30,8 @@ export function TriStateControl({
   offLabel?: string;
   /** 可选第四档（50 批 2.2：代理的「智能」） */
   extraOption?: { value: "smart"; label: string };
+  /** 请求进行中时禁用，避免并发覆盖（代理即时保存用） */
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
   const options: { value: boolean | null | "smart"; label: string }[] = [
@@ -53,9 +56,10 @@ export function TriStateControl({
           <button
             key={String(option.value)}
             type="button"
+            disabled={disabled}
             onClick={() => onChange(option.value)}
             className={cn(
-              "rounded-full px-2.5 py-0.5 text-xs transition-colors duration-200",
+              "rounded-full px-2.5 py-0.5 text-xs transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-60",
               isActive
                 ? "bg-item-active text-foreground"
                 : "text-muted-foreground hover:text-foreground",

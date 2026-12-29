@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Requests (Settings > Advanced): open connections and the recent closed ones, with search and
 /// filters as on the desktop (web/src/pages/Requests.tsx). iOS does not say
-/// which app made a connection, so there is no app filter.
+/// which app made a connection, so requests group by site instead of by app:
+/// a site opens its own requests.
 struct RequestsView: View {
     @EnvironmentObject private var model: AppModel
     // Remembered on this device, as on the desktop.
@@ -10,6 +11,9 @@ struct RequestsView: View {
     @AppStorage("linker.req.state") private var state = "all"
     @AppStorage("linker.req.line") private var line = "all"
     @AppStorage("linker.req.rule") private var rule = "all"
+    @AppStorage("linker.req.view") private var view = "list" // list | sites
+    /// One site's requests, opened from By site ("" is addresses).
+    @State private var site: String?
     @State private var selected: RequestEntry?
 
     private var all: [RequestEntry] { model.requests }
@@ -24,6 +28,7 @@ struct RequestsView: View {
 
     private func keep(_ r: RequestEntry, skip: String) -> Bool {
         (skip == "state" || state == "all" || r.state == state)
+            && (site == nil || view == "sites" || (r.site ?? "") == site)
             && (skip == "line" || line == "all" || r.line == line)
             && (skip == "rule" || rule == "all" || r.rule == rule)
     }
@@ -48,8 +53,33 @@ struct RequestsView: View {
         List {
             if filtering || !all.isEmpty {
                 Section {
-                    stateFilter
-                        .listRowInsets(EdgeInsets(top: Space.s, leading: Space.l, bottom: Space.s, trailing: Space.l))
+                    VStack(spacing: Space.s) {
+                        LinkerSegmented(options: [
+                            SegmentOption(value: "list", label: Words.ui("req.viewList")),
+                            SegmentOption(value: "sites", label: Words.ui("phone.bySite")),
+                        ], selection: view) {
+                            view = $0
+                            site = nil
+                        }
+                        stateFilter
+                    }
+                    .listRowInsets(EdgeInsets(top: Space.s, leading: Space.l, bottom: Space.s, trailing: Space.l))
+                    if view == "list", let site {
+                        HStack {
+                            Text(site.isEmpty ? Words.ui("phone.noName") : site)
+                                .font(.lkBodyEmphasis)
+                                .foregroundStyle(Palette.fg)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            // Back to By site, where it was opened.
+                            Button(Words.ui("stats.showAll")) {
+                                self.site = nil
+                                view = "sites"
+                            }
+                            .font(.footnote.weight(.medium))
+                        }
+                    }
                 } footer: {
                     if filtering {
                         HStack {
@@ -64,13 +94,25 @@ struct RequestsView: View {
                 .panelRows()
             }
             Section {
-                ForEach(shown) { r in
-                    Button {
-                        selected = r
-                    } label: {
-                        RequestRow(r: r)
+                if view == "sites" {
+                    ForEach(RequestSite.group(shown)) { s in
+                        Button {
+                            site = s.site
+                            view = "list"
+                        } label: {
+                            SiteRow(s: s, names: model.status?.nicknames)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                } else {
+                    ForEach(shown) { r in
+                        Button {
+                            selected = r
+                        } label: {
+                            RequestRow(r: r)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
             .panelRows()
@@ -163,6 +205,51 @@ private struct FilterPicker: View {
     }
 }
 
+/// One site: its open connections and requests, its data, and how much of
+/// it went through which line.
+private struct SiteRow: View {
+    let s: RequestSite
+    let names: [String: String]?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: Space.s) {
+                Text(s.site.isEmpty ? Words.ui("phone.noName") : s.site)
+                    .font(.lkBodyEmphasis)
+                    .foregroundStyle(Palette.fg)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: Space.xs)
+                Text(formatBytes(s.bytes))
+                    .font(.lkNumber(.caption))
+                    .foregroundStyle(Palette.fg)
+                Image(systemName: "chevron.forward")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Palette.soft)
+                    .accessibilityHidden(true)
+            }
+            HStack(spacing: 6) {
+                if s.active > 0 {
+                    Circle().fill(Palette.good).frame(width: 7, height: 7).accessibilityHidden(true)
+                }
+                Text(Words.ui("req.appCounts", ["open": String(s.active), "n": String(s.requests)]))
+                    .lineLimit(1)
+            }
+            .font(.lkCaption)
+            .foregroundStyle(Palette.muted)
+            if !s.lines.isEmpty {
+                Text(lineShares(s.lines, names: names))
+                    .font(.lkCaption)
+                    .foregroundStyle(Palette.muted)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct RequestRow: View {
     let r: RequestEntry
 
@@ -205,8 +292,88 @@ private struct RequestRow: View {
     }
 }
 
+/// Where a request's site goes from now on, for good or for a while, and
+/// the way back from a temporary choice.
+private struct RequestRoute: View {
+    @EnvironmentObject private var model: AppModel
+    let site: String
+    @State private var duration = RouteDuration.always
+
+    /// The person's own rule for the site; "off" is none.
+    private var route: String {
+        let own = (model.sites?.sites ?? []).filter { $0.domain == site }
+        return (own.first { $0.exact != true } ?? own.first)?.route ?? "off"
+    }
+
+    private var temporary: TempRuleInfo? {
+        model.temporary.first { $0.subject == "site:\(site)" && ($0.ends ?? .distantPast) > Date() }
+    }
+
+    var body: some View {
+        Section {
+            if let temporary { row(temporary) }
+            Picker(Words.ui("dur.label"), selection: $duration) {
+                ForEach(RouteDuration.choices(), id: \.self) { d in
+                    Text(Words.ui("dur.\(d.rawValue)")).tag(d)
+                }
+            }
+            .pickerStyle(.menu)
+            HStack {
+                Text(Words.ui("route.goes"))
+                Spacer(minLength: Space.s)
+                // Going back to Default cannot be for a while.
+                RouteMenu(route: route, kind: duration == .always ? .category : .site, what: site) { via in
+                    model.routeRequestSite(site, via: via, lasting: duration)
+                }
+            }
+        } header: {
+            Text(Words.ui("req.siteFrom", ["site": site])).textCase(nil)
+        } footer: {
+            Text(hint)
+        }
+        .panelRows()
+    }
+
+    /// Global and Direct set the rules aside: said first.
+    private var hint: String {
+        switch model.status?.mode {
+        case "global": return Words.ui("sites.modeNotice.global")
+        case "direct": return Words.ui("sites.modeNotice.direct")
+        default: return Words.ui(duration == .always ? "req.siteHint" : "dur.tempHint")
+        }
+    }
+
+    /// The temporary choice in force: where to, how long still, and its
+    /// two buttons.
+    private func row(_ rule: TempRuleInfo) -> some View {
+        let ends = rule.ends ?? Date()
+        let left = TempRuleInfo.left(until: ends)
+        return VStack(alignment: .leading, spacing: Space.s) {
+            HStack(spacing: Space.s) {
+                Image(systemName: "timer").foregroundStyle(Palette.muted).accessibilityHidden(true)
+                Text(lineName(rule.via)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: Space.xs)
+                Text(Words.ui("temp.left", ["left": Words.ui(left.key, left.values)]))
+                    .font(.lkCaption)
+                    .foregroundStyle(Palette.muted)
+            }
+            HStack(spacing: Space.s) {
+                Button(Words.ui("temp.extend")) { model.extendTemporary(rule) }
+                    .accessibilityLabel(Words.ui("temp.extendAria", ["what": site]))
+                Button(Words.ui("temp.remove")) { model.endTemporary(rule) }
+                    .accessibilityLabel(Words.ui("temp.removeAria", ["what": site]))
+            }
+            // Bordered, so each is its own target in the row.
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(model.busy)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
 /// A request's details, as the desktop's side panel.
-private struct RequestDetail: View {
+struct RequestDetail: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let r: RequestEntry
@@ -214,6 +381,8 @@ private struct RequestDetail: View {
     var body: some View {
         NavigationStack {
             List {
+                // An address has no site to route.
+                if let site = r.site, !site.isEmpty { RequestRoute(site: site) }
                 Section {
                     LabeledContent(Words.ui("req.rule"), value: r.rule)
                     LabeledContent(Words.ui("req.fLine"), value: (r.chain ?? []).map(lineName).joined(separator: " → "))
@@ -240,10 +409,25 @@ private struct RequestDetail: View {
                 }
             }
             .linkerList()
-            .navigationTitle(r.host.isEmpty ? (r.destIp ?? "") : r.host)
+            .navigationTitle(address)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                Button {
+                    UIPasteboard.general.string = address
+                    model.notice = Words.ui("share.copied")
+                } label: {
+                    Label(Words.ui("share.copy"), systemImage: "doc.on.doc")
+                }
+            }
+            .task {
+                model.loadSites()
+                model.loadTemporary()
+            }
         }
+        .toastHost()
     }
+
+    private var address: String { r.host.isEmpty ? (r.destIp ?? "") : r.host }
 
     private var target: String {
         let addr = [r.destIp, r.destPort].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ":")

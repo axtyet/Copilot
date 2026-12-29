@@ -21,6 +21,7 @@ import {
   usePodcastPlayerStore,
 } from "@/stores/podcast-player-store";
 import { useMobileTabBarHidden } from "@/stores/mobile-tab-bar-store";
+import { useAuthedImageUrl } from "@/lib/use-authed-image";
 import { PodcastAutoPlayPopover } from "./PodcastAutoPlayPopover";
 
 /**
@@ -53,6 +54,8 @@ export function MiniPodcastPlayer() {
   );
   const close = usePodcastPlayerStore((s) => s.close);
   const init = usePodcastPlayerStore((s) => s.init);
+  // 封面走统一鉴权/并发调度（Web 预载命中浏览器缓存，App 转 blob），不直连代理地址
+  const authedCover = useAuthedImageUrl(track?.coverUrl);
 
   useEffect(() => {
     init();
@@ -159,9 +162,9 @@ export function MiniPodcastPlayer() {
           className="flex min-w-0 flex-1 items-center gap-2.5 pr-1 text-left sm:gap-3"
         >
           <span className="relative flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-secondary shadow-sm ring-1 ring-black/5 sm:size-11">
-            {track.coverUrl ? (
+            {authedCover ? (
               <img
-                src={track.coverUrl}
+                src={authedCover}
                 alt=""
                 className="size-full object-cover"
                 loading="lazy"

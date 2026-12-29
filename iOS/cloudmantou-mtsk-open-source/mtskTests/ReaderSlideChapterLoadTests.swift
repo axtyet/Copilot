@@ -350,7 +350,13 @@ final class ReaderSlideChapterLoadTests: XCTestCase {
             delegate.onReport = nil
             container.setAdjacentPages([4: [page(4, "A")]])
             let origin = try XCTUnwrap(container.currentVisiblePageVC)
-            let stale = try XCTUnwrap(container.pageViewController(container, viewControllerAfter: origin))
+            // 双面仿真先返回当前页背面，再返回相邻内容页。
+            func nextContent(after page: UIViewController) -> UIViewController? {
+                guard let back = container.pageViewController(container, viewControllerAfter: page) else { return nil }
+                return container.pageViewController(container, viewControllerAfter: back)
+            }
+            let stale = try XCTUnwrap(nextContent(after: origin) as? MTSKReadPageViewController)
+            XCTAssertEqual(stale.pageModel?.chapterID, "A")
             container.pageViewController(container, willTransitionTo: [stale])
             target = replace ? .ready(index: 4, id: "B") : .boundary
             container.setAdjacentPages(replace ? [4: [page(4, "B")]] : [:])
@@ -366,11 +372,12 @@ final class ReaderSlideChapterLoadTests: XCTestCase {
             delegate.onReport = nil
             let visible = try XCTUnwrap(container.currentVisiblePageVC)
             XCTAssertEqual(visible.pageModel?.chapterID, "origin")
-            let next = container.pageViewController(container, viewControllerAfter: visible)
+            let next = nextContent(after: visible)
             if replace {
                 let replacement = try XCTUnwrap(next as? MTSKReadPageViewController)
                 XCTAssertEqual(replacement.pageModel?.chapterID, "B")
-                let back = container.pageViewController(container, viewControllerBefore: replacement)
+                let reverse = try XCTUnwrap(container.pageViewController(container, viewControllerBefore: replacement))
+                let back = container.pageViewController(container, viewControllerBefore: reverse)
                 XCTAssertEqual((back as? MTSKReadPageViewController)?.pageModel?.chapterID, "origin")
             } else {
                 XCTAssertNil(next)

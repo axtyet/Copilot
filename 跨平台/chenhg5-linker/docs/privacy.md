@@ -10,8 +10,15 @@ Everything Linker uses stays on your device, in its own data folder (on iPhone a
 
 - your profile: lines (proxy servers, with their addresses and passwords), subscriptions, groups, rules and settings;
 - recent requests (which app or site, which rule and line), for the Requests page: at most the last 1,000, in memory while Linker runs;
-- latency results, data usage counts, the exit location of each line, and the results of service checks;
+- latency results, data usage counts (per app, line and device; on iPhone and iPad also per site, see below), the exit location of each line, and the results of service checks;
 - on iPhone and iPad, a small summary for the widgets: on or off, the line and the mode.
+
+**Sites in Data usage (iPhone and iPad only).** iOS does not tell Linker which app made a connection, so there Data usage counts by site instead. Linker keeps the site only (such as `youtube.com`), never a full address, with how much data went through which line:
+
+- for each of the last 31 days, up to 100 sites;
+- for each hour of today and yesterday, up to 50 sites.
+
+Older ones are removed when Linker starts and while it runs. They are in a folder that is left out of iCloud and computer backups. **Clear site history** (Settings › Data usage › By site) removes them all at once.
 
 Files that hold passwords are readable only by Linker. On a phone, the keys and passwords Linker keeps for later (an AI assistant's API key, a WebDAV password) are in the iPhone's Keychain, or encrypted with a key in the Android Keystore. Nothing here is uploaded anywhere. On a phone, deleting the app deletes it all; on a computer, so does deleting its data folder.
 
@@ -24,7 +31,7 @@ Linker connects only where your setup tells it to:
 - **Speed tests** fetch a small test page through each line (by default `https://www.gstatic.com/generate_204`, or the address set in your profile).
 - **Exit location:** after it starts, Linker asks a public IP service through each line where that line's traffic leaves the internet (`ipinfo.io`, else `api.ip.sb` or Cloudflare's trace page). Those services see the line's address, not yours.
 - **Rule lists and modules** you add are downloaded from their addresses.
-- **Updates (desktop only):** the desktop app checks GitHub for a new version. The phone apps do not; the App Store updates them.
+- **Updates:** the desktop app and the Android app downloaded from GitHub ask GitHub whether there is a new version. GitHub sees your address (or your line's) and nothing about you from Linker. The switch "Check for new versions automatically" in Settings turns this off. The iPhone app and the Android app from Google Play do not ask; their store updates them.
 
 - **The AI assistant (only if you set it up):** what you type in its chat, and Linker's state as it reads it (names of lines, groups and subscriptions, rules, the sites and apps in your request history, latencies, log lines), go to the model service you chose (Anthropic, or an OpenAI-compatible service), with your own API key. Passwords, keys, server addresses and subscription addresses are masked first; links you paste stay on your device. See [the assistant](assistant.md). That service's own privacy policy applies to what it receives.
 

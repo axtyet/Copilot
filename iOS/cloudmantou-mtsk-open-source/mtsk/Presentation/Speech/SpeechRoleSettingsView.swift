@@ -581,6 +581,8 @@ struct SpeechRoleEditor: View {
     @State private var consentApproved = false
     @State private var voices: [TTSVoice] = []
     @State private var voiceError: String?
+    @State private var pendingLoginUIVoiceSelection: Task<Void, Error>?
+    @State private var loginUIVoiceSelectionToken = UUID()
     @Environment(\.dismiss) private var dismiss
 
     init(role: SpeechRole, isNarrator: Bool, fallback: TTSProviderProfile? = nil, sample: String? = nil,
@@ -607,11 +609,16 @@ struct SpeechRoleEditor: View {
 
     var body: some View {
         editorLayout
-            .onChange(of: role.voice) { _ in audition.reset() }
+            .onChange(of: role.voice) { _ in
+                audition.reset()
+                applyLoginUIVoiceSelectionIfNeeded()
+            }
             .onChange(of: role.profileID) { _ in
                 role.voice = ""
                 voices = []
                 voiceError = nil
+                pendingLoginUIVoiceSelection = nil
+                loginUIVoiceSelectionToken = UUID()
                 audition.reset()
             }
             .onDisappear { audition.stop() }
@@ -808,6 +815,42 @@ struct SpeechRoleEditor: View {
                 voiceError = loaded.isEmpty ? String(localized: "服务未提供音色列表，请手动填写音色 ID。") : nil
             } catch {
                 guard self.profile?.id == profile.id else { return }
+                voiceError = error.localizedDescription
+            }
+        }
+    }
+
+    /// loginUi 预设音色（如 MiMo 的 p1()/p2()）选中后执行对应 action 并落盘；
+    /// 无 loginUi 按钮的语音包不触发。
+    private func applyLoginUIVoiceSelectionIfNeeded() {
+        guard let profile, profile.kind == .httpTTS else { return }
+        let selectedVoice = role.voice
+        let provider = HTTPTTSProvider(profile: profile)
+        let options = provider.loginUIVoiceOptions
+        guard options.contains(where: { $0.id == selectedVoice }) else { return }
+        guard LoginUIVoiceSelectionCoordinator.shouldEnqueue(
+            target: selectedVoice,
+            persisted: provider.selectedLoginUIVoiceID(),
+            hasInFlight: pendingLoginUIVoiceSelection != nil
+        ) else { return }
+        let token = UUID()
+        loginUIVoiceSelectionToken = token
+        let task = Task { @MainActor in
+            _ = try await provider.selectLoginUIVoiceSerialized(selectedVoice)
+            guard loginUIVoiceSelectionToken == token else { return }
+            pendingLoginUIVoiceSelection = nil
+        }
+        pendingLoginUIVoiceSelection = task
+        Task { @MainActor in
+            do {
+                try await task.value
+            } catch {
+                guard loginUIVoiceSelectionToken == token else { return }
+                pendingLoginUIVoiceSelection = nil
+                // 切换失败：恢复为已持久化音色并提示错误。
+                if let persisted = provider.selectedLoginUIVoiceID(), persisted != role.voice {
+                    role.voice = persisted
+                }
                 voiceError = error.localizedDescription
             }
         }

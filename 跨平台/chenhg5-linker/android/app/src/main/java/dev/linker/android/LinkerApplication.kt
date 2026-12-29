@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.telephony.TelephonyManager
 import android.util.Log
 import dev.linker.linkerkit.Linkerkit
+import java.io.File
 import dev.linker.linkerkit.Manager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -33,6 +34,7 @@ class LinkerApplication : Application() {
             val sim = getSystemService(TelephonyManager::class.java)?.simCountryIso.orEmpty()
             val country = sim.ifEmpty { Resources.getSystem().configuration.locales[0].country }
             Linkerkit.setSystemRegion(country, resources.configuration.locales.toLanguageTags())
+            setUpdateSource()
             Linkerkit.newManager(filesDir.absolutePath, LinkerHost(this@LinkerApplication)).also { m ->
                 Log.i(TAG, "daemon ready in ${SystemClock.elapsedRealtime() - t} ms")
                 // Linker reads the network again when it changes (it no longer
@@ -40,6 +42,18 @@ class LinkerApplication : Application() {
                 NetworkInfo.watch(this@LinkerApplication) { m.networkChanged() }
             }
         }
+    }
+
+    /**
+     * The GitHub APKs look for newer Android releases there; a store's build
+     * never does. A debug build does only with the file update-feed: the
+     * version to be and the address to ask (scripts/android-e2e).
+     */
+    private fun setUpdateSource() {
+        if (BuildConfig.PLAY) return
+        if (!BuildConfig.DEBUG) return Linkerkit.setAppVersion(BuildConfig.VERSION_NAME, "")
+        val feed = runCatching { File(filesDir, "update-feed").readText().trim().split(' ') }.getOrNull()
+        if (feed?.size == 2) Linkerkit.setAppVersion(feed[0], feed[1])
     }
 
     override fun onCreate() {
@@ -52,6 +66,7 @@ class LinkerApplication : Application() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL_ALERTS, getString(R.string.channel_alerts), NotificationManager.IMPORTANCE_DEFAULT),
         )
+        runCatching { SubscriptionJob.schedule(this) }.onFailure { Log.w(TAG, "background updates: ${it.message}") }
     }
 
     companion object {

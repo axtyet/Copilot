@@ -143,7 +143,8 @@ struct mtskApp: App {
             PremiumDowngradeActions.register(
                 on: premiumGate,
                 skinStore: container.skinStore,
-                onStopLANReading: { [weak container] in container?.stopLANReadingIfNeeded() }
+                onStopLANReading: { [weak container] in container?.stopLANReadingIfNeeded() },
+                onDisableWebDAVAutoSync: { WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings() }
             )
             premiumGate.start()
             container.entitlementStore.start()

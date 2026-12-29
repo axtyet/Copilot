@@ -1428,19 +1428,22 @@ private struct ReaderScreen: View {
     @ViewBuilder private var scrollTestProbe: some View {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("-ui-testing"), arguments.contains("-ui-test-reading-fixture"),
-           arguments.contains("-ui-test-scroll-stability-fixture"),
-           let position = scrollRuntime.progressCommitGate.confirmedSelection, !position.isActivelyScrolling,
-           !scrollRuntime.progressCommitGate.isRestoringClampedPosition {
-            let chapter = ReaderContentFingerprint.make(for: position.chapterID)
-            let offset = position.location.textOffset
+           arguments.contains("-ui-test-scroll-stability-fixture") {
+            // ScrollRuntimeState 是引用类型，同一切片内滚动不会触发外层 body 更新。
+            // 每个采样周期重新读取确认位置，避免用旧位置检查最新存档。
             TimelineView(.periodic(from: .now, by: 0.2)) { _ in
-                let saved = viewModel.isScrollProbeSaved(chapterID: position.chapterID, page: position.pageIndex, offset: offset)
-                Color.clear.frame(width: 2, height: 2)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityIdentifier("reader.scroll.position")
-                    .accessibilityLabel("阅读位置")
-                    .accessibilityValue("\(chapter)|\(position.pageIndex)|\(offset)|\(saved ? "saved" : "pending")")
-                    .allowsHitTesting(false)
+                if let position = scrollRuntime.progressCommitGate.confirmedSelection {
+                    let active = position.isActivelyScrolling || scrollRuntime.progressCommitGate.isRestoringClampedPosition
+                    let chapter = ReaderContentFingerprint.make(for: position.chapterID)
+                    let offset = position.location.textOffset
+                    let saved = viewModel.isScrollProbeSaved(chapterID: position.chapterID, page: position.pageIndex, offset: offset)
+                    Color.clear.frame(width: 2, height: 2)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityIdentifier("reader.scroll.position")
+                        .accessibilityLabel("阅读位置")
+                        .accessibilityValue("\(chapter)|\(position.pageIndex)|\(offset)|\(active ? "active" : (saved ? "saved" : "pending"))")
+                        .allowsHitTesting(false)
+                }
             }
         }
     }
@@ -2374,7 +2377,8 @@ private struct ReaderScreen: View {
                 },
                 onError: { message in
                     Task { await showToast(message) }
-                }
+                },
+                onOpenBackgroundManager: { appearanceManagerMode = .backgrounds }
             )
         case .interaction:
             readerInteractionToolbarPanel
@@ -6640,15 +6644,6 @@ private struct ReaderScreen: View {
 private enum ReaderAdjacentChapterSide: Equatable, Sendable {
     case previous
     case next
-
-    var visualCoordinate: Int {
-        switch self {
-        case .previous:
-            return -1
-        case .next:
-            return 1
-        }
-    }
 }
 
 private struct ReaderStableColorSchemeModifier: ViewModifier {

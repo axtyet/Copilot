@@ -195,6 +195,7 @@ final class ReaderScrollModeTests: XCTestCase {
         let cached = frameCache.frame(for: attr20, size: sizeA)
         let textView = MTSKTextReadTV(frame: CGRect(origin: .zero, size: sizeA))
         XCTAssertTrue(textView.layer.drawsAsynchronously)
+        textView.frameCache = frameCache
         textView.attributedString = attr20
         XCTAssertTrue(textView.frameRef === cached.frame)
         XCTAssertNotNil(textView.laidOutLines)

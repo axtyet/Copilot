@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ListBox } from "@heroui/react";
 import { FeedItem } from "./FeedItem";
@@ -7,7 +7,10 @@ import { useFilterEditorStore } from "@/stores/filter-editor-store";
 import type { Feed } from "@/types/api";
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, params?: Record<string, string>) =>
+      params?.name != null ? key.replace("{{name}}", params.name) : key,
+  }),
 }));
 
 // 第一栏订阅外观（用户 11-12）：默认只有名称；切成 name_and_site 才挂 @源站
@@ -34,6 +37,12 @@ const feed: Feed = {
   type: "article",
   createdAt: "2024-01-01T00:00:00.000Z",
   updatedAt: "2024-01-01T00:00:00.000Z",
+};
+
+const syncSource = {
+  pluginId: "miniflux",
+  label: "Miniflux",
+  icon: "miniflux",
 };
 
 describe("FeedItem 右键菜单", () => {
@@ -178,5 +187,99 @@ describe("FeedItem 右键菜单", () => {
     );
 
     expect(screen.queryByText("@x.com")).toBeNull();
+  });
+
+  it("普通模式：同步源角标叠在图标右下角，tooltip / aria-label 带同步源名，无文字徽标", () => {
+    render(
+      <FeedItem
+        feedId="feed-mf"
+        name="Miniflux 订阅"
+        feedUrl="https://reader.example.com/feed.xml"
+        sourceType="plugin"
+        syncSource={syncSource}
+      />,
+    );
+
+    const badge = document.querySelector('[data-slot="sync-source-badge"]');
+    expect(badge).toBeTruthy();
+    expect(badge?.getAttribute("title")).toBe("feeds.sync_source_tooltip");
+    expect(badge?.getAttribute("aria-label")).toBe("feeds.sync_source_tooltip");
+    // 旧的名称旁文字徽标不再出现
+    expect(screen.queryByText("feeds.sync_source_badge")).toBeNull();
+  });
+
+  it("ListBox 模式：同步源角标同样叠在图标上", () => {
+    uiSettings.sidebarFeedAppearance = "name_and_site";
+
+    render(
+      <ListBox aria-label="订阅">
+        <FeedItem
+          feedId="feed-mf"
+          name="Miniflux 订阅"
+          feedUrl="https://reader.example.com/feed.xml"
+          sourceType="plugin"
+          syncSource={syncSource}
+          asListBoxItem
+        />
+      </ListBox>,
+    );
+
+    const option = document.querySelector('[role="option"]');
+    expect(option?.querySelector('[data-slot="sync-source-badge"]')).toBeTruthy();
+    expect(within(option as HTMLElement).queryByText("feeds.sync_source_badge")).toBeNull();
+  });
+
+  it("长标题 + 类型标签 + 未读数：ListBox 模式名称不被遗留 wrapper 包裹，保持可截断", () => {
+    uiSettings.sidebarFeedAppearance = "name_and_site";
+    const longName = "交易员江河 的 bilibili 空间 很长的订阅标题用于验证省略号";
+    render(
+      <ListBox aria-label="订阅">
+        <FeedItem
+          feedId="feed-long"
+          name={longName}
+          feedUrl="https://space.bilibili.com/123/feed.xml"
+          asListBoxItem
+          showTypeBadge
+          contentType="article"
+          unreadCount={3}
+        />
+      </ListBox>,
+    );
+    const option = document.querySelector('[role="option"]') as HTMLElement;
+    const label = option.querySelector('[data-slot="label"]') as HTMLElement;
+    expect(label.textContent).toBe(longName);
+    // 文本列必须直接以 Label 作为子项；遗留的 items-center gap-1.5 wrapper 会撑开 intrinsic 宽度导致 truncate 失效
+    const column = label.parentElement as HTMLElement;
+    expect(column.className).toContain("min-w-0");
+    expect(column.className).toContain("flex-col");
+    expect(column.className).toContain("items-start");
+    expect(label.className).toContain("max-w-full");
+    expect(label.className).toContain("truncate");
+    const strayWrappers = Array.from(column.children).filter(
+      (el) => el.tagName === "SPAN" && el.classList.contains("items-center") && el.classList.contains("gap-1.5"),
+    );
+    expect(strayWrappers).toHaveLength(0);
+    expect(option.querySelector('[data-content-type-badge="article"]')).toBeTruthy();
+    expect(within(option).getByText("3")).toBeTruthy();
+  });
+
+  it("长标题 + 未读数：普通模式名称直接作为文本列 flex 子项且可截断", () => {
+    const longName = "交易员江河 的 bilibili 空间 很长的订阅标题用于验证省略号";
+    render(
+      <FeedItem
+        feedId="feed-long"
+        name={longName}
+        feedUrl="https://space.bilibili.com/123/feed.xml"
+        unreadCount={3}
+      />,
+    );
+    const nameEl = screen.getByText(longName);
+    expect(nameEl.tagName).toBe("SPAN");
+    expect(nameEl.className).toContain("min-w-0");
+    expect(nameEl.className).toContain("truncate");
+    // 名称直接挂在文本列 flex 行下，不再套一层断掉截断的 inline wrapper
+    expect(nameEl.parentElement?.className).toContain("flex");
+    expect(nameEl.parentElement?.className).toContain("gap-2");
+    expect(screen.getByText("3")).toBeTruthy();
   });
 });

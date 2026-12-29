@@ -228,6 +228,75 @@ func (mr *MockpluginNetAuditorMockRecorder) PluginNetAudit(pluginID, limit any) 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PluginNetAudit", reflect.TypeOf((*MockpluginNetAuditor)(nil).PluginNetAudit), pluginID, limit)
 }
 
+// MockpluginNetHostsService is a mock of pluginNetHostsService interface.
+type MockpluginNetHostsService struct {
+	ctrl     *gomock.Controller
+	recorder *MockpluginNetHostsServiceMockRecorder
+	isgomock struct{}
+}
+
+// MockpluginNetHostsServiceMockRecorder is the mock recorder for MockpluginNetHostsService.
+type MockpluginNetHostsServiceMockRecorder struct {
+	mock *MockpluginNetHostsService
+}
+
+// NewMockpluginNetHostsService creates a new mock instance.
+func NewMockpluginNetHostsService(ctrl *gomock.Controller) *MockpluginNetHostsService {
+	mock := &MockpluginNetHostsService{ctrl: ctrl}
+	mock.recorder = &MockpluginNetHostsServiceMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockpluginNetHostsService) EXPECT() *MockpluginNetHostsServiceMockRecorder {
+	return m.recorder
+}
+
+// AddNetHost mocks base method.
+func (m *MockpluginNetHostsService) AddNetHost(ctx context.Context, pluginID, origin string) (service.PluginNetHostsResult, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AddNetHost", ctx, pluginID, origin)
+	ret0, _ := ret[0].(service.PluginNetHostsResult)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AddNetHost indicates an expected call of AddNetHost.
+func (mr *MockpluginNetHostsServiceMockRecorder) AddNetHost(ctx, pluginID, origin any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddNetHost", reflect.TypeOf((*MockpluginNetHostsService)(nil).AddNetHost), ctx, pluginID, origin)
+}
+
+// NetHosts mocks base method.
+func (m *MockpluginNetHostsService) NetHosts(ctx context.Context, pluginID string) (service.PluginNetHostsResult, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "NetHosts", ctx, pluginID)
+	ret0, _ := ret[0].(service.PluginNetHostsResult)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// NetHosts indicates an expected call of NetHosts.
+func (mr *MockpluginNetHostsServiceMockRecorder) NetHosts(ctx, pluginID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NetHosts", reflect.TypeOf((*MockpluginNetHostsService)(nil).NetHosts), ctx, pluginID)
+}
+
+// RemoveNetHost mocks base method.
+func (m *MockpluginNetHostsService) RemoveNetHost(ctx context.Context, pluginID, origin string) (service.PluginNetHostsResult, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RemoveNetHost", ctx, pluginID, origin)
+	ret0, _ := ret[0].(service.PluginNetHostsResult)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RemoveNetHost indicates an expected call of RemoveNetHost.
+func (mr *MockpluginNetHostsServiceMockRecorder) RemoveNetHost(ctx, pluginID, origin any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RemoveNetHost", reflect.TypeOf((*MockpluginNetHostsService)(nil).RemoveNetHost), ctx, pluginID, origin)
+}
+
 // MockpluginGrantsService is a mock of pluginGrantsService interface.
 type MockpluginGrantsService struct {
 	ctrl     *gomock.Controller

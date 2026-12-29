@@ -78,4 +78,54 @@ struct CoverRequestReference: Equatable, Sendable {
         }
         return resolved.absoluteString
     }
+
+    /// `images.weserv.nl` / `wsrv.nl` 等图片代理的 `url` 查询参数还原出的原图地址。
+    /// 代理失败时用于直连原图重试一次；非代理地址返回 nil。
+    static func directImageURL(from raw: String) -> String? {
+        let (rawURL, _) = splitOptions(raw)
+        guard let url = URL(string: rawURL), let host = url.host?.lowercased(),
+              host == "images.weserv.nl" || host == "wsrv.nl" || host.hasSuffix(".weserv.nl") else {
+            return nil
+        }
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let value = components.queryItems?.first(where: {
+                  $0.name.caseInsensitiveCompare("url") == .orderedSame
+              })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else {
+            return nil
+        }
+        var decoded = value
+        if !decoded.lowercased().hasPrefix("http://"), !decoded.lowercased().hasPrefix("https://") {
+            let unescaped = decoded.removingPercentEncoding ?? decoded
+            if unescaped.lowercased().hasPrefix("http://") || unescaped.lowercased().hasPrefix("https://") {
+                decoded = unescaped
+            } else if decoded.hasPrefix("//") {
+                decoded = "https:" + decoded
+            } else if decoded.contains(":") {
+                // 只允许 http(s) 原图地址，拒绝 javascript:/data: 等非图片协议。
+                return nil
+            } else {
+                decoded = "https://" + decoded
+            }
+        }
+        guard let direct = URL(string: decoded),
+              let scheme = direct.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              direct.host?.isEmpty == false else {
+            return nil
+        }
+        return decoded
+    }
+
+    static func isImageProxyHost(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        return host == "images.weserv.nl" || host == "wsrv.nl" || host.hasSuffix(".weserv.nl")
+    }
+
+    /// 图片代理是第三方：不要把书源的 Authorization / Cookie / Referer 发给它。
+    static func headersForRequest(_ headers: [String: String], url: URL) -> [String: String] {
+        guard isImageProxyHost(url) else { return headers }
+        let dropped: Set<String> = ["authorization", "cookie", "referer"]
+        return headers.filter { !dropped.contains($0.key.lowercased()) }
+    }
 }

@@ -1,10 +1,11 @@
 import { useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ApiError,
   createFeed,
   createFolder,
+  getSyncAddPolicy,
   listFeeds,
   listFolders,
   moveFeedToFolder,
@@ -15,7 +16,26 @@ import { useFeedUrlRewrite } from "@/plugins/useFeedUrlRewrite";
 import { planDomainGroup } from "@/lib/feed-group";
 import { showToast } from "@/stores/toast-store";
 import type { TFunction } from "i18next";
-import type { ContentType, FeedPreview, Folder } from "@/types/api";
+import type {
+  ContentType,
+  FeedPreview,
+  Folder,
+  SyncSourceAddPolicy,
+} from "@/types/api";
+import { SYNC_ADD_POLICY_QUERY_KEY } from "@/plugins/syncSourceKeys";
+
+/** 文件夹路径分段（`父 / 子` 或 `父/子`）；多于一段 = 嵌套文件夹。 */
+function folderSegments(folderName: string): string[] {
+  return folderName
+    .split("/")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
+/** 该输入是否指向嵌套文件夹（路径层级 > 1）。 */
+export function isNestedFolderName(folderName: string): boolean {
+  return folderSegments(folderName).length > 1;
+}
 
 export interface SubscribeOptions {
   folderName?: string;
@@ -23,6 +43,8 @@ export interface SubscribeOptions {
   targetFolderType?: ContentType;
   /** R18 内容：订阅后该源条目在列表/预览里整卡模糊 */
   isR18?: boolean;
+  /** 同步源额外字段（contexts 含 create 的声明字段；后端暂未消费时忽略） */
+  syncFields?: Record<string, string>;
 }
 
 interface UseAddFeedReturn {
@@ -31,6 +53,8 @@ interface UseAddFeedReturn {
   error: string | null;
   /** 用户输入的地址被插件改写到其它实例时，这里是原始地址 */
   rewrittenFrom: string | null;
+  /** 当前新增订阅路由策略（是否由同步源插件接管、嵌套约束等）；未加载时为 undefined */
+  addPolicy: SyncSourceAddPolicy | undefined;
   discoverFeed: (url: string) => Promise<void>;
   subscribeFeed: (
     feedUrl: string,
@@ -130,6 +154,14 @@ export function useAddFeed(
   const [error, setError] = useState<string | null>(null);
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  // 新增订阅路由策略：是否有同步源插件接管、是否允许嵌套文件夹等（后端兜底报错）。
+  // 策略随插件启用状态 / 设置开关变化，进入新增页始终拉最新：staleTime 0 + 每次挂载重取。
+  const { data: addPolicy } = useQuery({
+    queryKey: SYNC_ADD_POLICY_QUERY_KEY,
+    queryFn: getSyncAddPolicy,
+    staleTime: 0,
+    refetchOnMount: "always",
+  });
   // 地址改写 hook：已启用且声明了 urlRewrite 动作的插件可把地址改写到自有实例；未命中保持原样。
   const { rewrite } = useFeedUrlRewrite();
   const [rewrittenFrom, setRewrittenFrom] = useState<string | null>(null);
@@ -182,6 +214,21 @@ export function useAddFeed(
       setError(null);
 
       try {
+        // 同步源不允许嵌套文件夹时，自由输入的多层路径在前端先拦一道（后端 400 仍兜底）。
+        if (
+          addPolicy?.active &&
+          addPolicy.allowNestedFolders === false &&
+          options.folderName &&
+          isNestedFolderName(options.folderName)
+        ) {
+          setError(
+            t("add_feed.sync_nested_folder_unsupported", {
+              plugin: addPolicy.pluginName ?? "",
+            }),
+          );
+          return false;
+        }
+
         let folderId: string | undefined;
         let feedType: ContentType = contentType;
 
@@ -204,14 +251,17 @@ export function useAddFeed(
           title: options.title,
           type: feedType,
           isR18: options.isR18,
+          syncFields: options.syncFields,
         });
         await queryClient.invalidateQueries({ queryKey: ["feeds"] });
+        await queryClient.invalidateQueries({ queryKey: ["folders"] });
         await queryClient.invalidateQueries({ queryKey: ["entries"] });
         await queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
 
         // 52-5：这条也没进文件夹时，试着按网站域名自动分组（口径与触发条件见 lib/feed-group.ts）。
         // 失败不影响订阅本身 —— 已经订阅成功了，分组只是顺手收拾。
-        if (!folderId) {
+        // 同步源托管订阅跳过自动分组：自动建文件夹 / 挪动会回写远端分类，可能触发根目录 / 嵌套拒绝。
+        if (!folderId && created.sourceType !== "plugin") {
           await maybeAutoGroupByDomain(
             created.id,
             feedType,
@@ -223,6 +273,9 @@ export function useAddFeed(
       } catch (err) {
         if (err instanceof ApiError && err.message === "feed_exists") {
           setError(t("add_feed.feed_exists"));
+        } else if (err instanceof ApiError && err.message) {
+          // 同步源远端拒绝的原文（含上游返回文本）直接回显，不一律兜底
+          setError(err.message);
         } else {
           setError(getErrorMessage(err, "Failed to subscribe to feed."));
         }
@@ -231,7 +284,7 @@ export function useAddFeed(
         setIsLoading(false);
       }
     },
-    [applyUrlRewrite, queryClient, contentType, t],
+    [applyUrlRewrite, queryClient, contentType, t, addPolicy],
   );
 
   return {
@@ -239,6 +292,7 @@ export function useAddFeed(
     isLoading,
     error,
     rewrittenFrom,
+    addPolicy,
     discoverFeed,
     subscribeFeed,
     clearPreview,

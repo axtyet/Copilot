@@ -24,4 +24,27 @@ enum Shared {
         try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
         return fallback
     }
+
+    /// Makes the folder the daemon keeps stats.json in, linker/usage (HomeDir
+    /// in mobile/linkerkit, usageFolder in internal/daemon), and leaves it out
+    /// of iCloud and computer backups: the file holds the sites that used
+    /// data. The mark is on the folder because the daemon replaces the file
+    /// each time it saves, which would lose a mark on the file.
+    ///
+    /// Whichever process opens the directory first calls it, the app or the
+    /// Packet Tunnel. A failure must not keep Linker from starting.
+    static func keepUsageOutOfBackups(in dir: URL = directory) {
+        var folder = dir
+        do {
+            for name in ["linker", "usage"] {
+                folder.appendPathComponent(name, isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            }
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try folder.setResourceValues(values)
+        } catch {
+            NSLog("Linker: the data usage folder is not left out of backups: %@", error.localizedDescription)
+        }
+    }
 }

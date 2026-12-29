@@ -40,7 +40,7 @@ Linker 讓桌面操作和 Agent 自動化共用同一個代理引擎。你可以
 | **交給 Agent 操作** | 透過 CLI、本機 HTTP API、MCP 服務及可安裝的 skill 操作同一引擎，支援結構化輸出與修改預覽。 |
 | **區分瀏覽器 Profile** | 選用的 Dia/Chromium 擴充功能將獨立 Profile 固定到指定節點，在開啟網站前檢查連線。 |
 
-**支援協定：** VLESS（REALITY / Vision）、VMess、Shadowsocks（含 2022 與支援的外掛）、Trojan、Hysteria2、TUIC、SOCKS5、HTTP(S)。支援 WebSocket、gRPC、HTTP/2、HTTPUpgrade 傳輸及 uTLS 指紋。設定方式與限制見[設定參考](docs/profile.md)。
+**支援協定：** VLESS（REALITY / Vision）、VMess、Shadowsocks（含 2022 與支援的外掛）、Trojan、Hysteria2、TUIC、Mieru、SOCKS5、HTTP(S)。支援 WebSocket、gRPC、HTTP/2、HTTPUpgrade 傳輸及 uTLS 指紋。設定方式與限制見[設定參考](docs/profile.md)。
 
 ## 下載
 
@@ -58,7 +58,7 @@ Linker 讓桌面操作和 Agent 自動化共用同一個代理引擎。你可以
 | **Linux · x64 / ARM64（Fedora）** | `Linker_<version>_linux_<arch>.rpm` | `sudo dnf install ./Linker_<version>_linux_<arch>.rpm`。包含 `linker` 命令列；更新透過新的安裝套件。Fedora 上的增強模式尚未驗證。 |
 | **Linux · x64 / ARM64（任意發行版）** | `Linker_<version>_linux_<arch>.AppImage` | `chmod +x` 後執行，可自動更新。需要把 `linker` 放進 `PATH` 時請用命令列壓縮檔。 |
 | **OpenWrt 路由器 · arm64 / armv7 / x86-64** | `linker_<version>_openwrt_<arch>.ipk`（OpenWrt 24.10 及更早）或 `.apk`（25.12 及以後） | 在路由器上 `opkg install` 或 `apk add`，為整個區域網路代理。見 [在 OpenWrt 上執行 Linker](docs/openwrt.md)（英文）。 |
-| **Android · 手機與平板（Android 8.0 以上）** | `Linker_<version>_android_arm64-v8a.apk` | 在手機上下載後開啟即可安裝（系統詢問時允許瀏覽器或檔案管理員安裝應用程式）。`_android_universal.apk` 所有裝置都能安裝。Linker 以 VPN 方式執行；新版 APK 可直接覆蓋安裝，線路會保留。見 [Linker Android 版](android/README.md)（英文）。 |
+| **Android · 手機與平板（Android 8.0 以上）** | [`Linker_<version>_android_arm64-v8a.apk`](https://github.com/chenhg5/linker/releases?q=%22Linker+for+Android%22&expanded=true) | 在手機上下載後開啟即可安裝（系統詢問時允許瀏覽器或檔案管理員安裝應用程式）。`_android_universal.apk` 還支援 Intel（x86_64）裝置。Linker 以 VPN 方式執行；新版 APK 可直接覆蓋安裝，線路會保留。見 [Linker Android 版](android/README.md)（英文）。 |
 | **iPhone 與 iPad** | TestFlight（測試版） | 尚未上架 App Store。在 [Telegram 群組](https://t.me/+drzztMGCujJkYjY1)申請 TestFlight 邀請。 |
 | **Linux 伺服器（無桌面）· x64 / ARM64** | `linker_<version>_linux_<arch>.tar.gz` | `sudo ./linker-linux-<arch> server install`：安裝為 systemd 服務，用瀏覽器管理。見 [在 Linux 伺服器上執行 Linker](docs/linux-server.md)（英文）。 |
 | **命令列 · macOS / Windows / Linux** | `linker_<version>_<os>_<arch>` 壓縮檔 | 解壓縮程式，將其所在目錄加入 `PATH`。它不會隨 App 更新；比 App 舊很多時，命令會在 stderr 提示。 |

@@ -123,4 +123,110 @@ describe("PodcastEpisodeRow · 透明悬浮与推荐视图标签/摘要", () => 
       "这期播客的核心一句话",
     );
   });
+
+  it("推荐视图头像左列（avatarAside）：顶行=订阅名+日期，封面/标题/播放操作都在头像右侧；原生视图不传时维持原样", () => {
+    useEntryBriefStore.setState({
+      language: "zh-CN",
+      featureEnabled: true,
+      items: { "pod-aside": { brief: "播客的一句话在订阅名下面", status: "ready" } },
+      pending: {},
+    });
+    const onPlay = vi.fn();
+    const { container, unmount } = render(
+      <PodcastEpisodeRow
+        entry={makeEntry({
+          id: "pod-aside",
+          publishedAt: "2026-01-01T00:00:00Z",
+          durationSeconds: 1800,
+          hasTranscript: true,
+        })}
+        feed={feed}
+        onOpen={() => undefined}
+        onPlay={onPlay}
+        avatarAside
+        showContentTypeBadge
+        feedUnreadCount={3}
+      />,
+    );
+    const root = container.querySelector<HTMLElement>('[data-testid="podcast-episode-row"]')!;
+    expect(root.className).toContain("flex-row");
+    const avatarCol = root.querySelector("[data-entry-avatar-col]")!;
+    const contentCol = root.querySelector("[data-entry-content-col]")!;
+    expect(avatarCol).not.toBeNull();
+    expect(contentCol).not.toBeNull();
+    expect(avatarCol.textContent ?? "").toBe("");
+    const sourceRow = contentCol.querySelector("[data-entry-source-row]")!;
+    expect(sourceRow.textContent).toContain("测试播客");
+    expect(sourceRow.querySelector("[data-entry-time]")?.textContent).toBe("2 天前");
+    // 标题、时长、字幕徽章都在内容列里（元信息行不再重复源名 / 时间）
+    expect(contentCol.querySelector("h3")?.textContent).toBe("一期播客");
+    expect(contentCol.textContent).toContain("30:00");
+    expect(contentCol.querySelector('[data-testid="podcast-transcript-badge"]')).not.toBeNull();
+    // 类型徽标 / 理由 / 反馈已统一收到顶行（位于时间之前），内容区不再重复
+    const badge = sourceRow.querySelector('[data-content-type-badge="podcast"]');
+    const feedback = sourceRow.querySelector('[data-testid="entry-feedback-actions"]');
+    const time = sourceRow.querySelector("[data-entry-time]");
+    expect(badge).not.toBeNull();
+    expect(feedback).not.toBeNull();
+    // 移动端分组：左组 = 订阅名 + 标签图标（+ 理由 chips），右组 = 只有反馈 + 时间（桌面与移动端一致贴右、时间最右）
+    const main = sourceRow.querySelector("[data-entry-source-main]")!;
+    const meta = sourceRow.querySelector("[data-entry-source-meta]")!;
+    expect(meta.className).toContain("ml-auto");
+    expect(meta.className).not.toContain("sm:contents");
+    expect(main.contains(badge!)).toBe(true);
+    expect(main.contains(feedback!)).toBe(false);
+    expect(meta.contains(badge!)).toBe(false);
+    expect(meta.contains(feedback!)).toBe(true);
+    expect(meta.contains(time!)).toBe(true);
+    expect(
+      feedback!.compareDocumentPosition(time!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // 桌面端与移动端同构：不再用 sm:order-* 拼桌面顺序，反馈在右组、时间左边，时间不再单独 sm:ml-auto
+    expect(main.className).not.toContain("sm:contents");
+    expect(feedback!.className).not.toMatch(/sm:order-/);
+    expect(time!.className).not.toContain("sm:ml-auto");
+    // 一句话摘要在标题上面（顶行订阅名下方），左图右文布局不变：封面在左，标题在右侧同一行
+    const brief = contentCol.querySelector("[data-entry-brief]")!;
+    const titleEl = contentCol.querySelector("h3")!;
+    const cover = contentCol.querySelector("div.relative.shrink-0.overflow-hidden")!;
+    expect(brief).not.toBeNull();
+    expect(brief.textContent).toContain("播客的一句话在订阅名下面");
+    expect(cover).not.toBeNull();
+    const layoutRow = cover.parentElement!;
+    expect(layoutRow.className).toContain("flex");
+    expect(layoutRow.className).toContain("gap-2.5");
+    expect(layoutRow.contains(brief)).toBe(false);
+    expect(layoutRow.contains(titleEl)).toBe(true);
+    expect(brief.parentElement).toBe(layoutRow.parentElement);
+    expect(
+      sourceRow.compareDocumentPosition(brief) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      brief.compareDocumentPosition(layoutRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      cover.compareDocumentPosition(titleEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      brief.compareDocumentPosition(titleEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(contentCol.querySelectorAll("[data-entry-brief]")).toHaveLength(1);
+    expect(badge!.getAttribute("aria-label")).not.toBeNull();
+    expect(badge!.querySelector("span")!.className).toContain("hidden");
+    expect(contentCol.querySelectorAll('[data-content-type-badge="podcast"]')).toHaveLength(1);
+    expect(contentCol.querySelectorAll('[data-testid="entry-feedback-actions"]')).toHaveLength(1);
+    // 队列 + 播放钮（onPlay 传入时）落在内容列最右的按钮列里
+    const buttons = contentCol.querySelectorAll("button");
+    expect(buttons.length).toBeGreaterThanOrEqual(2);
+    unmount();
+
+    const native = render(
+      <PodcastEpisodeRow entry={makeEntry()} feed={feed} onOpen={() => undefined} />,
+    );
+    const nativeRoot = native.container.querySelector<HTMLElement>(
+      '[data-testid="podcast-episode-row"]',
+    )!;
+    expect(native.container.querySelector("[data-entry-avatar-col]")).toBeNull();
+    expect(nativeRoot.className).toContain("rounded-2xl");
+  });
 });

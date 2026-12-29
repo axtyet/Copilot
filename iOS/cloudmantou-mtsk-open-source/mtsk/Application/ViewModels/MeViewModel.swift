@@ -1139,8 +1139,7 @@ final class MeViewModel: ObservableObject {
         defer { isLoading = false }
 
         async let sourceList = sourceRepository.fetchSummaries()
-        async let bookshelfCount = progressRepository.countBookshelf()
-        async let allProgressEntries = progressRepository.fetchAll(limit: 10_000)
+        async let progressCounts = progressRepository.progressCounts()
         async let chapterCacheCount = cacheRepository.count()
         async let chapterCacheBytes = cacheRepository.contentBytes()
         async let coverCacheCount = coverStore.cacheFileCount()
@@ -1151,8 +1150,7 @@ final class MeViewModel: ObservableObject {
         do {
             let searchHistoryCount = fetchSearchHistoryUseCase.execute().count
             let sources = try await sourceList
-            let bookshelfCountValue = try await bookshelfCount
-            let allProgressEntriesValue = try await allProgressEntries
+            let counts = try await progressCounts
             let chapterCacheCountValue = try await chapterCacheCount
             let chapterCacheBytesValue = (try? await chapterCacheBytes) ?? 0
             let coverCacheCountValue = await coverCacheCount
@@ -1163,8 +1161,8 @@ final class MeViewModel: ObservableObject {
 
             librarySummary = LibrarySummary(
                 sourceCount: sources.count,
-                bookshelfCount: bookshelfCountValue,
-                readingHistoryCount: allProgressEntriesValue.filter { !$0.isInBookshelf }.count
+                bookshelfCount: counts.bookshelf,
+                readingHistoryCount: counts.history
             )
             cacheSummary = CacheSummary(
                 chapterCacheCount: chapterCacheCountValue,
@@ -1245,20 +1243,20 @@ final class MeViewModel: ObservableObject {
         isSyncingBackup = true
         defer { isSyncingBackup = false }
 
-        let allSources = try await sourceRepository.fetchAll()
-        let rawProgressEntries = try await progressRepository.fetchAll(limit: 10_000)
-        let sources = category == nil || category == .sources ? allSources : []
+        let sources: [StoredSource] = category == nil || category == .sources
+            ? try await sourceRepository.fetchAll()
+            : []
         let progressEntries: [ReadingProgressEntry]
-        switch category {
-        case .some(.bookshelf):
-            progressEntries = BackupPackage.exportableProgressEntries(rawProgressEntries)
-        case .some(.readingHistory):
-            progressEntries = BackupPackage.exportableReadingHistoryEntries(rawProgressEntries)
-        case .some(.sources):
-            // 站点备份只含书源：带上书架记录既泄露阅读记录，也过不了自己的恢复校验。
+        if category == .sources {
             progressEntries = []
-        case .none:
-            progressEntries = BackupPackage.exportableProgressEntries(rawProgressEntries)
+        } else {
+            let entries = try await progressRepository.fetchBackupProgress(
+                inBookshelf: category != .readingHistory,
+                maximumCount: BackupConstants.maxProgressCount
+            )
+            progressEntries = category == .readingHistory
+                ? BackupPackage.exportableReadingHistoryEntries(entries)
+                : BackupPackage.exportableProgressEntries(entries)
         }
         let searchHistory = category == nil || category == .readingHistory
             ? fetchSearchHistoryUseCase.execute().map(\.keyword)
@@ -2107,7 +2105,7 @@ final class MeViewModel: ObservableObject {
     ) async -> WebDAVAutoSyncOutcome {
         guard enabled, configuration.isUsable else { return .skipped }
         guard !isSyncingBackup else { return .failed }
-        do { try await PremiumBackupAccess.requireExport(using: premiumGate) }
+        do { try await PremiumBackupAccess.require(.webDAVAutoSync, using: premiumGate) }
         catch {
             actionMessage = String(localized: "WebDAV 自动备份未执行：\(error.localizedDescription)")
             return .failed
@@ -2162,9 +2160,10 @@ final class MeViewModel: ObservableObject {
         // Notes have their own modification dates. A newer reading position must not suppress
         // online book notes whose progress row was skipped in `restoreValidatedBackupPackage`.
         if let bookDataStore, let onlineNotes = package.bookData?.annotations, !onlineNotes.isEmpty {
-            let onlineIDs = Set(package.readingProgress.map(\.bookID))
-            let existingIDs = Set(try await progressRepository.fetchAll(limit: 10_000).map(\.bookID))
-            let remainingOnlineIDs = onlineIDs.intersection(existingIDs).subtracting(restoredBookIDs)
+            let skippedIDs = Set(package.readingProgress.map(\.bookID)).subtracting(restoredBookIDs)
+            let noteIDs = skippedIDs.intersection(onlineNotes.map(\.bookID))
+            let existing = try await progressRepository.progressUpdateDates(bookIDs: Array(noteIDs))
+            let remainingOnlineIDs = Set(existing.keys)
             if !remainingOnlineIDs.isEmpty {
                 _ = try await bookDataStore.restoreAnnotations(
                     onlineNotes,
@@ -2232,9 +2231,8 @@ final class MeViewModel: ObservableObject {
 
     private func makeRestorePreview(file: WebDAVBackupRemoteFile, package: BackupPackage) async throws -> WebDAVRestorePreview {
         let localSources = try await sourceRepository.fetchAll()
-        let localProgress = try await progressRepository.fetchAll(limit: 10_000)
+        let localDates = try await progressRepository.progressUpdateDates(bookIDs: package.readingProgress.map(\.bookID))
         let localSourceByAlias = Dictionary(localSources.map { ($0.alias, $0) }, uniquingKeysWith: { _, latest in latest })
-        let localByID = Dictionary(localProgress.map { ($0.bookID, $0) }, uniquingKeysWith: { _, latest in latest })
         var localNewer = 0
         var remoteNewer = 0
         var onlyRemote = 0
@@ -2280,7 +2278,7 @@ final class MeViewModel: ObservableObject {
         }
         for entry in package.readingProgress {
             let recordKind = Self.progressRecordKind(for: entry, packageCategory: package.category)
-            guard let local = localByID[entry.bookID] else {
+            guard let localUpdatedAt = localDates[entry.bookID] else {
                 onlyRemote += 1
                 details.append(
                     WebDAVRestoreConflictDetail(
@@ -2295,7 +2293,7 @@ final class MeViewModel: ObservableObject {
                 )
                 continue
             }
-            if local.updatedAt > entry.updatedAt {
+            if localUpdatedAt > entry.updatedAt {
                 localNewer += 1
                 details.append(
                     WebDAVRestoreConflictDetail(
@@ -2303,12 +2301,12 @@ final class MeViewModel: ObservableObject {
                         recordKind: recordKind,
                         title: entry.bookTitle,
                         author: entry.author,
-                        localUpdatedAt: local.updatedAt,
+                        localUpdatedAt: localUpdatedAt,
                         remoteUpdatedAt: entry.updatedAt,
                         kind: .localNewer
                     )
                 )
-            } else if entry.updatedAt > local.updatedAt {
+            } else if entry.updatedAt > localUpdatedAt {
                 remoteNewer += 1
                 details.append(
                     WebDAVRestoreConflictDetail(
@@ -2316,7 +2314,7 @@ final class MeViewModel: ObservableObject {
                         recordKind: recordKind,
                         title: entry.bookTitle,
                         author: entry.author,
-                        localUpdatedAt: local.updatedAt,
+                        localUpdatedAt: localUpdatedAt,
                         remoteUpdatedAt: entry.updatedAt,
                         kind: .remoteNewer
                     )
@@ -2373,34 +2371,11 @@ final class MeViewModel: ObservableObject {
                 restoredCount += 1
             }
         case .bookshelf, .readingHistory:
-            var restoredBookIDs = Set<String>()
-            let localProgress = try await progressRepository.fetchAll(limit: 10_000)
-            let localByID = Dictionary(localProgress.map { ($0.bookID, $0) }, uniquingKeysWith: { _, latest in latest })
-            let recordKind: WebDAVRestoreConflictDetail.RecordKind = category == .bookshelf ? .bookshelf : .readingHistory
-            for entry in package.readingProgress {
-                let recordKey = WebDAVRestoreConflictDetail.recordKey(kind: recordKind, recordID: entry.bookID)
-                if shouldSkipRestore(
-                    decision: recordDecisions[recordKey],
-                    strategy: strategy,
-                    localUpdatedAt: localByID[entry.bookID]?.updatedAt,
-                    remoteUpdatedAt: entry.updatedAt
-                ) {
-                    skippedCount += 1
-                    continue
-                }
-                try await saveRestoredProgress(entry, decision: recordDecisions[recordKey], strategy: strategy)
-                restoredBookIDs.insert(entry.bookID)
-                restoredCount += 1
-            }
-            if category == .bookshelf {
-                try await restoreBookData(
-                    package,
-                    restoredBookIDs: restoredBookIDs,
-                    recordKindForBookID: { _ in .bookshelf },
-                    strategy: strategy,
-                    recordDecisions: recordDecisions
-                )
-            }
+            let restoredBookIDs = try await restoreProgressAndBookData(
+                package, strategy: strategy, recordDecisions: recordDecisions
+            )
+            restoredCount = restoredBookIDs.count
+            skippedCount = package.readingProgress.count - restoredCount
             if category == .readingHistory, package.includesSearchHistory {
                 for keyword in package.searchHistory.reversed() {
                     saveSearchHistoryUseCase.save(keyword: keyword)
@@ -2461,38 +2436,11 @@ final class MeViewModel: ObservableObject {
             restoredSourceCount += 1
         }
 
-        let localProgress = try await progressRepository.fetchAll(limit: 10_000)
-        let localProgressByID = Dictionary(localProgress.map { ($0.bookID, $0) }, uniquingKeysWith: { _, latest in latest })
-        var restoredProgressCount = 0
-        var restoredBookIDs = Set<String>()
-        var recordKindsByBookID: [String: WebDAVRestoreConflictDetail.RecordKind] = [:]
-        var skippedNewerLocalProgressCount = 0
-        for entry in package.readingProgress {
-            let local = localProgressByID[entry.bookID]
-            let recordKind = Self.progressRecordKind(for: entry, packageCategory: package.category)
-            recordKindsByBookID[entry.bookID] = recordKind
-            let recordKey = WebDAVRestoreConflictDetail.recordKey(kind: recordKind, recordID: entry.bookID)
-            if shouldSkipRestore(
-                decision: recordDecisions[recordKey],
-                strategy: strategy,
-                localUpdatedAt: local?.updatedAt,
-                remoteUpdatedAt: entry.updatedAt
-            ) {
-                skippedNewerLocalProgressCount += 1
-                continue
-            }
-            try await saveRestoredProgress(entry, decision: recordDecisions[recordKey], strategy: strategy)
-            restoredBookIDs.insert(entry.bookID)
-            restoredProgressCount += 1
-        }
-
-        try await restoreBookData(
-            package,
-            restoredBookIDs: restoredBookIDs,
-            recordKindForBookID: { recordKindsByBookID[$0] ?? .bookshelf },
-            strategy: strategy,
-            recordDecisions: recordDecisions
+        let restoredBookIDs = try await restoreProgressAndBookData(
+            package, strategy: strategy, recordDecisions: recordDecisions
         )
+        let restoredProgressCount = restoredBookIDs.count
+        let skippedProgressCount = package.readingProgress.count - restoredProgressCount
 
         if package.includesSearchHistory {
             saveSearchHistoryUseCase.clear()
@@ -2612,8 +2560,8 @@ final class MeViewModel: ObservableObject {
             : "；" + localSummaryParts.joined(separator: "，")
         let fallbackSuffix = globalAppearanceFallback.noticeMessage.map { "；\($0)" } ?? ""
 
-        if skippedNewerLocalProgressCount > 0 || skippedSourceCount > 0 {
-            actionMessage = String(localized: "恢复完成：已合并 \(restoredSourceCount) 个书源、\(restoredProgressCount) 条书架记录，按“\(strategy.title)”策略跳过 \(skippedSourceCount) 个书源、\(skippedNewerLocalProgressCount) 条书架记录") + localDataSuffix + fallbackSuffix + String(localized: "。", comment: "Sentence terminator")
+        if skippedProgressCount > 0 || skippedSourceCount > 0 {
+            actionMessage = String(localized: "恢复完成：已合并 \(restoredSourceCount) 个书源、\(restoredProgressCount) 条书架记录，按“\(strategy.title)”策略跳过 \(skippedSourceCount) 个书源、\(skippedProgressCount) 条书架记录") + localDataSuffix + fallbackSuffix + String(localized: "。", comment: "Sentence terminator")
         } else {
             actionMessage = String(localized: "恢复完成：已合并 \(restoredSourceCount) 个书源、\(restoredProgressCount) 条书架记录，策略：\(strategy.title)") + localDataSuffix + fallbackSuffix + String(localized: "。", comment: "Sentence terminator")
         }
@@ -2705,42 +2653,33 @@ final class MeViewModel: ObservableObject {
             .validated(environment: .current, settingLimits: settingLimits)
     }
 
-    private func restoreBookData(
+    private func restoreProgressAndBookData(
         _ package: BackupPackage,
-        restoredBookIDs: Set<String>,
-        recordKindForBookID: (String) -> WebDAVRestoreConflictDetail.RecordKind,
         strategy: BackupRestoreMergeStrategy,
         recordDecisions: [String: WebDAVRestoreRecordDecision]
-    ) async throws {
-        guard let bookDataStore, let bookData = package.bookData, !bookData.isEmpty else { return }
-        try await bookDataStore.restore(bookData, accepted: restoredBookIDs) { bookID in
-            let recordKey = WebDAVRestoreConflictDetail.recordKey(kind: recordKindForBookID(bookID), recordID: bookID)
-            switch recordDecisions[recordKey] ?? .useGlobal {
-            case .useRemote: return true
-            case .useGlobal: return strategy == .remoteWins
-            case .keepLocal, .skip: return false
-            }
-        }
-    }
+    ) async throws -> Set<String> {
+        var restoredBookIDs = Set<String>()
+        var overwrittenBookIDs = Set<String>()
+        for entry in package.readingProgress {
+            let kind = Self.progressRecordKind(for: entry, packageCategory: package.category)
+            let key = WebDAVRestoreConflictDetail.recordKey(kind: kind, recordID: entry.bookID)
+            let decision = recordDecisions[key] ?? .useGlobal
+            if decision == .keepLocal || decision == .skip { continue }
 
-    /// 用户选了以备份为准（单条「用远端」或全局「远端优先」）时覆盖写；
-    /// 普通 `save` 会被「只接受不更旧的进度」守卫静默丢掉较旧的备份记录，却仍计入「已恢复」。
-    private func saveRestoredProgress(
-        _ entry: ReadingProgressEntry,
-        decision: WebDAVRestoreRecordDecision?,
-        strategy: BackupRestoreMergeStrategy
-    ) async throws {
-        let remoteWins: Bool
-        switch decision ?? .useGlobal {
-        case .useRemote: remoteWins = true
-        case .useGlobal: remoteWins = strategy == .remoteWins
-        case .keepLocal, .skip: remoteWins = false
+            if decision == .useRemote || strategy == .remoteWins {
+                try await progressRepository.saveReplacingNewer(entry)
+                overwrittenBookIDs.insert(entry.bookID)
+            } else {
+                let saved = try await progressRepository.saveFromBackup(entry, keepingExisting: strategy == .localWins)
+                guard saved else { continue }
+            }
+            restoredBookIDs.insert(entry.bookID)
         }
-        if remoteWins {
-            try await progressRepository.saveReplacingNewer(entry)
-        } else {
-            try await progressRepository.save(entry)
+
+        if package.category != .readingHistory, let bookDataStore, let bookData = package.bookData, !bookData.isEmpty {
+            try await bookDataStore.restore(bookData, accepted: restoredBookIDs) { overwrittenBookIDs.contains($0) }
         }
+        return restoredBookIDs
     }
 
     private func shouldSkipRestore(

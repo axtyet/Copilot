@@ -109,6 +109,8 @@ function SetupCard({ info, onSaved, onClose }: { info: AssistantInfo; onSaved: (
   const anthropicModels = info.models.filter((m) => m.provider === "anthropic");
   const [model, setModel] = useState(info.provider === provider ? info.model : "");
   const [baseURL, setBaseURL] = useState(info.base_url && info.base_url !== "https://api.openai.com/v1" ? info.base_url : "");
+  const [openaiAPI, setOpenaiAPI] = useState(info.openai_api || "auto");
+  const [reasoning, setReasoning] = useState(info.reasoning_effort || "default");
   const [key, setKey] = useState("");
   const [budget, setBudget] = useState(info.budget_usd_month ? String(info.budget_usd_month) : "");
   const [busy, setBusy] = useState(false);
@@ -137,7 +139,16 @@ function SetupCard({ info, onSaved, onClose }: { info: AssistantInfo; onSaved: (
     try {
       const b = budget.trim() === "" ? 0 : Number(budget);
       if (Number.isNaN(b) || b < 0) throw new Error(t("asst.budgetBad"));
-      await api.setAssistant({ provider, model: pickModel, base_url: provider === "openai" ? baseURL.trim() : undefined, budget_usd_month: cc ? undefined : b, enabled: true });
+      const oa = provider === "openai";
+      await api.setAssistant({
+        provider,
+        model: pickModel,
+        base_url: oa ? baseURL.trim() : undefined,
+        openai_api: oa ? openaiAPI : undefined,
+        reasoning_effort: oa ? reasoning : undefined,
+        budget_usd_month: cc ? undefined : b,
+        enabled: true,
+      });
       if (key.trim()) await api.setAssistantKey(provider, key.trim());
       setKey("");
       toast.ok(t("chg.assistant.saved"));
@@ -212,6 +223,32 @@ function SetupCard({ info, onSaved, onClose }: { info: AssistantInfo; onSaved: (
             </>
           )}
         </label>
+        {provider === "openai" && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="text-[12px] text-muted">{t("asst.api")}</span>
+              <select className="field mt-1 w-full" value={openaiAPI} onChange={(e) => setOpenaiAPI(e.target.value)}>
+                <option value="auto">{t("asst.api.auto")}</option>
+                <option value="chat_completions">{t("asst.api.chat")}</option>
+                <option value="responses">{t("asst.api.responses")}</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="text-[12px] text-muted">{t("asst.reasoning")}</span>
+              <select className="field mt-1 w-full" value={reasoning} onChange={(e) => setReasoning(e.target.value)}>
+                {(["default", "none", "minimal", "low", "medium", "high", "xhigh"] as const).map((r) => (
+                  <option key={r} value={r}>
+                    {t(`asst.reasoning.${r}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="block text-[11px] text-muted sm:col-span-2">
+              {t("asst.apiHint")} {t("asst.reasoningHint")}
+              {openaiAPI === "auto" && info.responses_models?.length ? <span className="mt-1 block font-mono">{t("asst.apiLearned", { models: info.responses_models.join(", ") })}</span> : null}
+            </span>
+          </div>
+        )}
         {!cc && (
           <>
             <label className="block">

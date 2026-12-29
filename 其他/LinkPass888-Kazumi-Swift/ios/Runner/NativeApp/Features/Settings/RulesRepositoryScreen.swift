@@ -8,9 +8,12 @@ struct RulesRepositoryScreen: View {
 
     @State private var repositories = RulesRepositoryStore()
     @State private var addressText = ""
+    @State private var customNameText = ""
     @State private var preview: PreviewState = .empty
     @State private var httpsError: String?
     @State private var pendingRemoval: RulesRepository?
+    @State private var renamingRepository: RulesRepository?
+    @State private var renameText = ""
     @State private var banner: KazumiBannerState?
     @State private var previewTask: Task<Void, Never>?
     @FocusState private var addressFocused: Bool
@@ -18,12 +21,16 @@ struct RulesRepositoryScreen: View {
     private enum PreviewState: Equatable {
         case empty
         case loading
-        case ready(name: String, ruleCount: Int)
+        case ready(ruleCount: Int)
         case failed
     }
 
     private var trimmedAddress: String {
         addressText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var trimmedCustomName: String {
+        customNameText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var isHTTPS: Bool {
@@ -36,20 +43,27 @@ struct RulesRepositoryScreen: View {
         return false
     }
 
+    private var contentMaxWidth: CGFloat {
+        horizontalSizeClass == .compact ? .infinity : 720
+    }
+
+    private var previewDisplayName: String {
+        if !trimmedCustomName.isEmpty { return trimmedCustomName }
+        return repositories.defaultName(for: trimmedAddress)
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                addSection
-                builtInSection
-                customSection
-            }
-            .padding(.horizontal, pageMargin)
-            .padding(.top, 16)
-            .padding(.bottom, 32)
-            .frame(maxWidth: contentMaxWidth, alignment: .leading)
-            .frame(maxWidth: .infinity)
+        List {
+            addSection
+            builtInSection
+            customSection
         }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
+        .frame(maxWidth: contentMaxWidth)
+        .frame(maxWidth: .infinity)
         .navigationTitle("自定义规则仓库")
         .navigationBarTitleDisplayMode(.large)
         .scrollDismissesKeyboard(.interactively)
@@ -64,25 +78,18 @@ struct RulesRepositoryScreen: View {
                 )
             }
         }
-        .confirmationDialog(
-            "移除这个自定义规则仓库？",
-            isPresented: Binding(
-                get: { pendingRemoval != nil },
-                set: { if !$0 { pendingRemoval = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button("移除", role: .destructive) {
-                if let target = pendingRemoval { remove(target) }
-                pendingRemoval = nil
-            }
-            Button("取消", role: .cancel) { pendingRemoval = nil }
+        .alert("重命名仓库", isPresented: Binding(
+            get: { renamingRepository != nil },
+            set: { if !$0 { renamingRepository = nil } }
+        )) {
+            TextField("仓库名称", text: $renameText)
+            Button("保存") { commitRename() }
+            Button("取消", role: .cancel) { renamingRepository = nil }
         } message: {
-            Text("只移除这个仓库地址，不会删除已缓存的规则")
+            Text("名称留空会恢复自动命名")
         }
         .onAppear {
             repositories.activate()
-            addressText = repositories.active?.url ?? ""
         }
         .onChange(of: addressText) { _, _ in
             httpsError = nil
@@ -97,23 +104,11 @@ struct RulesRepositoryScreen: View {
         }
     }
 
-    // MARK: 宽度三档
-
-    private var pageMargin: CGFloat {
-        horizontalSizeClass == .compact ? 16 : 20
-    }
-
-    private var contentMaxWidth: CGFloat {
-        horizontalSizeClass == .compact ? .infinity : 720
-    }
-
     // MARK: ① 添加区
 
     private var addSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            sectionHeader("添加仓库")
-
-            VStack(alignment: .leading, spacing: 8) {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
                 TextField("输入仓库地址（https://…）", text: $addressText)
                     .font(.body)
                     .keyboardType(.URL)
@@ -122,8 +117,8 @@ struct RulesRepositoryScreen: View {
                     .textContentType(.URL)
                     .submitLabel(.done)
                     .focused($addressFocused)
-                    .padding(.horizontal, 8)
-                    .frame(height: 36)
+                    .padding(.horizontal, 10)
+                    .frame(height: 40)
                     .background {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(Color(uiColor: .quaternaryLabel).opacity(0.12))
@@ -136,36 +131,61 @@ struct RulesRepositoryScreen: View {
                             )
                     }
 
+                TextField("自定义仓库名（可选）", text: $customNameText)
+                    .font(.body)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .padding(.horizontal, 10)
+                    .frame(height: 40)
+                    .background {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color(uiColor: .quaternaryLabel).opacity(0.12))
+                    }
+
                 if let httpsError {
                     footnoteRow(httpsError, symbol: "exclamationmark.triangle")
                 } else {
                     footnoteRow("只支持 HTTPS；添加前会先预览仓库内容", symbol: nil)
                 }
-            }
 
-            previewCard
+                previewCard
 
-            Button {
-                addRepository()
-            } label: {
-                Text("添加")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                Button {
+                    addRepository()
+                } label: {
+                    Text("添加")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(
+                            canAdd
+                                ? KazumiPalette.onAccent(for: colorScheme)
+                                : KazumiPalette.secondaryText(for: colorScheme)
+                        )
+                        .background {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(
+                                    canAdd
+                                        ? KazumiPalette.accent(for: colorScheme)
+                                        : KazumiPalette.secondaryText(for: colorScheme).opacity(0.16)
+                                )
+                        }
+                }
+                .buttonStyle(.plain)
+                .disabled(!canAdd)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(KazumiPalette.accent(for: colorScheme))
-            .foregroundStyle(KazumiPalette.onAccent(for: colorScheme))
-            .disabled(!canAdd)
+            .padding(.vertical, 4)
+            .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+        } header: {
+            sectionHeader("添加仓库")
         }
-        .padding(16)
-        .background(groupBackground)
     }
 
     private var previewCard: some View {
         ZStack {
             previewContent(for: .empty)
             previewContent(for: .loading)
-            previewContent(for: .ready(name: "", ruleCount: 0))
+            previewContent(for: .ready(ruleCount: 0))
             previewContent(for: .failed)
         }
         .frame(maxWidth: .infinity, minHeight: 120)
@@ -202,7 +222,7 @@ struct RulesRepositoryScreen: View {
                     .foregroundStyle(secondary)
             }
 
-        case .ready(let name, let ruleCount):
+        case .ready(let ruleCount):
             HStack(spacing: 10) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 20))
@@ -211,13 +231,15 @@ struct RulesRepositoryScreen: View {
                     Text("仓库可添加")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.primary)
-                    Text("\(name) · \(ruleCount) 条规则")
+                    Text("\(previewDisplayName) · \(ruleCount) 条规则")
                         .font(.caption)
                         .foregroundStyle(secondary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 Spacer(minLength: 0)
             }
+            .padding(.horizontal, 12)
 
         case .failed:
             VStack(spacing: 8) {
@@ -243,54 +265,31 @@ struct RulesRepositoryScreen: View {
     // MARK: ② 内置仓库
 
     private var builtInSection: some View {
-        let isActive = repositories.active == nil
-        return VStack(alignment: .leading, spacing: 8) {
-            sectionHeader("内置仓库")
-            VStack(spacing: 0) {
-                Button {
-                    guard !isActive else { return }
-                    repositories.selectBuiltIn()
-                    Task { _ = try? await plugins.refreshPluginCatalog() }
-                } label: {
-                    HStack(spacing: 12) {
-                        iconTile("shippingbox")
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(RulesRepositoryStore.builtInName)
-                                .font(.body)
-                                .foregroundStyle(Color.primary)
-                                .lineLimit(2)
-                            Text(isActive ? "当前生效 · 随 Kazumi 提供" : "随 Kazumi 提供（点按切换）")
-                                .font(.caption)
-                                .foregroundStyle(isActive ? accent : KazumiPalette.secondaryText(for: colorScheme))
-                        }
-                        Spacer(minLength: 0)
-                        if isActive {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 18))
-                                .foregroundStyle(accent)
-                        } else {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 16))
-                                .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
-                        }
-                    }
-                    .frame(minHeight: 48)
-                    .padding(.horizontal, 16)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("内置仓库不能删除，点按可切换为当前生效仓库")
+        Section {
+            Button {
+                repositories.toggleBuiltIn()
+                refreshCatalog()
+            } label: {
+                repositoryRow(
+                    symbol: "shippingbox",
+                    title: RulesRepositoryStore.builtInName,
+                    isEnabled: repositories.builtInEnabled,
+                    subtitle: "随 Kazumi 提供",
+                    url: nil
+                )
             }
-            .background(groupBackground)
+            .buttonStyle(.plain)
+            .accessibilityHint("点按切换启用或停用，内置仓库不能删除")
+            .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
+        } header: {
+            sectionHeader("内置仓库")
         }
     }
 
     // MARK: ③ 自定义仓库
 
     private var customSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionHeader("自定义仓库")
-
+        Section {
             if repositories.custom.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "square.dashed")
@@ -307,81 +306,129 @@ struct RulesRepositoryScreen: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 140)
                 .padding(16)
-                .background(groupBackground)
+                .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
             } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(repositories.custom.enumerated()), id: \.element.id) { index, repository in
-                        if index > 0 {
-                            Divider().padding(.leading, 50)
-                        }
-                        customRow(repository)
-                    }
+                ForEach(repositories.custom) { repository in
+                    customRow(repository)
+                        .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
                 }
-                .background(groupBackground)
             }
+        } header: {
+            sectionHeader("自定义仓库")
         }
     }
 
     private func customRow(_ repository: RulesRepository) -> some View {
-        let isActive = repositories.active?.url == repository.url
-        return HStack(spacing: 12) {
+        HStack(spacing: 0) {
             Button {
-                guard !isActive else { return }
-                repositories.select(repository)
-                Task { _ = try? await plugins.refreshPluginCatalog() }
+                repositories.toggle(repository)
+                refreshCatalog()
             } label: {
-                HStack(spacing: 12) {
-                    iconTile("shippingbox")
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(repository.displayName)
-                                .font(.body)
-                                .foregroundStyle(Color.primary)
-                                .lineLimit(2)
-                            if isActive {
-                                Text("当前生效")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(accent)
-                            }
-                        }
-                        Text(repository.url)
+                repositoryRow(
+                    symbol: "shippingbox",
+                    title: repository.displayName,
+                    isEnabled: repository.isEnabled,
+                    subtitle: nil,
+                    url: repository.url
+                )
+            }
+            .buttonStyle(.plain)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                pendingRemoval = repository
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+            .tint(.red)
+            Button {
+                beginRename(repository)
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            .tint(.indigo)
+            Button {
+                copyLink(repository)
+            } label: {
+                Label("复制", systemImage: "doc.on.doc")
+            }
+            .tint(.blue)
+        }
+        .modifier(RepositoryRemovalDialogAnchor(
+            isAnchor: repository.id == pendingRemoval?.id,
+            isPresented: Binding(
+                get: { pendingRemoval?.id == repository.id },
+                set: { isPresented in
+                    if !isPresented, pendingRemoval?.id == repository.id {
+                        pendingRemoval = nil
+                    }
+                }
+            ),
+            onRemove: {
+                if let target = pendingRemoval { remove(target) }
+                pendingRemoval = nil
+            },
+            onCancel: { pendingRemoval = nil }
+        ))
+    }
+
+    private func repositoryRow(
+        symbol: String,
+        title: String,
+        isEnabled: Bool,
+        subtitle: String?,
+        url: String?
+    ) -> some View {
+        HStack(spacing: 12) {
+            iconTile(symbol)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.body)
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                HStack(spacing: 6) {
+                    statusPill(isEnabled: isEnabled)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
+                            .lineLimit(1)
+                    }
+                    if let url {
+                        Text(url)
                             .font(.caption)
                             .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
-                    Spacer(minLength: 0)
-                    if isActive {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 18))
-                            .foregroundStyle(accent)
-                    }
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-
-            Menu {
-                if !isActive {
-                    Button("设为当前仓库", systemImage: "checkmark.circle") {
-                        repositories.select(repository)
-                        Task { _ = try? await plugins.refreshPluginCatalog() }
-                    }
-                }
-                Button("移除", role: .destructive) {
-                    pendingRemoval = repository
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 17))
-                    .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("\(repository.displayName) 的更多操作")
+            Spacer(minLength: 8)
+            Image(systemName: isEnabled ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 18))
+                .foregroundStyle(
+                    isEnabled
+                        ? accent
+                        : KazumiPalette.tertiaryText(for: colorScheme)
+                )
+                .frame(width: 24)
+                .accessibilityHidden(true)
         }
-        .frame(minHeight: 48)
-        .padding(.horizontal, 16)
+        .frame(minHeight: 52)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
+
+    private func statusPill(isEnabled: Bool) -> some View {
+        let tint = isEnabled ? accent : KazumiPalette.secondaryText(for: colorScheme)
+        return Text(isEnabled ? "已启用" : "已停用")
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .foregroundStyle(tint)
+            .background(tint.opacity(0.14), in: Capsule())
+            .fixedSize()
     }
 
     // MARK: 零件
@@ -416,17 +463,16 @@ struct RulesRepositoryScreen: View {
         KazumiPalette.accent(for: colorScheme)
     }
 
-    private var groupBackground: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(KazumiPalette.groupedRow(for: colorScheme))
-    }
-
     private var previewBackground: some View {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
             .fill(KazumiPalette.groupedBackground(for: colorScheme))
     }
 
     // MARK: 动作
+
+    private func refreshCatalog() {
+        Task { _ = try? await plugins.refreshPluginCatalog() }
+    }
 
     private func startPreview() {
         guard isHTTPS else {
@@ -439,7 +485,7 @@ struct RulesRepositoryScreen: View {
         Task {
             do {
                 let result = try await RulesRepositoryPreview.fetch(url: target)
-                preview = .ready(name: result.name, ruleCount: result.ruleCount)
+                preview = .ready(ruleCount: result.ruleCount)
             } catch {
                 preview = .failed
             }
@@ -447,24 +493,79 @@ struct RulesRepositoryScreen: View {
     }
 
     private func addRepository() {
-        guard case .ready(let name, let ruleCount) = preview else { return }
+        guard case .ready(let ruleCount) = preview else { return }
         let target = trimmedAddress
+        let customName = trimmedCustomName
         repositories.add(
-            RulesRepository(id: target, url: target, name: name, ruleCount: ruleCount)
+            RulesRepository(
+                id: target,
+                url: target,
+                name: customName.isEmpty ? nil : customName,
+                ruleCount: ruleCount,
+                isEnabled: true,
+                isNameCustom: !customName.isEmpty
+            )
         )
-        Task {
-            _ = try? await plugins.refreshPluginCatalog()
-            banner = KazumiBannerState(title: "已添加自定义规则仓库", variant: .success)
-        }
+        refreshCatalog()
+        banner = KazumiBannerState(title: "已添加自定义规则仓库", variant: .success)
         addressText = ""
+        customNameText = ""
         preview = .empty
     }
 
     private func remove(_ repository: RulesRepository) {
         repositories.remove(repository)
-        Task {
-            _ = try? await plugins.refreshPluginCatalog()
-            banner = KazumiBannerState(title: "已移除自定义规则仓库", variant: .success)
+        refreshCatalog()
+        banner = KazumiBannerState(title: "已移除自定义规则仓库", variant: .success)
+    }
+
+    private func beginRename(_ repository: RulesRepository) {
+        renameText = repository.displayName
+        renamingRepository = repository
+    }
+
+    private func commitRename() {
+        guard let target = renamingRepository else { return }
+        let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        repositories.rename(target, to: trimmed)
+        renamingRepository = nil
+        refreshCatalog()
+        banner = KazumiBannerState(
+            title: trimmed.isEmpty ? "已恢复自动命名" : "已重命名仓库",
+            variant: .success
+        )
+    }
+
+    private func copyLink(_ repository: RulesRepository) {
+        UIPasteboard.general.string = repository.url
+        banner = KazumiBannerState(
+            title: "已复制仓库链接",
+            detail: repository.displayName,
+            variant: .success
+        )
+    }
+}
+
+private struct RepositoryRemovalDialogAnchor: ViewModifier {
+    let isAnchor: Bool
+    let isPresented: Binding<Bool>
+    let onRemove: () -> Void
+    let onCancel: () -> Void
+
+    func body(content: Content) -> some View {
+        if isAnchor {
+            content.confirmationDialog(
+                "移除这个自定义规则仓库？",
+                isPresented: isPresented,
+                titleVisibility: .visible
+            ) {
+                Button("移除", role: .destructive, action: onRemove)
+                Button("取消", role: .cancel, action: onCancel)
+            } message: {
+                Text("只移除这个仓库地址，不会删除已缓存的规则")
+            }
+        } else {
+            content
         }
     }
 }

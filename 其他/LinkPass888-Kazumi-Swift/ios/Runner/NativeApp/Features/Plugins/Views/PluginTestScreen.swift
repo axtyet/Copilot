@@ -1,5 +1,3 @@
-﻿//
-
 import SwiftUI
 
 struct PluginTestScreen: View {
@@ -24,6 +22,7 @@ struct PluginTestScreen: View {
     @State private var chapterDiagnostics: [String] = []
 
     @State private var expanded: Set<String> = ["parse"]
+    @State private var copyToast: String?
 
     private let engine = RuleEngine()
 
@@ -63,17 +62,27 @@ struct PluginTestScreen: View {
             }
             .padding(20)
         }
-        .background(KazumiPalette.heroBackground(for: colorScheme).ignoresSafeArea())
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("规则测试")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    reset()
-                } label: {
-                    Image(systemName: "arrow.counterclockwise")
-                }
-                .accessibilityLabel("重置测试")
+        .overlay(alignment: .bottom) {
+            if let copyToast {
+                Text(copyToast)
+                    .font(.callout)
+                    .foregroundStyle(Color.primary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(
+                        KazumiPalette.groupedRow(for: colorScheme),
+                        in: Capsule(style: .continuous)
+                    )
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .strokeBorder(KazumiPalette.cardStroke(for: colorScheme), lineWidth: 0.5)
+                    }
+                    .padding(.bottom, 24)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
     }
@@ -140,7 +149,7 @@ struct PluginTestScreen: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .kazumiGlassCard(cornerRadius: 16)
+        .background(KazumiPalette.cardShape(cornerRadius: 16, scheme: colorScheme))
     }
 
     // MARK: - 三段结果
@@ -151,7 +160,8 @@ struct PluginTestScreen: View {
             number: 1,
             title: String(localized: "搜索请求"),
             subtitle: searchRequestSubtitle,
-            done: !searchRaw.isEmpty
+            done: !searchRaw.isEmpty,
+            copyText: searchCopyText
         ) {
             rawPanel(searchRaw, isJSON: plugin?.searchMode == .api)
             diagnostics(searchDiagnostics)
@@ -166,7 +176,8 @@ struct PluginTestScreen: View {
             subtitle: hasSearchData
                 ? String(localized: "解析出 \(searchResponse?.data.count ?? 0) 个条目")
                 : String(localized: "还没有可展示的解析结果"),
-            done: hasSearchData
+            done: hasSearchData,
+            copyText: parseCopyText
         ) {
             if hasSearchData, let items = searchResponse?.data {
                 VStack(alignment: .leading, spacing: 8) {
@@ -199,7 +210,8 @@ struct PluginTestScreen: View {
             number: 3,
             title: String(localized: "播放线路"),
             subtitle: chapterSubtitle,
-            done: !chapters.isEmpty
+            done: !chapters.isEmpty,
+            copyText: chapterCopyText
         ) {
             if !needsChapterParse {
                 Text("未填写选集规则")
@@ -249,6 +261,83 @@ struct PluginTestScreen: View {
         return String(localized: "获取到 \(chapters.count) 个播放线路\(skipped)")
     }
 
+    // MARK: - 复制文本
+
+    private func displayText(_ raw: String, isJSON: Bool) -> String {
+        isJSON ? Self.prettyJSON(raw) : raw
+    }
+
+    private var searchCopyText: String? {
+        guard !searchRaw.isEmpty else { return nil }
+        return displayText(searchRaw, isJSON: plugin?.searchMode == .api)
+    }
+
+    private var parseCopyText: String? {
+        guard hasSearchData, let items = searchResponse?.data, !items.isEmpty else { return nil }
+        var lines: [String] = []
+        for (index, item) in items.enumerated() {
+            var block = "\(index + 1). \(item.name)"
+            if !item.src.isEmpty {
+                block += "\n\(item.src)"
+            }
+            if matchedFragments.indices.contains(index), !matchedFragments[index].isEmpty {
+                block += "\n\(matchedFragments[index])"
+            }
+            lines.append(block)
+        }
+        if !searchDiagnostics.isEmpty {
+            let header = String(localized: "跳过的节点（\(searchDiagnostics.count)）")
+            lines.append(header + "\n" + searchDiagnostics.joined(separator: "\n"))
+        }
+        return lines.joined(separator: "\n\n")
+    }
+
+    private var chapterCopyText: String? {
+        guard needsChapterParse else { return nil }
+        var parts: [String] = []
+        if !chapterRaw.isEmpty {
+            parts.append(displayText(chapterRaw, isJSON: plugin?.chapterMode == .api))
+        }
+        if !chapters.isEmpty {
+            var lines: [String] = []
+            for (index, road) in chapters.enumerated() {
+                lines.append(String(localized: "播放线路 \(index + 1)：\(road.name)"))
+                lines.append(String(localized: "剧集数量：\(road.data.count)"))
+                for (itemIndex, name) in road.identifier.enumerated() {
+                    lines.append("\(itemIndex + 1). \(name)")
+                    if road.data.indices.contains(itemIndex) {
+                        lines.append(road.data[itemIndex])
+                    }
+                }
+                lines.append("")
+            }
+            let roadText = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !roadText.isEmpty {
+                parts.append(roadText)
+            }
+        }
+        if !chapterDiagnostics.isEmpty {
+            let header = String(localized: "跳过的节点（\(chapterDiagnostics.count)）")
+            parts.append(header + "\n" + chapterDiagnostics.joined(separator: "\n"))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+
+    private func copyToPasteboard(_ text: String, title: String) {
+        UIPasteboard.general.string = text
+        withAnimation(.snappy) {
+            copyToast = String(localized: "已复制\(title)")
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            withAnimation(.snappy) {
+                if copyToast == String(localized: "已复制\(title)") {
+                    copyToast = nil
+                }
+            }
+        }
+    }
+
     // MARK: - 卡片骨架
 
     @ViewBuilder
@@ -258,49 +347,68 @@ struct PluginTestScreen: View {
         title: String,
         subtitle: String,
         done: Bool,
+        copyText: String?,
         @ViewBuilder content: () -> Content
     ) -> some View {
         let isOpen = expanded.contains(id)
         VStack(alignment: .leading, spacing: 10) {
-            Button {
-                if expanded.contains(id) {
-                    expanded.remove(id)
-                } else {
-                    expanded.insert(id)
-                }
-            } label: {
-                HStack(spacing: 10) {
-                    ZStack {
-                        Circle()
-                            .fill(done
-                                  ? KazumiPalette.accent(for: colorScheme).opacity(0.18)
-                                  : Color.secondary.opacity(0.12))
-                            .frame(width: 26, height: 26)
-                        if done {
-                            Image(systemName: "checkmark")
-                                .font(.caption.bold())
-                                .foregroundStyle(KazumiPalette.accent(for: colorScheme))
-                        } else {
-                            Text("\(number)")
-                                .font(.caption.bold())
-                                .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
-                        }
+            HStack(spacing: 4) {
+                Button {
+                    if expanded.contains(id) {
+                        expanded.remove(id)
+                    } else {
+                        expanded.insert(id)
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.subheadline.weight(.semibold))
-                        Text(subtitle)
-                            .font(.caption2)
+                } label: {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            Circle()
+                                .fill(done
+                                      ? KazumiPalette.accent(for: colorScheme).opacity(0.18)
+                                      : Color.secondary.opacity(0.12))
+                                .frame(width: 26, height: 26)
+                            if done {
+                                Image(systemName: "checkmark")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(KazumiPalette.accent(for: colorScheme))
+                            } else {
+                                Text("\(number)")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.primary)
+                            Text(subtitle)
+                                .font(.caption2)
+                                .foregroundStyle(KazumiPalette.tertiaryText(for: colorScheme))
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                            .font(.caption)
                             .foregroundStyle(KazumiPalette.tertiaryText(for: colorScheme))
                     }
-                    Spacer(minLength: 0)
-                    Image(systemName: isOpen ? "chevron.up" : "chevron.down")
-                        .font(.caption)
-                        .foregroundStyle(KazumiPalette.tertiaryText(for: colorScheme))
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel(isOpen ? Text("\(title)，已展开") : Text("\(title)，已收起"))
+
+                if let copyText, !copyText.isEmpty {
+                    Button {
+                        copyToPasteboard(copyText, title: title)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(KazumiPalette.secondaryText(for: colorScheme))
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(String(localized: "复制\(title)"))
+                }
             }
-            .buttonStyle(.plain)
 
             if isOpen {
                 content()
@@ -308,14 +416,14 @@ struct PluginTestScreen: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .kazumiGlassCard(cornerRadius: 18)
+        .background(KazumiPalette.cardShape(cornerRadius: 16, scheme: colorScheme))
     }
 
     @ViewBuilder
     private func rawPanel(_ raw: String, isJSON: Bool) -> some View {
         if !raw.isEmpty {
             ScrollView(.vertical) {
-                Text(isJSON ? Self.prettyJSON(raw) : raw)
+                Text(displayText(raw, isJSON: isJSON))
                     .font(.system(.caption2, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)

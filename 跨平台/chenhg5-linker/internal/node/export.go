@@ -3,6 +3,7 @@ package node
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -62,6 +63,10 @@ func (n Node) WithPlaceholders() Node {
 	return n
 }
 
+// ErrDNSTTExport: a line over a DNS tunnel has no form other clients
+// read (Linker reads SlipNet's slipnet:// links, but does not write them).
+var ErrDNSTTExport = errors.New("lines over a DNS tunnel (dnstt) can't be exported for other clients")
+
 // ErrNoShareLink is returned for node types without a common share-link
 // format.
 type ErrNoShareLink struct{ Type string }
@@ -74,6 +79,9 @@ func (e ErrNoShareLink) Error() string {
 // the link gives the node back. Settings the link format cannot carry are
 // left out and listed in the warnings.
 func ShareURI(n Node) (string, []string, error) {
+	if n.DNSTT != nil {
+		return "", nil, ErrDNSTTExport
+	}
 	var warns []string
 	lost := func(what string) { warns = append(warns, what+" cannot be written in a share link and is left out") }
 	hostPort := net.JoinHostPort(n.Server, strconv.Itoa(n.Port))
@@ -335,6 +343,8 @@ func ShareURI(n Node) (string, []string, error) {
 		}
 		tlsParams(false)
 		return link("tuic", userinfo(n.UUID, n.Password), hostPort), warns, nil
+	case TypeMieru:
+		return mieruShareURI(n), warns, nil
 	case TypeAnyTLS:
 		if n.IdleSessionCheckInterval != "" || n.IdleSessionTimeout != "" || n.MinIdleSession > 0 {
 			lost("idle-session settings")
@@ -401,6 +411,9 @@ func ShareURI(n Node) (string, []string, error) {
 // ToClash returns the node as a Clash / mihomo proxy entry, the inverse of
 // FromClash.
 func ToClash(n Node) (map[string]any, error) {
+	if n.DNSTT != nil {
+		return nil, ErrDNSTTExport
+	}
 	p := map[string]any{"name": n.Name, "server": n.Server, "port": n.Port}
 	set := func(k string, v any) {
 		switch x := v.(type) {
@@ -519,6 +532,8 @@ func ToClash(n Node) (map[string]any, error) {
 		set("idle-session-timeout", clashSeconds(n.IdleSessionTimeout))
 		set("min-idle-session", n.MinIdleSession)
 		tlsImplied = true
+	case TypeMieru:
+		mieruClash(n, p)
 	case TypeSnell:
 		p["type"] = "snell"
 		p["psk"] = n.Password

@@ -352,7 +352,8 @@ list.
 ### Segmented control
 
 A `fg`/6% track with 2 px padding, segments 28 px tall (13 px medium); the
-chosen one is a `panel` pill with a small shadow. For 2–4 mutually exclusive
+chosen one is a `panel` pill with a small shadow (on phones in dark mode a
+lighter grey, as `panel` is darker than the track there). For 2–4 mutually exclusive
 choices that apply at once: the mode (Rule / Global / Direct), theme,
 language, a route on Apps and Sites. More than 4, or choices that need
 explaining: a menu.
@@ -672,8 +673,8 @@ same and nothing is hidden except Fastest lines rows.
 - **Requests:** rows as on desktop, filters as a segmented All / Open /
   Ended / Failed plus search; details in a sheet.
 - **Settings:** grouped rows, same groups and order as desktop where the
-  setting exists on the phone, then an Advanced group with Subscriptions,
-  Requests, Policy groups, Rules, Modules.
+  setting exists on the phone, with Subscriptions first, then an Advanced
+  group with Requests, Policy groups, Rules, Modules.
 
 ---
 

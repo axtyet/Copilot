@@ -60,7 +60,7 @@ var helpGroups = []struct {
 	Nouns []string
 }{
 	{"See what is happening", []string{"status", "traffic", "conn", "request", "event", "stats", "app", "device", "network", "net", "log", "diag"}},
-	{"Lines and groups", []string{"node", "group", "sub", "override", "unlock"}},
+	{"Lines and groups", []string{"node", "chain", "group", "sub", "override", "unlock"}},
 	{"Where traffic goes", []string{"mode", "site", "rule", "rulelist", "ruleset", "route", "temp", "module", "netpolicy", "listener", "subrule", "dns"}},
 	{"Turn things on and off", []string{"core", "tun", "sysproxy", "appblock", "gateway", "settings", "notification", "update"}},
 	{"The configuration", []string{"profile", "autobackup", "webdav"}},

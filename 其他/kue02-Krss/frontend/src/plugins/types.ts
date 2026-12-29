@@ -61,6 +61,8 @@ export interface PluginMeta {
   tier?: string;
   /** 来源别名（后端可能以 source 字段回传，取 tier 优先、source 兜底） */
   source?: string;
+  /** 插件声明的权限词（如 ["sync.source"]）；宿主据此在卡片内挂对应通用区块 */
+  permissions?: string[];
   /** 契约 v2：插件声明要读的站点（如 ["bilibili"]），设置页据此渲染站点凭证输入框 */
   credentialSites?: string[];
   actions: PluginActionMeta[];
@@ -80,6 +82,55 @@ export interface PluginMeta {
    * 前端按当前语言查 `GET /api/plugins/areas` 的 `i18n` 字典解析，缺省回落 name。
    */
   title?: unknown;
+  /**
+   * 同步源能力声明（manifest 的 `sync` 段；契约见 docs/plugins/sync-source.md）。
+   * 宿主只按声明做路由、渲染与约束，不写死任何具体同步源的字段名 / 语义。
+   */
+  sync?: SyncCapabilities;
+}
+
+/** 同步源额外订阅字段的输入类型（与 SDK SyncFeedField.Type 对齐） */
+export type SyncFeedFieldType = "text" | "textarea" | "select" | "password";
+
+/** select 字段的候选值 */
+export interface SyncFeedFieldOption {
+  value: string;
+  label: string;
+}
+
+/**
+ * 插件声明的一个额外订阅字段：宿主在编辑弹层通用渲染，保存时原样回传。
+ * 字段语义、校验、发送给上游全部由插件负责，宿主不解析内容。
+ */
+export interface SyncFeedField {
+  /** 字段 id（回传时作为 syncFields 的键） */
+  id: string;
+  label: string;
+  type: SyncFeedFieldType | string;
+  placeholder?: string;
+  help?: string;
+  required?: boolean;
+  options?: SyncFeedFieldOption[];
+  /** 缺省值（初始值兜底） */
+  default?: string;
+  /** 出现位置：`edit` / `create`；缺省视为 `["edit"]` */
+  contexts?: string[];
+}
+
+/** 新增订阅路由策略：插件设置里指定的开关开启后，宿主把新增订阅先交给本插件创建 */
+export interface SyncNewFeedPolicy {
+  enabledSettingKey: string;
+}
+
+/** 同步源能力声明（manifest 的 `sync` 段） */
+export interface SyncCapabilities {
+  /** 支持的订阅变更操作：create / update / delete */
+  feedOperations?: string[];
+  /** 额外订阅字段声明 */
+  feedFields?: SyncFeedField[];
+  /** nil / true = 允许嵌套文件夹；false = 拒绝把托管订阅放进有父级的文件夹 */
+  allowNestedFolders?: boolean;
+  newFeed?: SyncNewFeedPolicy;
 }
 
 export interface PluginSettings {
@@ -572,7 +623,7 @@ export interface ReviewRow {
   apply?: boolean;
 }
 
-/** 宿主受控写操作（hostOps 结果；需 feeds:write） */
+/** 宿主受控写操作（hostOps 结果；updateUrl/merge 需 feeds:write） */
 export type HostOp =
   | { op: "feed.updateUrl"; feedId: string; url: string }
   | { op: "feed.merge"; sourceFeedId: string; targetFeedId: string };
@@ -634,6 +685,8 @@ export interface PluginProvider {
   pluginId: string;
   id: string;
   label: string;
+  /** 该 Provider 对应的图标名（manifest 声明，走 PLUGIN_ICONS 映射），可选 */
+  icon?: string;
   fields?: unknown[];
   caps?: string[];
   order: number;

@@ -1,0 +1,100 @@
+---
+title: "LangBot で WeKnora を使用する"
+description: "WeKnora を LangBot と組み合わせ、AI メッセージングボットに知識ベース QA を追加。"
+---
+
+[WeKnora](https://weknora.weixin.qq.com/) は、Tencent がオープンソース化した大規模言語モデル（LLM）ベースの文書理解・意味検索フレームワークであり、複雑な構造と異種コンテンツを持つ文書シナリオ向けに設計されています。  
+フレームワークはモジュラーアーキテクチャを採用し、マルチモーダル前処理、意味ベクトルインデックス、インテリジェントリコール、大規模モデル推論を統合して、効率的で制御可能な文書 Q&A ワークフローを構築します。コア検索プロセスは RAG（Retrieval-Augmented Generation）メカニズムに基づいており、文脈に関連する段落と言語モデルを組み合わせることで、高品質な回答生成を実現します。
+
+LangBot は 2 つのプラグインで WeKnora に接続できます。用途に合わせて選んでください。
+
+| 方式 | プラグイン | 用途 |
+| --- | --- | --- |
+| ランナーとして使う | `WeKnora Agent` | WeKnora のナレッジベース Q&A（`chat`）またはエージェント（`agent`）が返信を生成し、LangBot はメッセージの送受信を担当します |
+| ナレッジベースとして使う | `WeKnora ナレッジベース` | LangBot の Local Agent とモデルをそのまま使い、WeKnora は検索だけを担当します。LangBot からドキュメントをアップロード・削除できます |
+
+先に LangBot の `プラグイン` ページでプラグインマーケットから必要なプラグインをインストールしてください。
+
+## WeKnora で API キーを取得する
+
+[WeKnora 公式ドキュメント](https://github.com/Tencent/WeKnora) に従って WeKnora サービスをデプロイし、ナレッジベースの作成と文書のアップロードを完了してください。
+
+![weknora](/images/zh/deploy/pipelines/weknora/weknora_api_lead.png)
+
+デプロイ完了後、WeKnora の WebUI（デフォルト `http://localhost:80`）にアクセスし、`設定` -> `API キー` ページで `API キーを生成` をクリックし、コピーして保存してください。
+
+<Info title="API キーとナレッジベース ID">
+- `API キー`：認証に使用されます。安全に保管し、漏洩しないでください。
+- `ナレッジベース ID`：ナレッジベース管理ページで各ナレッジベースの ID（`kb-00000001` の形式）を確認でき、LangBot で呼び出すナレッジベースを指定できます。
+</Info>
+
+クリックすると、基本的な URL とキー情報を取得できます。
+
+![weknora](/images/zh/deploy/pipelines/weknora/weknora_api_information.png)
+
+<Info title="デプロイのヒント">
+
+- LangBot と WeKnora が同じホストにデプロイされ、どちらも Docker を使用してデプロイされている場合、次の記事を参照してください：[ネットワーク設定の詳細](/ja/workshop/network-details.html#langbot-およびメッセージプラットフォームが-docker-コンテナで実行されている場合)。WeKnora を起動する際に、コンテナを `langbot-network` に追加し、LangBot 設定の `API ベース URL` をコンテナ相互接続アドレス（例：`http://weknora-app:8080/api/v1`）に設定してください。
+- その他のシナリオについては、会社の運用チームにお問い合わせください。
+</Info>
+
+## WeKnora エージェント情報を取得する
+
+![weknora](/images/zh/deploy/pipelines/weknora/weknora_agent_lead.png)
+
+「エージェント」ページで、選択したいエージェントをクリックして詳細ページに移動します。`エージェント設定` で `エージェント ID`（`builtin-smart-reasoning` の形式）を確認でき、`ツールリスト` でエージェントが呼び出せるツール名（`web-search`、`file-search` など）を確認できます。LangBot の設定時にこれらの情報が必要になります。
+
+![weknora](/images/zh/deploy/pipelines/weknora/weknora_other_information.png)
+
+これらの情報は `agent` を使う場合に必要です。WeKnora をナレッジベースとしてだけ使う場合はこの手順を省略できます。
+
+## 方式 1：ランナーとして使う
+
+LangBot WebUI を開き、新しいチャットを追加するか、既存のチャットの `AI 機能` 設定ページに切り替えます。
+
+![weknora](/images/zh/deploy/pipelines/weknora/creat_langbot_pipeline.png)
+
+1. `ランナー` で `WeKnora` を選択します（`WeKnora Agent` プラグインが提供します。表示されない場合はプラグインマーケットからインストールしてください）。
+2. ランナーの設定項目を入力します。
+   - `Base URL`：WeKnora の API アドレス。デフォルトは `http://localhost:8080/api/v1`。
+   - `API Key`：WeKnora で生成した API キー。
+   - `App Type`：`agent`（ツール呼び出しと Web 検索に対応したエージェント会話）または `chat`（ナレッジベース RAG Q&A）。
+   - `Agent ID`：省略可能。空の場合、`chat` は `builtin-quick-answer`、`agent` は `builtin-smart-reasoning` を使います。
+   - `Knowledge Base IDs`：検索する WeKnora ナレッジベースの ID（例：`kb-00000001`）。複数指定できます。LangBot のナレッジベースではなく WeKnora の ID です。
+   - `Enable Web Search`：`agent` のときだけ表示され、オンにするとエージェントが Web 検索ツールを呼び出せます。
+   - `Return generated files`：デフォルトでオン。`agent` モードで WeKnora が生成したファイルを会話に返します。
+   - `Advanced Settings`：オンにすると `Timeout`（デフォルト `120` 秒）と `Base Prompt`（ユーザーがファイルだけを送りテキストがないときに使う質問）を変更できます。
+3. `保存` をクリックします。
+
+これで、このチャットが受け取ったメッセージには WeKnora が回答します。ユーザーが送った画像とドキュメント（ドキュメントは最大 5 件）も WeKnora に渡されます。
+
+<Info>
+`agent` を使う場合、チャットの `出力処理` で `track-function-calls` をオンにすると、WeKnora がツールを呼び出すたびに `関数 xxx を呼び出し中` のメッセージがユーザーに表示されます。
+</Info>
+
+## 方式 2：LangBot のナレッジベースとして使う
+
+`WeKnora ナレッジベース` プラグインは、既存の WeKnora ナレッジベースを LangBot の[ナレッジベース](/ja/usage/knowledge/readme)に接続します。検索は WeKnora が行い、回答は LangBot の Local Agent と設定したモデルが生成するため、ほかのナレッジベース、ツール、スキルと組み合わせて使えます。
+
+1. プラグインマーケットから `WeKnora ナレッジベース` プラグインをインストールします。
+2. LangBot の `ナレッジベース` ページで `ナレッジベースを作成` をクリックし、エンジンに `WeKnora ナレッジベース` を選んで次を入力します。
+   - `API ベース URL`：WeKnora の API アドレス。デフォルトは `http://localhost:8080/api/v1`。末尾に `/api/v1` がない場合はプラグインが自動で付けます。
+   - `API キー`：WeKnora で生成した API キー。
+   - `WeKnora ナレッジベース ID`：接続する WeKnora ナレッジベースの ID（例：`kb-00000001`）。保存時にアドレス、キー、ナレッジベースを確認します。
+3. 保存後、ナレッジベースの `ドキュメント` ページからドキュメントをアップロードできます。ドキュメントは WeKnora のナレッジベースに保存され、WeKnora が解析します。WeKnora に直接アップロードしたドキュメントも検索できますが、LangBot のドキュメント一覧には表示されないため、WeKnora で管理してください。
+4. チャットの `AI 機能` ページで ランナーに `Local Agent` を選び、作成したナレッジベースを選択します。
+
+<Info>
+- WeKnora はドキュメントを非同期で解析します。新しい内容は WeKnora の解析が終わってから検索できます。進捗は WeKnora のナレッジベースページで確認できます。
+- LangBot でナレッジベースを削除しても接続が解除されるだけで、WeKnora 上のナレッジベースとドキュメントは残ります。LangBot で個別のドキュメントを削除すると、WeKnora 上の対応するドキュメントも削除されます。
+- 検索設定では `取得件数（1–30）`（デフォルト 5）、`ベクトル類似度のしきい値`、`キーワードスコアのしきい値` を調整でき、`キーワード検索をオフにする` または `ベクトル検索をオフにする` をオンにできます（両方は不可）。
+</Info>
+
+## よくある質問
+
+- **保存に失敗する、または呼び出しでエラーになる**：API アドレス、API キー、ナレッジベース ID を確認してください。LangBot と WeKnora をどちらも Docker で動かしている場合は `localhost` ではなく、`http://weknora-app:8080/api/v1` のようなコンテナ間のアドレスを使ってください。
+- **ナレッジベースの内容が返らない**：ナレッジベース ID が正しいか、ドキュメントの解析が完了しているかを確認してください。
+- **検索で `Unsupported query shape` エラーになる**：WeKnora 0.9.1 の ParadeDB でのキーワード検索の既知の問題で、一部のナレッジベースで発生します。プラグインは自動的にベクトル検索で再試行します。キーワードインデックスだけを有効にしているナレッジベースでは、WeKnora をアップグレードするか、WeKnora でベクトルインデックスを有効にしてください。
+- **`WeKnora` ランナーまたは `WeKnora ナレッジベース` エンジンが見つからない**：`プラグイン` ページでプラグインマーケットから該当するプラグインをインストールしてください。
+
+チャットの一般的な設定については、[チャット設定の変更](/ja/usage/pipelines/readme)を参照してください。

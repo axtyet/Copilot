@@ -11,6 +11,7 @@ const (
 	EvSubExhausted    = "sub.exhausted"           // name: no data left
 	EvSubExpiring     = "sub.expiring"            // name, date: expires within 7 days
 	EvSubLow          = "sub.low"                 // name: 90% of the data used
+	EvSubFailing      = "sub.failing"             // name: no update for a day; only the phone apps' notifications have it, not the event log
 	EvGroupFailover   = "group.failover"          // group, from, to: an automatic group left a line that stopped answering
 	EvGroupSmart      = "group.smart"             // group, from, to, reason: a smart group moved to a member that scores better
 	EvUpdateAvailable = "update.available"        // version, current: a newer Linker is out
@@ -28,7 +29,7 @@ const (
 
 // Events lists every event code with the names of its values.
 var Events = map[string][]string{
-	EvSubExpired: {"name", "date"}, EvSubExhausted: {"name"}, EvSubExpiring: {"name", "date"}, EvSubLow: {"name"},
+	EvSubExpired: {"name", "date"}, EvSubExhausted: {"name"}, EvSubExpiring: {"name", "date"}, EvSubLow: {"name"}, EvSubFailing: {"name"},
 	EvGroupFailover:   {"group", "from", "to"},
 	EvGroupSmart:      {"group", "from", "to", "reason"},
 	EvUpdateAvailable: {"version", "current"},

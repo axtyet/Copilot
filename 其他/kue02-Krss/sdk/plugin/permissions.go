@@ -8,6 +8,12 @@ type PermissionText struct {
 	En string `json:"en"`
 }
 
+// PermissionSyncSource 「作为外部同步源」——允许插件声明 sync.source 能力：
+// 宿主按周期从它拉取订阅与条目、并把用户显式的已读/星标状态回写给它。
+// 能力 key 与权限词同名（plugin_sync_source_service 按 sync.source 派发），
+// 契约类型见 sdk/plugin/sync.go。
+const PermissionSyncSource = "sync.source"
+
 // permissionEntry 词表单一出处：顺序即 PermissionWords() 的排序。
 // 加词只在这里加一行（词 + 中英说明），IsValidPermission / PermissionWords /
 // PermissionDescription 全部从这张表派生，不再另抄。
@@ -30,6 +36,7 @@ var permissionTable = []permissionEntry{
 	{PermissionFiltersRead, PermissionText{Zh: "读取过滤规则", En: "Read filter rules"}},
 	{PermissionNetwork, PermissionText{Zh: "访问网络（由宿主代抓，只限声明的域名）", En: "Network access (fetched by the host, declared hosts only)"}},
 	{PermissionThemeWrite, PermissionText{Zh: "写入主题（应用 VS Code 配色）", En: "Write themes (apply VS Code color themes)"}},
+	{PermissionSyncSource, PermissionText{Zh: "作为外部同步源（拉取订阅与条目、回写已读/星标状态）", En: "Act as an external sync source (pull feeds & entries, write back read/starred state)"}},
 	{PermissionUICustom, PermissionText{Zh: "自绘界面面板", En: "Custom UI panels"}},
 }
 

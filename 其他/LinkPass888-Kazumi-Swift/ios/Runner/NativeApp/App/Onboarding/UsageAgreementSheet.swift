@@ -25,6 +25,7 @@ struct UsageAgreementSheet: View {
                         .padding(.vertical, 16)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .scrollEdgeEffectStyle(.soft, for: .top)
                 case .failed:
                     ContentUnavailableView(
                         "使用约定载入失败",

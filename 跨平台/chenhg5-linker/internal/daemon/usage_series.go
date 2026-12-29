@@ -11,7 +11,7 @@ import (
 )
 
 // UsageSeries reports data used over time by one dimension (GET
-// /v1/stats/series). Query: by (app, line or device; default app), range
+// /v1/stats/series). Query: by (app, line, device or, on iPhone, site; default app), range
 // (today, 7d or 30d; default 7d), top (how many items before "Other";
 // default 10, at most 50).
 func (s *Service) UsageSeries(v url.Values) (api.UsageSeries, error) {
@@ -19,7 +19,10 @@ func (s *Service) UsageSeries(v url.Values) (api.UsageSeries, error) {
 	if by == "" {
 		by = "app"
 	}
-	if by != "app" && by != "line" && by != "device" {
+	if by == "site" && !s.usage.sites {
+		return api.UsageSeries{}, errorf(api.CodeBadRequest, "by is app, line or device here", "only Linker for iPhone counts usage by site")
+	}
+	if by != "site" && by != "app" && by != "line" && by != "device" {
 		return api.UsageSeries{}, errorf(api.CodeBadRequest, "by is app, line or device", "unknown dimension %q", by)
 	}
 	rng := v.Get("range")
@@ -87,6 +90,8 @@ func (u *usageLog) series(now time.Time, by, rng string, top int, labels map[str
 			return d.Vias
 		case "device":
 			return d.Devices
+		case "site":
+			return d.allSites().totals()
 		}
 		return d.Apps
 	}
@@ -155,6 +160,9 @@ func (u *usageLog) series(now time.Time, by, rng string, top int, labels map[str
 	if other != nil && other.Up+other.Down > 0 {
 		other.Other = true
 		out.Items = append(out.Items, *other)
+	}
+	if by == "site" {
+		siteLines(out.Items, src, keys)
 	}
 	return out
 }

@@ -3,14 +3,14 @@ name: Release
 # Pushing a tag such as v0.1.0, or running this workflow by hand with a
 # version, builds and publishes a GitHub release: the linker CLI for macOS,
 # Windows and Linux, the Linux app (.deb, AppImage), the Mac app (universal DMG and per-architecture zips)
-# the Windows app (.exe for x64 and ARM) and the Android app (APKs per ABI
-# and a universal one, when the signing secrets are set). Release notes are
-# that version's section of CHANGELOG.md. A manual run creates the tag on
-# the commit it ran from.
+# and the Windows app (.exe for x64 and ARM). Release notes are that
+# version's section of CHANGELOG.md. A manual run creates the tag on the
+# commit it ran from. The Android app has releases of its own
+# (release-android.yml).
 #
 # Before publishing, attest signs a build provenance attestation for every
 # file as it will be published (after the Mac app's signing and
-# notarization, the APKs' signing); publish refuses bytes that differ.
+# notarization); publish refuses bytes that differ.
 # After publishing, verify downloads the packages on Linux, Windows and
 # macOS and checks them (scripts/verify-release.sh): checksums, versions,
 # attestations, and the Mac app's notarization when it was signed. A manual run with
@@ -339,88 +339,6 @@ jobs:
             dist/*.ipk
             dist/*.apk
 
-  # The Android app: an APK per ABI and a universal one, signed with the
-  # release key from repository secrets (docs/android-plan.md §6). The key
-  # is written to the runner's temporary directory and removed after. With
-  # no key set, the release goes out without APKs and the run says so.
-  android:
-    if: ${{ !inputs.verify_only }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - name: Release signing key
-        id: key
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: this release has no Android APKs (docs/android-plan.md §6)"
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          f="$RUNNER_TEMP/linker-release.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$f"
-          chmod 600 "$f"
-          echo "ANDROID_KEYSTORE_FILE=$f" >> "$GITHUB_ENV"
-          echo "signed=true" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
-        if: steps.key.outputs.signed == 'true'
-      - uses: actions/setup-go@v5
-        if: steps.key.outputs.signed == 'true'
-        with:
-          go-version-file: go.mod
-      - name: Download the Go modules (retried)
-        if: steps.key.outputs.signed == 'true'
-        shell: bash
-        run: sh scripts/go-retry.sh modules
-      - uses: actions/setup-java@v4
-        if: steps.key.outputs.signed == 'true'
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        if: steps.key.outputs.signed == 'true'
-      - name: Android SDK platform and NDK
-        if: steps.key.outputs.signed == 'true'
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.1" "ndk;27.3.13750724"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
-      - name: Build linkerkit.aar
-        if: steps.key.outputs.signed == 'true'
-        run: make android-aar VERSION=${{ env.VERSION }}
-      - name: Build the signed APKs
-        if: steps.key.outputs.signed == 'true'
-        working-directory: android
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          v="${VERSION#v}"
-          IFS=. read -r major minor patch <<< "${v%%-*}"
-          code=$((major * 1000000 + minor * 1000 + patch))
-          ./gradlew --no-daemon assembleRelease -PlinkerVersion="$v" -PlinkerVersionCode="$code" -PlinkerSplits
-      - name: Check the signatures and name the files
-        if: steps.key.outputs.signed == 'true'
-        run: |
-          mkdir -p dist
-          apksigner="$ANDROID_HOME/build-tools/35.0.1/apksigner"
-          for abi in arm64-v8a x86_64 universal; do
-            src="android/app/build/outputs/apk/release/app-$abi-release.apk"
-            "$apksigner" verify --min-sdk-version 26 "$src"
-            cp "$src" "dist/Linker_${{ env.VERSION }}_android_$abi.apk"
-          done
-          ls -l dist
-      - name: Remove the signing key
-        if: always()
-        run: rm -f "$RUNNER_TEMP/linker-release.jks"
-      - uses: actions/upload-artifact@v4
-        if: steps.key.outputs.signed == 'true'
-        with:
-          name: android-app
-          path: dist/*.apk
-
   # Build provenance (SLSA, signed through Sigstore) for every file the
   # release will carry and for SHA256SUMS, made from the final bytes: the
   # build jobs' artifacts, after signing and notarization. Only this job
@@ -428,7 +346,7 @@ jobs:
   # publish: when it fails, nothing is published. Check one with
   # `gh attestation verify FILE --repo chenhg5/linker`.
   attest:
-    needs: [test, cli, mac-app, windows-app, linux-app, openwrt, android]
+    needs: [test, cli, mac-app, windows-app, linux-app, openwrt]
     if: ${{ !inputs.verify_only }}
     runs-on: ubuntu-latest
     permissions:
@@ -518,7 +436,7 @@ jobs:
   # How long each job waited for a runner and ran, and why one did not
   # finish; runs whatever happened to the others.
   report:
-    needs: [test, cli, mac-app, windows-app, linux-app, android, attest, publish]
+    needs: [test, cli, mac-app, windows-app, linux-app, attest, publish]
     if: ${{ always() && !inputs.verify_only }}
     runs-on: ubuntu-latest
     permissions:

@@ -3,6 +3,7 @@ package singbox
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"github.com/miekg/dns"
@@ -13,7 +14,33 @@ import (
 	"github.com/chenhg5/linker/internal/core"
 )
 
-var _ core.DNSResolver = (*Core)(nil)
+var (
+	_ core.DNSResolver  = (*Core)(nil)
+	_ core.DirectLookup = (*Core)(nil)
+)
+
+// LookupDirect implements core.DirectLookup: the name through the direct
+// DNS server only, without the DNS rules (so never a fake IP).
+func (c *Core) LookupDirect(ctx context.Context, name string) ([]netip.Addr, error) {
+	c.mu.Lock()
+	running, boxCtx := c.box != nil, c.ctx
+	c.mu.Unlock()
+	if !running || boxCtx == nil {
+		return nil, core.ErrNotRunning
+	}
+	router := service.FromContext[adapter.DNSRouter](boxCtx)
+	transports := service.FromContext[adapter.DNSTransportManager](boxCtx)
+	if router == nil || transports == nil {
+		return nil, fmt.Errorf("the core has no DNS router")
+	}
+	t, ok := transports.Transport(core.TagDNSDirect)
+	if !ok {
+		return nil, fmt.Errorf("the core has no direct DNS server")
+	}
+	ctx, cancel := context.WithTimeout(ctx, C.DNSTimeout)
+	defer cancel()
+	return router.Lookup(ctx, name, adapter.DNSQueryOptions{Transport: t, DisableReverseMapping: true})
+}
 
 // QueryDNS implements core.DNSResolver: it asks the core's DNS router in
 // process, the way sing-box's own stats API does (so the query goes

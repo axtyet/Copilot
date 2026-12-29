@@ -1,0 +1,150 @@
+name: Test Dev Image
+
+on:
+  workflow_run:
+    workflows: ["Build Dev Image"]
+    types:
+      - completed
+    branches:
+      - master
+
+jobs:
+  test-dev-image:
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_FILE: docker-compose.yaml:compose.ci.yaml
+      SPACE__DISABLE_TELEMETRY: 'true'
+      ANONYMIZED_TELEMETRY: 'False'
+    # Only run if the build workflow succeeded
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+
+    permissions:
+      contents: read
+      actions: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - name: Download the triggering build's Core digest
+        uses: actions/download-artifact@v4
+        with:
+          name: dev-image-reference-${{ github.event.workflow_run.run_attempt }}
+          path: ${{ runner.temp }}/image-reference
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Pin the triggering image
+        working-directory: ./docker
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          mapfile -t lines < "$RUNNER_TEMP/image-reference/langbot-image.txt"
+          [[ ${#lines[@]} == 1 && ${lines[0]} =~ ^([a-f0-9]{40})[[:space:]](sha256:[a-f0-9]{64})$ ]]
+          [[ "${BASH_REMATCH[1]}" == "$EXPECTED_SHA" ]]
+          image="rockchin/langbot@${BASH_REMATCH[2]}"
+          {
+            echo 'services:'
+            for service in langbot langbot_box langbot_plugin_runtime; do
+              printf '  %s:\n    image: %s\n' "$service" "$image"
+            done
+          } > compose.digest.yaml
+          echo "COMPOSE_FILE=$COMPOSE_FILE:compose.digest.yaml" >> "$GITHUB_ENV"
+          echo "CORE_IMAGE=$image" >> "$GITHUB_ENV"
+
+      - name: Start Docker Compose
+        working-directory: ./docker
+        shell: bash
+        run: |
+          docker compose config --format json | jq -e --arg image "$CORE_IMAGE" '
+            (.services.langbot.image == $image) and
+            (.services.langbot_plugin_runtime.image == $image) and
+            (.services.langbot.environment |
+              .SPACE__DISABLE_TELEMETRY == "true" and .ANONYMIZED_TELEMETRY == "False")
+          ' >/dev/null
+          docker compose up -d
+          actual=$(docker inspect --format '{{.Image}}' "$(docker compose ps -q langbot)")
+          test "$actual" = "$(docker image inspect --format '{{.Id}}' "$CORE_IMAGE")"
+          revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$actual")
+          test "$revision" = "${{ github.event.workflow_run.head_sha }}"
+
+      - name: Wait and Test API
+        run: |
+          # Function to test API endpoint
+          test_api() {
+            echo "Testing API endpoint..."
+            response=$(curl -s --connect-timeout 10 --max-time 30 -w "\n%{http_code}" http://localhost:5300/api/v1/system/info 2>&1)
+            curl_exit_code=$?
+            
+            if [ $curl_exit_code -ne 0 ]; then
+              echo "Curl failed with exit code: $curl_exit_code"
+              echo "Error: $response"
+              return 1
+            fi
+            
+            http_code=$(echo "$response" | tail -n 1)
+            response_body=$(echo "$response" | head -n -1)
+            
+            if [ "$http_code" = "200" ]; then
+              echo "API is healthy! Response code: $http_code"
+              echo "Response: $response_body"
+              return 0
+            else
+              echo "API returned non-200 response: $http_code"
+              echo "Response body: $response_body"
+              return 1
+            fi
+          }
+
+          # Wait 30 seconds before first attempt
+          echo "Waiting 30 seconds for services to start..."
+          sleep 30
+
+          # Try up to 3 times with 30-second intervals
+          max_attempts=3
+          attempt=1
+
+          while [ $attempt -le $max_attempts ]; do
+            echo "Attempt $attempt of $max_attempts"
+            
+            if test_api; then
+              echo "Success! API is responding correctly."
+              exit 0
+            fi
+            
+            if [ $attempt -lt $max_attempts ]; then
+              echo "Retrying in 30 seconds..."
+              sleep 30
+            fi
+            
+            attempt=$((attempt + 1))
+          done
+
+          # All attempts failed
+          echo "Failed to get healthy response after $max_attempts attempts"
+          exit 1
+
+      - name: Show Container Logs on Failure
+        if: failure()
+        working-directory: ./docker
+        run: |
+          echo "=== Docker Compose Status ==="
+          docker compose ps
+          echo ""
+          echo "=== LangBot Logs ==="
+          docker compose logs langbot
+          echo ""
+          echo "=== Plugin Runtime Logs ==="
+          docker compose logs langbot_plugin_runtime
+
+      - name: Cleanup
+        if: always()
+        working-directory: ./docker
+        run: docker compose down

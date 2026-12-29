@@ -1,7 +1,7 @@
 import { changeText } from "../errors";
 import { Fragment, useState } from "react";
-import { ArrowDownUp, ChevronDown, Download, Layers, Loader2, Pencil, Plus, ScanSearch, Share2, Square, Trash2, Zap } from "lucide-react";
-import { api, type GroupState, type NodeInfo, type ProfileGroup } from "../api";
+import { ArrowDownUp, ChevronDown, Download, Layers, Link2, Loader2, Pencil, Plus, RotateCcw, ScanSearch, Share2, Square, Trash2, Zap } from "lucide-react";
+import { api, type Chain, type GroupState, type NodeInfo, type ProfileGroup } from "../api";
 import { useApp } from "../state";
 import { chain, dir, type T, useT } from "../i18n";
 import { Empty, PageHeader, usePoll, useToast } from "../components/ui";
@@ -13,6 +13,7 @@ import { ImportDialog } from "../components/dialogs";
 import { ExportDialog, ShareDialog } from "../components/NodeExport";
 import { EditOverride, nodeMarks, OverrideMark } from "../components/Overrides";
 import { DeleteGroup, GroupEditor } from "../components/GroupEditor";
+import { ChainEditor, DeleteChain } from "../components/ChainEditor";
 import { ServiceTags, UnlockNotes, useUnlock, type Unlock } from "../components/Unlock";
 
 // Groups with more members than this get their own search and region filter.
@@ -47,6 +48,10 @@ export default function Policies() {
   const { t } = useT();
   const { data: nodes, reload } = usePoll(api.nodes, 10000);
   const { data: groupConfig, reload: reloadConfig } = usePoll(api.groupConfig, 10000);
+  const { data: chainList, reload: reloadChains } = usePoll(api.chains, 10000);
+  // The chained line being edited ("new" for a new one) or removed.
+  const [chainEdit, setChainEdit] = useState<Chain | "new">();
+  const [chainDel, setChainDel] = useState<string>();
   // The group being edited ("new" for a new one) or deleted.
   const [editing, setEditing] = useState<ProfileGroup | "new">();
   const [deleting, setDeleting] = useState<string>();
@@ -88,6 +93,8 @@ export default function Policies() {
   const groups = status?.groups ?? [];
   const nodeByName = new Map((nodes?.nodes ?? []).map((n) => [n.name, n]));
   const groupByName = new Map(groups.map((g) => [g.name, g]));
+  // A group a subscription brings (rules_and_groups), as it uses it now.
+  const subGroupOf = (name: string) => groupConfig?.subscription_groups?.find((x) => x.group.name === name);
 
   // pick chooses the last step's member, and has the groups above it use
   // the way to it: the innermost group first, so traffic never passes
@@ -109,7 +116,8 @@ export default function Policies() {
   // Proxy chains: a node may go via any node or group that does not lead
   // back to it (through group members or other chains). The daemon refuses
   // loops too; this keeps them out of the menu.
-  const via = status?.via ?? {};
+  // A chained line goes via its entry, so it counts here too.
+  const via: Record<string, string> = { ...(status?.via ?? {}), ...Object.fromEntries((chainList?.chains ?? []).map((c) => [c.name, c.entry])) };
   const next = new Map<string, string[]>(groups.map((g) => [g.name, g.members]));
   const viaChoices = (name: string) => {
     const leadsTo = (from: string) => {
@@ -214,11 +222,71 @@ export default function Policies() {
                   ? { u: unl, mine: unl.running && checking === g.name, lines: linesOf(g).length, onCheck: () => checkGroup(g) }
                   : undefined
               }
-              config={groupConfig?.groups.find((c) => c.name === g.name)}
+              config={groupConfig?.groups.find((c) => c.name === g.name) ?? subGroupOf(g.name)?.group}
               onEdit={setEditing}
               onDelete={() => setDeleting(g.name)}
             />
           ))}
+
+        {nodes && (nodes.nodes.length > 0 || (chainList?.chains.length ?? 0) > 0) && (
+          <section className="card overflow-hidden" data-chains>
+            <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
+              <h2 className="text-[14px] font-semibold">{t("chain.title")}</h2>
+              <div className="flex items-center gap-3">
+                {(chainList?.chains.length ?? 0) > 0 && <span className="text-[12px] text-muted">{chainList?.chains.length}</span>}
+                <button className="btn-ghost h-7 px-2.5 text-[12px]" disabled={!chainList} onClick={() => setChainEdit("new")} data-chain-new>
+                  <Plus size={13} />
+                  {t("chain.new")}
+                </button>
+              </div>
+            </div>
+            {chainList && chainList.chains.length === 0 && <p className="px-4 py-3 text-[12px] text-muted">{t("chain.empty")}</p>}
+            {chainList && chainList.chains.length > 0 && (
+              <ul>
+                {chainList.chains.map((c) => (
+                  <li key={c.name} className="group flex items-center gap-3 border-b border-line/60 px-4 py-2 text-[13px] last:border-0" data-chain={c.name}>
+                    <Link2 size={14} className="shrink-0 text-muted" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate font-medium" title={c.name}>
+                          {c.name}
+                        </span>
+                        {c.missing && (
+                          <span className="shrink-0 rounded bg-bad/15 px-1.5 py-px text-[11px] text-bad" title={t(c.why === "wireguard" ? "chain.wireguard" : "chain.missing", { name: c.missing })} data-chain-missing>
+                            {t("chain.unavailable")}
+                          </span>
+                        )}
+                      </div>
+                      {c.named && (
+                        <div className="truncate text-[12px] text-muted" dir="auto">
+                          {c.entry} → {c.exit}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      className="btn-icon opacity-0 focus:opacity-100 group-hover:opacity-100"
+                      aria-label={t("chain.edit", { name: c.name })}
+                      title={t("chain.edit", { name: c.name })}
+                      onClick={() => setChainEdit(c)}
+                      data-chain-edit
+                    >
+                      <Pencil size={13} />
+                    </button>
+                    <button
+                      className="btn-icon opacity-0 focus:opacity-100 group-hover:opacity-100"
+                      aria-label={t("chain.delete", { name: c.name })}
+                      title={t("chain.delete", { name: c.name })}
+                      onClick={() => setChainDel(c.name)}
+                      data-chain-delete-button
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
 
         {nodes && nodes.nodes.length > 0 && (
           <section className="card overflow-hidden" data-all-nodes>
@@ -251,7 +319,9 @@ export default function Policies() {
                           text={
                             n.source === "profile"
                               ? t("pol.src.profile")
-                              : n.source.startsWith("subscription:")
+                              : n.source === "chain"
+                                ? t("pol.src.chain")
+                                : n.source.startsWith("subscription:")
                                 ? t("pol.src.sub", { name: n.source.slice("subscription:".length) })
                                 : n.source === "subscription"
                                   ? t("pol.src.subAny")
@@ -267,22 +337,31 @@ export default function Policies() {
                       </div>
                     </td>
                     <td className="px-2 py-1.5">
-                      <ViaSelect
-                        name={n.name}
-                        value={n.via ?? ""}
-                        choices={viaChoices}
-                        onChange={(v) => setVia(n.name, v)}
-                      />
+                      {n.chain ? (
+                        // A chain's hop is the chain itself: change it in its card.
+                        <span className="block truncate px-2 text-[12px] text-muted" title={`${n.chain.entry} → ${n.chain.exit}`} data-chain-via>
+                          {t("pol.via")}: {n.chain.entry}
+                        </span>
+                      ) : (
+                        <ViaSelect
+                          name={n.name}
+                          value={n.via ?? ""}
+                          choices={viaChoices}
+                          onChange={(v) => setVia(n.name, v)}
+                        />
+                      )}
                     </td>
                     <td className="w-20 whitespace-nowrap px-2 py-2 text-end">
-                      <button
-                        className="btn-icon opacity-0 focus:opacity-100 group-hover:opacity-100"
-                        aria-label={t("share.action", { name: n.name })}
-                        title={t("share.action", { name: n.name })}
-                        onClick={() => setSharing(n.name)}
-                      >
-                        <Share2 size={13} />
-                      </button>
+                      {!n.chain && (
+                        <button
+                          className="btn-icon opacity-0 focus:opacity-100 group-hover:opacity-100"
+                          aria-label={t("share.action", { name: n.name })}
+                          title={t("share.action", { name: n.name })}
+                          onClick={() => setSharing(n.name)}
+                        >
+                          <Share2 size={13} />
+                        </button>
+                      )}
                       {n.source === "profile" && !n.added_by && (
                         <button
                           className="btn-icon opacity-0 group-hover:opacity-100"
@@ -318,6 +397,7 @@ export default function Policies() {
           config={groupConfig}
           lines={(nodes?.nodes ?? []).map((n) => n.name)}
           groups={groups.map((g) => g.name)}
+          fromSub={editing === "new" ? undefined : subGroupOf(editing.name)?.subscription}
           onClose={() => setEditing(undefined)}
           onDone={() => {
             setEditing(undefined);
@@ -326,9 +406,38 @@ export default function Policies() {
           }}
         />
       )}
+      {chainEdit && (
+        <ChainEditor
+          chain={chainEdit === "new" ? undefined : chainEdit}
+          entries={viaChoices(chainEdit === "new" ? "" : chainEdit.name)}
+          exits={(nodes?.nodes ?? []).filter((n) => !n.chain && n.type !== "wireguard").map((n) => n.name)}
+          onClose={() => setChainEdit(undefined)}
+          onDone={() => {
+            setChainEdit(undefined);
+            reloadChains();
+            reload();
+            refresh();
+          }}
+        />
+      )}
+      {chainDel && (
+        <DeleteChain
+          name={chainDel}
+          onClose={() => setChainDel(undefined)}
+          onDone={() => {
+            setChainDel(undefined);
+            reloadChains();
+            reload();
+            reloadConfig();
+            refresh();
+          }}
+        />
+      )}
       {deleting && (
         <DeleteGroup
           name={deleting}
+          sub={subGroupOf(deleting)?.subscription ?? groupConfig?.detached?.[deleting]}
+          reattach={!!groupConfig?.detached?.[deleting]}
           onClose={() => setDeleting(undefined)}
           onDone={() => {
             setDeleting(undefined);
@@ -632,6 +741,16 @@ function GroupCard({
               {g.type === "load-balance" && ` · ${t(g.strategy === "consistent-hashing" ? "group.consistent-hashing" : "group.round-robin")}`}
             </span>
             <span className="text-[12px] text-muted">{t("pol.members", { n: g.members.length })}</span>
+            {g.subscription && (
+              <span className="rounded bg-accent/15 px-1.5 py-px text-[10px] text-accent-ink" title={t("pol.fromSubHint", { name: g.subscription })} data-group-sub>
+                {t("pol.fromSub", { name: g.subscription })}
+              </span>
+            )}
+            {g.detached && (
+              <span className="rounded bg-fg/5 px-1.5 py-px text-[10px] text-muted" title={t("pol.detachedHint", { name: g.detached })} data-group-detached>
+                {t("pol.detached", { name: g.detached })}
+              </span>
+            )}
             {g.type === "fallback" && g.selected && g.members.length > 0 && g.selected !== g.members[0] && (
               <span className="group/backup relative" tabIndex={0} aria-label={`${t("pol.onBackup")}: ${fallbackWhy(g)}`}>
                 <span className="cursor-help rounded bg-warn/15 px-1.5 py-px text-[10px] font-medium text-warn">{t("pol.onBackup")}</span>
@@ -658,9 +777,15 @@ function GroupCard({
               <button className="btn-icon" aria-label={t("grp.editName", { name: g.name })} title={t("grp.edit")} onClick={() => onEdit(config)}>
                 <Pencil size={13} />
               </button>
-              <button className="btn-icon" aria-label={t("grp.deleteName", { name: g.name })} title={t("grp.delete")} onClick={onDelete}>
-                <Trash2 size={13} />
-              </button>
+              {g.detached ? (
+                <button className="btn-icon" aria-label={t("grp.reattachName", { name: g.name })} title={t("grp.reattach")} onClick={onDelete} data-group-reattach>
+                  <RotateCcw size={13} />
+                </button>
+              ) : (
+                <button className="btn-icon" aria-label={t("grp.deleteName", { name: g.name })} title={t("grp.delete")} onClick={onDelete}>
+                  <Trash2 size={13} />
+                </button>
+              )}
             </>
           )}
           <button className="btn-ghost ms-1" onClick={onTest}>

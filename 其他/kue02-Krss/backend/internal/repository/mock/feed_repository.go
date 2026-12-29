@@ -11,6 +11,7 @@ package mock
 
 import (
 	context "context"
+	repository "krss/backend/internal/repository"
 	reflect "reflect"
 	time "time"
 
@@ -159,6 +160,21 @@ func (m *MockFeedRepository) GetByIDs(ctx context.Context, ids []int64) ([]model
 func (mr *MockFeedRepositoryMockRecorder) GetByIDs(ctx, ids any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByIDs", reflect.TypeOf((*MockFeedRepository)(nil).GetByIDs), ctx, ids)
+}
+
+// GetStats mocks base method.
+func (m *MockFeedRepository) GetStats(ctx context.Context, feedID int64, now time.Time) (repository.FeedStats, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetStats", ctx, feedID, now)
+	ret0, _ := ret[0].(repository.FeedStats)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetStats indicates an expected call of GetStats.
+func (mr *MockFeedRepositoryMockRecorder) GetStats(ctx, feedID, now any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetStats", reflect.TypeOf((*MockFeedRepository)(nil).GetStats), ctx, feedID, now)
 }
 
 // List mocks base method.

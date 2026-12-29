@@ -2,6 +2,26 @@ import Foundation
 import XCTest
 @testable import mtsk
 
+/// 用一条语句填充真实进度表，不触发逐条保存通知。
+func insertBackupProgressFixtures(
+    in database: Database, count: Int, inBookshelf: Bool = false, updatedAt: Date
+) async throws {
+    try await database.execute("""
+        WITH RECURSIVE records(n) AS (
+            SELECT 1 WHERE ? > 0
+            UNION ALL SELECT n + 1 FROM records WHERE n < ?
+        )
+        INSERT INTO reading_progress (
+            id, book_id, book_title, chapter_url, chapter_title, offset, in_bookshelf, created_at, updated_at
+        )
+        SELECT 'backup-fixture-' || n, 'backup-fixture-' || n, '测试书', 'chapter', '第一章', 0, ?, ?, ?
+        FROM records;
+        """, bindings: [
+            .integer(Int64(count)), .integer(Int64(count)), .integer(inBookshelf ? 1 : 0),
+            .double(updatedAt.timeIntervalSince1970), .double(updatedAt.timeIntervalSince1970)
+        ])
+}
+
 final class BackupImportCompatibilityTests: XCTestCase {
     func testValidatedSettingsSkipsUnknownUpstreamKeysWhileEnforcingKnownValidation() throws {
         let records: [BackupSettingRecord] = [
@@ -365,16 +385,16 @@ final class BackupImportCompatibilityTests: XCTestCase {
     }
 
     @MainActor
-    func testExternalBackupRestoresLocalBookAnnotationsWithMatchingMissingNewerAndIdempotency() async throws {
+    private func makeAnnotationRestoreFixture() throws -> (DependencyContainer, MeViewModel, UserDefaults) {
         let suiteName = "BackupImportCompatibilityTests.localNotes.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let dbFilename = "backup-local-notes-\(UUID().uuidString).sqlite"
         let appSupportDir = try XCTUnwrap(
             FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         ).appendingPathComponent("mtsk")
-        defer {
+        addTeardownBlock {
+            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
             for suffix in ["", "-wal", "-shm"] {
                 try? FileManager.default.removeItem(at: appSupportDir.appendingPathComponent(dbFilename + suffix))
             }
@@ -394,6 +414,51 @@ final class BackupImportCompatibilityTests: XCTestCase {
             userDefaults: defaults,
             bookDataStore: container.backupBookDataStore
         )
+        return (container, viewModel, defaults)
+    }
+
+    @MainActor
+    func testICloudRestoresIndependentNotesForOlderShelfBookWithoutReplacingNewerProgress() async throws {
+        let (container, model, _) = try makeAnnotationRestoreFixture()
+        let date = Date(timeIntervalSince1970: 1_760_000_000)
+        let bookID = "source::https://example.com/older"
+        func progress(_ title: String, at updatedAt: Date) -> ReadingProgressEntry {
+            ReadingProgressEntry(
+                bookID: bookID, bookTitle: title, author: "", coverURL: "", coverLocalPath: "",
+                chapterURL: "chapter", chapterTitle: "第一章", offset: 0, createdAt: date, updatedAt: updatedAt
+            )
+        }
+        try await container.progressRepository.saveReplacingNewer(progress("本地", at: date.addingTimeInterval(60)))
+        try await insertBackupProgressFixtures(
+            in: container.database, count: 10_001, updatedAt: date.addingTimeInterval(120)
+        )
+        let note = BookAnnotationEntry(
+            id: "online-note", bookID: bookID, chapterTitle: "第一章", chapterIndex: 0,
+            utf16Location: 0, utf16Length: 2, quoteText: "摘录", noteText: "独立笔记",
+            createdAt: date, updatedAt: date.addingTimeInterval(90)
+        )
+        let package = BackupPackage(
+            version: BackupConstants.version, exportedAt: date.addingTimeInterval(120), sources: [],
+            readingProgress: [progress("云端", at: date)], searchHistory: [], settings: [],
+            bookData: BackupBookData(
+                bookExtras: [BookExtraEntry(bookID: bookID, customIntro: "随进度跳过")], annotations: [note]
+            ),
+            includesSearchHistory: false
+        )
+        try await model.restoreICloudBackup(package: package)
+        let saved = try await container.progressRepository.fetch(bookID: bookID)
+        let extra = try await container.bookExtraRepository.fetch(bookID: bookID)
+        let notes = try await container.bookAnnotationRepository.fetch(bookID: bookID)
+        XCTAssertEqual(saved?.bookTitle, "本地")
+        XCTAssertNil(extra)
+        XCTAssertEqual(notes.map(\.id), [note.id])
+        XCTAssertEqual(model.librarySummary.bookshelfCount, 1)
+        XCTAssertEqual(model.librarySummary.readingHistoryCount, 10_001)
+    }
+
+    @MainActor
+    func testExternalBackupRestoresLocalBookAnnotationsWithMatchingMissingNewerAndIdempotency() async throws {
+        let (container, viewModel, defaults) = try makeAnnotationRestoreFixture()
 
         let installedBook = LocalBook(
             id: "installed-local-book-1",

@@ -2,6 +2,7 @@ package dev.linker.android
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
@@ -64,11 +65,21 @@ import kotlinx.coroutines.withContext
  * (docs/android-plan.md §5).
  */
 class MainActivity : ComponentActivity() {
+    /** A notification about a subscription was tapped: show Settings, where they are. */
+    private var openSettings by mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_SETTINGS, false)) openSettings = true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Edge to edge: the app draws behind the system bars and pads its
         // content (LinkerTheme sets the bars' icons for light or dark).
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Not again when the activity is made anew (the phone turned).
+        openSettings = savedInstanceState == null && intent.getBooleanExtra(EXTRA_SETTINGS, false)
         val state = AppState((application as LinkerApplication).manager) { problemOf(this, it) }
         val labels = AppLabels(this)
         setContent {
@@ -82,24 +93,35 @@ class MainActivity : ComponentActivity() {
                 state.status?.accent?.let { Appearance.cacheAccent(context, Accent.of(it)) }
             }
             LinkerTheme(accent, mode) {
-                App(state, labels, mode) { m ->
+                App(state, labels, mode, openSettings, { openSettings = false }) { m ->
                     mode = m
                     Appearance.setTheme(context, m)
                 }
             }
         }
     }
+
+    companion object {
+        const val EXTRA_SETTINGS = "settings"
+    }
 }
 
 private enum class Tab { Home, Lines, Apps, Settings }
 
 @Composable
-private fun App(state: AppState, labels: AppLabels, mode: ThemeMode, onMode: (ThemeMode) -> Unit) {
+private fun App(state: AppState, labels: AppLabels, mode: ThemeMode, openSettings: Boolean, onSettingsOpened: () -> Unit, onMode: (ThemeMode) -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
     // A policy group's page, opened from the Lines tab.
     var openGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(openSettings) {
+        if (openSettings) {
+            openGroup = null
+            tab = Tab.Settings
+            onSettingsOpened()
+        }
+    }
     // The Lines list's place, kept while a group's page shows (V2EX #214).
     val linesList = rememberLazyListState()
     val denied = Problem(stringResource(R.string.reason_core_vpn_denied), stringResource(R.string.reason_core_vpn_denied_hint))
@@ -260,6 +282,7 @@ private fun App(state: AppState, labels: AppLabels, mode: ThemeMode, onMode: (Th
                                     if (state.error == null) Toasts.ok(said)
                                 }
                             },
+                            onAddLines = { adding = it },
                             onOpenGroup = { openGroup = it },
                             list = linesList,
                         )

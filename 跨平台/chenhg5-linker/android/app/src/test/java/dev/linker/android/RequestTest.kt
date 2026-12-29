@@ -35,6 +35,24 @@ class RequestTest {
     }
 
     @Test
+    fun sumsByApp() {
+        val apps = parseRequestApps(JSONObject("""{"apps": [
+          {"app": "org.telegram.messenger", "process": "org.telegram.messenger", "active": 2, "requests": 5,
+           "up_bps": 100, "down_bps": 2000, "upload": 1000, "download": 3000},
+          {"active": 0, "requests": 1, "up_bps": 0, "down_bps": 0, "upload": 0, "download": 7}
+        ]}"""))
+        assertEquals("org.telegram.messenger", apps[0].pkg)
+        assertEquals(4000L, apps[0].bytes)
+        assertEquals(2, apps[0].active)
+        assertEquals("", apps[1].key) // unknown apps are one row
+        assertNull(apps[1].pkg)
+        // Opening a row finds its requests by the same key.
+        val rs = parseRequests(JSONObject(json))
+        assertEquals("Telegram", rs[0].appKey)
+        assertEquals("", rs[1].appKey)
+    }
+
+    @Test
     fun reasonsAndFormats() {
         assertEquals(R.string.conn_timeout, reasonText("conn.timeout"))
         assertEquals(R.string.conn_failed, reasonText("conn.something-new"))

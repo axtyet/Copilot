@@ -5,12 +5,15 @@ import WidgetKit
 @main
 struct FPSyncWidgets: WidgetBundle {
     var body: some Widget {
-        PairingLiveActivity()
+        if #available(iOS 16.1, *) {
+            PairingLiveActivity()
+        }
     }
 }
 
 /// Dynamic Island / Lock Screen face for wireless pairing: the PIN, big,
 /// because the user reads it while standing in Settings.
+@available(iOS 16.1, *)
 struct PairingLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: PairingActivityAttributes.self) { context in

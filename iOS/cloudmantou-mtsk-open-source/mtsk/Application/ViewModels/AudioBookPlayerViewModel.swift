@@ -1100,7 +1100,7 @@ final class AudioBookPlayerViewModel: ObservableObject {
                     chapterTitle: chapter.title,
                     bookContext: context,
                     chapterVariables: chapter.ruleVariables,
-                    validateReadability: false
+                    cachePolicy: .ephemeralMedia
                 )
                 try Task.checkCancellation()
                 guard self.loadGeneration == generation else { return }

@@ -27,6 +27,15 @@
 		<string>zh-Hant</string>
 		<string>ru</string>
 	</array>
+	<!-- Updates subscriptions while the app is closed (SubscriptionRefresh.swift). -->
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>dev.linker.ios.subscriptions</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Linker uses the camera only to scan QR codes of subscriptions and lines.</string>
 	<key>LSRequiresIPhoneOS</key>

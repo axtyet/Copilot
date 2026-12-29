@@ -23,6 +23,7 @@ var rules = map[string]rule{
 	api.EvSubExhausted:    {api.NoteSubscription, "subscriptions"},
 	api.EvSubExpiring:     {api.NoteSubscription, "subscriptions"},
 	api.EvSubLow:          {api.NoteSubscription, "subscriptions"},
+	api.EvSubFailing:      {api.NoteSubscription, "subscriptions"},
 	api.EvGroupFailover:   {api.NoteFailover, "locations"},
 	api.EvGroupSmart:      {api.NoteSmart, "locations"},
 	api.EvUpdateAvailable: {api.NoteUpdate, "whats-new"}, // Settings, with the release notes open
@@ -90,6 +91,7 @@ var texts = map[string][5][2]string{
 	api.EvSubExhausted:    {{"Subscription out of data", "{name}: the plan has no data left."}, {"订阅流量用完", "{name}：套餐流量已经用完。"}, {"訂閱流量用完", "{name}：方案流量已經用完。"}, {"Трафик подписки закончился", "{name}: трафик по тарифу израсходован."}, {"حجم اشتراک تمام شد", "{name}: حجم طرح تمام شده است."}},
 	api.EvSubExpiring:     {{"Subscription expires soon", "{name}: the plan expires on {date}."}, {"订阅快到期", "{name}：套餐将于 {date} 到期。"}, {"訂閱快到期", "{name}：方案將於 {date} 到期。"}, {"Подписка скоро истечёт", "{name}: срок тарифа истекает {date}."}, {"اشتراک به‌زودی منقضی می‌شود", "{name}: طرح در {date} منقضی می‌شود."}},
 	api.EvSubLow:          {{"Subscription data running low", "{name}: 90% of the plan's data is used."}, {"订阅流量快用完", "{name}：套餐流量已用 90%。"}, {"訂閱流量快用完", "{name}：方案流量已用 90%。"}, {"Трафик подписки заканчивается", "{name}: израсходовано 90% трафика по тарифу."}, {"حجم اشتراک رو به پایان است", "{name}: 90% از حجم طرح مصرف شده است."}},
+	api.EvSubFailing:      {{"Subscription not updating", "{name}: Linker has not been able to update it for a day. Its lines may stop working."}, {"订阅一直更新失败", "{name}：已经一天没能更新，里面的线路可能会失效。"}, {"訂閱一直更新失敗", "{name}：已經一天沒能更新，裡面的線路可能會失效。"}, {"Подписка не обновляется", "{name}: Linker уже сутки не может её обновить. Её серверы могут перестать работать."}, {"اشتراک به‌روزرسانی نمی‌شود", "{name}: یک روز است که Linker نتوانسته آن را به‌روزرسانی کند. ممکن است سرورهای آن از کار بیفتند."}},
 	api.EvGroupFailover:   {{"Switched lines", "{group}: {from} stopped answering; now using {to}."}, {"已自动切换线路", "{group}：{from} 连不上，已改用 {to}。"}, {"已自動切換線路", "{group}：{from} 連不上，已改用 {to}。"}, {"Сервер переключён", "{group}: {from} перестал отвечать; теперь используется {to}."}, {"سرور عوض شد", "{group}: سرور {from} دیگر پاسخ نمی‌دهد؛ اکنون از {to} استفاده می‌شود."}},
 	api.EvGroupSmart:      {{"Switched to a better line", "{group}: now using {to}, which works better than {from}."}, {"已换到更好的线路", "{group}：{to} 比 {from} 更好，已改用 {to}。"}, {"已換到更好的線路", "{group}：{to} 比 {from} 更好，已改用 {to}。"}, {"Выбран сервер получше", "{group}: теперь используется {to}, он работает лучше, чем {from}."}, {"تغییر به سروری بهتر", "{group}: اکنون از {to} استفاده می‌شود که بهتر از {from} کار می‌کند."}},
 	api.EvUpdateAvailable: {{"Linker {version} is out", "Open Linker to update."}, {"Linker {version} 已发布", "打开 Linker 即可更新。"}, {"Linker {version} 已發布", "開啟 Linker 即可更新。"}, {"Вышел Linker {version}", "Откройте Linker, чтобы обновить его."}, {"Linker {version} منتشر شد", "برای به‌روزرسانی، Linker را باز کنید."}},

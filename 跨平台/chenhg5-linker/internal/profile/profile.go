@@ -155,6 +155,10 @@ type Profile struct {
 	// through (Surge underlying-proxy, Clash dialer-proxy). It applies to
 	// subscription nodes too and survives subscription updates.
 	Via map[string]string `yaml:"via,omitempty" json:"via,omitempty"`
+	// ChainedLines are lines made of two (Entry -> Exit): each is a line
+	// of its own, named Chain.Line(), that groups, rules and selections
+	// use like any other.
+	ChainedLines []Chain `yaml:"chains,omitempty" json:"chains,omitempty"`
 	// NetworkPolicies switch mode or lines by network (see NetworkPolicy).
 	NetworkPolicies []NetworkPolicy `yaml:"network_policies,omitempty" json:"network_policies,omitempty"`
 	// Android holds Linker for Android's own settings (per-app VPN).
@@ -282,6 +286,14 @@ type Subscription struct {
 	// UpdateViaSystemProxy (through the operating system's proxy setting
 	// when it is not Linker itself; otherwise as UpdateViaAuto).
 	UpdateVia string `yaml:"update_via,omitempty" json:"update_via,omitempty"`
+	// RulesAndGroups: when the subscription serves a whole Clash/mihomo
+	// config, its rules, policy groups and rule lists are used too, as a
+	// module that follows each update (SubscriptionRouting). Off by
+	// default.
+	RulesAndGroups bool `yaml:"rules_and_groups,omitempty" json:"rules_and_groups,omitempty"`
+	// SkipGroups are the subscription's groups the person removed: they
+	// stay out across updates.
+	SkipGroups []string `yaml:"skip_groups,omitempty" json:"skip_groups,omitempty"`
 	// Unknown keeps keys this version does not know, so saving a profile
 	// written by a newer Linker does not drop them.
 	Unknown map[string]any `yaml:",inline" json:"-"`
@@ -494,6 +506,59 @@ func (p *Profile) Clone() *Profile {
 	return c
 }
 
+// Chain is a chained line: traffic goes to Entry first and leaves the
+// internet through Exit. It resolves to a copy of Exit that connects via
+// Entry, so whoever runs Exit sees Entry's address, not this computer's.
+type Chain struct {
+	// Name is the line's name; empty is "Entry → Exit" (ChainName).
+	Name string `yaml:"name,omitempty" json:"name,omitempty"`
+	// Entry is the first hop: a line, a group or another chain.
+	Entry string `yaml:"entry" json:"entry"`
+	// Exit is the last hop: a line (not a group or a chain).
+	Exit string `yaml:"exit" json:"exit"`
+	// Unknown keeps keys this version does not know.
+	Unknown map[string]any `yaml:",inline" json:"-"`
+}
+
+// Line is the chain's line name: Name, else ChainName(Entry, Exit).
+func (c Chain) Line() string {
+	if c.Name != "" {
+		return c.Name
+	}
+	return ChainName(c.Entry, c.Exit)
+}
+
+// ChainName is the name of an unnamed chain from entry to exit.
+func ChainName(entry, exit string) string { return entry + " → " + exit }
+
+// ChainIndex is the index in p.ChainedLines of the chain whose line is
+// named name, or -1.
+func (p *Profile) ChainIndex(name string) int {
+	for i, c := range p.ChainedLines {
+		if c.Line() == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// ChainState is a chain as resolved.
+type ChainState struct {
+	Chain
+	// Line is the chain's line name (Chain.Line).
+	Line string
+	// Missing is the entry or exit that does not exist now (a
+	// subscription dropped it, or it is an unavailable chain); while it
+	// is set the chain is not a line: what names it treats it as gone.
+	Missing string
+	// Why is ChainWhyWireGuard when Missing is an exit that exists but is
+	// a WireGuard line (which cannot be chained); empty when it is gone.
+	Why string
+}
+
+// ChainWhyWireGuard: the chain's exit is a WireGuard line.
+const ChainWhyWireGuard = "wireguard"
+
 // Resolved is a profile with every node materialized: inline proxies plus
 // subscription nodes, and groups expanded to concrete member lists.
 type Resolved struct {
@@ -506,9 +571,17 @@ type Resolved struct {
 	// Sources is where each node comes from: LinesFromProfile or
 	// "subscription:<name>".
 	Sources map[string]string
-	// Chains is Profile.Via for the nodes that exist now, checked. A node
-	// whose hop is gone goes via REJECT (see Gone): it does not connect.
+	// SubLines are, by subscription, its lines' names as the provider
+	// wrote them -> as the profile uses them (after filter, rename, flag,
+	// overrides and the "sub/" prefix), for the lines kept.
+	SubLines map[string]map[string]string
+	// Chains is Profile.Via for the nodes that exist now, checked, plus
+	// each available chained line's entry. A node whose hop is gone goes
+	// via REJECT (see Gone): it does not connect.
 	Chains map[string]string
+	// ChainStates are Profile.ChainedLines in order, with what is missing
+	// for those that are not available now.
+	ChainStates []ChainState
 	// Hosts are the dns.hosts entries in precedence order.
 	Hosts []HostEntry
 	// OverrideWarnings are override operations that match nothing now,
@@ -544,16 +617,24 @@ type Resolved struct {
 // an unknown policy is still refused (a typo).
 type GoneRef struct {
 	// Where is "rules", "sub_rules.<table>", "global", "listener",
-	// "group", "via" or "network_policy".
+	// "group", "via", "chain", "network_policy" or "cycle" (a loop through
+	// what is gone: Name says it; nothing falls back).
 	Where string `json:"where"`
 	// Index is the rule's index in Where, for rules and sub_rules.
 	Index int `json:"index"`
-	// Name is the listener, group, node (via) or network policy named.
+	// Name is the listener, group, node (via), chain or network policy
+	// named.
 	Name string `json:"name,omitempty"`
 	// Line is the rule as written, for rules and sub_rules.
 	Line string `json:"line,omitempty"`
 	// Policy is the line or group that is gone.
 	Policy string `json:"policy"`
+	// Loop is the loop of a "cycle" reference, starting and ending at its
+	// smallest name (CanonicalCycle); Name says it as text.
+	Loop []string `json:"loop,omitempty"`
+	// Why is ChainWhyWireGuard for a chain whose exit is a WireGuard
+	// line: it is there, but cannot be chained.
+	Why string `json:"why,omitempty"`
 	// Using is what is used meanwhile: the main group or REJECT; empty
 	// when the place just goes without it (a group member). REJECT for a
 	// via: the node does not connect, rather than connect without its hop.
@@ -578,6 +659,12 @@ func (g GoneRef) Text() string {
 	switch {
 	case g.Where == "via":
 		return fmt.Sprintf("%s: %q to connect through is gone (not in any subscription now); the node does not connect until it is back", at, g.Policy)
+	case g.Where == "cycle":
+		return fmt.Sprintf("%s (through what is gone now): it is a loop once that is back; change the groups, via or chains named", g.Name)
+	case g.Where == "chain" && g.Why == ChainWhyWireGuard:
+		return fmt.Sprintf("%s: the exit %q is a WireGuard line now, which cannot be chained; the chain is unavailable", at, g.Policy)
+	case g.Where == "chain":
+		return fmt.Sprintf("%s: %q is gone (not in any subscription now); the chain is unavailable until it is back", at, g.Policy)
 	case g.Using != "":
 		return fmt.Sprintf("%s: line %q is gone (not in any subscription now); using %s until it is back", at, g.Policy, g.Using)
 	case g.Where == "group":
@@ -601,6 +688,12 @@ func (g GoneRef) Unknown() string {
 		return fmt.Sprintf("group %q: unknown member %q", g.Name, g.Policy)
 	case g.Where == "via":
 		return fmt.Sprintf("via %q: unknown node or group %q", g.Name, g.Policy)
+	case g.Where == "cycle":
+		return g.Name
+	case g.Where == "chain" && g.Why == ChainWhyWireGuard:
+		return fmt.Sprintf("chain %q: the exit %q is a WireGuard line, which cannot be chained (use it as the entry, or set its via)", g.Name, g.Policy)
+	case g.Where == "chain":
+		return fmt.Sprintf("chain %q: unknown line or group %q", g.Name, g.Policy)
 	default:
 		return fmt.Sprintf("network policy %q: no member %q", g.Name, g.Policy)
 	}
@@ -609,7 +702,7 @@ func (g GoneRef) Unknown() string {
 // GoneKey identifies a GoneRef by what the person wrote (not by what it
 // falls back to), to tell references that were already gone from new ones.
 func (g GoneRef) GoneKey() string {
-	return g.Where + "\x00" + g.Name + "\x00" + g.Line + "\x00" + g.Policy
+	return g.Where + "\x00" + g.Name + "\x00" + g.Line + "\x00" + g.Policy + "\x00" + g.Why
 }
 
 // GoneAt is the gone reference of rule index in where ("rules" or
@@ -708,7 +801,7 @@ func (r *Resolved) limitLines(subNames map[string]bool) {
 		}
 		var kept []string
 		for _, m := range g.Members {
-			if src, node := r.Sources[m]; !node || src == from {
+			if src, node := r.Sources[m]; !node || src == from || src == LinesFromChain {
 				kept = append(kept, m)
 			}
 		}
@@ -723,6 +816,7 @@ func (r *Resolved) limitLines(subNames map[string]bool) {
 // Values of Profile.LinesFrom (and of a line's source).
 const (
 	LinesFromProfile      = "profile"
+	LinesFromChain        = "chain"         // a chained line (Profile.ChainedLines)
 	LinesFromSubscription = "subscription:" // + the subscription's name
 )
 
@@ -830,6 +924,12 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 		r.Nodes = append(r.Nodes, n)
 		r.Sources[n.Name] = LinesFromProfile
 	}
+	// The chains' names are the person's: lines that come later (from
+	// subscriptions, or overrides' adds) yield to them.
+	chainNames := map[string]bool{}
+	for _, c := range p.ChainedLines {
+		chainNames[c.Line()] = true
+	}
 	// Nodes overrides add (for a subscription, or for all of them).
 	addNodes := func(source string) []string {
 		var added []string
@@ -839,7 +939,11 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 				errs = append(errs, &OverrideError{Override: a.override, Code: OverrideInvalid, Msg: fmt.Sprintf("nodes.add: %v", err)})
 				continue
 			}
-			if prev, taken := names[n.Name]; taken {
+			prev, taken := names[n.Name]
+			if !taken && chainNames[n.Name] {
+				prev, taken = "a chain", true
+			}
+			if taken {
 				// A subscription may start shipping a node by this name
 				// after the override was written: not the person's
 				// mistake, so the profile keeps working without it.
@@ -885,6 +989,7 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 			continue
 		}
 		for _, n := range subs(s.Name) {
+			raw := n.Name
 			v := view.apply(n.Name, countryOf)
 			if !v.Kept {
 				continue
@@ -894,14 +999,25 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 			if !keep {
 				continue
 			}
-			// Subscription nodes are namespaced only when they collide.
-			if _, taken := names[n.Name]; taken {
+			// Subscription nodes are namespaced only when they collide,
+			// with a name taken so far or a chain's (claimed later, but
+			// the person's: a subscription must not take it).
+			if _, taken := names[n.Name]; taken || chainNames[n.Name] {
 				n.Name = s.Name + "/" + n.Name
 			}
 			if _, taken := names[n.Name]; taken {
 				continue
 			}
 			claim(n.Name, "subscription "+s.Name)
+			if r.SubLines == nil {
+				r.SubLines = map[string]map[string]string{}
+			}
+			if r.SubLines[s.Name] == nil {
+				r.SubLines[s.Name] = map[string]string{}
+			}
+			if _, ok := r.SubLines[s.Name][raw]; !ok {
+				r.SubLines[s.Name][raw] = n.Name
+			}
 			if via != "" {
 				patchVia[n.Name] = via // under the final, possibly namespaced, name
 			}
@@ -960,6 +1076,7 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 		_, still := names[name]
 		return ownGroups[name] && !still
 	}
+	chainNodes := r.resolveChains(names, deleted, &errs)
 	for _, g := range p.Groups {
 		rg := ResolvedGroup{Group: g}
 		rg.Members = append(rg.Members, g.Proxies...)
@@ -1038,6 +1155,12 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 		}
 		r.Groups = append(r.Groups, rg)
 	}
+	// Chained lines come after the groups so that include_all and country
+	// groups, which gather servers, leave them out.
+	for _, n := range chainNodes {
+		r.Nodes = append(r.Nodes, n)
+		r.Sources[n.Name] = LinesFromChain
+	}
 	r.limitLines(subNames)
 	nodeNames := map[string]bool{}
 	for _, n := range r.Nodes {
@@ -1053,6 +1176,8 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 		v := via[n]
 		switch {
 		case v == "":
+		case p.ChainIndex(n) >= 0:
+			errs = append(errs, fmt.Errorf("via %q: a chain goes via its entry; change the chain instead", n))
 		case !nodeNames[n]:
 			if _, ok := names[n]; ok {
 				errs = append(errs, fmt.Errorf("via %q: only nodes can go via another policy", n))
@@ -1079,8 +1204,22 @@ func (p *Profile) ResolveWith(subs SubscriptionNodes, countryOf CountryOf) (*Res
 			r.Chains[n] = v
 		}
 	}
+	for _, c := range r.ChainStates {
+		if c.Missing == "" {
+			r.Chains[c.Line] = c.Entry
+		}
+	}
 	if err := checkCycles(r.Groups, r.Chains); err != nil {
 		errs = append(errs, err)
+	} else if err := checkWrittenCycles(p, r); err != nil {
+		// Through something gone now: the profile loads (a subscription
+		// update never breaks it), with a warning; a write that brings
+		// such a loop in is refused, as a new gone reference is.
+		var ce *CycleError
+		if errors.As(err, &ce) {
+			loop := CanonicalCycle(ce.Loop)
+			r.Gone = append(r.Gone, GoneRef{Where: "cycle", Name: CycleText(loop), Loop: loop})
+		}
 	}
 	fallback := r.goneFallback()
 	if p.Global != "" {
@@ -1255,8 +1394,68 @@ func checkCycles(groups []ResolvedGroup, via map[string]string) error {
 	return findCycle(order, next)
 }
 
+// checkWrittenCycles finds a loop that what is missing now hides: a group
+// listing a chain that is unavailable, whose entry is that group; a via to
+// a gone member. When the member comes back the loop is real and every
+// load fails, so it is refused now, as written: groups with every member
+// they list, each via, each chain's entry.
+func checkWrittenCycles(p *Profile, r *Resolved) error {
+	groups := slices.Clone(r.Groups)
+	written := map[string][]string{}
+	for _, g := range p.Groups {
+		written[g.Name] = g.Proxies
+	}
+	for i := range groups {
+		groups[i].Members = append(slices.Clone(groups[i].Members), written[groups[i].Name]...)
+	}
+	via := maps.Clone(r.Chains)
+	for n, v := range p.Via {
+		if v != PolicyDirect && v != PolicyReject && v != n {
+			via[n] = v
+		}
+	}
+	for _, c := range r.ChainStates {
+		via[c.Line] = c.Entry
+	}
+	// Searched from each name in order, so the loop found does not depend
+	// on the order of groups (removing an unrelated one finds the same).
+	next := map[string][]string{}
+	for _, g := range groups {
+		next[g.Name] = g.Members
+	}
+	for n, v := range via {
+		next[n] = []string{v}
+	}
+	return findCycle(slices.Sorted(maps.Keys(next)), next)
+}
+
 // ErrCycle: groups or proxy chains (via) refer to each other in a loop.
 var ErrCycle = errors.New("cycle")
+
+// CycleError is a loop found (errors.Is ErrCycle): Loop ends with the name
+// it starts with.
+type CycleError struct{ Loop []string }
+
+func (e *CycleError) Error() string { return CycleText(e.Loop) }
+func (e *CycleError) Unwrap() error { return ErrCycle }
+
+// CycleText says loop: "cycle: A -> B -> A".
+func CycleText(loop []string) string {
+	return ErrCycle.Error() + ": " + strings.Join(loop, " -> ")
+}
+
+// CanonicalCycle is loop (ending with the name it starts with) started at
+// its smallest name: the same loop is written the same way wherever a
+// search found it.
+func CanonicalCycle(loop []string) []string {
+	if len(loop) < 2 {
+		return loop
+	}
+	ring := loop[:len(loop)-1]
+	i := slices.Index(ring, slices.Min(ring))
+	out := append(slices.Clone(ring[i:]), ring[:i]...)
+	return append(out, out[0])
+}
 
 func findCycle(order []string, next map[string][]string) error {
 	state := map[string]int{} // 0 new, 1 visiting, 2 done
@@ -1264,8 +1463,8 @@ func findCycle(order []string, next map[string][]string) error {
 	visit = func(name string, path []string) error {
 		switch state[name] {
 		case 1:
-			loop := append(path[slices.Index(path, name):], name)
-			return fmt.Errorf("%w: %s", ErrCycle, strings.Join(loop, " -> "))
+			loop := append(slices.Clone(path[slices.Index(path, name):]), name)
+			return &CycleError{Loop: loop}
 		case 2:
 			return nil
 		}

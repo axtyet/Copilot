@@ -17,7 +17,7 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
     var capabilities: TTSProviderCapabilities {
         TTSProviderCapabilities(
             supportsStreaming: false,
-            supportsVoiceList: profile.voicePackConfig?.supportsVoiceSelection ?? false,
+            supportsVoiceList: profile.voicePackConfig?.supportsVoiceSelection == true || !loginUIVoiceOptions.isEmpty,
             supportsVoiceClone: false,
             supportsSSML: false,
             supportsEmotion: false,
@@ -38,6 +38,8 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
     private let jsonPathParser = JSONPathParser()
     private let jsRuntimeLock = NSLock()
     private var cachedJSRuntime: JSRuntime?
+    /// 串行化「切换预设 + 构建请求」：多角色并发合成时不同 voice 不会互相覆盖源级变量。
+    private let requestBuildLock = NSLock()
     private let syncWorkQueue = DispatchQueue(
         label: "com.mantou.mtsk.http-tts.sync-js",
         qos: .userInitiated,
@@ -47,7 +49,73 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
     private final class RetryCapture: @unchecked Sendable {
         var response: HTTPURLResponse?
         var data: Data?
+        /// Audio supplied by `java.setResponseBase64` in `loginCheckJs`
+        /// (Android HttpTTS compatibility, e.g. MiMo JSON + base64 audio).
+        /// When set it is the final payload: it replaces both the initial
+        /// response body and any `java.getResponse()` retry body.
+        var overrideData: Data?
+        var overrideContentType: String?
+        /// Set when a `setResponseBase64` call failed, even if the script
+        /// caught the JS exception: synthesis must still fail closed
+        /// unless a later call supplies valid audio.
+        var overrideError: String?
     }
+
+    /// Upper bound for a base64 override payload (decoded bytes). One spoken
+    /// segment is far below this; the cap only stops a broken rule from
+    /// handing the player an unbounded blob.
+    static let maxBase64OverrideBytes = 32 * 1024 * 1024
+
+    /// Decodes a `java.setResponseBase64` argument. Fail-closed: empty,
+    /// malformed or oversized input throws instead of falling back to the
+    /// (usually JSON) response body, which would only fail later as
+    /// non-audio and could be cached as a bad segment.
+    static func decodeBase64Override(_ raw: String) throws -> Data {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.lowercased().hasPrefix("data:"),
+           let comma = text.firstIndex(of: ",") {
+            text = String(text[text.index(after: comma)...])
+        }
+        let compact = text.filter { !$0.isWhitespace }
+        guard !compact.isEmpty else {
+            throw TTSServiceError.synthesisFailed("java.setResponseBase64 收到空的 base64 音频数据")
+        }
+        // Reject before allocating: base64 expands by 4/3.
+        guard compact.count <= (maxBase64OverrideBytes / 3 + 1) * 4 else {
+            throw TTSServiceError.synthesisFailed("java.setResponseBase64 音频数据超过大小上限")
+        }
+        // 安卓语音包可能用 URL-safe 字母表（-_）或省略尾部 = 填充：
+        // 统一成标准 base64（+/）并补齐到 4 的倍数再解码，标准 base64 原样通过。
+        var normalized = compact
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let remainder = normalized.count % 4
+        if let firstPadding = normalized.firstIndex(of: "=") {
+            let padding = normalized[firstPadding...]
+            guard remainder == 0, padding.count <= 2, padding.allSatisfy({ $0 == "=" }) else {
+                throw TTSServiceError.synthesisFailed("java.setResponseBase64 收到无效的 base64 填充")
+            }
+        }
+        if remainder == 1 {
+            throw TTSServiceError.synthesisFailed("java.setResponseBase64 收到无效的 base64 音频数据")
+        }
+        if remainder > 0 {
+            normalized += String(repeating: "=", count: 4 - remainder)
+        }
+        guard let data = Data(base64Encoded: normalized), !data.isEmpty else {
+            throw TTSServiceError.synthesisFailed("java.setResponseBase64 收到无效的 base64 音频数据")
+        }
+        guard data.count <= maxBase64OverrideBytes else {
+            throw TTSServiceError.synthesisFailed("java.setResponseBase64 音频数据超过大小上限")
+        }
+        return data
+    }
+
+    /// loginUi / login() 通过 `source.put(...)` 写入的源级变量（如 MiMo 的
+    /// apikey / preset / style / roledesc / tag）持久化到语音包凭据的账号名。
+    /// 源级变量默认只在单个 JSRuntime 内存里，登录页的 Provider 用完即弃，
+    /// 合成时的新 Provider 看不到，选中的音色就会丢。
+    static let sourceVariablesCredentialID = "sourceVariables"
 
     init(
         profile: TTSProviderProfile,
@@ -75,7 +143,19 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
         }
     }
 
+    /// loginUi 里的预设音色按钮（type=button、action 形如 p1()）。
+    /// 无此类按钮的语音包返回空数组，音色列表保持原有逻辑。
+    var loginUIVoiceOptions: [LegadoLoginUIVoiceOption] {
+        profile.voicePackConfig?.httpRule?.loginUIVoiceOptions ?? []
+    }
+
     func voices() async throws -> [TTSVoice] {
+        let loginOptions = loginUIVoiceOptions
+        if !loginOptions.isEmpty {
+            return loginOptions.map {
+                TTSVoice(id: $0.id, name: $0.name, language: "zh-CN")
+            }
+        }
         if let config = profile.voicePackConfig, config.supportsVoiceSelection {
             return config.availableVoices.map {
                 TTSVoice(
@@ -125,6 +205,11 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
         )
 
         let (descriptor, urlRequest) = try await runOffCooperativePool {
+            self.requestBuildLock.lock()
+            defer { self.requestBuildLock.unlock() }
+            // 朗读时若 profile/role 指定的音色是 loginUi 预设按钮，但源级变量里的 preset
+            // 还没切过去（比如从角色设置或旧数据进入），先补执行一次对应 action 并落盘。
+            try self.applyLoginUISelectionIfNeeded(for: request.voice ?? self.profile.voice)
             let descriptor = try self.buildRequestDescriptor(rule: rule, source: source, params: params)
             let urlRequest = try self.makeURLRequest(from: descriptor, overrideHeaders: [:])
             return (descriptor, urlRequest)
@@ -174,6 +259,26 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
             if let retryResponse = retryCapture.response, let retryData = retryCapture.data {
                 finalResponse = retryResponse
                 finalData = retryData
+            }
+            if let overrideError = retryCapture.overrideError {
+                throw TTSServiceError.synthesisFailed(overrideError)
+            }
+            if let overrideData = retryCapture.overrideData {
+                // The script explicitly supplied the audio bytes, so the
+                // HTTP status/body of the JSON response no longer decides
+                // success; the bytes still go through AudioFormatInspector
+                // below with the script-declared content type.
+                let artifact = try AudioFormatInspector.validateAndNormalize(
+                    data: overrideData,
+                    // Omitted content type falls back to the rule's
+                    // declared type so the inspector's regex still applies
+                    // instead of being skipped for an empty MIME.
+                    responseContentType: retryCapture.overrideContentType ?? rule.contentType,
+                    expectedContentTypeRegex: rule.contentType,
+                    declaredFormat: request.format,
+                    sampleRate: request.sampleRate ?? profile.synthesisOptions.sampleRate
+                )
+                return .audio(artifact)
             }
         }
 
@@ -231,7 +336,9 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
                 extras: ["loginData": formValues]
             )
             let analyzer = makeAnalyzer()
-            try analyzer.evaluateSourceLogin(from: params)
+            try analyzer.evaluateSourceLogin(from: params, formResult: formValues)
+            // login() 里 source.put 的 apikey / preset / style 等变量落盘，供后续合成使用。
+            persistSourceVariables(from: getJSRuntime())
             syncCookieManagerCredentialsBackToProfileStore(sourceKey: source.bookSourceUrl)
         }
     }
@@ -244,10 +351,142 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
         return try await runOffCooperativePool {
             let source = self.makeLegadoSource(from: rule)
             self.seedCookieManagerCredentialsIfNeeded(sourceKey: source.bookSourceUrl)
+            // loginUi 按钮/下拉动作跑在 service 的共享 runtime 里：先把已持久化的源级变量灌进去，
+            // 动作里读到的 preset/style 才是用户上次选的值；动作后再把变量快照收回并落盘。
+            let persisted = self.loadPersistedSourceVariables()
+            if !persisted.isEmpty {
+                service.replaceLegadoSourceVariables(persisted, for: source.bookSourceUrl)
+            }
+            defer {
+                let snapshot = service.legadoSourceVariables(for: source.bookSourceUrl)
+                self.persistSourceVariablesSnapshot(snapshot)
+            }
             let url = try service.performLoginButtonAction(source: source, row: row, values: values)
             self.syncCookieManagerCredentialsBackToProfileStore(sourceKey: source.bookSourceUrl)
             return url
         }
+    }
+
+    /// 当前已持久化的源级变量（`source.put` 写入的那些，如 preset / style）。
+    func currentSourceVariables() -> [String: String] {
+        loadPersistedSourceVariables()
+    }
+
+    /// 从源级变量推导"当前选中的音色"标签（MiMo 语音包：preset + 非默认 style）。
+    /// 没有 preset/style 的普通 HTTP TTS 包返回 nil。
+    static func selectedVoiceLabel(fromSourceVariables variables: [String: String]) -> String? {
+        let preset = (variables["preset"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let style = (variables["style"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var parts: [String] = []
+        if !preset.isEmpty { parts.append(preset) }
+        if !style.isEmpty, style != "自然" { parts.append(style) }
+        guard !parts.isEmpty else { return nil }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 当前选中的 loginUi 预设音色 id。优先取已落盘的 `preset`，其次从候选 voice
+    /// （如 "说书人 · 温柔"）前缀解析；都没有时回落到第一个预设按钮，保证下拉有勾选项。
+    func selectedLoginUIVoiceID(preferring voice: String? = nil) -> String? {
+        let options = loginUIVoiceOptions
+        guard !options.isEmpty else { return nil }
+        let variables = loadPersistedSourceVariables()
+        let preset = (variables["preset"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !preset.isEmpty,
+           let match = options.first(where: { $0.id == preset || $0.preset == preset || $0.name == preset }) {
+            return match.id
+        }
+        for candidate in [voice, profile.voice] {
+            let trimmed = (candidate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let match = options.first(where: {
+                trimmed == $0.id || trimmed == $0.name
+                    || trimmed.hasPrefix($0.id + " ·") || trimmed.hasPrefix($0.name + " ·")
+            }) {
+                return match.id
+            }
+        }
+        return options.first?.id
+    }
+
+    /// 当前选中音色的展示标签（preset + 非默认 style）；非 loginUi 音色包返回 nil。
+    func currentLoginUIVoiceLabel() -> String? {
+        guard !loginUIVoiceOptions.isEmpty else { return nil }
+        return Self.selectedVoiceLabel(fromSourceVariables: loadPersistedSourceVariables())
+    }
+
+    /// 选中 loginUi 预设音色：执行按钮对应的 action（如 `p2()`）并把 source.put 的
+    /// 源级变量落盘，后续合成时新 Provider 实例能读到新的 preset。
+    func selectLoginUIVoice(_ voiceID: String) async throws {
+        let trimmed = voiceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let option = loginUIVoiceOptions.first(where: {
+            $0.id == trimmed || $0.name == trimmed || $0.preset == trimmed
+        }) else {
+            throw TTSServiceError.synthesisFailed("该语音包没有名为「\(trimmed)」的预设音色")
+        }
+        try await runOffCooperativePool {
+            try self.applyLoginUIVoiceOption(option)
+        }
+    }
+
+    /// 所有 UI 入口统一的音色切换：按语音包串行排队，返回切换后的 voice 标签；
+    /// 失败抛错且不吞掉（调用方不得在失败后自动回退到旧音色开始播放）。
+    func selectLoginUIVoiceSerialized(_ voiceID: String) async throws -> String? {
+        let task = LoginUIVoiceSelectionCoordinator.shared.enqueue(profileID: profile.id) {
+            try await self.selectLoginUIVoice(voiceID)
+        }
+        try await task.value
+        return currentLoginUIVoiceLabel() ?? voiceID
+    }
+
+    /// 同步执行预设音色按钮的 loginUi action，并把源级变量快照持久化到 Keychain。
+    private func applyLoginUIVoiceOption(_ option: LegadoLoginUIVoiceOption) throws {
+        guard let rule = profile.voicePackConfig?.httpRule else {
+            throw TTSServiceError.unconfigured("该语音包缺少 HTTP TTS 规则配置")
+        }
+        let source = makeLegadoSource(from: rule)
+        guard let script = try LegadoAccessActionService.loginActionEvaluationScript(
+            loginUrl: rule.loginUrl,
+            action: option.action,
+            isJsSource: false
+        ) else {
+            throw TTSServiceError.synthesisFailed("该语音包缺少可执行的 loginUrl 脚本，无法切换音色")
+        }
+        let runtime = getJSRuntime()
+        seedPersistedSourceVariables(into: runtime)
+        let params = LegadoRuntimeParams(
+            key: nil,
+            page: 1,
+            baseURL: source.bookSourceUrl,
+            book: ["name": rule.name],
+            chapter: [:],
+            filters: [:],
+            source: source,
+            extras: ["voice": option.id]
+        )
+        _ = try makeAnalyzer().evaluateLegadoJS(
+            script: script,
+            result: [String: String](),
+            params: params,
+            executionContext: .baseSource
+        )
+        persistSourceVariables(from: runtime)
+    }
+
+    /// 合成前兜底：profile.voice / request.voice 指向某个 loginUi 预设，但源级变量
+    /// 里的 preset 还是旧值（例如从角色设置或旧配置进入），补执行对应 action。
+    private func applyLoginUISelectionIfNeeded(for voice: String) throws {
+        let options = loginUIVoiceOptions
+        guard !options.isEmpty else { return }
+        let trimmed = voice.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let option = options.first(where: {
+                  trimmed == $0.id || trimmed == $0.name || trimmed == $0.preset
+                      || trimmed.hasPrefix($0.id + " ·") || trimmed.hasPrefix($0.name + " ·")
+              }) else { return }
+        let variables = loadPersistedSourceVariables()
+        let preset = (variables["preset"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard preset != option.preset else { return }
+        try applyLoginUIVoiceOption(option)
     }
 
     func executeLoginAsync(formValues: [String: String]) async throws {
@@ -283,6 +522,46 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
 
     // MARK: - Legado Runtime Setup
 
+    /// 语音包在 Legado 运行时里的源标识；loginUi/login() 与合成共用同一个 key，
+    /// 源级变量（source.put）按它归属。
+    private var legadoSourceKey: String {
+        "httpTts:\(profile.id.uuidString)"
+    }
+
+    private func loadPersistedSourceVariables() -> [String: String] {
+        let raw = profile.loadCredential(Self.sourceVariablesCredentialID, from: secureStore)
+        guard let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    /// 把 JSRuntime 里该语音包的源级变量快照落盘（Keychain，与 loginInfo 同一保护级别）。
+    private func persistSourceVariables(from runtime: JSRuntime) {
+        let snapshot = runtime.legadoVariableSnapshot(sourceKey: legadoSourceKey)
+        persistSourceVariablesSnapshot(snapshot)
+    }
+
+    private func persistSourceVariablesSnapshot(_ snapshot: [String: String]) {
+        guard !snapshot.isEmpty else { return }
+        if let data = try? JSONEncoder().encode(snapshot),
+           let json = String(data: data, encoding: .utf8) {
+            _ = profile.saveCredential(json, for: Self.sourceVariablesCredentialID, to: secureStore)
+        }
+        // 同一 Provider 实例若已建 runtime，也同步一份，避免读到旧值。
+        jsRuntimeLock.lock()
+        let runtime = cachedJSRuntime
+        jsRuntimeLock.unlock()
+        runtime?.replaceLegadoVariables(sourceKey: legadoSourceKey, values: snapshot)
+    }
+
+    private func seedPersistedSourceVariables(into runtime: JSRuntime) {
+        let persisted = loadPersistedSourceVariables()
+        guard !persisted.isEmpty else { return }
+        runtime.replaceLegadoVariables(sourceKey: legadoSourceKey, values: persisted)
+    }
+
     private func getJSRuntime() -> JSRuntime {
         jsRuntimeLock.lock()
         defer { jsRuntimeLock.unlock() }
@@ -302,6 +581,8 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
                 )
             }
         )
+        // 合成时 url 模板里的 source.get('preset'/'style'/'apikey') 要读到登录页选中的值。
+        seedPersistedSourceVariables(into: runtime)
         cachedJSRuntime = runtime
         return runtime
     }
@@ -317,7 +598,7 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
 
     private func makeLegadoSource(from rule: LegadoHTTPTTSRule) -> LegadoBookSource {
         LegadoBookSource(
-            bookSourceUrl: "httpTts:\(profile.id.uuidString)",
+            bookSourceUrl: legadoSourceKey,
             bookSourceName: rule.name,
             bookSourceGroup: "httpTTS",
             enabledCookieJar: .bool(rule.enabledCookieJar),
@@ -591,12 +872,36 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
               get: function(k) { return __ttsOverrideHeaders[String(k)]; }
             };
           };
+          java.setResponseBase64 = function(base64, contentType) {
+            var err = _nativeJavaSetResponseBase64(
+              base64 === undefined || base64 === null ? "" : String(base64),
+              contentType === undefined || contentType === null ? null : String(contentType)
+            );
+            if (err) {
+              throw new Error(String(err));
+            }
+          };
           java.getResponse = function() {
             var rawRetry = _nativeJavaGetResponse(__ttsOverrideHeaders);
             if (rawRetry && rawRetry.__error) {
               throw new Error(String(rawRetry.__error));
             }
             return __ttsWrapOkHttpResponse(__wrapLegadoResponse(rawRetry));
+          };
+          java.webSocket = function(request) {
+            var raw = (typeof request === "string") ? request : JSON.stringify(request);
+            var text = _nativeJavaWebSocket(String(raw === undefined || raw === null ? "" : raw));
+            var res = null;
+            try { res = JSON.parse(String(text)); } catch (_) {}
+            if (!res || typeof res !== "object") {
+              throw new Error("java.webSocket 返回无效结果");
+            }
+            if (!res.ok) {
+              var err = new Error(res.error ? String(res.error) : "java.webSocket 失败");
+              if (res.status !== undefined && res.status !== null) err.status = Number(res.status);
+              throw err;
+            }
+            return res;
           };
         }
         \(Self.stripLeadingJSAnnotation(checkScript))
@@ -633,6 +938,27 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
                     retryCapture.response = httpResp
                     retryCapture.data = data
                     return self.makeJSResponsePayload(httpResponse: httpResp, data: data)
+                },
+                javaWebSocket: { requestJSON in
+                    TTSWebSocketBridge.performSync(requestJSON: requestJSON, urlSession: session)
+                },
+                javaSetResponseBase64: { base64, contentType in
+                    // Last call wins, matching Android where the setter
+                    // replaces the pending response payload. A failed call
+                    // clears any earlier override and poisons the segment
+                    // (even if the script catches the exception) until a
+                    // later call supplies valid audio.
+                    do {
+                        retryCapture.overrideData = try Self.decodeBase64Override(base64)
+                    } catch {
+                        retryCapture.overrideData = nil
+                        retryCapture.overrideContentType = nil
+                        retryCapture.overrideError = error.localizedDescription
+                        throw error
+                    }
+                    retryCapture.overrideError = nil
+                    let trimmedType = contentType?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    retryCapture.overrideContentType = (trimmedType?.isEmpty == false) ? trimmedType : nil
                 }
             )
         } catch let error as TTSServiceError {

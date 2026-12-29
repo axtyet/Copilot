@@ -42,6 +42,7 @@ import '../features/settings/domain/settings_category.dart';
 import '../features/settings/domain/app_settings.dart';
 import '../shared/ui/smooth_scroll_behavior.dart';
 import '../shared/ui/bili_icons.dart';
+import '../shared/ui/bili_theme.dart';
 import '../shared/ui/bottom_navigation_scroll_region.dart';
 import '../shared/ui/shortcut_hint.dart';
 import '../shared/ui/app_notice.dart';
@@ -1418,7 +1419,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
               final navigationTools = tools.isEmpty
                   ? null
                   : Row(mainAxisSize: MainAxisSize.min, children: tools);
-              final colors = Theme.of(context).colorScheme;
+              final theme = Theme.of(context);
               final header = [
                 if (_multipleTabs)
                   _tabStrip(
@@ -1555,7 +1556,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
                               ? BorderRadius.zero
                               : BorderRadius.circular(18),
                           child: ColoredBox(
-                            color: colors.surface,
+                            color: theme.colorScheme.surface,
                             // Switching a retained root restores dense image
                             // lists. Keep that content stationary while the
                             // bottom bar animates its selected destination.
@@ -2076,6 +2077,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
     final outgoing = back?.matches(back.source, view) ?? false;
     final current = active && selected;
     final key = _viewKey(view);
+    final detached = _desktopDual && tab.id == _workspace.playbackId;
     return Offstage(
       key: ValueKey(('workspace-view', key)),
       offstage: !current && !incoming,
@@ -2131,9 +2133,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
                                           coordinator: _mobileMiniPlayer,
                                         )
                                       : null,
-                                  onBack:
-                                      _desktopDual &&
-                                          tab.id == _workspace.playbackId
+                                  onBack: detached
                                       ? _playbackWindowBack
                                       : _usesGestureBack(view)
                                       ? _gestureBack
@@ -2145,6 +2145,11 @@ final class _BiliAppShellState extends State<BiliAppShell>
                                         backwards: backwards,
                                       ),
                                   showInPlayer: _playerShowsNavigation,
+                                  replacesWindowButtons:
+                                      detached &&
+                                      playbackWindowUsesPlayerNavigation(
+                                        Theme.of(context).platform,
+                                      ),
                                   child: RetainedPageLayout(
                                     visible: WorkspaceActivity.isVisible(
                                       context,
@@ -2768,9 +2773,8 @@ final class _BiliAppShellState extends State<BiliAppShell>
     required bool showTrailingSidebarToggle,
     Size? nativeCaption,
   }) {
-    final colors = Theme.of(context).colorScheme;
     return ColoredBox(
-      color: colors.surfaceContainerLow,
+      color: BiliSurfaces.of(context).tabStrip,
       child: SizedBox(
         key: const ValueKey('workspace-tabs-toolbar'),
         height:

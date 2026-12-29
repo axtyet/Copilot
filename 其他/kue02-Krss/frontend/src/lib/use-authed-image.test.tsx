@@ -7,16 +7,79 @@ afterEach(() => {
   vi.resetModules();
 });
 
+/** 假 `Image`：按静态行为异步触发 onload / onerror，模拟浏览器图片加载 */
+class FakeImage {
+  static behavior: "load" | "error" = "load";
+  static instances: FakeImage[] = [];
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  src = "";
+  decoding = "";
+  fetchPriority = "";
+
+  constructor() {
+    FakeImage.instances.push(this);
+    const behavior = FakeImage.behavior;
+    setTimeout(() => {
+      if (behavior === "load") this.onload?.();
+      else this.onerror?.();
+    }, 0);
+  }
+}
+
 describe("useAuthedImageUrl", () => {
-  it("同源构建直接返回原 src，不发额外请求", async () => {
+  it("Web 代理图：经调度器预载成功后返回原始 URL，不走 fetch", async () => {
     vi.stubEnv("VITE_API_URL", "");
     vi.resetModules();
+    FakeImage.instances = [];
+    FakeImage.behavior = "load";
+    vi.stubGlobal("Image", FakeImage);
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
+
     const { useAuthedImageUrl } = await import("./use-authed-image");
-    const { result } = renderHook(() => useAuthedImageUrl("/api/proxy/image/abc"));
-    expect(result.current).toBe("/api/proxy/image/abc");
+    const { result } = renderHook(() =>
+      useAuthedImageUrl("/api/proxy/image/abc"),
+    );
+    await waitFor(() =>
+      expect(result.current).toBe("/api/proxy/image/abc"),
+    );
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("Web 代理图预载失败：返回 undefined，且不重复预载", async () => {
+    vi.stubEnv("VITE_API_URL", "");
+    vi.resetModules();
+    FakeImage.instances = [];
+    FakeImage.behavior = "error";
+    vi.stubGlobal("Image", FakeImage);
+
+    const { useAuthedImageUrl } = await import("./use-authed-image");
+    const { result } = renderHook(() =>
+      useAuthedImageUrl("/api/proxy/image/fail"),
+    );
+    await waitFor(() => expect(result.current).toBeUndefined());
+    // 失败后不再发第二次预载（避免 <img> 重复触发慢请求）
+    expect(FakeImage.instances).toHaveLength(1);
+  });
+
+  it("非代理地址（图标 / data: / 普通外链）同步原样返回，不进调度池", async () => {
+    vi.stubEnv("VITE_API_URL", "");
+    vi.resetModules();
+    FakeImage.instances = [];
+    vi.stubGlobal("Image", FakeImage);
+
+    const { useAuthedImageUrl } = await import("./use-authed-image");
+    const icons = ["/icons/feed.png", "data:image/png;base64,AAA"];
+    const { result } = renderHook(() =>
+      useAuthedImageUrl(icons[0]),
+    );
+    expect(result.current).toBe("/icons/feed.png");
+    const { result: result2 } = renderHook(() =>
+      useAuthedImageUrl(icons[1]),
+    );
+    expect(result2.current).toBe("data:image/png;base64,AAA");
+    expect(FakeImage.instances).toHaveLength(0);
   });
 
   it("App 模式带 Bearer token 取图并返回 blob URL", async () => {
@@ -44,7 +107,6 @@ describe("useAuthedImageUrl", () => {
     );
     localStorage.removeItem("krss_auth_token");
   });
-
 
   it("blob 缓存有上限：超出后回收最旧的 URL（复审 P2）", async () => {
     vi.stubEnv("VITE_API_URL", "http://192.168.1.5:8090");

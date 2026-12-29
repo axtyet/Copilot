@@ -326,3 +326,55 @@ func TestPluginSandbox_BlocksHomeNetworkForkAllowsSocket(t *testing.T) {
 	require.Error(t, err, "派生子进程应被拒: %s", out)
 	require.Contains(t, out, "operation not permitted")
 }
+
+// TestPluginSandbox_AllowsHostAPILoopbackOnly：插件回调宿主 HTTP API 时，seatbelt 必须只放行
+// 宿主 API 基址的精确回环端口（KRSS_PLUGIN_API），其它回环端口仍然拒绝。
+func TestPluginSandbox_AllowsHostAPILoopbackOnly(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("sandbox-exec 仅 Darwin 提供")
+	}
+	if !service.SandboxExecAvailable() {
+		t.Skip("本机无 sandbox-exec")
+	}
+
+	pluginsDir := shortTempDir(t)
+	pluginDir := filepath.Join(pluginsDir, "sb-host-api")
+	require.NoError(t, os.MkdirAll(pluginDir, 0o755))
+	helper := buildTempGoBinary(t, sandboxEscapeProbeSource)
+	helperCopy := filepath.Join(pluginDir, "probe")
+	copyFile(helper, helperCopy)
+
+	hostAPI, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer hostAPI.Close()
+	other, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer other.Close()
+
+	profile, err := service.WriteSandboxProfileForTest(pluginDir, pluginsDir, "http://"+hostAPI.Addr().String())
+	require.NoError(t, err)
+	raw, err := os.ReadFile(profile)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), fmt.Sprintf("(allow network-outbound (remote ip \"localhost:%d\"))", hostAPI.Addr().(*net.TCPAddr).Port))
+
+	run := func(args ...string) (string, error) {
+		c := exec.Command("/usr/bin/sandbox-exec", append([]string{"-f", profile, helperCopy}, args...)...)
+		out, err := c.CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+	out, err := run("tcp", hostAPI.Addr().String())
+	require.NoError(t, err, "宿主 API 端口应放行: %s", out)
+	require.Contains(t, out, "OK")
+	out, err = run("tcp", other.Addr().String())
+	require.Error(t, err, "非宿主 API 回环端口应仍被拒: %s", out)
+	require.Contains(t, out, "operation not permitted")
+
+	// apiBase 为空 / 非回环 / 非 http 时不生成放行规则。
+	for _, base := range []string{"", "https://127.0.0.1:8080", "http://192.168.1.5:8080", "http://127.0.0.1:bad"} {
+		p, err := service.WriteSandboxProfileForTest(pluginDir, pluginsDir, base)
+		require.NoError(t, err)
+		b, err := os.ReadFile(p)
+		require.NoError(t, err)
+		require.NotContains(t, string(b), "(allow network-outbound (remote ip \"localhost:", "apiBase=%q 不应生成回环放行", base)
+	}
+}

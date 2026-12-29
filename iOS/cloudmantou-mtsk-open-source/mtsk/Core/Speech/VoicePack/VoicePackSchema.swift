@@ -164,6 +164,38 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
         return rows.filter { trimmedNonEmptyString($0.name) != nil }
     }
 
+    /// loginUi 里的预设音色按钮：`type=button` 且 `action` 形如 `p1()` / `p2()`。
+    /// 按 loginUi 声明顺序生成音色列表；无此类按钮的语音包返回空数组（保持原有音色行为）。
+    var loginUIVoiceOptions: [LegadoLoginUIVoiceOption] {
+        var seen = Set<String>()
+        return parseLoginUIFields().compactMap { row in
+            guard row.type.lowercased() == "button",
+                  let action = trimmedNonEmptyString(row.action),
+                  Self.isPresetVoiceAction(action) else { return nil }
+            let name = Self.loginUIVoiceDisplayName(row.name)
+            guard !name.isEmpty, seen.insert(name).inserted else { return nil }
+            return LegadoLoginUIVoiceOption(id: name, name: name, preset: name, action: action)
+        }
+    }
+
+    /// 只认形如 `p1()` 的零参预设函数调用，避免把 `savekey()` / `clr()` 等其它按钮当成音色。
+    private static func isPresetVoiceAction(_ action: String) -> Bool {
+        let compact = action.filter { !$0.isWhitespace }
+        guard compact.count >= 4,
+              compact.first?.lowercased() == "p",
+              compact.hasSuffix("()") else { return false }
+        let digits = compact.dropFirst().dropLast(2)
+        return !digits.isEmpty && digits.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    /// 去掉按钮名前的图标/空白（如 `🎙 说书人` → `说书人`），保留可读名称。
+    private static func loginUIVoiceDisplayName(_ rawName: String) -> String {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = trimmed.drop { !$0.isLetter && !$0.isNumber }
+        let result = String(stripped).trimmingCharacters(in: .whitespacesAndNewlines)
+        return result.isEmpty ? trimmed : result
+    }
+
     /// True when the rule template/script reads the runtime `voice` variable injected by `HTTPTTSProvider`.
     var supportsVoiceSelection: Bool {
         var fragments = Self.extractDynamicScriptFragments(from: url)
@@ -626,6 +658,15 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
         let hash = SHA256.hash(data: Data(components.utf8))
         return hash.map { String(format: "%02x", $0) }.joined()
     }
+}
+
+/// loginUi 预设音色按钮（type=button、action 形如 p1()）。
+struct LegadoLoginUIVoiceOption: Identifiable, Hashable, Sendable {
+    /// 音色标识与显示名（按钮名去掉前置图标），同时作为 source.put('preset', ...) 的值。
+    let id: String
+    let name: String
+    let preset: String
+    let action: String
 }
 
 struct TTSVoiceOption: Codable, Hashable, Identifiable, Sendable {

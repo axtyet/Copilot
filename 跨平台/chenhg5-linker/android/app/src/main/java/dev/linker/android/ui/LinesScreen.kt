@@ -85,8 +85,11 @@ data class LineRow(
 private const val MANUAL = MANUAL_SOURCE
 private const val UNKNOWN = UNKNOWN_REGION
 
-/** The main group's lines (not Auto, built-ins or groups), with their place and source. */
-fun lineRows(status: Status, regions: Map<String, Exit>, sources: Map<String, String>, lang: String, manualLabel: String): List<LineRow> {
+/**
+ * The main group's lines (not Auto, built-ins or groups), with their place and source.
+ * A chained line (source "chain", made on a computer) is a source of its own: chainLabel.
+ */
+fun lineRows(status: Status, regions: Map<String, Exit>, sources: Map<String, String>, lang: String, manualLabel: String, chainLabel: String = manualLabel): List<LineRow> {
     val group = status.mainGroup ?: return emptyList()
     val groupNames = status.groups.map { it.name }.toSet()
     return group.members
@@ -104,8 +107,8 @@ fun lineRows(status: Status, regions: Map<String, Exit>, sources: Map<String, St
                 flag = p.flag,
                 region = p.code.ifEmpty { UNKNOWN },
                 regionLabel = if (p.code.isNotEmpty()) countryName(p.code, lang) else p.place,
-                source = if (sub != null) "sub:$sub" else MANUAL,
-                sourceLabel = sub ?: manualLabel,
+                source = if (sub != null) "sub:$sub" else if (src == "chain") "chain" else MANUAL,
+                sourceLabel = sub ?: if (src == "chain") chainLabel else manualLabel,
                 text = "$m ${nick ?: ""} ${p.place} ${p.label}".lowercase(),
             )
         }
@@ -146,8 +149,9 @@ private sealed interface Entry {
  * The main group's lines, as the desktop's Lines page (web/src/pages/
  * Locations.tsx, v0.3.9) and iOS (#92): one row of region chips, search
  * behind an icon, a Filters menu (source, grouping, sort, view), list or
- * cards. The line in use is marked in the list; the locate button scrolls
- * to it, and so does opening the page. Test speed tests the lines shown.
+ * cards. The line in use is marked in the list; "Show the current line" in
+ * the Filters menu scrolls to it, and so does opening the page. Test speed
+ * tests the lines shown; the + adds lines, as does the page without any.
  * Every other policy group follows, under Policy groups.
  */
 @Composable
@@ -161,6 +165,7 @@ fun LinesScreen(
     onSelect: (group: String, member: String) -> Unit,
     onTest: (List<String>) -> Unit,
     onAddAuto: () -> Unit = {},
+    onAddLines: (AddLines) -> Unit = {},
     onOpenGroup: (String) -> Unit = {},
     // Kept by the caller, so Back from a policy group's page returns to the
     // same place in the list (V2EX #214).
@@ -183,7 +188,7 @@ fun LinesScreen(
     var opened by rememberSaveable { mutableStateOf(false) }
 
     val group = status?.mainGroup
-    val all = if (status != null) lineRows(status, regions, sources, lang, manual) else emptyList()
+    val all = if (status != null) lineRows(status, regions, sources, lang, manual, stringResource(R.string.pol_src_chain)) else emptyList()
     val byInfo = all.associateBy { it.name }
     val bySpeed = sort == "speed"
     val sections = arrangeLines(all, { it.info }, query, region, source, LineGrouping.of(grouping), bySpeed, delays)
@@ -198,7 +203,8 @@ fun LinesScreen(
     val exit = status?.exitNode?.takeIf { it != "DIRECT" && it != "REJECT" }
     val auto = status?.autoMember
     val offerAuto = status?.canAddAuto == true
-    val direct = group?.selected == "DIRECT"
+    // "Click a line below": not when there is none to click.
+    val direct = group?.selected == "DIRECT" && status.nodes > 0
     val tagFor = @Composable { name: String ->
         when {
             name != exit -> null
@@ -280,18 +286,25 @@ fun LinesScreen(
                                 }
                             }
                         }
-                        if (exit != null) {
-                            IconAction(stringResource(R.string.loc_locate_current, status.label(exit)), R.drawable.lc_locate_fixed, onClick = {
-                                // Clear what hides it, then scroll to it.
-                                if (shown.none { it.name == exit }) {
-                                    query = ""; searching = false; region = ALL; source = ALL
-                                }
-                                locate = true
-                            })
-                        }
                         SearchButton(stringResource(R.string.lines_search)) { searching = true }
                         FilterMenu(
                             listOfNotNull(
+                                if (exit != null && all.isNotEmpty()) {
+                                    MenuSection(
+                                        null,
+                                        listOf(
+                                            MenuChoice(stringResource(R.string.loc_locate_current, status.label(exit)), icon = R.drawable.lc_locate_fixed) {
+                                                // Clear what hides it, then scroll to it.
+                                                if (shown.none { it.name == exit }) {
+                                                    query = ""; searching = false; region = ALL; source = ALL
+                                                }
+                                                locate = true
+                                            },
+                                        ),
+                                    )
+                                } else {
+                                    null
+                                },
                                 if (sourceOptions.size > 1) {
                                     MenuSection(
                                         stringResource(R.string.loc_filter_source),
@@ -326,6 +339,7 @@ fun LinesScreen(
                             ),
                             filtered = sourceOn != ALL,
                         )
+                        AddLinesMenu(enabled = !busy, onAddLines)
                     }
                     if (searching || query.isNotEmpty()) {
                         SearchField(
@@ -410,6 +424,17 @@ fun LinesScreen(
                         body = stringResource(R.string.lines_lost_body),
                     ) {
                         PrimaryButton(stringResource(R.string.lines_lost_action), onAddAuto, enabled = !busy)
+                    }
+                }
+            }
+            if (status?.nodes == 0) {
+                item(key = "empty") {
+                    // No lines yet: the ways to add some, as on the desktop.
+                    LinkerCard(Modifier.fillMaxWidth().padding(horizontal = PageGutter, vertical = 8.dp)) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text(stringResource(R.string.home_welcome_body), style = MaterialTheme.typography.bodyMedium, color = c.muted)
+                            AddLinesButtons(enabled = !busy, onAddLines)
+                        }
                     }
                 }
             }

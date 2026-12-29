@@ -38,8 +38,9 @@ final class WebDAVBackgroundSyncScheduler {
         #if canImport(BackgroundTasks)
         let defaults = UserDefaults.standard
         let enabled = defaults.bool(forKey: "webdav.autoSync")
+        let allowed = PremiumGate.current?.allows(.webDAVAutoSync) ?? false
         let intervalHours = max(defaults.integer(forKey: "webdav.autoSyncIntervalHours"), 1)
-        if enabled {
+        if enabled && allowed {
             schedule(intervalHours: intervalHours)
         } else {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.taskIdentifier)

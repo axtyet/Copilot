@@ -206,13 +206,18 @@ export function ProxyRulesSection({ header }: { header?: ReactNode } = {}) {
             header && "mt-1 border-t border-border/50",
           )}
         >
-          <div className="min-w-0">
-            <h3 className="text-sm font-medium text-foreground">
-              {t("proxy.rules_title")}
-            </h3>
-            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              {t("proxy.rules_description")}
-            </p>
+          <div className="flex min-w-0 flex-1 gap-3">
+            <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-[var(--radius)] bg-primary/10 text-primary">
+              <Globe className="size-4" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <h3 className="text-sm font-medium text-foreground">
+                {t("proxy.rules_title")}
+              </h3>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                {t("proxy.rules_description")}
+              </p>
+            </div>
           </div>
           <Button size="sm" variant="outline" onPress={openNew}>
             <Plus className="size-4" />

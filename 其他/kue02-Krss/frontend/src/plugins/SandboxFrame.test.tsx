@@ -99,6 +99,24 @@ describe("SandboxFrame", () => {
     expect(targetOrigin).toBe("*");
   });
 
+  it("onLoad → host:init 带当前订阅上下文 feed；未传时不带 feed 字段", () => {
+    const { frame } = renderFrame({
+      feed: { id: "f1", title: "B站", url: "https://b", type: "rss" },
+    });
+    const postMessage = spyOnFrame(frame);
+    fireEvent.load(frame);
+
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    const [message] = postMessage.mock.calls[0];
+    expect(message.type).toBe("host:init");
+    expect(message.payload.feed).toEqual({
+      id: "f1",
+      title: "B站",
+      url: "https://b",
+      type: "rss",
+    });
+  });
+
   it("宿主切主题后发 host:event(type=theme)，插件只重新上色", async () => {
     document.documentElement.classList.remove("dark");
     const { frame } = renderFrame();

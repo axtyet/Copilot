@@ -29,6 +29,7 @@ const articleVideoCalls = vi.hoisted(() => ({
   onVolumeChange: undefined as
     | ((event: { currentTarget: HTMLVideoElement }) => void)
     | undefined,
+  autoPlay: undefined as boolean | undefined,
 }));
 
 const markReadMock = vi.hoisted(() => ({
@@ -206,6 +207,7 @@ vi.mock("@/components/ui/article-video", () => ({
     articleVideoCalls.onVolumeChange = props.onVolumeChange as
       | ((event: { currentTarget: HTMLVideoElement }) => void)
       | undefined;
+    articleVideoCalls.autoPlay = props.autoPlay as boolean | undefined;
     return (
       <button
         data-testid="article-video-ended"
@@ -273,6 +275,7 @@ describe("VideoDetail 自动翻译 / 自动摘要接线", () => {
     articleVideoCalls.onTimeUpdate = undefined;
     articleVideoCalls.onEnded = undefined;
     articleVideoCalls.onVolumeChange = undefined;
+    articleVideoCalls.autoPlay = undefined;
     useVideoPlayerStore.getState().close();
     state.entry = makeEntry();
     state.feeds = [feed];
@@ -339,6 +342,70 @@ describe("VideoDetail 自动翻译 / 自动摘要接线", () => {
     };
     render(<VideoDetail entryId="1" onBack={() => undefined} />);
     expect(lastTranslateCall().autoTranslate).toBe(false);
+  });
+
+  it("邻页 pageActive=false 不触发 AI 自动翻译 / 摘要，也不注册视频会话或自动起播", () => {
+    state.entry = makeEntry({ url: "https://example.com/a.mp4" });
+    state.feeds = [
+      { ...feed, autoTranslate: true, autoSummary: true } as Feed,
+    ];
+    // 模拟当前页已经在播：邻页挂载不得顶替 session，也不得因为本条目有续播进度而起播。
+    useVideoPlayerStore.setState({
+      session: {
+        entryId: "active-entry",
+        feedId: "10",
+        title: "在播视频",
+        feedTitle: "频道名",
+        kind: "direct",
+        src: "https://example.com/active.mp4",
+        resumeAt: 12,
+      },
+      detailOpen: true,
+      currentTime: 12,
+    });
+    render(
+      <VideoDetail
+        entryId="1"
+        pageActive={false}
+        onBack={() => undefined}
+      />,
+    );
+    expect(lastTranslateCall().autoTranslate).toBe(false);
+    expect(lastSummaryCall().autoSummary).toBe(false);
+    expect(articleVideoCalls.autoPlay).toBe(false);
+    expect(useVideoPlayerStore.getState().session?.entryId).toBe("active-entry");
+  });
+
+  it("邻页有本条目续播进度时只在成为当前页后才 autoPlay", () => {
+    state.entry = makeEntry({ url: "https://example.com/a.mp4" });
+    useVideoPlayerStore.setState({
+      session: {
+        entryId: "1",
+        feedId: "10",
+        title: "一个视频标题",
+        feedTitle: "频道名",
+        kind: "direct",
+        src: "https://example.com/a.mp4",
+        resumeAt: 42,
+      },
+      currentTime: 42,
+      detailOpen: false,
+      floating: true,
+    });
+    const { rerender } = render(
+      <VideoDetail
+        entryId="1"
+        pageActive={false}
+        onBack={() => undefined}
+      />,
+    );
+    expect(articleVideoCalls.autoPlay).toBe(false);
+
+    rerender(
+      <VideoDetail entryId="1" pageActive onBack={() => undefined} />,
+    );
+    expect(articleVideoCalls.autoPlay).toBe(true);
+    expect(useVideoPlayerStore.getState().session?.entryId).toBe("1");
   });
 
   it("没有条目时不崩、按全局设置传参", () => {

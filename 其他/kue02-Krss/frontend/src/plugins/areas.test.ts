@@ -69,9 +69,10 @@ const ctxZh: TextContext = {
 };
 
 describe("area 名单", () => {
-  it("只认七个统一区域", () => {
+  it("只认统一区域（含 feed.edit）", () => {
     expect(isUnifiedArea("settings.general")).toBe(true);
     expect(isUnifiedArea("sidebar")).toBe(true);
+    expect(isUnifiedArea("feed.edit")).toBe(true);
     // 旧轨挂点不是 area
     expect(isUnifiedArea("settings.section")).toBe(false);
     expect(isUnifiedArea("view.toolbar")).toBe(false);

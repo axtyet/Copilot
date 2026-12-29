@@ -93,6 +93,62 @@ final class ComicReaderNavigationTests: XCTestCase {
         XCTAssertFalse(published.contains { $0.chapterIndex == 1 }, "旧请求不得再写入 B 章进度")
         XCTAssertEqual(viewModel.pageCount(chapterIndex: 1), 2, "B 章请求本身仍应完成并进入缓冲")
     }
+
+    func testComicBackGesturePolicyCoversAllModesAndBlockers() {
+        // 禁用：无论菜单显隐均禁止侧滑返回
+        XCTAssertFalse(ReaderChromePolicy.allowsComicBackGesture(
+            mode: .disabled, isChromeVisible: false, isBlockedByPanel: false, isExiting: false
+        ))
+        XCTAssertFalse(ReaderChromePolicy.allowsComicBackGesture(
+            mode: .disabled, isChromeVisible: true, isBlockedByPanel: false, isExiting: false
+        ))
+
+        // 工具栏显示后返回：仅菜单可见且无面板遮挡时允许
+        XCTAssertFalse(ReaderChromePolicy.allowsComicBackGesture(
+            mode: .guarded, isChromeVisible: false, isBlockedByPanel: false, isExiting: false
+        ))
+        XCTAssertTrue(ReaderChromePolicy.allowsComicBackGesture(
+            mode: .guarded, isChromeVisible: true, isBlockedByPanel: false, isExiting: false
+        ))
+        XCTAssertFalse(ReaderChromePolicy.allowsComicBackGesture(
+            mode: .guarded, isChromeVisible: true, isBlockedByPanel: true, isExiting: false
+        ))
+
+        // 始终允许边缘返回：菜单收起或展开均允许，面板/全屏目录打开或退出中阻止
+        XCTAssertTrue(ReaderChromePolicy.allowsComicBackGesture(
+            mode: .always, isChromeVisible: false, isBlockedByPanel: false, isExiting: false
+        ))
+        XCTAssertTrue(ReaderChromePolicy.allowsComicBackGesture(
+            mode: .always, isChromeVisible: true, isBlockedByPanel: false, isExiting: false
+        ))
+        XCTAssertFalse(ReaderChromePolicy.allowsComicBackGesture(
+            mode: .always, isChromeVisible: false, isBlockedByPanel: true, isExiting: false
+        ))
+        XCTAssertFalse(ReaderChromePolicy.allowsComicBackGesture(
+            mode: .always, isChromeVisible: true, isBlockedByPanel: true, isExiting: false
+        ))
+        XCTAssertFalse(ReaderChromePolicy.allowsComicBackGesture(
+            mode: .always, isChromeVisible: true, isBlockedByPanel: false, isExiting: true
+        ))
+    }
+
+    func testComicBackSwipeProgressMapsToSharedExitHintState() {
+        var feedback = ReaderSwipeGestureFeedbackState()
+        let dragging = NavigationBackSwipeProgress(progress: 0.45, isArmed: false)
+        feedback.updateHint(ReaderSwipeGestureHintState(
+            direction: .right, action: .exitReader, progress: dragging.progress, isArmed: dragging.isArmed
+        ))
+        XCTAssertEqual(feedback.hint?.displayText(in: ReaderSwipeActionContext()), "右滑『退出阅读』")
+
+        let armed = NavigationBackSwipeProgress(progress: 1.0, isArmed: true)
+        feedback.updateHint(ReaderSwipeGestureHintState(
+            direction: .right, action: .exitReader, progress: armed.progress, isArmed: armed.isArmed
+        ))
+        XCTAssertEqual(feedback.hint?.displayText(in: ReaderSwipeActionContext()), "松手『退出阅读』")
+
+        feedback.updateHint(nil)
+        XCTAssertNil(feedback.hint)
+    }
 }
 
 /// 可控的在途章节请求：用例决定它何时返回。

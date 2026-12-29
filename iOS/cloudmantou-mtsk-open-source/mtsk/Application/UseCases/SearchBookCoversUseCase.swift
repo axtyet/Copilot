@@ -371,13 +371,17 @@ struct SearchBookCoversUseCase: Sendable {
         }
         switch payload {
         case .cachedFile(let path, let cacheSalt):
-            return await DisplayImageDecoder.shared.image(
+            let image = await DisplayImageDecoder.shared.image(
                 contentsOfFile: path,
                 identity: candidate.sourceID + "|" + (cacheSalt ?? ""),
                 size: targetSize,
                 scale: scale,
                 rejectsPlaceholder: true
             )
+            if image == nil, !Task.isCancelled {
+                await coverStore.discardUndecodableCover(atPath: path)
+            }
+            return image
         case .data(let data, let cacheSalt):
             return await DisplayImageDecoder.shared.image(
                 data: data,
@@ -404,9 +408,11 @@ struct SearchBookCoversUseCase: Sendable {
 
         let rawData: Data
         let cacheSalt: String?
+        var cachedFilePath: String?
         switch payload {
         case .cachedFile(let path, let salt):
             cacheSalt = salt
+            cachedFilePath = path
             do {
                 rawData = try await Task.detached(priority: .userInitiated) {
                     try Data(contentsOf: URL(fileURLWithPath: path))
@@ -433,10 +439,17 @@ struct SearchBookCoversUseCase: Sendable {
             rejectsPlaceholder: true
         )
         guard validatedImage != nil else {
+            // 校验不过的缓存文件是坏图：删 + 负缓存，不反复校验同一文件。
+            if let cachedFilePath {
+                await coverStore.discardUndecodableCover(atPath: cachedFilePath)
+            }
             throw SearchBookCoverError.invalidOrPlaceholderCover
         }
         #else
         guard CGImageSourceCreateWithData(rawData as CFData, nil) != nil else {
+            if let cachedFilePath {
+                await coverStore.discardUndecodableCover(atPath: cachedFilePath)
+            }
             throw SearchBookCoverError.invalidOrPlaceholderCover
         }
         #endif

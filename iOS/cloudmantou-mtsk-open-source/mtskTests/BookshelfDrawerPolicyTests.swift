@@ -1,8 +1,70 @@
 import CoreGraphics
+import UIKit
 import XCTest
 @testable import mtsk
 
 final class BookshelfDrawerPolicyTests: XCTestCase {
+    @MainActor
+    func testDockRemainsHiddenWhenOpenDrawerContentRefreshesOrRebinds() {
+        let drawer = HomeDrawerMotionController()
+        let visibility = drawer.dockVisibility
+        let bar = UITabBar()
+        visibility.attach(bar)
+        visibility.setDrawerProgress(1)
+        // 模拟书架异步刷新和 TabView 结构变化后的重新绑定。
+        visibility.attach(bar)
+        XCTAssertEqual(bar.alpha, 0)
+        XCTAssertFalse(bar.isUserInteractionEnabled)
+        XCTAssertTrue(bar.accessibilityElementsHidden)
+
+        let replacement = UITabBar()
+        visibility.attach(replacement)
+        XCTAssertEqual(replacement.alpha, 0)
+        XCTAssertFalse(replacement.isUserInteractionEnabled)
+        XCTAssertTrue(replacement.accessibilityElementsHidden)
+        visibility.setDrawerProgress(0.4)
+        visibility.attach(replacement)
+        XCTAssertEqual(replacement.alpha, 0.6, accuracy: 0.001)
+        visibility.setDrawerProgress(0)
+        XCTAssertEqual(replacement.alpha, 1)
+        XCTAssertTrue(replacement.isUserInteractionEnabled)
+        XCTAssertFalse(replacement.accessibilityElementsHidden)
+
+        visibility.setDrawerProgress(1)
+        visibility.setRouteVisible(false, animated: false)
+        visibility.setDrawerProgress(0)
+        visibility.attach(replacement)
+        XCTAssertEqual(replacement.alpha, 0)
+        XCTAssertFalse(replacement.isUserInteractionEnabled)
+        XCTAssertTrue(replacement.accessibilityElementsHidden)
+        visibility.setRouteVisible(true, animated: false)
+        XCTAssertEqual(replacement.alpha, 1)
+    }
+
+    @MainActor
+    func testDelayedAutoResumeRequiresSettledDrawerAtCompletion() async {
+        let drawer = HomeDrawerMotionController()
+        let busyPhases: [HomeDrawerMotionController.Phase] = [
+            .dragging, .animating(open: true), .open, .animating(open: false)
+        ]
+        for phase in busyPhases {
+            drawer.setPhase(.closed)
+            XCTAssertTrue(drawer.isSettledClosed)
+            // 查询由空闲态发起，主线程在查询完成前收到抽屉手势或动画事件。
+            let delayedResult = Task { @MainActor in
+                AutoResumeLastReadingPolicy.shouldResume(
+                    isEnabled: true, isUITesting: false, hasPendingExternalNavigation: false,
+                    hasActiveRoute: !drawer.isSettledClosed
+                )
+            }
+            drawer.setPhase(phase)
+            let mayResume = await delayedResult.value
+            XCTAssertFalse(mayResume)
+        }
+        drawer.setPhase(.closed)
+        XCTAssertTrue(drawer.isSettledClosed)
+    }
+
     func testProgressFollowsOffsetRatioWithinMenuWidth() {
         XCTAssertEqual(BookshelfDrawerPolicy.progress(offset: 0, menuWidth: 200), 0)
         XCTAssertEqual(BookshelfDrawerPolicy.progress(offset: 100, menuWidth: 200), 0.5, accuracy: 0.0001)
@@ -217,5 +279,49 @@ final class BookshelfDrawerPolicyTests: XCTestCase {
         )
         // 尚未布局。
         XCTAssertFalse(BookshelfDrawerPolicy.isHorizontalScroller(contentSize: .zero, boundsSize: .zero))
+    }
+
+    func testSpringPhysicsCalculationAndVelocityClamping() {
+        let omega = 2.0 * Double.pi / 0.34
+        let physics = BookshelfDrawerPolicy.springPhysics(
+            response: 0.34,
+            dampingFraction: 0.88,
+            currentOffset: 120,
+            targetOffset: 320,
+            velocityX: 800
+        )
+        XCTAssertEqual(Double(physics.stiffness), omega * omega, accuracy: 0.01)
+        XCTAssertEqual(Double(physics.damping), 2.0 * 0.88 * omega, accuracy: 0.01)
+        XCTAssertEqual(Double(physics.normalizedInitialVelocity), 4.0, accuracy: 0.001)
+
+        // 反向甩动保留负向初速度。
+        let reverse = BookshelfDrawerPolicy.springPhysics(
+            response: 0.28,
+            dampingFraction: 1.0,
+            currentOffset: 200,
+            targetOffset: 0,
+            velocityX: -600
+        )
+        XCTAssertEqual(Double(reverse.normalizedInitialVelocity), 3.0, accuracy: 0.001)
+
+        // 极速甩动限幅在 [-18, 18]。
+        let clamped = BookshelfDrawerPolicy.springPhysics(
+            response: 0.34,
+            dampingFraction: 0.96,
+            currentOffset: 310,
+            targetOffset: 320,
+            velocityX: 5000
+        )
+        XCTAssertEqual(Double(clamped.normalizedInitialVelocity), 18.0, accuracy: 0.001)
+
+        // 剩余距离极小时初速度归零。
+        let settled = BookshelfDrawerPolicy.springPhysics(
+            response: 0.34,
+            dampingFraction: 0.88,
+            currentOffset: 319.6,
+            targetOffset: 320,
+            velocityX: 900
+        )
+        XCTAssertEqual(Double(settled.normalizedInitialVelocity), 0.0, accuracy: 0.001)
     }
 }

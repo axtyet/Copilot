@@ -51,6 +51,8 @@ actor Database {
     private static let bookmarkAnchorMigrationID = "017_bookmark_content_anchor"
     /// 阅读统计 PR2：只加新表，记每天每本书每种媒介的阅读秒数。
     private static let readingDailyStatsMigrationID = "016_reading_daily_stats"
+    /// 推荐画像本地分类：只加新表，键为归一化书名+作者，老数据无分类时回退候选池反查。
+    private static let bookCategoryMigrationID = "018_book_category"
 
     private var dbPointer: OpaquePointer?
     private var unavailableMessage: String?
@@ -134,6 +136,20 @@ actor Database {
         }
 
         return try Self.queryRows(SQLiteStatement(sql, bindings: bindings), dbPointer: dbPointer)
+    }
+
+    func hasAppliedMigration(_ id: String) throws -> Bool {
+        guard let dbPointer else {
+            throw ReaderError.storageFailure(unavailableMessage ?? "database unavailable")
+        }
+        return try Self.migrationApplied(id, dbPointer: dbPointer)
+    }
+
+    func markMigrationApplied(_ id: String) throws {
+        try execute(
+            "INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?);",
+            bindings: [.text(id), .double(Date().timeIntervalSince1970)]
+        )
     }
 
     /// Guarded immediate transaction for transient source-switch replacement.
@@ -585,6 +601,14 @@ actor Database {
                 )
             }
 
+            if try migrationApplied(bookCategoryMigrationID, dbPointer: dbPointer) == false {
+                try createBookCategoryTable(dbPointer: dbPointer)
+                try execute(
+                    "INSERT INTO schema_migrations (id, applied_at) VALUES ('\(bookCategoryMigrationID)', \(Date().timeIntervalSince1970));",
+                    dbPointer: dbPointer
+                )
+            }
+
             // 新装和升级共用外层事务。旧书签保留 -1，首次打开时回填内容坐标。
             if try migrationApplied(bookmarkAnchorMigrationID, dbPointer: dbPointer) == false {
                 try ensureColumnExists(
@@ -753,6 +777,19 @@ actor Database {
             """
             CREATE INDEX IF NOT EXISTS idx_book_annotations_book_updated
             ON book_annotations(book_id, chapter_index ASC, utf16_location ASC, updated_at DESC);
+            """,
+            dbPointer: dbPointer
+        )
+    }
+
+    private static func createBookCategoryTable(dbPointer: OpaquePointer) throws {
+        try execute(
+            """
+            CREATE TABLE IF NOT EXISTS book_category (
+                book_key TEXT PRIMARY KEY,
+                category TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            );
             """,
             dbPointer: dbPointer
         )
@@ -1028,6 +1065,7 @@ actor Database {
         )
 
         try createBookAnnotationsTable(dbPointer: dbPointer)
+        try createBookCategoryTable(dbPointer: dbPointer)
 
         // Lightweight migration for existing local databases (idempotent).
         try ensureColumnExists(

@@ -553,9 +553,10 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
 
         func resolved(
             leading: [ReaderPageInfoModuleKind],
-            trailing: [ReaderPageInfoModuleKind]
+            trailing: [ReaderPageInfoModuleKind],
+            suppressesChapterTitleForHeading: Bool
         ) -> (leading: [ReaderPageBarResolvedModule], trailing: [ReaderPageBarResolvedModule]) {
-            // 章首页实际显示章首大标题时，整栏没有书名模块才隐藏章节标题（规则统一收敛在 Resolver）。
+            // 章首大标题位于正文顶部，去重规则仅作用于页眉，不误伤页脚。
             ReaderPageBarLayoutSolver.resolve(
                 leading: leading,
                 trailing: trailing,
@@ -567,12 +568,16 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
                 bookProgressText: bookProgressText,
                 bookPageText: bookPageText,
                 snapshot: pageInfoSnapshot,
-                suppressesChapterTitleForHeading: headingShown
+                suppressesChapterTitleForHeading: suppressesChapterTitleForHeading
             )
         }
 
         let headerWidth = max(0, headerBarView.bounds.width > 0 ? headerBarView.bounds.width : (viewportLayout?.title.width ?? view.bounds.width))
-        let headerResolved = resolved(leading: bars.headerLeading, trailing: bars.headerTrailing)
+        let headerResolved = resolved(
+            leading: bars.headerLeading,
+            trailing: bars.headerTrailing,
+            suppressesChapterTitleForHeading: headingShown
+        )
         let headerResult = ReaderPageBarLayoutSolver.layout(
             leading: headerResolved.leading,
             trailing: headerResolved.trailing,
@@ -590,7 +595,11 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         headerBarView.isHidden = headerResult.isEmpty
 
         let footerWidth = max(0, footerBarView.bounds.width > 0 ? footerBarView.bounds.width : (viewportLayout?.footer.width ?? view.bounds.width))
-        let footerResolved = resolved(leading: bars.footerLeading, trailing: bars.footerTrailing)
+        let footerResolved = resolved(
+            leading: bars.footerLeading,
+            trailing: bars.footerTrailing,
+            suppressesChapterTitleForHeading: false
+        )
         let footerResult = ReaderPageBarLayoutSolver.layout(
             leading: footerResolved.leading,
             trailing: footerResolved.trailing,
@@ -607,6 +616,7 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         )
         footerBarView.isHidden = footerResult.isEmpty
     }
+
 
     // MARK: - 长按选词与放大镜 (Long Press & Loupe)
 

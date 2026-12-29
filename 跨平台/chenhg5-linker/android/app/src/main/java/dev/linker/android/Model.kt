@@ -293,6 +293,10 @@ data class Request(
     val active: Boolean,
     val error: String?,
     val errorCode: String?,
+    /** The site host belongs to (example.com of www.example.com); null for an address. */
+    val site: String? = null,
+    /** What put the rule in force, when it is not one of the person's own: a temporary rule, a module, an override. */
+    val layer: String? = null,
 ) {
     /** host:port, as people read an address. */
     val target: String get() = if (destPort.isNullOrEmpty()) host else "$host:$destPort"
@@ -301,8 +305,45 @@ data class Request(
     val line: String? get() = chain.lastOrNull()?.takeIf { it != "DIRECT" && via != "direct" }
 
     /** The Android package it came from, when Linker knows it. */
-    val pkg: String? get() = listOfNotNull(process, app).firstOrNull { it.contains('.') && !it.contains('/') }
+    val pkg: String? get() = packageOf(process, app)
+
+    /** Whether the person's own choice for its app decided, which goes before a site's own rule. */
+    val byApp: Boolean get() = layer == null && rule.startsWith("PROCESS-")
+
+    /** The app By app counts it under ([RequestApp.key]). */
+    val appKey: String get() = app ?: process ?: ""
 }
+
+/** One app's share of the requests (GET /v1/requests/apps); [key] is "" when the app is unknown. */
+data class RequestApp(
+    val app: String?,
+    val process: String?,
+    val active: Int,
+    val requests: Int,
+    val upBps: Long,
+    val downBps: Long,
+    val bytes: Long,
+) {
+    /** What the daemon sums by: see [Request.appKey]. */
+    val key: String get() = app ?: process ?: ""
+
+    val pkg: String? get() = packageOf(process, app)
+}
+
+fun parseRequestApps(o: JSONObject): List<RequestApp> = o.optJSONArray("apps").objects().map {
+    RequestApp(
+        app = it.optString("app").ifEmpty { null },
+        process = it.optString("process").ifEmpty { null },
+        active = it.optInt("active"),
+        requests = it.optInt("requests"),
+        upBps = it.optLong("up_bps"),
+        downBps = it.optLong("down_bps"),
+        bytes = it.optLong("upload") + it.optLong("download"),
+    )
+}
+
+private fun packageOf(process: String?, app: String?): String? =
+    listOfNotNull(process, app).firstOrNull { it.contains('.') && !it.contains('/') }
 
 fun parseRequests(o: JSONObject): List<Request> = o.optJSONArray("requests").objects().map {
     Request(
@@ -323,6 +364,8 @@ fun parseRequests(o: JSONObject): List<Request> = o.optJSONArray("requests").obj
         active = it.optBoolean("active"),
         error = it.optString("error").ifEmpty { null },
         errorCode = it.optString("error_code").ifEmpty { null },
+        site = it.optString("site").ifEmpty { null },
+        layer = it.optString("layer").ifEmpty { null },
     )
 }
 
@@ -336,7 +379,51 @@ data class Subscription(
     /** Which known problem lastError is, for the person's language ([problemOf]). */
     val lastErrorCode: String = "",
     val lastErrorArgs: Map<String, String> = emptyMap(),
+    val plan: Plan? = null,
 )
+
+/**
+ * A subscription's plan as its provider reports it: data and expiry. Total
+ * 0 means no limit was given. The alert (expired, exhausted, expiring, low)
+ * is Linker's, so every app warns at the same point.
+ */
+data class Plan(
+    val used: Long,
+    val total: Long,
+    val remaining: Long,
+    /** The day it ends, "2026-12-31". */
+    val expire: String?,
+    val daysLeft: Int?,
+    val alert: String,
+) {
+    /** 0 to 1. */
+    val share: Float get() = if (total > 0) (used.toDouble() / total).coerceIn(0.0, 1.0).toFloat() else 0f
+    val ended get() = alert == "expired" || alert == "exhausted"
+}
+
+/** Null when the provider gave neither a limit nor an expiry. */
+fun parsePlan(o: JSONObject?): Plan? = o?.let {
+    Plan(
+        used = it.optLong("used"),
+        total = it.optLong("total"),
+        remaining = it.optLong("remaining"),
+        expire = it.optString("expire").take(10).ifEmpty { null },
+        daysLeft = if (it.isNull("days_left")) null else it.optInt("days_left"),
+        alert = it.optString("alert"),
+    )
+}?.takeIf { it.total > 0 || it.expire != null }
+
+/** Data as plans are sold and the desktop shows it, in powers of 1024: "100 GB". */
+fun planBytes(n: Long): String {
+    var v = n.toDouble()
+    var i = 0
+    val units = listOf("B", "KB", "MB", "GB", "TB", "PB")
+    while (v >= 1024 && i < units.lastIndex) {
+        v /= 1024
+        i++
+    }
+    return "${java.text.DecimalFormat("0.#").format(v)} ${units[i]}"
+}
 
 fun parseSubscriptions(a: JSONArray): List<Subscription> = a.objects().map {
     Subscription(
@@ -347,6 +434,7 @@ fun parseSubscriptions(a: JSONArray): List<Subscription> = a.objects().map {
         lastErrorCode = it.optString("last_error_code"),
         lastErrorArgs = parseArgs(it.optJSONObject("last_error_args")),
         failures = it.optInt("failures"),
+        plan = parsePlan(it.optJSONObject("usage")),
     )
 }
 
@@ -366,5 +454,36 @@ data class PerApp(val mode: String, val apps: List<String>) {
             val a = o.optJSONObject("android") ?: return Off
             return PerApp(a.optString("per_app").ifEmpty { "off" }, a.optJSONArray("apps").strings())
         }
+    }
+}
+
+/**
+ * Whether a newer version of the app is out (GET /v1/update). [off]: this
+ * build does not look (a store updates it, or it is a development build).
+ */
+data class Update(
+    val off: Boolean,
+    val latest: String,
+    val newer: Boolean,
+    val url: String,
+    val checked: Boolean,
+    val failed: Boolean,
+    val errorKind: String,
+    val reminders: Boolean,
+) {
+    /** The version to offer, or null. */
+    val offer: String? get() = latest.takeIf { !off && newer && it.isNotEmpty() && url.startsWith("https://github.com/") }
+
+    companion object {
+        fun parse(o: JSONObject) = Update(
+            off = o.optString("disabled").isNotEmpty(),
+            latest = o.optString("latest"),
+            newer = o.optBoolean("newer"),
+            url = o.optString("url"),
+            checked = o.optString("checked_at").let { it.isNotEmpty() && !it.startsWith("0001-") },
+            failed = o.optString("error").isNotEmpty(),
+            errorKind = o.optString("error_kind"),
+            reminders = o.optBoolean("reminders"),
+        )
     }
 }

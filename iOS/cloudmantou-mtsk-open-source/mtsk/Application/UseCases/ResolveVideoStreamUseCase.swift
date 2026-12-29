@@ -42,7 +42,7 @@ struct ResolveVideoStreamUseCase {
             chapterTitle: chapter.title,
             bookContext: bookContext,
             chapterVariables: chapter.ruleVariables,
-            validateReadability: false
+            cachePolicy: .ephemeralMedia
         )
         let source = try? await sourceRepository.resolveBookSource(alias: chapter.sourceID)
         let base = content.finalURL ?? source?.normalized.sourceUrl ?? chapter.url

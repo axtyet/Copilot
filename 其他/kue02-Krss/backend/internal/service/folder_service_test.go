@@ -739,15 +739,25 @@ func TestFolderService_Delete_RecursiveChildren(t *testing.T) {
 	mockFolders.EXPECT().GetByID(ctx, childID).Return(child, nil)
 	// 递归：删孙
 	mockFolders.EXPECT().GetByID(ctx, grandID).Return(grand, nil)
-	mockFeeds.EXPECT().List(ctx, &grandID).Return(grandFeed, nil)
+	mockFeeds.EXPECT().List(ctx, gomock.Any()).DoAndReturn(
+		func(_ context.Context, folderID *int64) ([]model.Feed, error) {
+			switch *folderID {
+			case grandID:
+				return grandFeed, nil
+			case childID:
+				return childFeed, nil
+			case parentID:
+				return []model.Feed{}, nil
+			}
+			return nil, nil
+		},
+	).AnyTimes()
 	mockFeeds.EXPECT().DeleteBatch(ctx, []int64{30}).Return(int64(1), nil)
 	mockFolders.EXPECT().Delete(ctx, grandID).Return(nil)
 	// 回到子：删子的订阅与子
-	mockFeeds.EXPECT().List(ctx, &childID).Return(childFeed, nil)
 	mockFeeds.EXPECT().DeleteBatch(ctx, []int64{20}).Return(int64(1), nil)
 	mockFolders.EXPECT().Delete(ctx, childID).Return(nil)
 	// 回到父：父无直接订阅，删父
-	mockFeeds.EXPECT().List(ctx, &parentID).Return([]model.Feed{}, nil)
 	mockFolders.EXPECT().Delete(ctx, parentID).Return(nil)
 
 	require.NoError(t, svc.Delete(ctx, parentID))

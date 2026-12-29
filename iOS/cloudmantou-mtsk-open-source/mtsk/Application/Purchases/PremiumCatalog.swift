@@ -100,7 +100,7 @@ enum PremiumFeature: String, CaseIterable, Sendable, Hashable {
         case .dialogueHighlight: return "对话高亮"
         case .backupExport: return "导出备份与书库"
         case .iCloudBackup: return "iCloud 备份与恢复"
-        case .webDAVAutoSync: return "WebDAV 后台自动同步"
+        case .webDAVAutoSync: return String(localized: "WebDAV 备份与同步")
         case .lanReading: return String(localized: "局域网阅读")
         case .unlimitedBatchCache: return "批量缓存不限章节"
         case .officialAIListening: return "官方 AI 听书"
@@ -110,7 +110,7 @@ enum PremiumFeature: String, CaseIterable, Sendable, Hashable {
     static func marketedFeatures(for entitlement: PremiumEntitlement) -> [PremiumFeature] {
         [.multiRoleListening, .customThirdPartyTTS,
          .premiumThemes, .themeImport, .customFonts, .readerWallpaper, .readerBookAppearance, .alternateAppIcons,
-         .dialogueHighlight, .lanReading, .backupExport, .iCloudBackup]
+         .dialogueHighlight, .lanReading, .backupExport, .iCloudBackup, .webDAVAutoSync]
             .filter { $0.requiredEntitlement == entitlement }
     }
 

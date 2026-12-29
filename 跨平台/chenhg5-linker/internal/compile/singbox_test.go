@@ -638,6 +638,12 @@ func TestIPv6Off(t *testing.T) {
 			if len(at) != 2 || at[0] != 0 {
 				t.Fatalf("IPv6 rejects at %v: %v", at, rs)
 			}
+			for _, i := range at {
+				// Refused every time, never a silent drop (#573).
+				if rs[i]["no_drop"] != true {
+					t.Fatalf("IPv6 reject without no_drop: %v", rs[i])
+				}
+			}
 			left := func(extra []any) bool {
 				for _, e := range extra {
 					if e := e.(map[string]any); e["source_mac_address"] != nil && e["invert"] == true {
@@ -930,5 +936,23 @@ func TestFetchPort(t *testing.T) {
 	// Only on this computer.
 	if _, err := SingBox(r, Options{Fetch: &FetchPort{Listen: "0.0.0.0:19998", Password: "x"}}); err == nil {
 		t.Fatal("a fetch port open to the network was accepted")
+	}
+}
+
+// An older Linker Helper does not take no_drop: the refusals of IPv6 off
+// come without it, as before (#573).
+func TestIPv6OffOlderHelper(t *testing.T) {
+	m := build(t, base+"tun: true\nipv6: false\nrules: [\"MATCH,Proxy\"]\n", Options{NoRejectNoDrop: true})
+	n := 0
+	for _, r := range rules(m) {
+		if _, ok := isIPv6Reject(r); ok {
+			n++
+			if _, has := r["no_drop"]; has {
+				t.Fatalf("no_drop for an older Helper: %v", r)
+			}
+		}
+	}
+	if n != 2 {
+		t.Fatalf("%d IPv6 refusals", n)
 	}
 }

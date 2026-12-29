@@ -49,7 +49,9 @@
 
 使用 `AppHaptics` 检查应用反馈设置，临界点已反馈的手势在松手时避免重复触发。语音公告、对比度和触控范围复用 [AppAccessibility](../mtsk/Presentation/DesignSystem/AppAccessibility.swift)。交互区以至少 44 × 44 pt 为设计目标，小图标可外扩热区，检查相邻热区不会互相抢占。
 
-首页抽屉与推挤页面：抽屉表面材质只在 [DrawerSidebar](../mtsk/Presentation/Root/DrawerSidebar.swift) 的 `drawerSurfaceBackground(_:)` 按主题声明（经典实底、纸墨墨色渐变、灯下 / 夜阑液态玻璃）；[InkDrawerPushEffect](../mtsk/Presentation/DesignSystem/InkPaperSkin.swift) 的页面投影必须经 `DrawerLeadingEdgeShadowClip` 裁掉朝向抽屉的一侧（局部 `x < 0`），否则投影会垫在玻璃抽屉右缘下方，透出来就是一条黑色接缝线。抽屉下方必须是固定的纸面 / 山水底图，不要在抽屉内部加不透明遮罩去盖接缝。
+首页抽屉与推挤页面：抽屉表面材质只在 [DrawerSidebar](../mtsk/Presentation/Root/DrawerSidebar.swift) 的 `drawerSurfaceBackground(_:)` 按主题声明（经典实底、纸墨墨色渐变、灯下 / 夜阑液态玻璃）；手势、推挤缩放、显式 `shadowPath` 边影与 `UITabBar.alpha` 同帧弹簧过渡统一由 [HomeDrawerContainer](../mtsk/Presentation/Root/BookshelfHorizontalDrag.swift) 在 UIKit 渲染层驱动。推挤阴影仅覆主页右侧与底边（不向局部 `x < 0` 投影），避免投影垫在玻璃抽屉右缘下方透出黑色接缝线；抽屉下方保持固定的纸面 / 山水底图，不要在抽屉内部加不透明遮罩去盖接缝。
+
+首页底栏由 [HomeDockVisibility](../mtsk/Presentation/DesignSystem/HomeDock.swift) 合成路由可见性和抽屉进度，统一更新透明度、触控与无障碍状态。标签页刷新或重建时只绑定当前底栏。冷启动续读在启动和异步返回时均检查抽屉已完全收起，拖动和关闭动画期间不得进入阅读页。
 
 ### 阅读器翻页与辅助功能
 

@@ -1691,6 +1691,21 @@ final class ReadAloudSessionStore: ObservableObject {
         updateNowPlaying()
     }
 
+#if DEBUG
+    // MARK: - 测试观测点（仅 Debug 编译，不参与生产逻辑）
+
+    /// 测试用：当前在途合成任务的完成句柄（会话层任务在主线程隔离域内创建，
+    /// 等待其完成即保证迟到结果的处理已全部执行完），无需反射私有存储。
+    func debugCurrentSynthesisTask() -> Task<Void, Never>? {
+        synthesisTask
+    }
+
+    /// 测试用：当前协调器在途预取任务的完成句柄快照（经 actor 隔离访问）。
+    func debugPrefetchCompletionHandles() async -> [ReadAloudCoordinator.DebugPrefetchCompletionHandle] {
+        await coordinator.debugPrefetchCompletionHandles()
+    }
+#endif
+
     /// 点歌词跳句（PR-C 点句播放的基础 API）。
     /// 系统语音：从该句起重讲（同步完成）；云音频：同段有音频直接 seek，否则延迟到就绪后。
     /// 保持调用前的 play/pause 意图（审计 P1：统一语义）。

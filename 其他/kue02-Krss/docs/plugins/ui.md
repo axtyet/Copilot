@@ -1,10 +1,10 @@
 # 界面贡献、视图与沙箱 bridge v2
 
-插件可以往 10 个固定挂点插入界面项，也可以注册整个视图页面。外部插件在 `plugin.json` 的 `contributions` / `views` 里声明；编译进二进制的插件实现 `ContributionsProvider` / `ViewProvider` 后由宿主聚合，两者走同一套结构。
+插件可以往 11 个固定挂点插入界面项，也可以注册整个视图页面。外部插件在 `plugin.json` 的 `contributions` / `views` 里声明；编译进二进制的插件实现 `ContributionsProvider` / `ViewProvider` 后由宿主聚合，两者走同一套结构。
 
 沙箱页面与宿主之间的 postMessage 协议当前为 **bridge v2**：`krss.version === 2`，与宿主 `BRIDGE_VERSION = 2`（`frontend/src/plugins/bridge.ts`）对齐。SDK 脚本在 `sdk/ui/bridge.js`，不引依赖、不给插件塞构建链，`<script src="./bridge.js">` 之后直接用 `window.krss`。
 
-## 10 个挂点（surface）
+## 11 个挂点（surface）
 
 | Surface | 位置 |
 | --- | --- |
@@ -18,16 +18,18 @@
 | `app.command` | 设置 → 插件（已安装）页顶部「插件命令」区 |
 | `view.toolbar` | 条目列表工具栏 |
 | `entry.detail.footer` | 条目详情页底部富面板（沙箱 iframe，不是按钮） |
+| `feed.edit` | 订阅编辑弹窗富面板（沙箱 iframe，不是按钮） |
 
-前 9 个是「按钮 / 菜单项」，点下去走 `action` → `Invoke`；其中 `settings.section` 也可声明为**富面板**（见下）。`entry.detail.footer` 固定是**富面板**：贡献带 `page` 指向插件自带的 HTML，宿主渲染成 `sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"` 的 iframe，不带 `action`。`page` 只允许出现在 `entry.detail.footer` 与 `settings.section` 两个挂点，塞进别的挂点会被宿主丢弃。富面板还要求插件声明 `ui:custom` 权限。
+前 9 个是「按钮 / 菜单项」，点下去走 `action` → `Invoke`；其中 `settings.section` 也可声明为**富面板**（见下）。`entry.detail.footer` / `feed.edit` 固定是**富面板**：贡献带 `page` 指向插件自带的 HTML，宿主渲染成 `sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"` 的 iframe，不带 `action`。`page` 只允许出现在 `entry.detail.footer`、`settings.section` 与 `feed.edit` 三个挂点，塞进别的挂点（或 `feed.edit` 上不带 `page` 的动作类贡献）会被宿主丢弃并留一条 warn。富面板还要求插件声明 `ui:custom` 权限。
 
-十个挂点前端都已接上渲染：
+十一个挂点前端都已接上渲染：
 
 - `entry.contextmenu` / `feed.contextmenu` / `entry.reader.toolbar` / `entry.reader.body` / `entry.list.toolbar` / `filter.editor.footer` → 右键菜单项 / 工具栏按钮（`PluginSlot`）。
 - `settings.section` → 「设置 → 插件」里该插件的设置区：带 `page` 的渲染成沙箱面板（按 `order` 排序），不带 `page` 的交给动作机制。
 - `app.command` → 「设置 → 插件 · 已安装」页顶部的「插件命令」区（应用级命令，无需选中对象）。
 - `view.toolbar` → 条目列表工具栏，接在宿主按钮之后（应用级动作，`selection` 传空）。
 - `entry.detail.footer` → 条目详情页底部富面板。
+- `feed.edit` → 订阅编辑弹窗内的富面板（`SandboxFrame`，`host:init` 带当前订阅上下文 `feed`）。
 
 ## Contribution
 
@@ -62,7 +64,7 @@
 | `fields` | 需要用户填的参数 |
 | `selection` | `none` / `single` / `multi`，缺省 `none` |
 | `refresh` | 调用成功后前端失效哪些缓存 |
-| `page` | 富面板的 HTML 入口（相对 `/api/plugins/<id>/ui/`），只能配 `entry.detail.footer` 与 `settings.section` |
+| `page` | 富面板的 HTML 入口（相对 `/api/plugins/<id>/ui/`），只能配 `entry.detail.footer`、`settings.section` 与 `feed.edit` |
 | `order` | 可选排序；同一挂点内按升序排列（`settings.section` 的富面板用它定先后） |
 | `match` | 主机后缀匹配（如 `bilibili.com`，可用逗号写多个 `youtube.com,youtu.be`）；前端取当前条目 URL 的 hostname，等于后缀或以 `.`+后缀结尾才命中（`evil-bilibili.com` 不算）；空 = 不限制。只对富面板有意义 |
 | `matchSpec` | 对象匹配谓词 `{types?, feedIds?, hosts?}`（与 `match` 二选一；`matchSpec` 优先）。三个维度同时满足才命中，空维度不限：`types` 内容类型白名单（article/picture/notification/social/video），`feedIds` 订阅源白名单，`hosts` 主机后缀白名单。旧字符串 `match` 仍被归一为 `{hosts: […]}` |
@@ -117,7 +119,7 @@
 <script>
   krss.ready();
   krss.onInit(function (init) {
-    // init = {version, pluginId, permissions, locale, theme, entry?, view?}
+    // init = {version, pluginId, permissions, locale, theme, entry?, feed?, view?}
     const theme = krss.theme();
   });
   krss.onTheme(function (theme) {
@@ -261,7 +263,7 @@ plugin:export                        {id}（保留桩：当前一律回 error，
 ### 宿主 → 插件
 
 ```text
-host:init                            {version, pluginId, permissions, locale, theme, entry?, view?}
+host:init                            {version, pluginId, permissions, locale, theme, entry?, feed?, view?}
 host:theme                           {theme}
 host:event                           {type: "theme", theme, locale}（主题/语言变化；后续可带 selection 等事件）
 host:data.result                     {id, value?, error?}
@@ -285,6 +287,7 @@ host:export.result                    {id, error?}
 - `locale`：界面语言（缺省 `zh`）；
 - `theme`：`{变量名: 值}` 主题 CSS 变量；
 - `entry?`：当前条目身份 `{id, title?, url?, feedId?}`（正文不在这里）；
+- `feed?`：当前订阅身份 `{id, title?, url?, type?}`（`feed.edit` 弹窗面板上下文；订阅细节不在 init 里，需要时按权限走 bridge 拉取）；未传时该字段不出现；
 - `view?`：当前自定义视图 `{id, title?}`。
 
 ## 初始化时序与事件

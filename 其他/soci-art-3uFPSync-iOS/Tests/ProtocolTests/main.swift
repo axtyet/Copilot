@@ -331,6 +331,42 @@ expect(PairingKind.rppairing.hasRPPairing && !PairingKind.rppairing.hasLockdown,
        "rppairing only")
 expect(PairingRecord.detectKind(data: Data("not a plist".utf8)) == nil, "garbage rejected")
 
+// MARK: - Legacy support
+
+expect(LegacySupport.isLegacyOS(major: 15), "iOS 15 uses classic path")
+expect(LegacySupport.isLegacyOS(major: 16), "iOS 16 uses classic path")
+expect(!LegacySupport.isLegacyOS(major: 17), "iOS 17 stays on RSD")
+expect(!LegacySupport.isLegacyOS(major: 27), "iOS 27 stays on RSD")
+let rpOnly = try! PropertyListSerialization.data(fromPropertyList: ["HostID": "x", "RP": "y"], format: .xml, options: 0)
+expect(LegacySupport.classicPairingData(from: rpOnly) == rpOnly, "RPPairing-only pairing data is untouched")
+expect(LegacySupport.keychainAccount(provider: "threeu") == "device-authorization", "threeu uses legacy keychain account")
+expect(LegacySupport.keychainAccount(provider: "i4") == "device-authorization-i4", "i4 keychain account is isolated")
+expect(LegacySupport.stagingCleanup(removeSucceeded: true, stillExists: false) == .removed, "staging removed")
+expect(LegacySupport.stagingCleanup(removeSucceeded: false, stillExists: false) == .systemRemoved, "staging removed by system")
+expect(LegacySupport.stagingCleanup(removeSucceeded: false, stillExists: true) == .failed, "staging still present")
+expect(LegacySupport.isMixedSelectorSet(["c1f2", "a775"]), "mixed selector set is rejected")
+expect(!LegacySupport.isMixedSelectorSet(["c1f2"]), "single selector set is accepted")
+expect(LegacySupport.normalizeProgress(percent: 0) == 0, "progress 0% clamps to 0")
+expect(LegacySupport.normalizeProgress(percent: 50) == 0.5, "progress 50% maps to 0.5")
+expect(LegacySupport.normalizeProgress(percent: 150) == 1, "progress over 100% clamps to 1")
+expect(LegacySupport.atcTransport(usesTLS: true) == .tls, "TLS ATC chooses TLS transport")
+expect(LegacySupport.atcTransport(usesTLS: false) == .plain, "plain ATC chooses socket transport")
+var abortCount = 0
+let token = CancelToken()
+token.setAbortHandler { abortCount += 1 }
+token.cancel()
+token.cancel()
+expect(abortCount == 1, "cancel invokes abort handler exactly once")
+let token2 = CancelToken()
+token2.cancel()
+var lateAbort = 0
+token2.setAbortHandler { lateAbort += 1 }
+expect(lateAbort == 1 && token2.isCancelled, "handler set after cancel fires immediately")
+var compositeDict: [String: Any] = ["HostID": "h", "SystemBUID": "b", "HostCertificate": Data([1]), "HostPrivateKey": Data([2]), "RootCertificate": Data([3]), "RootPrivateKey": Data([4]), "DeviceCertificate": Data([5]), "EscrowBag": Data([6]), "WiFiMACAddress": "aa", "UDID": "u", "RP_EXTRA": "drop"]
+let composite = try! PropertyListSerialization.data(fromPropertyList: compositeDict, format: .xml, options: 0)
+let filtered = try! PropertyListSerialization.propertyList(from: LegacySupport.classicPairingData(from: composite), options: [], format: nil) as! [String: Any]
+expect(filtered["RP_EXTRA"] == nil && filtered["HostID"] != nil, "composite pairing keeps only classic keys")
+
 if failures == 0 {
     print("ALL TESTS PASSED")
     exit(0)

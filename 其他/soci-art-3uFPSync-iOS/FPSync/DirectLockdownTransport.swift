@@ -25,9 +25,23 @@ enum DirectLockdownTransport {
         var role: String { name.hasPrefix("bridge") ? "个人热点" : "Wi-Fi" }
     }
 
+    private static let cacheLock = NSLock()
+    private static var cachedCandidates: [Candidate] = []
+    private static var cacheDate = Date.distantPast
+
     /// On-link IPv4 interfaces that lockdownd accepts as a source.
     /// Wi-Fi (`en*`) first, then the Personal Hotspot bridge (`bridge*`).
     static func candidates() -> [Candidate] {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if Date().timeIntervalSince(cacheDate) < 1.5 { return cachedCandidates }
+        let fresh = discoverCandidates()
+        cachedCandidates = fresh
+        cacheDate = Date()
+        return fresh
+    }
+
+    private static func discoverCandidates() -> [Candidate] {
         var interfaces: [(name: String, ip: String)] = []
         var ifap: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifap) == 0, let first = ifap else { return [] }

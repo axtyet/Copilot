@@ -85,6 +85,20 @@ private struct KazumiGlassContainerModifier: ViewModifier {
     }
 }
 
+struct KazumiGlassToast: View {
+    var message: String
+
+    var body: some View {
+        Text(message)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.primary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .kazumiGlassCard(cornerRadius: 14)
+    }
+}
+
 struct KazumiGlassProgressBar: View {
     var progress: Double
     var tint: Color = .white

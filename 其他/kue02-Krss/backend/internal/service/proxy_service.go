@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -32,6 +33,23 @@ const proxyTimeout = 30 * time.Second
 // 浏览器断开 → ctx 取消 → io.Copy 中止，正好。
 const mediaResponseHeaderTimeout = 20 * time.Second
 
+// 图片整段缓冲路径的超时收敛（fix/proxy-image-resilience）。
+//
+// 只作用于无 Range 的图片整段抓取：标准客户端与 azuretls 回退共享同一个整体
+// deadline，挂死/不可达主机快速失败，错误映射为 ErrRequestTimeout（handler 回 504）。
+// 音视频走 FetchMediaStream 流式路径，保留上面的 mediaResponseHeaderTimeout 与
+// fallbackMediaTimeout 行为，不受这两个短超时约束。
+const (
+	// defaultImageFetchTimeout 图片整段抓取的整体上限：标准客户端 + azuretls 回退共用。
+	defaultImageFetchTimeout = 10 * time.Second
+	// defaultImageHeaderTimeout 图片路径标准客户端的响应头超时：迟迟不回首字节就快速失败。
+	defaultImageHeaderTimeout = 6 * time.Second
+	// defaultNegativeCacheTTL 失败负缓存存活时间：短暂屏蔽挂死/拒绝的上游，避免反复出网卡死。
+	defaultNegativeCacheTTL = 20 * time.Second
+	// defaultNegativeCacheMax 负缓存条目上限：超出按插入序 FIFO 淘汰，防止失败 URL 无限堆积。
+	defaultNegativeCacheMax = 1024
+)
+
 // maxProxyMediaBytes 单次代理回传的上限（视频可能几十 MB，别把内存吃爆）
 const maxProxyMediaBytes = 64 << 20
 
@@ -43,6 +61,55 @@ var (
 	ErrUpstreamRejected = fmt.Errorf("upstream rejected")
 	ErrInvalidImage     = fmt.Errorf("invalid image")
 )
+
+// ProxyPolicy 图片代理的超时 / 负缓存可调参数；零值字段取生产默认值，便于测试注入
+// 短超时与可控时钟。生产构造路径不传，全部走默认常量。
+type ProxyPolicy struct {
+	ImageFetchTimeout  time.Duration
+	ImageHeaderTimeout time.Duration
+	NegativeCacheTTL   time.Duration
+	NegativeCacheMax   int
+	Now                func() time.Time
+}
+
+// proxyPolicy 服务内部生效的策略（已填好默认值）。
+type proxyPolicy struct {
+	imageFetchTimeout  time.Duration
+	imageHeaderTimeout time.Duration
+	negativeCacheTTL   time.Duration
+	negativeCacheMax   int
+	now                func() time.Time
+}
+
+func defaultProxyPolicy() proxyPolicy {
+	return proxyPolicy{
+		imageFetchTimeout:  defaultImageFetchTimeout,
+		imageHeaderTimeout: defaultImageHeaderTimeout,
+		negativeCacheTTL:   defaultNegativeCacheTTL,
+		negativeCacheMax:   defaultNegativeCacheMax,
+		now:                time.Now,
+	}
+}
+
+// mergeProxyPolicy 把外部覆盖项叠到默认值上；零值字段保持默认。
+func (p proxyPolicy) merge(overrides ProxyPolicy) proxyPolicy {
+	if overrides.ImageFetchTimeout > 0 {
+		p.imageFetchTimeout = overrides.ImageFetchTimeout
+	}
+	if overrides.ImageHeaderTimeout > 0 {
+		p.imageHeaderTimeout = overrides.ImageHeaderTimeout
+	}
+	if overrides.NegativeCacheTTL > 0 {
+		p.negativeCacheTTL = overrides.NegativeCacheTTL
+	}
+	if overrides.NegativeCacheMax > 0 {
+		p.negativeCacheMax = overrides.NegativeCacheMax
+	}
+	if overrides.Now != nil {
+		p.now = overrides.Now
+	}
+	return p
+}
 
 type ProxyResult struct {
 	Data        []byte
@@ -58,6 +125,8 @@ type ProxyService interface {
 	FetchImage(ctx context.Context, imageURL, refererURL string) (*ProxyResult, error)
 	// WithMediaCache 开启代理媒体磁盘缓存（50-2）。dir 为空则不缓存（测试/未配置时）。
 	WithMediaCache(dir string, maxBytes int64) ProxyService
+	// WithProxyPolicy 覆盖图片代理超时 / 负缓存参数（零值字段取默认）。生产构造路径不调用。
+	WithProxyPolicy(policy ProxyPolicy) ProxyService
 	// MediaCacheStats 当前缓存的文件数与总字节（没开缓存时全 0）。
 	MediaCacheStats() (files int, bytes int64)
 	// FetchMedia 与 FetchImage 同一条管线，但额外支持音视频类型与 Range 请求
@@ -79,13 +148,31 @@ type proxyService struct {
 	// fallbackMedia 兜底取整段的函数（生产为 nil → 走 fetchImageWithRetry）。
 	// 抽成字段只为黑盒测试能模拟「标准客户端失败、azuretls 成功」这条分支。
 	fallbackMedia func(ctx context.Context, mediaURL, refererURL string) (*ProxyResult, error)
+
+	// policy 图片路径的超时 / 负缓存策略；生产取默认常量，测试可注入短超时与可控时钟。
+	policy proxyPolicy
+	// flight 同 URL 并发去重（只服务图片整段路径）。
+	flight *proxyFlightGroup
+	// negativeCache 上游失败的短 TTL 负缓存（只服务图片整段路径）。
+	negativeCache *negativeCache
 }
 
 func NewProxyService(clientFactory *network.ClientFactory, anubisSolver AnubisSolver) ProxyService {
 	return &proxyService{
 		clientFactory: clientFactory,
 		anubis:        anubisSolver,
+		policy:        defaultProxyPolicy(),
+		flight:        newProxyFlightGroup(),
+		negativeCache: newNegativeCache(defaultNegativeCacheTTL, defaultNegativeCacheMax, time.Now),
 	}
+}
+
+// WithProxyPolicy 覆盖图片代理的超时 / 负缓存参数（零值字段保持默认）。
+// 生产构造路径不调用，全部走默认常量。
+func (s *proxyService) WithProxyPolicy(overrides ProxyPolicy) ProxyService {
+	s.policy = s.policy.merge(overrides)
+	s.negativeCache = newNegativeCache(s.policy.negativeCacheTTL, s.policy.negativeCacheMax, s.policy.now)
+	return s
 }
 
 func (s *proxyService) Close() {
@@ -97,39 +184,92 @@ func (s *proxyService) FetchImage(ctx context.Context, imageURL, refererURL stri
 }
 
 func (s *proxyService) FetchMedia(ctx context.Context, mediaURL, refererURL, rangeHeader string) (*ProxyResult, error) {
-	// 磁盘缓存：整段 200 与 v2 分块条目都能直接从磁盘读；缓冲路径把命中的流式读取器
-	// 读成字节（图片路径仍需完整字节嗅探 Content-Type）。
 	forwardRange, err := normalizeProxyRange(rangeHeader)
 	if err != nil {
 		return nil, err
 	}
-	if s.mediaCache != nil {
-		var hit *cacheHit
-		var ok bool
-		if forwardRange == "" {
-			hit, ok = s.mediaCache.GetWholeStream(mediaURL)
-		} else if spec, perr := parseMediaRange(forwardRange); perr == nil {
-			hit, ok = s.mediaCache.GetRangeStream(mediaURL, spec)
-		}
-		if ok {
+
+	// 只有「无 Range 的图片整段」才套短 deadline + 同 URL 去重 + 失败负缓存；
+	// Range 片段与音视频走既有缓冲/流式行为，短超时不能误杀大文件与流式播放。
+	if forwardRange == "" && s.isImageMedia(mediaURL) {
+		return s.fetchImageWithDedup(ctx, mediaURL, refererURL)
+	}
+	return s.fetchMediaBuffered(ctx, mediaURL, refererURL, forwardRange)
+}
+
+// isImageMedia 按 URL 判定是否图片；解析失败按图片处理（后续管线会报 ErrInvalidURL）。
+func (s *proxyService) isImageMedia(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return true
+	}
+	return mediaKindFromURL(parsed) == mediaKindImage
+}
+
+// mediaCacheGetWhole 读磁盘整段缓存；未命中或读取失败返回 (nil, false)。
+func (s *proxyService) mediaCacheGetWhole(mediaURL string) (*ProxyResult, bool) {
+	if s.mediaCache == nil {
+		return nil, false
+	}
+	hit, ok := s.mediaCache.GetWholeStream(mediaURL)
+	if !ok {
+		return nil, false
+	}
+	data, readErr := io.ReadAll(hit.Body)
+	_ = hit.Body.Close()
+	if readErr != nil {
+		return nil, false
+	}
+	return &ProxyResult{
+		Data:         data,
+		ContentType:  hit.ContentType,
+		StatusCode:   hit.StatusCode,
+		ContentRange: hit.ContentRange,
+		AcceptRanges: hit.AcceptRanges,
+	}, true
+}
+
+// fetchMediaBuffered 缓冲整段管线：磁盘缓存 → 标准客户端 → azuretls 兜底 → （Range 时）本地切片。
+// 图片整段路径的短超时由 fetchImageShared 包一层 deadline；这里按媒体类型选择
+// 响应头超时与兜底会话超时，音视频/Range 保持既有取值。
+func (s *proxyService) fetchMediaBuffered(ctx context.Context, mediaURL, refererURL, forwardRange string) (*ProxyResult, error) {
+	// 磁盘缓存：整段 200 与 v2 分块条目都能直接从磁盘读；缓冲路径把命中的流式读取器
+	// 读成字节（图片路径仍需完整字节嗅探 Content-Type）。
+	if forwardRange == "" {
+		if result, ok := s.mediaCacheGetWhole(mediaURL); ok {
 			logger.Debug("proxy media cache hit", "module", "service", "action", "fetch", "resource", "proxy", "result", "ok", "host", safeHostLog(mediaURL))
-			data, readErr := io.ReadAll(hit.Body)
-			_ = hit.Body.Close()
-			if readErr == nil {
-				return &ProxyResult{
-					Data:         data,
-					ContentType:  hit.ContentType,
-					StatusCode:   hit.StatusCode,
-					ContentRange: hit.ContentRange,
-					AcceptRanges: hit.AcceptRanges,
-				}, nil
+			return result, nil
+		}
+	} else if s.mediaCache != nil {
+		if spec, perr := parseMediaRange(forwardRange); perr == nil {
+			if hit, ok := s.mediaCache.GetRangeStream(mediaURL, spec); ok {
+				logger.Debug("proxy media cache hit", "module", "service", "action", "fetch", "resource", "proxy", "result", "ok", "host", safeHostLog(mediaURL))
+				data, readErr := io.ReadAll(hit.Body)
+				_ = hit.Body.Close()
+				if readErr == nil {
+					return &ProxyResult{
+						Data:         data,
+						ContentType:  hit.ContentType,
+						StatusCode:   hit.StatusCode,
+						ContentRange: hit.ContentRange,
+						AcceptRanges: hit.AcceptRanges,
+					}, nil
+				}
 			}
 		}
 	}
 
+	imageWhole := forwardRange == "" && s.isImageMedia(mediaURL)
+	headerTimeout := mediaResponseHeaderTimeout
+	sessionTimeout := proxyTimeout
+	if imageWhole {
+		headerTimeout = s.policy.imageHeaderTimeout
+		sessionTimeout = s.policy.imageFetchTimeout
+	}
+
 	// 先用标准 HTTP 客户端：它能正确走「设置 → 网络」里配置的代理，也会自动跟随图床跳转
 	// （azuretls 会话在 HTTP 代理下会超时）
-	result, stdErr := s.fetchWithStandardClient(ctx, mediaURL, refererURL, forwardRange)
+	result, stdErr := s.fetchWithStandardClient(ctx, mediaURL, refererURL, forwardRange, headerTimeout)
 	if stdErr == nil {
 		// 只缓存完整成功的无 Range 200 整段；206 片段与错误结果都不入缓存
 		if s.mediaCache != nil && forwardRange == "" && result.StatusCode == http.StatusOK {
@@ -142,9 +282,9 @@ func (s *proxyService) FetchMedia(ctx context.Context, mediaURL, refererURL, ran
 
 	// 再退到 azuretls 会话（浏览器 TLS 指纹）：反爬 / Anubis 挑战的站点靠它。
 	// 兜底只做整段取（azuretls 不带 Range）；客户端要了 Range 就在本地切片回 206。
-	result, fallbackErr := s.fetchImageWithRetry(ctx, mediaURL, refererURL, "", 0)
+	result, fallbackErr := s.fetchImageWithRetry(ctx, mediaURL, refererURL, "", 0, sessionTimeout)
 	if fallbackErr != nil {
-		return nil, fallbackErr
+		return nil, s.mapFetchError(fallbackErr, ctx)
 	}
 	if forwardRange != "" {
 		spec, perr := parseMediaRange(forwardRange)
@@ -178,6 +318,106 @@ func (s *proxyService) MediaCacheStats() (int, int64) {
 	return s.mediaCache.Stats()
 }
 
+// fetchImageWithDedup 图片整段路径入口：负缓存 → 同 URL 去重 → 共享抓取。
+// 共享抓取用独立有界 context，任一等待者断开不拖死共享请求；等待者取消时直接返回
+// 自己的 ctx 错误，不写负缓存。
+func (s *proxyService) fetchImageWithDedup(ctx context.Context, mediaURL, refererURL string) (*ProxyResult, error) {
+	// 成功磁盘缓存优先：缓存命中直接返回，不查负缓存（避免陈旧失败记录压住好图）。
+	if result, ok := s.mediaCacheGetWhole(mediaURL); ok {
+		return result, nil
+	}
+
+	// 负缓存命中：TTL 内同一失败 URL 直接回缓存错误，不再出网。
+	if cachedErr, ok := s.negativeCache.get(mediaURL); ok {
+		return nil, cachedErr
+	}
+
+	call, leader := s.flight.acquire(mediaURL)
+	if !leader {
+		select {
+		case <-call.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return call.result, call.err
+	}
+
+	result, err := s.fetchImageShared(mediaURL, refererURL)
+	call.result, call.err = result, err
+	close(call.done)
+	s.flight.release(mediaURL, call)
+
+	s.recordNegative(mediaURL, err, ctx)
+	return result, err
+}
+
+// fetchImageShared 用独立有界 context 跑一次图片抓取：不受任一调用方断开影响，
+// 整体 deadline 取 policy.imageFetchTimeout；超时类错误统一映射为 ErrRequestTimeout。
+func (s *proxyService) fetchImageShared(mediaURL, refererURL string) (*ProxyResult, error) {
+	sharedCtx, cancel := context.WithTimeout(context.Background(), s.policy.imageFetchTimeout)
+	defer cancel()
+
+	result, err := s.fetchMediaBuffered(sharedCtx, mediaURL, refererURL, "")
+	if err != nil {
+		err = s.mapFetchError(err, sharedCtx)
+	}
+	return result, err
+}
+
+// recordNegative 把可缓存的上游失败记入负缓存；请求方主动取消、参数/Range 错误不记。
+func (s *proxyService) recordNegative(mediaURL string, err error, requesterCtx context.Context) {
+	if err == nil {
+		s.negativeCache.delete(mediaURL)
+		return
+	}
+	if requesterCtx.Err() == context.Canceled {
+		return
+	}
+	if !isCacheableNegativeError(err) {
+		return
+	}
+	s.negativeCache.put(mediaURL, err)
+}
+
+// isCacheableNegativeError 判定失败是否值得负缓存：超时/网络/SSRF 拒绝/非法响应等缓存，
+// URL/协议/Range 这类请求方参数错误与主动取消不缓存（重试也不会变）。
+func isCacheableNegativeError(err error) bool {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return false
+	case errors.Is(err, ErrInvalidURL),
+		errors.Is(err, ErrInvalidProtocol),
+		errors.Is(err, ErrRangeNotSatisfiable):
+		return false
+	}
+	return true
+}
+
+// mapFetchError 把超时类错误统一映射为 ErrRequestTimeout（handler 回 504）；其余错误原样返回。
+func (s *proxyService) mapFetchError(err error, ctx context.Context) error {
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() == context.DeadlineExceeded || isTimeoutLikeError(err) {
+		return ErrRequestTimeout
+	}
+	return err
+}
+
+// isTimeoutLikeError 识别拨号/响应头/读取超时：context 超时、net.Error.Timeout()，
+// 以及 azuretls 收敛成纯文本的 "timeout" / "read body: timeout"、标准客户端的
+// "timeout awaiting response headers"。
+func isTimeoutLikeError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "timeout")
+}
+
 // safeHostLog 日志用的主机名（拿不到就回原串的短版）
 func safeHostLog(rawURL string) string {
 	if parsed, err := url.Parse(rawURL); err == nil && parsed.Host != "" {
@@ -191,8 +431,8 @@ func safeHostLog(rawURL string) string {
 
 // fetchWithStandardClient 用 net/http 抓图：代理、跳转、cookie 都由标准栈处理。
 // 拿到的不是图片（例如 Anubis 挑战页）就返回错误，交给上层退到 azuretls。
-func (s *proxyService) fetchWithStandardClient(ctx context.Context, imageURL, refererURL, rangeHeader string) (*ProxyResult, error) {
-	resp, parsedURL, err := s.openStandardMediaResponse(ctx, imageURL, refererURL, rangeHeader)
+func (s *proxyService) fetchWithStandardClient(ctx context.Context, imageURL, refererURL, rangeHeader string, headerTimeout time.Duration) (*ProxyResult, error) {
+	resp, parsedURL, err := s.openStandardMediaResponse(ctx, imageURL, refererURL, rangeHeader, headerTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +444,7 @@ func (s *proxyService) fetchWithStandardClient(ctx context.Context, imageURL, re
 // openStandardMediaResponse 发请求并校验状态码，把 body 留给调用方关。
 // 抽出来是给流式转发（FetchMediaStream）复用同一套请求构造：代理、跳转、
 // Anubis cookie、Range 转发这几件事只能有一份实现，否则两条路行为会漂。
-func (s *proxyService) openStandardMediaResponse(ctx context.Context, imageURL, refererURL, rangeHeader string) (*http.Response, *url.URL, error) {
+func (s *proxyService) openStandardMediaResponse(ctx context.Context, imageURL, refererURL, rangeHeader string, headerTimeout time.Duration) (*http.Response, *url.URL, error) {
 	parsedURL, err := url.Parse(imageURL)
 	if err != nil {
 		return nil, nil, ErrInvalidURL
@@ -232,7 +472,9 @@ func (s *proxyService) openStandardMediaResponse(ctx context.Context, imageURL, 
 	// 它的 Timeout 是整请求超时（含读 body），206 + Content-Length 早已发出后把 body
 	// 从中间掐断，客户端只会收到残缺文件（curl exit=18）；它的 transport 还
 	// DisableKeepAlives，每个分片都要重新 TCP+TLS 握手。详见 network.NewMediaHTTPClient。
-	client := s.clientFactory.NewMediaHTTPClient(ctx, mediaResponseHeaderTimeout)
+	// headerTimeout 由调用方按图片/流式路径传入：图片走短的 imageHeaderTimeout，
+	// 音视频流式保留 mediaResponseHeaderTimeout。
+	client := s.clientFactory.NewMediaHTTPClient(ctx, headerTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %v", ErrFetchFailed, err)
@@ -347,21 +589,21 @@ func mediaKindFromURL(parsedURL *url.URL) string {
 	return mediaKindImage
 }
 
-func (s *proxyService) fetchImageWithRetry(ctx context.Context, imageURL, refererURL, cookie string, retryCount int) (*ProxyResult, error) {
-	session := s.clientFactory.NewAzureSession(ctx, proxyTimeout)
+func (s *proxyService) fetchImageWithRetry(ctx context.Context, imageURL, refererURL, cookie string, retryCount int, sessionTimeout time.Duration) (*ProxyResult, error) {
+	session := s.clientFactory.NewAzureSession(ctx, sessionTimeout)
 	defer session.Close()
-	return s.doFetch(ctx, session, imageURL, refererURL, cookie, retryCount)
+	return s.doFetch(ctx, session, imageURL, refererURL, cookie, retryCount, sessionTimeout)
 }
 
 // fetchWithFreshSession creates a new azuretls session to avoid connection reuse after Anubis
-func (s *proxyService) fetchWithFreshSession(ctx context.Context, imageURL, refererURL, cookie string, retryCount int) (*ProxyResult, error) {
-	session := s.clientFactory.NewAzureSession(ctx, proxyTimeout)
+func (s *proxyService) fetchWithFreshSession(ctx context.Context, imageURL, refererURL, cookie string, retryCount int, sessionTimeout time.Duration) (*ProxyResult, error) {
+	session := s.clientFactory.NewAzureSession(ctx, sessionTimeout)
 	defer session.Close()
-	return s.doFetch(ctx, session, imageURL, refererURL, cookie, retryCount)
+	return s.doFetch(ctx, session, imageURL, refererURL, cookie, retryCount, sessionTimeout)
 }
 
 // doFetch performs the actual HTTP request with the given session
-func (s *proxyService) doFetch(ctx context.Context, session *azuretls.Session, imageURL, refererURL, cookie string, retryCount int) (*ProxyResult, error) {
+func (s *proxyService) doFetch(ctx context.Context, session *azuretls.Session, imageURL, refererURL, cookie string, retryCount int, sessionTimeout time.Duration) (*ProxyResult, error) {
 	parsedURL, err := url.Parse(imageURL)
 	if err != nil {
 		return nil, ErrInvalidURL
@@ -432,7 +674,7 @@ func (s *proxyService) doFetch(ctx context.Context, session *azuretls.Session, i
 	newCookie, anubisErr := trySolveAnubisChallenge(ctx, s.anubis, data, imageURL, cookiesFromMap(resp.Cookies), requestHeaders, retryCount)
 	switch {
 	case anubisErr == nil:
-		return s.fetchWithFreshSession(ctx, imageURL, refererURL, newCookie, retryCount+1)
+		return s.fetchWithFreshSession(ctx, imageURL, refererURL, newCookie, retryCount+1, sessionTimeout)
 	case errors.Is(anubisErr, errAnubisNotPage):
 		// Not an Anubis page; continue normal proxy response handling.
 	case errors.Is(anubisErr, errAnubisRejected):

@@ -125,8 +125,6 @@ struct DrawerSidebar: View {
     let defaultShelfCount: Int
     let customGroups: [BookshelfCustomGroup]
     let customShelfCounts: [String: Int]
-    /// 抽屉拉出进度（0 收起 … 1 全开），新版用来做分组视差；经典不读。
-    var revealProgress: CGFloat = 1
     let menuConfiguration: DrawerMenuConfiguration
     let onTapItem: (DrawerMenuItem) -> Void
     let onEditMenu: () -> Void
@@ -295,9 +293,6 @@ struct DrawerSidebar: View {
                                     .stroke(InkPaper.drawerStroke, lineWidth: 0.5)
                             )
                             .padding(.horizontal, AppSpacing.small + 2)
-                            // 视差：越靠下的组跟手越慢，拉出时有层次地滑入。
-                            .offset(x: reduceMotion ? 0 : -26 * (1 - revealProgress) * (1 + 0.4 * CGFloat(groupIndex)))
-                            .opacity(0.35 + 0.65 * revealProgress)
                         }
                     }
                     .padding(.bottom, AppControlMetrics.homeBarHeight)
@@ -390,8 +385,8 @@ extension DrawerSidebar {
     /// - 纸墨：不透明墨色渐变（上暖下深）叠左上朱砂柔光；
     /// - 灯下 / 夜阑：液态玻璃，采样背后固定的纸面 / 山水底图。
     ///
-    /// 玻璃材质依赖背后是干净底图：推挤页面的投影已由 `InkDrawerPushEffect` 裁掉朝向抽屉的一侧，
-    /// 这里不要再在抽屉内部加不透明遮罩，否则会重新挡出接缝。
+    /// 玻璃材质依赖背后是干净底图：`HomeDrawerContainer` 在 UIKit 层用仅覆右缘与底边的显式
+    /// `shadowPath` 绘制推挤阴影，不向抽屉一侧投黑影，因此这里无需不透明遮罩。
     @ViewBuilder
     func drawerSurfaceBackground<Content: View>(_ content: Content) -> some View {
         switch DrawerSidebarAppearanceKind.active {

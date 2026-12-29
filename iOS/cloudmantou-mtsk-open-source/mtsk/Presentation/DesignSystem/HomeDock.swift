@@ -188,7 +188,8 @@ struct HomeDockConfiguration: Equatable {
         var result = raw.filter { seen.insert($0.id).inserted }
         result += HomeDockItemID.allCases
             .filter { !seen.contains($0) }
-            .map { Entry(id: $0, isEnabled: $0.isDefaultEnabled) }
+            // 旧配置缺少推荐项时先保留原布局，新增入口由一次性迁移决定。
+            .map { Entry(id: $0, isEnabled: $0 != .recommend && $0.isDefaultEnabled) }
         result = result.map { entry in
             var entry = entry
             if entry.id.isAlwaysShown { entry.isEnabled = true }
@@ -351,7 +352,7 @@ enum HomeDockLegacyPreferences {
         }
         let omittedSettings = !rawEntries.contains { $0.id == .settings }
         if omittedSettings,
-           decoded.visibleItems == HomeDockConfiguration.standard.visibleItems,
+           decoded.visibleItems == [.shelf, .discover, .stats, .settings, .search],
            !decoded.isEnabled(.importBooks),
            decoded != .standard {
             return .standard
@@ -368,8 +369,7 @@ struct HomeDockView<Page: View>: View {
     @Binding var mode: HomeMode
     let items: [HomeDockItemID]
     let barVisible: Bool
-    let barFade: CGFloat
-    let barFadeFollowsGesture: Bool
+    let dockVisibility: HomeDockVisibility?
     /// 主题切换标识：原地同步 `UITabBar.tintColor`，避免整树重建 `TabView` 触发选区从首项滑回。
     var themeIdentity: String = ""
     let onSearch: () -> Void
@@ -442,9 +442,8 @@ struct HomeDockView<Page: View>: View {
                 page(destination)
                     .environment(\.horizontalSizeClass, pageSizeClass)
                     .background(
-                        HomeDockTabBarFadeBridge(
-                            fade: barFade,
-                            followsGesture: barFadeFollowsGesture,
+                        HomeDockTabBarBridge(
+                            visibility: dockVisibility,
                             themeIdentity: themeIdentity
                         )
                             .frame(width: 1, height: 1)
@@ -490,77 +489,82 @@ struct HomeDockView<Page: View>: View {
 
 #if canImport(UIKit)
 /// 通过 `UITabBar.alpha` 实现系统标签栏渐隐/渐显；原生 TabView 只有 visible/hidden 布尔切换。
-private struct HomeDockTabBarFadeBridge: UIViewRepresentable {
-    let fade: CGFloat
-    let followsGesture: Bool
+/// 路由决定底栏能否显示，抽屉进度决定可见比例。宿主刷新只重新绑定底栏。
+@MainActor
+final class HomeDockVisibility {
+    private weak var tabBar: UITabBar?
+    private var routeVisible = true
+    private var drawerProgress: CGFloat = 0
+
+    func attach(_ bar: UITabBar) {
+        tabBar = bar
+        apply()
+    }
+
+    func setRouteVisible(_ visible: Bool, animated: Bool) {
+        guard routeVisible != visible else { return }
+        routeVisible = visible
+        if animated {
+            UIView.animate(withDuration: 0.26, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]) {
+                self.apply()
+            }
+        } else {
+            apply()
+        }
+    }
+
+    func setDrawerProgress(_ progress: CGFloat) {
+        drawerProgress = min(max(progress, 0), 1)
+        apply()
+    }
+
+    private func apply() {
+        guard let bar = tabBar else { return }
+        let fade = routeVisible ? 1 - drawerProgress : 0
+        if bar.alpha != fade { bar.alpha = fade }
+        bar.isUserInteractionEnabled = fade > 0.05
+        bar.accessibilityElementsHidden = fade < 0.05
+    }
+}
+
+private struct HomeDockTabBarBridge: UIViewRepresentable {
+    let visibility: HomeDockVisibility?
     let themeIdentity: String
 
-    func makeUIView(context: Context) -> HomeDockTabBarFadeView {
-        let view = HomeDockTabBarFadeView()
+    func makeUIView(context: Context) -> HomeDockTabBarView {
+        let view = HomeDockTabBarView()
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
         return view
     }
 
-    func updateUIView(_ view: HomeDockTabBarFadeView, context: Context) {
-        view.setFade(fade, followsGesture: followsGesture)
-        view.syncThemeTintIfNeeded(themeIdentity)
+    func updateUIView(_ view: HomeDockTabBarView, context: Context) {
+        view.visibility = visibility
+        view.themeIdentity = themeIdentity
+        view.syncTabBar()
     }
 }
 
-private final class HomeDockTabBarFadeView: UIView {
-    private var fade: CGFloat = 1
-    private var themeIdentity = ""
+private final class HomeDockTabBarView: UIView {
+    weak var visibility: HomeDockVisibility?
+    var themeIdentity = ""
     private var appliedThemeIdentity = ""
-    private var tabBar: UITabBar? { nearestTabBarController?.tabBar }
-
-    func setFade(_ fade: CGFloat, followsGesture: Bool) {
-        self.fade = min(max(fade, 0), 1)
-        let animate = !followsGesture && abs((tabBar?.alpha ?? self.fade) - self.fade) > 0.001
-        apply(self.fade, followsGesture: followsGesture, animate: animate)
-        // 系统工具栏布局可能在下一轮 runloop 重置 alpha，补一次同值写入。
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.tabBar != nil else { return }
-            self.apply(self.fade, followsGesture: true, animate: false)
-        }
-    }
-
-    /// 主题切换时不重建 `UITabBarController`，这里原地同步 `tintColor`（含切回经典主题清回 nil 系统蓝）。
-    func syncThemeTintIfNeeded(_ identity: String) {
-        themeIdentity = identity
-        guard !identity.isEmpty, appliedThemeIdentity != identity, let bar = tabBar else { return }
-        appliedThemeIdentity = identity
-        let palette = AppSkinPalette.active
-        bar.tintColor = palette.optional(.appTint) == nil ? nil : palette.ui(.appTint)
-    }
+    private weak var tintedBar: UITabBar?
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil {
-            setFade(fade, followsGesture: true)
-            syncThemeTintIfNeeded(themeIdentity)
-        }
+        if window != nil { syncTabBar() }
     }
 
-    private func apply(_ fade: CGFloat, followsGesture: Bool, animate: Bool) {
-        guard let bar = tabBar else { return }
-        let changes = {
-            bar.alpha = fade
-            bar.isUserInteractionEnabled = fade > 0.05
-            bar.accessibilityElementsHidden = fade < 0.05
-        }
-        if animate {
-            UIView.animate(
-                withDuration: 0.26,
-                delay: 0,
-                options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut],
-                animations: changes
-            )
-        } else if followsGesture {
-            UIView.performWithoutAnimation(changes)
-        } else {
-            changes()
-        }
+    func syncTabBar() {
+        guard let bar = nearestTabBarController?.tabBar else { return }
+        visibility?.attach(bar)
+        guard !themeIdentity.isEmpty, tintedBar !== bar || appliedThemeIdentity != themeIdentity else { return }
+        tintedBar = bar
+        appliedThemeIdentity = themeIdentity
+        let palette = AppSkinPalette.active
+        bar.tintColor = palette.optional(.appTint) == nil ? nil : palette.ui(.appTint)
     }
 }
 #endif

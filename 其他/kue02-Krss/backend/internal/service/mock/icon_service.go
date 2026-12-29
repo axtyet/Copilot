@@ -178,3 +178,32 @@ func (mr *MockIconServiceMockRecorder) GetIconPath(filename any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetIconPath", reflect.TypeOf((*MockIconService)(nil).GetIconPath), filename)
 }
+
+// RemoteIconHash mocks base method.
+func (m *MockIconService) RemoteIconHash(iconPath string) string {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RemoteIconHash", iconPath)
+	ret0, _ := ret[0].(string)
+	return ret0
+}
+
+// RemoteIconHash indicates an expected call of RemoteIconHash.
+func (mr *MockIconServiceMockRecorder) RemoteIconHash(iconPath any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RemoteIconHash", reflect.TypeOf((*MockIconService)(nil).RemoteIconHash), iconPath)
+}
+
+// SaveRemoteIcon mocks base method.
+func (m *MockIconService) SaveRemoteIcon(feedID int64, hash, mimeType string, data []byte) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SaveRemoteIcon", feedID, hash, mimeType, data)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SaveRemoteIcon indicates an expected call of SaveRemoteIcon.
+func (mr *MockIconServiceMockRecorder) SaveRemoteIcon(feedID, hash, mimeType, data any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SaveRemoteIcon", reflect.TypeOf((*MockIconService)(nil).SaveRemoteIcon), feedID, hash, mimeType, data)
+}

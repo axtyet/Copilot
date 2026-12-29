@@ -31,10 +31,57 @@ final class TTSProfileStore: ObservableObject {
         static let legacySpeechHTTPVoice = "tr_speechHTTPVoice"
         static let legacySpeechHTTPVoiceListCache = "tr_speechHTTPVoiceListCache"
         static let legacySpeechHTTPBodyTemplate = "tr_speechHTTPBodyTemplate"
+        /// 整份已存配置不可读时，首次覆盖写盘前把原始字节备份到这里。
+        static let profilesUnreadableBackup = "com.mtsk.tts.profiles.v2.unreadable_backup"
     }
 
     private static let legacyCustomHTTPProfileID = UUID(uuidString: "10000000-0000-0000-0000-000000000099")!
     private static let legacyCustomHTTPExternalID = "legacy-custom-http-tts"
+
+    /// 单条配置的解码容器：未知 kind / 字段不兼容只让这一条解码失败，不拖垮整份数组。
+    private struct LossyDecodedProfile: Decodable {
+        let profile: TTSProviderProfile?
+
+        init(from decoder: Decoder) throws {
+            profile = try? TTSProviderProfile(from: decoder)
+        }
+    }
+
+    /// 逐条解码已存配置。
+    /// - Returns: nil 表示整份数据不可读（损坏 / 不是数组）；否则返回成功解码的条目与
+    ///   未能识别的原始 JSON 条目。未识别条目必须原样保留，后续写盘时合并写回。
+    private static func decodeStoredProfilesLossy(
+        _ data: Data
+    ) -> (profiles: [TTSProviderProfile], unknownEntries: [Any])? {
+        guard let object = try? JSONSerialization.jsonObject(with: data),
+              let rawArray = object as? [Any] else {
+            return nil
+        }
+        let decoder = JSONDecoder()
+        var profiles: [TTSProviderProfile] = []
+        var unknownEntries: [Any] = []
+        for entry in rawArray {
+            guard let entryData = try? JSONSerialization.data(
+                withJSONObject: entry,
+                options: [.fragmentsAllowed]
+            ), let decoded = try? decoder.decode(LossyDecodedProfile.self, from: entryData),
+               let profile = decoded.profile else {
+                unknownEntries.append(entry)
+                continue
+            }
+            profiles.append(profile)
+        }
+        return (profiles, unknownEntries)
+    }
+
+    /// 新装 / 存储不可读时的内置预设（系统语音排第一，开箱即用）。
+    private static let builtInSeedProfiles: [TTSProviderProfile] = [
+        .defaultSystem,
+        .defaultMiMo,
+        .defaultMiniMax,
+        .defaultDoubao,
+        .defaultOpenAI
+    ]
 
     private let defaults: UserDefaults
     private let session: ReadAloudSessionStore?
@@ -45,6 +92,16 @@ final class TTSProfileStore: ObservableObject {
     private let officialServiceConfiguredProvider: @Sendable () -> Bool
     /// 快捷朗读在官方服务不可用时的运行时覆盖配置（不覆盖持久化 activeProfileID）。
     private var quickStartRuntimeProfile: TTSProviderProfile?
+    /// 磁盘里存在但当前版本不认识的原始条目（未知 kind / 字段不兼容）。
+    /// 之后任何一次写盘都要把它们原样合并写回，不能因为修改已知配置而丢失。
+    private var unrecognizedProfileEntries: [Any] = []
+    /// 启动时整份已存配置不可读（损坏 / 非数组）的原始字节；首次覆盖写盘前备份。
+    private var unreadableStoredProfilesData: Data?
+    private var didBackupUnreadableStoredProfiles = false
+    /// 初始化期间抑制 @Published didSet 的自动写盘，统一由 init 末尾显式持久化。
+    private var isInitializing = true
+    /// 本次启动的旧版语音迁移是否完成；成功写盘后据此置位迁移标记。
+    private var pendingLegacySpeechMigrationCompleted = false
 
     @Published var profiles: [TTSProviderProfile] {
         didSet {
@@ -233,24 +290,38 @@ final class TTSProfileStore: ObservableObject {
         self.officialServiceConfiguredProvider = officialServiceConfiguredProvider
 
         var loaded: [TTSProviderProfile] = []
-        if let data = defaults.data(forKey: Key.profiles),
-           let decoded = try? JSONDecoder().decode([TTSProviderProfile].self, from: data),
-           !decoded.isEmpty {
-            loaded = decoded
-            for i in 0..<loaded.count {
-                if loaded[i].kind == .mimo && (loaded[i].endpoint.contains("api.mimo.mi.com") || loaded[i].endpoint.isEmpty) {
-                    loaded[i].endpoint = "https://api.xiaomimimo.com/v1/chat/completions"
+        // 已存配置有条目没能解码（未知 kind / 字段损坏）或整份不可读时，
+        // 本次启动保留磁盘原文不覆写；未识别条目留在内存，后续写盘时合并写回。
+        var preserveStoredProfilesOnInit = false
+        if let data = defaults.data(forKey: Key.profiles) {
+            if let decoded = Self.decodeStoredProfilesLossy(data) {
+                unrecognizedProfileEntries = decoded.unknownEntries
+                if !decoded.profiles.isEmpty {
+                    loaded = decoded.profiles
+                    // 有未知条目：启动先不写盘，保持原文；后续写盘会合并这些条目。
+                    preserveStoredProfilesOnInit = !decoded.unknownEntries.isEmpty
+                    for i in 0..<loaded.count {
+                        if loaded[i].kind == .mimo && (loaded[i].endpoint.contains("api.mimo.mi.com") || loaded[i].endpoint.isEmpty) {
+                            loaded[i].endpoint = "https://api.xiaomimimo.com/v1/chat/completions"
+                        }
+                    }
+                } else if decoded.unknownEntries.isEmpty {
+                    // 存的是空数组：按旧行为回落到内置预设并落盘。
+                    loaded = Self.builtInSeedProfiles
+                } else {
+                    // 全部条目都是未知 kind：内存用内置预设兜底，原文保留；后续写盘合并。
+                    preserveStoredProfilesOnInit = true
+                    loaded = Self.builtInSeedProfiles
                 }
+            } else {
+                // 整份数据读不出来（损坏 / 不是数组）：内存用内置预设兜底，原文保留并留作备份。
+                unreadableStoredProfilesData = data
+                preserveStoredProfilesOnInit = true
+                loaded = Self.builtInSeedProfiles
             }
         } else {
             // Built-in presets (System default first for out-of-the-box operation)
-            loaded = [
-                .defaultSystem,
-                .defaultMiMo,
-                .defaultMiniMax,
-                .defaultDoubao,
-                .defaultOpenAI
-            ]
+            loaded = Self.builtInSeedProfiles
         }
         if !defaults.bool(forKey: Key.systemVoiceMigrated),
            let voice = defaults.string(forKey: Key.legacySystemVoice), !voice.isEmpty,
@@ -263,6 +334,7 @@ final class TTSProfileStore: ObservableObject {
             defaults: defaults,
             secureStore: secureStore
         )
+        pendingLegacySpeechMigrationCompleted = legacyMigration.completed
         Self.upgradeLegacyMigratedHTTPTTSProfilesIfNeeded(in: &loaded)
         Self.installOfficialProfile(into: &loaded)
         self.profiles = loaded
@@ -298,10 +370,11 @@ final class TTSProfileStore: ObservableObject {
             self.enablePrefetch = true
         }
 
-        saveProfilesToDisk()
-        defaults.set(true, forKey: Key.systemVoiceMigrated)
-        if legacyMigration.completed {
-            defaults.set(true, forKey: Key.legacySpeechMigrated)
+        isInitializing = false
+        // 迁移标记只在真实成功写盘后由 saveProfilesToDisk 置位；
+        // 有未知条目/损坏原文时启动不写盘，标记也保持未置位。
+        if !preserveStoredProfilesOnInit {
+            _ = saveProfilesToDisk()
         }
         if let migratedRate = legacyMigration.migratedPlaybackRate,
            session != nil || defaults === UserDefaults.standard {
@@ -997,9 +1070,27 @@ final class TTSProfileStore: ObservableObject {
         activeProfileID = targetID
     }
 
-    private func saveProfilesToDisk() {
-        if let data = try? JSONEncoder().encode(profiles) {
-            defaults.set(data, forKey: Key.profiles)
+    @discardableResult
+    private func saveProfilesToDisk() -> Bool {
+        guard !isInitializing else { return false }
+        // 整份原文不可读时，第一次覆盖前先备份原始字节，保证损坏数据可恢复。
+        if let raw = unreadableStoredProfilesData, !didBackupUnreadableStoredProfiles {
+            defaults.set(raw, forKey: Key.profilesUnreadableBackup)
+            didBackupUnreadableStoredProfiles = true
         }
+        guard let knownData = try? JSONEncoder().encode(profiles),
+              let knownArray = try? JSONSerialization.jsonObject(with: knownData) as? [Any] else {
+            return false
+        }
+        let merged = knownArray + unrecognizedProfileEntries
+        guard let data = try? JSONSerialization.data(withJSONObject: merged, options: [.sortedKeys]) else {
+            return false
+        }
+        defaults.set(data, forKey: Key.profiles)
+        defaults.set(true, forKey: Key.systemVoiceMigrated)
+        if pendingLegacySpeechMigrationCompleted {
+            defaults.set(true, forKey: Key.legacySpeechMigrated)
+        }
+        return true
     }
 }

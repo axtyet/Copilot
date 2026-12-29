@@ -243,7 +243,19 @@ enum ReaderAppearanceColor {
 /// Files and their manifest live together. Selections retain the existing preference keys.
 @MainActor
 final class ReaderAppearanceLibrary: ObservableObject {
+    #if DEBUG
+    /// 导出交互用例只在临时目录创建主题，避免读写已安装的用户资源。
+    static let xmsTestLibrary: ReaderAppearanceLibrary? = {
+        let process = ProcessInfo.processInfo
+        guard process.arguments.contains("-ui-testing"),
+              process.environment["MTSK_UI_XMS_FIXTURE"] == "1" else { return nil }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        return ReaderAppearanceLibrary(directory: directory)
+    }()
+    static let shared = xmsTestLibrary ?? ReaderAppearanceLibrary()
+    #else
     static let shared = ReaderAppearanceLibrary()
+    #endif
     @Published private(set) var fonts: [ReaderImportedFont] = []
     @Published private(set) var themes: [ReaderImportedTheme] = []
     @Published private(set) var loadError: String?

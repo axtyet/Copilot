@@ -110,6 +110,7 @@ private struct ShelfLayoutEditorView: View {
         .tint(ShelfCustomizationTheme.accent)
         .navigationTitle("书架自定义")
         .navigationBarTitleDisplayMode(.inline)
+        .immersiveNavigationBarCompat()
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("应用") { apply() }

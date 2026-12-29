@@ -499,31 +499,18 @@ struct ReaderLivePreviewView: View {
 
         if isFullscreen {
             guard !isScrollMode else { return (visibility, hasHeading) }
-            // 全屏预览按真实阅读页规则解析页眉模块：
-            // - 书名仅在章首页显示；
-            // - 同侧有书名时章首页只显示书名，其余页显示章节标题；
-            // - 整栏没有书名且章首页实际显示章首大标题时，隐藏章节标题避免与正文大标题重复。
+            // 复用唯一解析器（与分页内核共用同口径，避免预览与真机分叉）。
             var effective = visibility
-            var bars = visibility.pageInfoBars
-            let isFirstPage = pageModel.pageIndex == 0
-            let barHasBookTitle = bars.headerContains(.bookTitle)
-            let hidesChapterTitleForHeading = isFirstPage && hasHeading && !barHasBookTitle
-            func visibleOnThisPage(_ kinds: [ReaderPageInfoModuleKind]) -> [ReaderPageInfoModuleKind] {
-                let sideHasBookTitle = kinds.contains(.bookTitle)
-                return kinds.filter { kind in
-                    switch kind {
-                    case .bookTitle:
-                        return isFirstPage
-                    case .chapterTitle:
-                        return !(isFirstPage && (sideHasBookTitle || hidesChapterTitleForHeading))
-                    default:
-                        return true
-                    }
-                }
-            }
-            bars.headerLeading = visibleOnThisPage(bars.headerLeading)
-            bars.headerTrailing = visibleOnThisPage(bars.headerTrailing)
-            effective.pageInfoBars = bars
+            let header = ReaderPageInfoModuleResolver.visibleKinds(
+                leading: visibility.pageInfoBars.headerLeading,
+                trailing: visibility.pageInfoBars.headerTrailing,
+                isChapterFirstPage: pageModel.pageIndex == 0,
+                hasBatteryLevel: true,
+                hasBookPage: true,
+                suppressesChapterTitleForHeading: hasHeading
+            )
+            effective.pageInfoBars.headerLeading = header.leading
+            effective.pageInfoBars.headerTrailing = header.trailing
             return (effective, hasHeading)
         }
 

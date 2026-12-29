@@ -1,0 +1,7 @@
+Cyanide Home / SpringBoard / Lock Screen port
+
+Feature/tweak logic and UI adapted from Cyanide by kolbicz
+(https://github.com/kolbicz/Cyanide), licensed under GNU AGPL-3.0.
+Only feature logic and UI were ported; no Cyanide exploit, kernel read/write,
+offset table, RemoteCall implementation, or sandbox code is included.
+Additional credits are listed in PORT_NOTES.md at the repository root.

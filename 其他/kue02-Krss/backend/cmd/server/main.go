@@ -141,6 +141,8 @@ func main() {
 	// K0 · F3 声明 ≠ 授权：逐条授权存在 plugin_grants（迁移 51）。接上之后
 	// 「老库首次跑 K0 播种一次、新装插件默认全关」才生效。
 	pluginGrantRepo := repository.NewPluginGrantRepository(dbConn)
+	// 受控私网：用户显式新增放行主机存在 plugin_net_user_hosts（迁移 82）。
+	pluginNetHostRepo := repository.NewPluginNetHostRepository(dbConn)
 	// 规则引擎：抓取入库之后跑，只改条目上的标记（muted / read / starred / auto-translate）。
 	// 本项目有两条入库路径（新订阅首次抓取、刷新），两条都要过规则，所以先建它再注入。
 	// AI 与 webhook 是 P2/P3 动作的依赖：AI 供「AI 条件」与「自然语言建规则」，
@@ -175,6 +177,8 @@ func main() {
 	pipelineRunner := service.NewPipelineRunner(pluginRegistry)
 	// P4-3 异步任务调度器 + P4-4 Provider 注册表宿主侧。
 	taskManager := service.NewTaskManager(pluginRegistry, pluginTaskRepo)
+	// §2.6 周期任务调度器：按插件自报 TaskSchedule 自动提交后台任务。
+	taskScheduler := service.NewPluginTaskScheduler(pluginRegistry, taskManager, pluginTaskRepo)
 	providerService := service.NewProviderService(pluginRegistry, settingsRepo)
 	feedService := service.NewFeedService(feedRepo, folderRepo, entryRepo, iconService, settingsService, clientFactory, anubisSolver, filterService, mcpService).
 		WithQualityAutoScorer(qualityAutoScorer).
@@ -265,6 +269,8 @@ func main() {
 		service.WithPluginDataRepo(pluginDataRepo),
 		// K0 · F3 声明 ≠ 授权：能力词与出网域名逐条授权（plugin_grants，迁移 51）。
 		service.WithPluginGrantRepo(pluginGrantRepo),
+		// 受控私网：用户显式放行主机（plugin_net_user_hosts，迁移 82）。
+		service.WithPluginNetHostRepo(pluginNetHostRepo),
 		// P4-3 异步任务调度器；P4-4 Provider 注册表；P4-5 流水线编排器。
 		service.WithTaskManager(taskManager),
 		service.WithProviderService(providerService),
@@ -276,6 +282,33 @@ func main() {
 	// P4-1 级联：条目批量删除 / 合并订阅删掉重复条目后，清掉残留的条目级插件数据。
 	entryService.WithPluginDataCleaner(pluginService)
 	feedService.WithPluginDataCleaner(pluginService)
+	// 同步源（sync.source，插件化 Miniflux 地基）：消费选中的 sync.source provider 插件拉取订阅/条目，
+	// 并把用户显式已读/星标操作经 outbox 回写；刷新链路与调度器都挂上它。
+	pluginSyncRepo := repository.NewPluginSyncRepository(dbConn)
+	syncSourceService := service.NewSyncSourceService(service.SyncSourceDeps{
+		Plugins:   pluginService,
+		Providers: providerService,
+		Registry:  pluginRegistry,
+		Settings:  settingsRepo,
+		Sync:      pluginSyncRepo,
+		Feeds:     feedRepo,
+		Folders:   folderRepo,
+		Entries:   entryRepo,
+		Refresh:   refreshService,
+		Icons:     iconService,
+	})
+	// builder 原地改的是同一个 *entryService / *refreshService 实例（entryHandler 等早先已持有同一接口），
+	// 这里不需要重新赋值（赋值反被 staticcheck 判为无效）。
+	entryService.WithSyncSourceOutbox(syncSourceService)
+	refreshService.WithSyncSource(syncSourceService)
+	// 同步源托管订阅写网关：新增/编辑/删除托管订阅时先远端后本地（可选依赖，未接则本地行为不变）。
+	if feedGateway, ok := syncSourceService.(service.SyncSourceFeedGateway); ok {
+		feedService.WithSyncSourceFeedGateway(feedGateway)
+	}
+	if resolver, ok := syncSourceService.(service.FeedSyncSourceResolver); ok {
+		feedHandler.WithFeedSyncSourceResolver(resolver)
+	}
+	syncSourceHandler := handler.NewSyncSourceHandler(syncSourceService)
 	// Replaces 门禁：声明 core.readability 但未获授权的插件不接管正文抽取链路；
 	// 未声明该替换的既有插件沿用旧行为，不受门禁影响。
 	if replaceGate, ok := pluginService.(service.ReplaceGate); ok {
@@ -290,6 +323,8 @@ func main() {
 	}
 	// P4-3：宿主重启后，上一进程残留的 queued/running 任务按孤儿收口（标记 failed）。
 	taskManager.RecoverOrphans(context.Background())
+	// §2.6：周期任务调度器随宿主启动，ctx 退出时 Stop 收尾。
+	taskScheduler.Start()
 	// 旧内置插件已迁到官方外部市场：升级用户原来启用的插件，在后台从市场补装成外部插件。
 	// 失败只记日志（离线 / 未发布时不影响启动），下次启动会再试。
 	if migrator, ok := pluginService.(interface {
@@ -354,7 +389,7 @@ func main() {
 	siteCredentialHandler := handler.NewSiteCredentialHandler(favoriteService)
 	favoriteHandler := handler.NewFavoriteHandler(favoriteService)
 
-	router := transport.NewRouter(folderHandler, feedHandler, entryHandler, opmlHandler, iconHandler, fontHandler, proxyHandler, settingsHandler, aiHandler, aiQualityHandler, aiDecisionHandler, authHandler, domainRateLimitHandler, filterHandler, proxySourceHandler, proxyRuleHandler, mcpHandler, mcpEndpointHandler, pluginHandler, exportHandler, backupHandler, updateHandler, podcastTranscriptHandler, siteCredentialHandler, favoriteHandler, authService, cfg.StaticDir, cfg.EnableSwagger)
+	router := transport.NewRouter(folderHandler, feedHandler, entryHandler, opmlHandler, iconHandler, fontHandler, proxyHandler, settingsHandler, aiHandler, aiQualityHandler, aiDecisionHandler, authHandler, domainRateLimitHandler, filterHandler, proxySourceHandler, proxyRuleHandler, mcpHandler, mcpEndpointHandler, pluginHandler, exportHandler, backupHandler, updateHandler, podcastTranscriptHandler, siteCredentialHandler, favoriteHandler, authService, cfg.StaticDir, cfg.EnableSwagger, syncSourceHandler)
 	pprofServer := startPprofServer(cfg.PprofAddr)
 
 	// 定时刷新：间隔来自设置（设置 → 高级 → 拉取），每轮重新读一次 —— 改完下一轮生效，不用重启
@@ -365,6 +400,8 @@ func main() {
 		}
 		return time.Duration(fs.IntervalMinutes) * time.Minute
 	})
+	// 每轮定时刷新 tick 之后触发一轮同步源同步（与全局刷新同一间隔）。
+	sched.SetSyncSource(syncSourceService)
 	sched.Start()
 
 	// Handle graceful shutdown
@@ -385,6 +422,7 @@ func main() {
 		pluginWatchCancel()
 		pluginHost.Stop()
 		// P4-3：等在跑的后台任务收尾（关闭 base ctx，worker 随超时/取消退出）。
+		taskScheduler.Stop()
 		taskManager.Stop()
 		cancelBackfill()
 		if waiter, ok := favoriteService.(interface{ WaitAutoBackfill() }); ok {

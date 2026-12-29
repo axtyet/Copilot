@@ -14,14 +14,15 @@ import (
 
 // ProviderInfo 对外（设置页）的一个 Provider 选项。
 type ProviderInfo struct {
-	Kind     string       `json:"kind"`
-	PluginID string       `json:"pluginId"`
-	ID       string       `json:"id"`
-	Label    string       `json:"label"`
+	Kind     string         `json:"kind"`
+	PluginID string         `json:"pluginId"`
+	ID       string         `json:"id"`
+	Label    string         `json:"label"`
+	Icon     string         `json:"icon,omitempty"`
 	Fields   []plugin.Field `json:"fields,omitempty"`
-	Caps     []string     `json:"caps,omitempty"`
-	Order    int          `json:"order"`
-	Selected bool         `json:"selected"`
+	Caps     []string       `json:"caps,omitempty"`
+	Order    int            `json:"order"`
+	Selected bool           `json:"selected"`
 }
 
 // ProviderService Provider 选择与解析。
@@ -59,11 +60,16 @@ func (s *providerService) Providers(_ context.Context, kind string) ([]ProviderI
 		if kind != "" && e.Desc.Kind != kind {
 			continue
 		}
+		icon := ""
+		if meta, ok := s.registry.Meta(e.PluginID); ok {
+			icon = meta.Icon
+		}
 		info := ProviderInfo{
 			Kind:     e.Desc.Kind,
 			PluginID: e.PluginID,
 			ID:       e.Desc.ID,
 			Label:    e.Desc.Label,
+			Icon:     icon,
 			Fields:   e.Desc.Fields,
 			Caps:     e.Desc.Caps,
 			Order:    e.Desc.Order,
@@ -116,12 +122,13 @@ func (s *providerService) SelectedProvider(_ context.Context, kind string) (*plu
 		return nil, err
 	}
 	if setting == nil || strings.TrimSpace(setting.Value) == "" {
-		return nil, nil
+		// 该类目只有一个可用 Provider 时无需用户显式选择，直接生效（如单个同步源插件）。
+		return s.soleProvider(kind), nil
 	}
 	var ref plugin.ProviderRef
 	if err := json.Unmarshal([]byte(setting.Value), &ref); err != nil {
 		// 旧值坏了：按空处理（安全回落），不阻塞。
-		return nil, nil
+		return s.soleProvider(kind), nil
 	}
 	for _, e := range s.registry.Providers() {
 		if e.Desc.Kind == ref.Kind && e.PluginID == ref.PluginID && e.Desc.ID == ref.ID {
@@ -129,4 +136,19 @@ func (s *providerService) SelectedProvider(_ context.Context, kind string) (*plu
 		}
 	}
 	return nil, nil
+}
+
+// soleProvider 某一类当前只有一个可用 Provider 时返回它，否则 nil。
+func (s *providerService) soleProvider(kind string) *plugin.ProviderRef {
+	var sole *plugin.ProviderRef
+	for _, e := range s.registry.Providers() {
+		if e.Desc.Kind != kind {
+			continue
+		}
+		if sole != nil {
+			return nil
+		}
+		sole = &plugin.ProviderRef{Kind: e.Desc.Kind, PluginID: e.PluginID, ID: e.Desc.ID}
+	}
+	return sole
 }

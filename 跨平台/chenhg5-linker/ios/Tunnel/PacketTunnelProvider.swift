@@ -14,6 +14,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // StartTunnel calls back into OpenTun, which waits for
         // setTunnelNetworkSettings: keep it off the provider's queue.
         DispatchQueue.global(qos: .userInitiated).async {
+            Shared.keepUsageOutOfBackups()
             var error: NSError?
             let tunnel = LinkerkitStartTunnel(Shared.directory.path, platform, &error)
             if let error {

@@ -44,6 +44,7 @@ type ruleSetTarget struct {
 	url      string
 	format   string // the profile's format, for lists
 	interval string
+	provider bool // a subscription's list only (downloadList)
 }
 
 func (t ruleSetTarget) every() time.Duration {
@@ -119,8 +120,9 @@ func (s *Service) geoTargets() []ruleSetTarget {
 // geo sets. Callers hold s.mu.
 func (s *Service) ruleSetTargets(p *profile.Profile) []ruleSetTarget {
 	var out []ruleSetTarget
-	for _, rs := range p.DownloadRuleSets() {
-		t := ruleSetTarget{key: rs.Name, name: rs.Name, kind: "list", url: rs.URL, format: rs.Format, interval: rs.Interval}
+	provider := s.providerSets(p)
+	for _, rs := range s.downloadSets(p) {
+		t := ruleSetTarget{key: rs.Name, name: rs.Name, kind: "list", url: rs.URL, format: rs.Format, interval: rs.Interval, provider: provider[rs.Name]}
 		if profile.IsASNRuleSet(rs.Name) {
 			t.name, t.kind = "AS"+strings.TrimPrefix(rs.Name, profile.ASNRuleSetPrefix), "asn"
 		}
@@ -340,7 +342,7 @@ func (s *Service) staleSets(files map[string]compile.LocalRuleSet) map[string]bo
 // larger than maxRuleSetBytes, a list Linker can read, and for the geo
 // data a whole sing-box binary rule set.
 func (s *Service) fetchRuleSet(ctx context.Context, t ruleSetTarget) (*ruleset.List, error) {
-	body, err := s.downloadAny(ctx, t.url)
+	body, err := s.downloadList(ctx, t.url, t.provider)
 	if err != nil {
 		return nil, err
 	}

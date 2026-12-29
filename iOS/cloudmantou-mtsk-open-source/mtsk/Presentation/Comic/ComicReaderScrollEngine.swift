@@ -683,6 +683,7 @@ final class ComicReaderScrollEngine: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        NavigationBackGesture.requireBackGesturesToFail(for: tableView, in: self)
         isReaderOffscreen = false
         updateNativeRecovery()
         for case let cell as ComicScrollImageCell in tableView.visibleCells {

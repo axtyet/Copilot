@@ -7,7 +7,7 @@
   "id": "my-plugin",
   "name": "我的插件",
   "version": "0.0.1",
-  "sdkVersion": "0.1.3",
+  "sdkVersion": "0.1.4",
   "minHostVersion": "1.4.8",
   "transport": "http",
   "entrypoint": "./my-plugin",
@@ -26,7 +26,7 @@
 | `id` | 是 | 全局唯一，规则/设置/数据都用它。只允许 `[A-Za-z0-9][A-Za-z0-9._-]*`，不能包含 `.removed-`。必须与目录名一致。 |
 | `name` | 是 | 设置页显示名。 |
 | `version` | 是 | 插件版本，建议语义化版本。 |
-| `sdkVersion` | 否 | 插件构建所用 SDK 的语义版本（如 `0.1.3`）。宿主在安装/更新时校验内嵌 SDK 是否兼容；缺省 = 声明该字段之前的旧插件，按现状放行。规则见下文 [兼容声明](#兼容声明)。 |
+| `sdkVersion` | 否 | 插件构建所用 SDK 的语义版本（如 `0.1.4`）。宿主在安装/更新时校验内嵌 SDK 是否兼容；缺省 = 声明该字段之前的旧插件，按现状放行。规则见下文 [兼容声明](#兼容声明)。 |
 | `minHostVersion` | 否 | 插件要求的最低宿主应用版本（如 `1.4.8`）。宿主版本低于它时安装/更新被拒绝并提示升级宿主；缺省 = 不限制。 |
 | `transport` | 否 | 空值按 `http` 处理；外部插件固定 `http`。 |
 | `entrypoint` | 是 | 可执行文件相对路径（相对插件目录），必须是存在的普通文件。 |
@@ -36,8 +36,9 @@
 | `replaces` | 否 | 声明本插件要接管（替换）的宿主核心设施，见下文 [replaces](#replaces)。 |
 | `network` | 否 | 出网策略，见下文 [network](#network)。缺省等价于 `{"proxy":"inherit"}`。 |
 | `credentialSites` | 否 | 本插件使用的站点共享凭证站点 key 列表（如 `["bilibili"]`，站点可任意自取）；凭证按站点存于统一凭证层（规范键 `site.<site>.credentials`，JSON 字段表 `{field: value}`，字段名不限 `cookie`），同站点跨插件共享；插件凭据接口只能读写这里声明过的站点，详见下文 [credentialSites](#credentials)。 |
-| `contributions` | 否 | 界面贡献声明，见 [ui.md](ui.md)。 |
+| `contributions` | 否 | 界面贡献声明，见 [ui.md](ui.md)。其中 `feed.edit` 仅接受富面板（`page`，需要 `ui:custom`），宿主在 `host:init` 里附带当前订阅身份 `feed: {id, title?, url?, type?}`；非 `page` 的 `feed.edit` 贡献会被丢弃并留 warn。 |
 | `views` | 否 | 视图声明，见 [ui.md](ui.md)。 |
+| `sync` | 否 | 同步源通用订阅能力声明（写操作、额外字段、文件夹约束、新增订阅路由），见下文 [sync](#sync)。 |
 
 ## permissions
 
@@ -53,8 +54,9 @@
 | `filters:read` | 读取过滤规则信息。 |
 | `export` | 可通过 `InvokeResult.Files` 产出导出文件。 |
 | `network` | 访问网络（由宿主代抓，只限 `network.hosts` 声明的域名）；bridge `net.get` 与后端 `/api/plugins/:id/net` 都以此为门。 |
+| `sync.source` | 充当同步源（如自托管 Miniflux）：注册并处理 `sync.source` 能力，供宿主拉取（`op=pull`）与回写（`op=push`）订阅和条目状态；用户需在授权面板显式授权后宿主才会调用，详见 [sync-source.md](sync-source.md)。 |
 | `theme.write` | 写入主题（应用 VS Code 配色，按能力 key 派发）。 |
-| `ui:custom` | 自绘界面面板：允许注册 `kind: "custom"` 视图并访问 `/api/plugins/<id>/ui/*` 沙箱资源。 |
+| `ui:custom` | 自绘界面面板：允许注册 `kind: "custom"` 视图、声明 `feed.edit` 等 `page` 富面板并访问 `/api/plugins/<id>/ui/*` 沙箱资源（`host:init` 会携带当前 `entry` / `feed` 上下文）。 |
 | `settings` | **宿主内部词**，不是可向用户授予的能力：不出现在授权面板 / 安装确认清单里。它是 bridge `settings.get/set` 与 `credentials.get/set` 的读写门；写进 manifest 时上传校验与契约自检都放行。 |
 
 两级权限的区别：
@@ -99,7 +101,7 @@
 - 匹配规则：目标 host 等于后缀，或以 `"." + 后缀` 结尾（`bilibili.com` 覆盖 `api.bilibili.com`）。不接受通配符；`*.bilibili.com`、`.bilibili.com` 会被归一化成 `bilibili.com`。
 - **空 / 缺省 = 不允许代抓**：`POST /api/plugins/<id>/net` 直接返回 `plugin_net_hosts_required`。宿主不再按插件 id 内置任何白名单，插件要代抓就必须自己声明。
 - 每一次重定向都按同一份 `hosts` 重新校验；跳到未声明的主机一律拒绝。
-- 私网 / 回环地址始终拦截，与 `hosts` 无关。
+- 私网 / 回环 / 链路本地 / ULA 地址默认拦截；云元数据地址（`169.254.169.254` / `169.254.170.2` / `fd00:ec2::254`）永远拦截。受控私网目标（自建实例）只能由本机用户在插件页通过 `/api/plugins/:id/net/hosts` 显式新增完整 origin 放行，与 `hosts` 声明是两套允许集；详见 [security.md](security.md) §4 受控私网信任模型。
 
 `network.requestHeaders` 声明代抓请求允许附带的附加请求头名（数组，小写，如 `["x-zse-96"]`）：
 
@@ -131,6 +133,30 @@
 - **接口**：`GET/PUT /api/plugins/<id>/credentials`、bridge `credentials.get(site)` / `credentials.set(site, values)`、settings schema `type:"credential"` 字段（`site` + `field`）都按站点 + 字段通用读写，不硬编码字段名。
 - **边界**：统一凭证层只存 `site → 字段值`，不存账号列表、主账号标记、昵称头像、来源标签、同步状态等账号元数据；这类收藏视图模型归宿主收藏模块自有存储。
 - 旧站点键（`site.<site>.cookie` / `site.<site>.cookies` / legacy 评论插件设置键）仅作升级兼容回退读取，新插件按上面的字段表口径使用即可。
+
+## sync
+
+`sync` 段声明插件作为同步源（`sync.source`）时的通用订阅能力。宿主只按这份声明做路由、渲染与约束，不写死任何具体同步源的字段名或语义。
+
+```json
+"sync": {
+  "feedOperations": ["create", "update", "delete"],
+  "allowNestedFolders": false,
+  "feedFields": [
+    { "id": "custom_field", "label": "附加字段", "type": "text", "contexts": ["edit", "create"] }
+  ],
+  "newFeed": { "enabledSettingKey": "sync_enabled" }
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `feedOperations` | 支持的订阅变更操作：`create` / `update` / `delete`；缺省 = 不支持写操作（旧插件只读行为不变）。 |
+| `feedFields` | 额外订阅字段声明：宿主在编辑弹层通用渲染，保存时原样回传插件；字段语义、校验、发送给上游全部由插件负责。`type` ∈ `text` / `textarea` / `select` / `password`；`contexts` ∈ `edit` / `create`，缺省 `["edit"]`；`select` 用 `options` 给候选值。 |
+| `allowNestedFolders` | 是否允许把托管订阅放进嵌套文件夹；`nil` / `true` = 允许，`false` = 只能放顶层文件夹。 |
+| `newFeed` | 新增订阅路由：`enabledSettingKey` 对应插件设置里的开关（switch，值 `"true"`）；开启后宿主把新增订阅先交本插件 `feed.create`。 |
+
+> 只有声明了 `sync.source` 能力并授权的插件，`sync` 段才会被宿主用于订阅写路由；具体 op 载荷与错误码见 [sync-source.md](sync-source.md)。
 
 ## 兼容声明
 

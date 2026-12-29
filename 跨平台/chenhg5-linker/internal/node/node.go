@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -30,11 +31,12 @@ const (
 	TypeWireGuard   = "wireguard"
 	TypeSSH         = "ssh"
 	TypeSnell       = "snell"
+	TypeMieru       = "mieru"
 )
 
 // Types lists every supported protocol type.
 var Types = []string{TypeShadowsocks, TypeVMess, TypeVLESS, TypeTrojan, TypeHysteria2, TypeHysteria, TypeTUIC,
-	TypeAnyTLS, TypeWireGuard, TypeSSH, TypeSnell, TypeSOCKS, TypeHTTP}
+	TypeAnyTLS, TypeWireGuard, TypeSSH, TypeSnell, TypeMieru, TypeSOCKS, TypeHTTP}
 
 // Fingerprints are the uTLS client fingerprints the core knows.
 var Fingerprints = []string{"chrome", "firefox", "edge", "safari", "360", "qq", "ios", "android", "random", "randomized"}
@@ -48,8 +50,8 @@ type Node struct {
 
 	// Credentials. Which fields apply depends on Type.
 	UUID     string `yaml:"uuid,omitempty" json:"uuid,omitempty"`         // vmess, vless, tuic
-	Password string `yaml:"password,omitempty" json:"password,omitempty"` // ss, trojan, hy2, hysteria (auth), tuic, anytls, snell (psk), ssh, socks, http
-	Username string `yaml:"username,omitempty" json:"username,omitempty"` // socks, http, ssh
+	Password string `yaml:"password,omitempty" json:"password,omitempty"` // ss, trojan, hy2, hysteria (auth), tuic, anytls, snell (psk), ssh, socks, http, mieru
+	Username string `yaml:"username,omitempty" json:"username,omitempty"` // socks, http, ssh, mieru
 	Method   string `yaml:"method,omitempty" json:"method,omitempty"`     // ss cipher
 	Plugin   string `yaml:"plugin,omitempty" json:"plugin,omitempty"`     // ss plugin (obfs-local, v2ray-plugin)
 	PluginOp string `yaml:"plugin_opts,omitempty" json:"plugin_opts,omitempty"`
@@ -69,7 +71,7 @@ type Node struct {
 	DownMbps     int    `yaml:"down_mbps,omitempty" json:"down_mbps,omitempty"`
 	// Ports are extra server ports for port hopping (hy2, hysteria), each
 	// a port or a range such as "20000-30000"; HopInterval is how often to
-	// switch (e.g. 30s).
+	// switch (e.g. 30s). For mieru, more ports the server listens on.
 	Ports        []string `yaml:"ports,omitempty" json:"ports,omitempty"`
 	HopInterval  string   `yaml:"hop_interval,omitempty" json:"hop_interval,omitempty"`
 	Congestion   string   `yaml:"congestion,omitempty" json:"congestion,omitempty"` // tuic: bbr, cubic, new_reno
@@ -89,10 +91,16 @@ type Node struct {
 	HostKey              []string `yaml:"host_key,omitempty" json:"host_key,omitempty"`
 	HostKeyAlgorithms    []string `yaml:"host_key_algorithms,omitempty" json:"host_key_algorithms,omitempty"`
 
+	// Mieru settings (Type mieru); Username, Password and Ports apply too.
+	Mieru *Mieru `yaml:"mieru,omitempty" json:"mieru,omitempty"`
+
 	// WireGuard settings (Type wireguard).
 	WireGuard *WireGuard `yaml:"wireguard,omitempty" json:"wireguard,omitempty"`
 	// ShadowTLS wraps a shadowsocks node in a ShadowTLS v2/v3 handshake.
 	ShadowTLS *ShadowTLS `yaml:"shadow_tls,omitempty" json:"shadow_tls,omitempty"`
+	// DNSTT carries the node's connections in a DNS tunnel: the node's
+	// server and port are where the tunnel's server forwards them.
+	DNSTT *DNSTT `yaml:"dnstt,omitempty" json:"dnstt,omitempty"`
 
 	Transport *Transport `yaml:"transport,omitempty" json:"transport,omitempty"`
 	TLS       *TLS       `yaml:"tls,omitempty" json:"tls,omitempty"`
@@ -159,6 +167,9 @@ func (n Node) CredentialFields() []string {
 	}
 	if n.ShadowTLS != nil && n.ShadowTLS.Password != "" {
 		out = append(out, "shadow_tls.password")
+	}
+	if n.DNSTT != nil && n.DNSTT.PublicKey != "" {
+		out = append(out, "dnstt.public_key")
 	}
 	sort.Strings(out)
 	return out
@@ -244,6 +255,104 @@ type ShadowTLS struct {
 	// Unknown keeps keys this version does not know, so saving a profile
 	// written by a newer Linker does not drop them.
 	Unknown map[string]any `yaml:",inline" json:"-"`
+}
+
+// DNSTT is a DNS tunnel (dnstt) that carries a node's connections:
+// queries for names under Domain, which is delegated to the tunnel's
+// server, go to Resolver, and the server forwards every connection to
+// one address, the node's server and port as the tunnel's server sees
+// them (often 127.0.0.1 and a SOCKS5 or SSH port).
+type DNSTT struct {
+	Domain string `yaml:"domain" json:"domain"`
+	// PublicKey is the tunnel server's key, 64 hex digits (server.pub).
+	PublicKey string `yaml:"public_key" json:"public_key"`
+	// Resolver is the DNS server the queries go to, as dns.direct takes
+	// one: "system" (the network's own, the default), "1.1.1.1",
+	// "udp://...", "tcp://...", "tls://..." or "https://...". The queries
+	// never go through a proxy or the tunnel.
+	Resolver string `yaml:"resolver,omitempty" json:"resolver,omitempty"`
+	// Unknown keeps keys this version does not know, so saving a profile
+	// written by a newer Linker does not drop them.
+	Unknown map[string]any `yaml:",inline" json:"-"`
+}
+
+// DNSTTTypes are the types of line a DNS tunnel carries: TCP lines whose
+// server address is not needed for TLS.
+var DNSTTTypes = []string{TypeSOCKS, TypeHTTP, TypeSSH, TypeShadowsocks}
+
+// DNSTTResolvers are the schemes a DNSTT resolver takes.
+var DNSTTResolvers = []string{"udp", "tcp", "tls", "https"}
+
+// ResolverOrSystem is d's resolver, "system" when unset.
+func (d *DNSTT) ResolverOrSystem() string {
+	if r := strings.TrimSpace(d.Resolver); r != "" {
+		return r
+	}
+	return "system"
+}
+
+func (d *DNSTT) validate(typ string, needKey bool) error {
+	if !slices.Contains(DNSTTTypes, typ) {
+		return fmt.Errorf("dnstt carries %s lines, not %s", strings.Join(DNSTTTypes, ", "), typ)
+	}
+	if err := checkDNSTTDomain(d.Domain); err != nil {
+		return err
+	}
+	if needKey || d.PublicKey != "" {
+		if k, err := hex.DecodeString(d.PublicKey); err != nil || len(k) != 32 {
+			return errors.New("dnstt public_key is the server's key in 64 hex digits")
+		}
+	}
+	r := d.ResolverOrSystem()
+	if r == "system" || r == "local" {
+		return nil
+	}
+	bad := fmt.Errorf("dnstt resolver %q: want system, an address, or %s://", r, strings.Join(DNSTTResolvers, ":// "))
+	u := r
+	if !strings.Contains(u, "://") {
+		u = "udp://" + u
+	}
+	p, err := url.Parse(u)
+	if err != nil || !slices.Contains(DNSTTResolvers, p.Scheme) || p.Hostname() == "" {
+		return bad
+	}
+	if port := p.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return bad
+		}
+	}
+	return nil
+}
+
+// checkDNSTTDomain checks a tunnel domain: a DNS name, with room for data
+// in the names under it.
+func checkDNSTTDomain(domain string) error {
+	d := strings.TrimSuffix(strings.TrimSpace(domain), ".")
+	if d == "" {
+		return errors.New("dnstt needs a domain")
+	}
+	for _, l := range strings.Split(d, ".") {
+		if l == "" || len(l) > 63 {
+			return fmt.Errorf("dnstt domain %q is not a DNS name", domain)
+		}
+	}
+	if DNSTTRoom(d) < 80 {
+		return fmt.Errorf("dnstt domain %q is too long to carry data", domain)
+	}
+	return nil
+}
+
+// DNSTTRoom is how many bytes of data one query under domain carries:
+// what is left of a name's 255 bytes after the domain, in base32, less
+// dnstt's header. The tunnel needs 80.
+func DNSTTRoom(domain string) int {
+	room := 255 - 1
+	for _, l := range strings.Split(strings.TrimSuffix(domain, "."), ".") {
+		room -= len(l) + 1
+	}
+	room = room * 63 / 64 // a length byte for every 63
+	room = room * 5 / 8   // base32
+	return room - 8 - 1 - 3 - 1
 }
 
 // ECH is TLS Encrypted Client Hello.
@@ -378,6 +487,10 @@ func (n *Node) Validate() error {
 		if err := n.WireGuard.validate(need); err != nil {
 			return fmt.Errorf("node %q: %w", n.Name, err)
 		}
+	case TypeMieru:
+		if err := n.validateMieru(need); err != nil {
+			return err
+		}
 	case TypeSOCKS, TypeHTTP:
 	default:
 		return fmt.Errorf("node %q: unsupported type %q", n.Name, n.Type)
@@ -396,6 +509,14 @@ func (n *Node) Validate() error {
 	for _, p := range n.Ports {
 		if _, _, err := PortRange(p); err != nil {
 			return fmt.Errorf("node %q: ports: %w", n.Name, err)
+		}
+	}
+	if d := n.DNSTT; d != nil {
+		if err := d.validate(n.Type, need); err != nil {
+			return fmt.Errorf("node %q: %w", n.Name, err)
+		}
+		if n.ShadowTLS != nil || (n.TLS != nil && n.TLS.Enabled) {
+			return fmt.Errorf("node %q: a line over dnstt has no shadow_tls or tls", n.Name)
 		}
 	}
 	if st := n.ShadowTLS; st != nil {

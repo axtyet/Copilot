@@ -220,6 +220,26 @@ func TestPluginData_PluginNotFoundOrDisabled(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrPluginDisabled)
 }
 
+// TestPluginData_PreservedAcrossDisableEnable 通用插件数据生命周期：停用期间禁止读写自己的数据，
+// 但已存数据不删除，重新启用后原值可读。
+func TestPluginData_PreservedAcrossDisableEnable(t *testing.T) {
+	svc, registry, repo := newPluginDataService(t)
+	ctx := context.Background()
+
+	require.NoError(t, svc.PutData(ctx, "demo", "ui-prefs", "draft", `{"open":true}`, 0))
+	require.True(t, registry.SetEnabled("demo", false))
+	_, err := svc.GetData(ctx, "demo", "ui-prefs", "draft", 0)
+	require.ErrorIs(t, err, service.ErrPluginDisabled, "停用期间不可读写插件数据")
+	count, err := repo.Count(ctx, "demo")
+	require.NoError(t, err)
+	require.Equal(t, 1, count, "停用不删除插件数据")
+
+	require.True(t, registry.SetEnabled("demo", true))
+	value, err := svc.GetData(ctx, "demo", "ui-prefs", "draft", 0)
+	require.NoError(t, err)
+	require.Equal(t, `{"open":true}`, value, "重新启用后数据原样恢复")
+}
+
 // TestPluginData_EntryIsolation 条目级作用域在 service 层隔离：跨条目读不到、列举不到，
 // 删某条目 collection 不牵连别的条目（P4-1）。
 func TestPluginData_EntryIsolation(t *testing.T) {

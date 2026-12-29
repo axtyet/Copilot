@@ -138,6 +138,27 @@ func TestMenuBarStyleSetting(t *testing.T) {
 	}
 	want("older client", s, api.MenuBarIconSpeed, 1)
 
+	// What the speed counts is its own choice, on every desktop.
+	proxied, direct := api.MenuBarTrafficProxied, "direct"
+	if got := s.MenuBarTraffic(); got != api.MenuBarTrafficAll {
+		t.Fatalf("the speed counts %q by default", got)
+	}
+	patch(s, api.SettingsPatch{MenuBarSpeedTraffic: &proxied, DryRun: true})
+	if got := s.MenuBarTraffic(); got != api.MenuBarTrafficAll {
+		t.Fatalf("a dry run changed it to %q", got)
+	}
+	patch(s, api.SettingsPatch{MenuBarSpeedTraffic: &proxied})
+	if re := open(app); re.MenuBarTraffic() != proxied || *re.Settings().MenuBarSpeedTraffic != proxied {
+		t.Fatalf("after a restart it counts %q", re.MenuBarTraffic())
+	}
+	want("with another speed", s, api.MenuBarIconSpeed, 1)
+	if _, err := s.PatchSettings(api.SettingsPatch{MenuBarSpeedTraffic: &direct}); err == nil {
+		t.Fatal("accepted an unknown traffic")
+	}
+	if _, err := open("").PatchSettings(api.SettingsPatch{MenuBarSpeedTraffic: &proxied}); err == nil {
+		t.Fatal("accepted outside the app")
+	}
+
 	for _, bad := range []api.SettingsPatch{{MenuBarStyle: &odd}, {MenuBarSpeedLines: &three}} {
 		if _, err := s.PatchSettings(bad); err == nil {
 			t.Fatalf("accepted %+v", bad)

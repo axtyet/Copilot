@@ -1,7 +1,7 @@
 import Foundation
 
 /// 封面地址升级：书源搜索列表里的封面常常是缩略图（`_s` / `_thumb` / `150x200` / `w=120` 等），
-/// 推荐页轮播、沉浸背景与刮削补全后的封面需要超清大图，这里把常见缩略图规则改回大图 / 原图。
+/// 推荐页轮播与列表封面需要大图，这里把常见缩略图规则改回大图 / 原图。
 /// 只做无损的 URL 规则改写，改不动时原样返回，不会拼出无效地址。
 enum RecommendationCoverURL {
     static func upscale(_ raw: String?) -> String? {

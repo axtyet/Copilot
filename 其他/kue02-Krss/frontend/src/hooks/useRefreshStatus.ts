@@ -110,6 +110,7 @@ export function useRefreshStatus() {
       void requestEntriesHeadSync(queryClient);
       queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
       queryClient.invalidateQueries({ queryKey: ["feeds"] });
+      queryClient.invalidateQueries({ queryKey: ["feed-stats"] });
       // 「共 N 条」标识：刷新并入了新条目，总数要跟着涨，别等 staleTime 过期。
       queryClient.invalidateQueries({ queryKey: ["entries", "count"] });
       prevCompletedRef.current = null;
@@ -125,6 +126,7 @@ export function useRefreshStatus() {
         void requestEntriesHeadSync(queryClient);
         queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
         queryClient.invalidateQueries({ queryKey: ["feeds"] });
+        queryClient.invalidateQueries({ queryKey: ["feed-stats"] });
         queryClient.invalidateQueries({ queryKey: ["entries", "count"] });
       }
     }

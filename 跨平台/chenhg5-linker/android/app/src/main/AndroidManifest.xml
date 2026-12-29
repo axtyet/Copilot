@@ -107,6 +107,12 @@
             </intent-filter>
         </receiver>
 
+        <!-- Updates subscriptions while Linker is not open. -->
+        <service
+            android:name=".SubscriptionJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- The Quick Settings tile: connect and disconnect, with the line. -->
         <service
             android:name=".LinkerTileService"

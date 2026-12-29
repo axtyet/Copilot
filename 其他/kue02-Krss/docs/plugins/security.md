@@ -102,7 +102,8 @@
 - 中间件只在以下两条路径放行插件 token，且 token 换回的插件 id **必须等于路径里的 id**（一枚 token 只能碰自己）：
   - `GET/PUT/DELETE /api/plugins/<自己>/data/...`（插件专属 KV）
   - `POST /api/plugins/<自己>/net`（宿主代抓出网）
-- 其余路由（`/settings`、`/net/audit`、`/entries`、市场 / 授权 / 凭证接口等）一律要登录态 JWT，插件 token 不认。
+- 其余路由（`/settings`、`/net/audit`、`/net/hosts`、`/entries`、市场 / 授权 / 凭证接口等）一律要登录态 JWT，插件 token 不认。
+- 用户显式放行主机的读写接口 `GET/POST/DELETE /api/plugins/:id/net/hosts` 挂在 JWT 登录态组里，只能由本机用户在插件页操作；插件进程自己不能调。
 - socket 上每个请求都校验 `X-Krss-Plugin-Token`；token 每次 spawn 重新生成，停用 / 崩溃后旧 token 失效。
 
 ### 2.6 包签名与本地上传确认
@@ -127,7 +128,7 @@
 
 | 方案 | 现状 | 本批决定 |
 | --- | --- | --- |
-| macOS `sandbox-exec`（seatbelt） | 本机 `/usr/bin/sandbox-exec` 存在且可执行。宿主在 spawn 时外层套受限 profile：`allow default` 打底（保证 Go / Node 运行库、动态链接器、证书读取不被误伤），再 deny 宿主数据目录（数据库 / 配置 / 其它插件目录）与**整个用户家目录**（`~/Library`、`~/Documents`、`~/Downloads`、`~/Desktop`、`~/Pictures` 等全部内容读写），最后 re-allow 插件自身目录；同时 `(deny network-outbound (remote ip "localhost:*"))` 封回环出站、`(deny network-inbound)` 封 TCP 入站（只对插件自身 `plugin.sock` 一条 Unix socket 放行入站/出站）、`(deny process-fork)` 封子进程派生。公网直连保留：官方 bark 推送、B 站/知乎扫码登录直接用 `net/http`，不走宿主 `/net`；非回环私网地址的出站无法用 seatbelt 按网段过滤，是已承认的残留（见 §4）。路径经 `EvalSymlinks` 解析真实路径（`/tmp`→`/private/tmp`，否则 deny 不命中）；对数据目录与家目录放行 `file-read-metadata`（stat / 遍历），仅拒绝内容读写，避免 `getcwd` 解析父链 EPERM 导致脚本起不来 | **已启用（best-effort）**：`sandbox-exec` 不存在 / profile 生成失败时退回 §2.3 环境隔离 + 无 OS 文件沙箱直启，记 warn，不阻断启动 |
+| macOS `sandbox-exec`（seatbelt） | 本机 `/usr/bin/sandbox-exec` 存在且可执行。宿主在 spawn 时外层套受限 profile：`allow default` 打底（保证 Go / Node 运行库、动态链接器、证书读取不被误伤），再 deny 宿主数据目录（数据库 / 配置 / 其它插件目录）与**整个用户家目录**（`~/Library`、`~/Documents`、`~/Downloads`、`~/Desktop`、`~/Pictures` 等全部内容读写），最后 re-allow 插件自身目录；同时 `(deny network-outbound (remote ip "localhost:*"))` 封回环出站，但**精确放行宿主自身 HTTP API 的回环端口**（由 `KRSS_PLUGIN_API` 推导，例如 `http://127.0.0.1:<port>`，仅当端口为 1–65535 数字时生成 `(allow network-outbound (remote ip "localhost:<port>"))`；插件经该端口回调 `/api/plugins/<自己>/{data,net}`，由 token 中间件限制只能访问自己），其它回环端口仍拒绝；`(deny network-inbound)` 封 TCP 入站（只对插件自身 `plugin.sock` 一条 Unix socket 放行入站/出站）、`(deny process-fork)` 封子进程派生。公网直连保留：官方 bark 推送、B 站/知乎扫码登录直接用 `net/http`，不走宿主 `/net`；非回环私网地址的出站无法用 seatbelt 按网段过滤，是已承认的残留（见 §4）。路径经 `EvalSymlinks` 解析真实路径（`/tmp`→`/private/tmp`，否则 deny 不命中）；对数据目录与家目录放行 `file-read-metadata`（stat / 遍历），仅拒绝内容读写，避免 `getcwd` 解析父链 EPERM 导致脚本起不来 | **已启用（best-effort）**：`sandbox-exec` 不存在 / profile 生成失败时退回 §2.3 环境隔离 + 无 OS 文件沙箱直启，记 warn，不阻断启动 |
 | Windows Job Object | `CreateJobObject` + `SetInformationJobObject`（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` \| `JOB_OBJECT_LIMIT_PROCESS_MEMORY`，单进程内存上限 2 GiB）+ `OpenProcess` 后 `AssignProcessToJobObject`；句柄存在 `externalPluginProcess.jobHandle`，`cleanupPluginProc` 关闭句柄触发残留进程回收 | **已落地**（仅 `GOOS=windows` 交叉编译验证；本机无法跑 Windows 测试，见 §5） |
 | Linux Landlock / namespaces / bwrap | 需要内核 5.13+ 与 syscall / 挂载命名空间接线；隔离文件系统需部署模型配合 | **未做**；Linux 目前仅有 §2.3 环境变量隔离 + rlimit（`RLIMIT_AS` / `NPROC=4096` 粗上限） |
 | Linux cgroup v2 | `SysProcAttr.CgroupFD` 可把进程放进 cgroup 做内存 / CPU 强限；需宿主创建 cgroup 并传 fd | 本轮不做；是 Linux 侧资源强限的后续方向 |
@@ -144,7 +145,8 @@
 3. **macOS 资源上限缺口**：`RLIMIT_AS` / `DATA` 不可设、`RLIMIT_RSS` 不强制、`RLIMIT_NPROC`
    按系统 UID 计费不宜收紧；内存由采样式 RSS 看门狗兜底（有采样间隔与口径局限）。进程派生由 seatbelt
    `(deny process-fork)` 直接阻断（插件不能 fork / exec 子进程）；回环出站与 TCP 入站由 seatbelt 阻断，
-   只留自身 `plugin.sock`。公网直连保留（官方插件直接用 net/http）；**非回环私网地址的出站 seatbelt 无法按网段过滤**
+   只留自身 `plugin.sock` 与宿主自身 HTTP API 的精确回环端口（用于插件回调宿主 `/data`、`/net`，token 限制只能访问自己），
+   其它回环端口仍拒绝。公网直连保留（官方插件直接用 net/http）；**非回环私网地址的出站 seatbelt 无法按网段过滤**
    （只支持 `*` 或 `localhost`），需要走 `/net` 的插件不能用沙箱强行封网，此残留见 §4 第 5 条。
    非 macOS 平台没有对应 OS 级网络 / 进程限制（见本节第 1 条）。
 4. **Windows 测试覆盖**：Job Object 代码仅经 `GOOS=windows GOARCH=amd64 go build` / vet 编译验证，
@@ -154,6 +156,22 @@
    hostname 做本地 DNS 解析并逐个校验私网 / 回环 / 链路本地 / 元数据等地址，重定向每跳重复校验，
    解析失败按 fail-closed 拒绝。**残留边界**：代理侧自行解析、或前置解析与代理连接之间发生
    DNS rebinding，宿主都看不到代理最终连接的 IP，这一层窗口宿主无法闭环；见设计文档 §10.3。
+
+   **受控私网信任模型（迁移 82）**：宿主允许把「用户显式新增的完整 origin」作为第二类放行主机，与
+   manifest 声明的主机后缀并列，专门用于放行解析到 loopback / 私网 / 链路本地 / ULA 的自建实例
+   （自建 RSSHub、Bark 等）。判定口径：
+   - **云元数据地址永远拒绝**：`169.254.169.254`、`169.254.170.2`、`fd00:ec2::254` 即使出现在
+     用户主机里仍按 SSRF 拦截，拨号期复核同样拒绝。
+   - **其余受限地址仅用户 origin 精确命中才放行**：被 `IsBlockedIP` 判为回环 / 私网 / 链路本地 /
+     ULA / 未指定 / 组播的 IP，仅当请求 URL 的规范 origin（scheme://host[:port]）精确命中该插件的
+     用户主机列表才过；声明主机后缀不覆盖受限地址。
+   - **多 IP 全部满足**：一个域名有多条 A/AAAA 记录时，逐条都要满足上述规则，混入一条内网地址即
+     fail-closed 拒绝。
+   - **重定向每跳同规则**：302 目标重新过授权门 + 白名单 + IP 校验，先公网后内网的跳转被拦。
+   - **前置条件不变**：插件必须已启用、已授予 `network` 权限；用户主机按插件隔离，卸载插件时级联
+     清理，每插件上限 50 条。审计记录区分本次放行走的是声明主机还是用户主机（`viaUserHost`）。
+   - **边界**：受控私网放行只在宿主本地解析 + 直连腿拨号期复核两道有效；代理腿与 rebinding 窗口的
+     残留边界同上一段。
 6. **代理凭据**：虽已剥离 URL 内嵌 userinfo，但插件仍可读自己的环境变量；任何进环境变量的敏感值都不应视为对插件保密。
 7. **Linux 进程数限制仅为粗上限**：`RLIMIT_NPROC = 4096` 按真实 UID 全量进程 / 线程计费，既包含同机其它进程，也无法阻止插件在限额内派生大量子进程；精确的每插件进程数强限需后续 cgroup v2 `pids.max`（当前未做）。
 
@@ -168,6 +186,8 @@
   被拒（`operation not permitted`），读插件自身目录内 helper 成功放行。
 - `TestPluginSandbox_BlocksHomeNetworkForkAllowsSocket`：整个家目录（Library / Documents / Downloads / Desktop）
   枚举与写入被拒；直连本地 TCP、fork 子进程均 `operation not permitted`；自身目录读写与自身 `plugin.sock` 放行。
+- `TestPluginSandbox_AllowsHostAPILoopbackOnly`：传入 `KRSS_PLUGIN_API` 回环基址后，仅该精确端口可连，
+  其它回环端口仍 `operation not permitted`；空 / 非回环 / 非 http / 非法端口不生成放行规则。
 - `TestMemoryWatchdog_KillsOverLimit`：RSS 看门狗对超阈值进程组整组 `SIGKILL`，`Wait` 回收后退出。
 - `TestPluginHost_ProcessGroupIsolated`：插件 pgid = 子进程 pid，且与宿主进程组不同。
 - `TestPluginHost_StopKillsGrandchildren`：插件 fork 的 `sleep` 孙进程在停用后随整组被杀。

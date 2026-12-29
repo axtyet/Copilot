@@ -9,6 +9,10 @@ final class AboutContributorUITests: XCTestCase {
         app.launchArguments = ["-ui-testing", "-ui-test-home-dock", "-ui-test-reset-navigation",
                                "-app.skin", theme == "classic" ? "classic" : "refined",
                                "-app.theme", "builtin.\(theme)", "-app.appearance", appearance]
+        // 显式选择包含设置页的自定义布局，避免依赖默认的五个入口。
+        let items = #"[{"id":"shelf","isEnabled":true},{"id":"discover","isEnabled":true},{"id":"settings","isEnabled":true},{"id":"recommend","isEnabled":false}]"#
+        app.launchArguments += ["-ui.homeDock.items.v2", String(decoding: try JSONEncoder().encode(items), as: UTF8.self),
+                                "-ui.homeDock.migration.recommendDefault.v1", "1"]
         if largeText {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
         }

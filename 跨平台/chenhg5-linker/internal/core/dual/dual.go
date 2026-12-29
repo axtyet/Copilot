@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"syscall"
@@ -360,6 +361,14 @@ func (d *Core) Download(ctx context.Context, outbound, url string, max int64) (i
 		return f.Download(ctx, outbound, url, max)
 	}
 	return 0, 0, errors.New("this core cannot measure downloads")
+}
+
+// LookupDirect implements core.DirectLookup on the core in use.
+func (d *Core) LookupDirect(ctx context.Context, name string) ([]netip.Addr, error) {
+	if r, ok := d.cur().(core.DirectLookup); ok {
+		return r.LookupDirect(ctx, name)
+	}
+	return nil, errors.New("this core cannot look names up directly")
 }
 
 // QueryDNS implements core.DNSResolver on the core in use.

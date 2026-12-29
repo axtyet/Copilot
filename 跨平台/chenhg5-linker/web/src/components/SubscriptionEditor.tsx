@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { ArrowRight, Plus, X } from "lucide-react";
 import { api, type RenameRule, type Subscription, type SubscriptionPreview, type SubscriptionSet, type ChangeItem } from "../api";
 import { useT } from "../i18n";
-import { Modal, Switch, useToast } from "./ui";
+import { Checkbox, Modal, Switch, useToast } from "./ui";
 
 // Ready-made renames for the commonest clutter in provider names.
 const presets: { key: "prefix" | "rate"; rule: RenameRule }[] = [
@@ -45,12 +45,16 @@ export function SubscriptionEditor({ sub, onClose, onDone }: { sub: Subscription
   const [flag, setFlag] = useState(!!sub.flag);
   const [ua, setUA] = useState(sub.user_agent ?? "");
   const [via, setVia] = useState(sub.update_via ?? "");
+  const [rg, setRG] = useState(!!sub.rules_and_groups);
+  // Bring back the groups of it the person removed.
+  const [restore, setRestore] = useState(false);
   const [preview, setPreview] = useState<SubscriptionPreview>();
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
 
   const newName = name.trim() !== sub.name ? name.trim() : undefined;
-  const req = (): SubscriptionSet => ({ name: sub.name, interval: interval || "0", filter, exclude, rename: rename.filter((r) => r.pattern), flag, user_agent: ua.trim(), update_via: via, new_name: newName });
+  const req = (): SubscriptionSet => ({ name: sub.name, interval: interval || "0", filter, exclude, rename: rename.filter((r) => r.pattern), flag, user_agent: ua.trim(), update_via: via, new_name: newName,
+    rules_and_groups: rg !== !!sub.rules_and_groups ? rg : undefined, skip_groups: restore ? [] : undefined });
 
   // A new name: ask the daemon (dry run) what follows it, before saving.
   useEffect(() => {
@@ -88,7 +92,10 @@ export function SubscriptionEditor({ sub, onClose, onDone }: { sub: Subscription
       toast.ok(changeText(ch, t));
       toast.warn(ch.warnings);
       // A new User-Agent or way to update: download it again that way.
-      onDone(!ch.dry_run && (ua.trim() !== (sub.user_agent ?? "") || via !== (sub.update_via ?? "")) ? (newName ?? sub.name) : undefined);
+      // Turned on with no rules or groups kept from the last download (one
+      // before this Linker kept them): download it again too.
+      const again = ua.trim() !== (sub.user_agent ?? "") || via !== (sub.update_via ?? "") || (rg && !sub.rules_and_groups && !sub.routing);
+      onDone(!ch.dry_run && again ? (newName ?? sub.name) : undefined);
     } catch (e) {
       toast.fail(e);
     } finally {
@@ -208,6 +215,23 @@ export function SubscriptionEditor({ sub, onClose, onDone }: { sub: Subscription
           <span className="w-24 shrink-0">{t("subEdit.flag")}</span>
           <Switch label={t("subEdit.flag")} on={flag} onChange={setFlag} />
           <span className="text-[12px] text-muted">{t("subEdit.flagHint")}</span>
+        </div>
+        <div data-sub-rg>
+          <div className="flex items-center gap-3">
+            <span className="w-24 shrink-0">{t("subEdit.rg")}</span>
+            <Switch label={t("subEdit.rgSwitch")} on={rg} onChange={setRG} />
+            <span className="text-[12px]">{t("subEdit.rgSwitch")}</span>
+          </div>
+          <div className="ms-[108px] mt-1 text-[12px] text-muted">
+            {t("subEdit.rgNote")}{" "}
+            {sub.routing ? t("subEdit.rgHas", { groups: sub.routing_groups ?? 0, rules: sub.routing_rules ?? 0 }) : t("subEdit.rgNone")}
+          </div>
+          {rg && (sub.skip_groups?.length ?? 0) > 0 && (
+            <label className="ms-[108px] mt-1.5 flex items-center gap-2 text-[12px]" data-sub-restore>
+              <Checkbox checked={restore} onChange={(e) => setRestore(e.target.checked)} />
+              <span>{t("subEdit.rgRestore", { names: sub.skip_groups!.join(", ") })}</span>
+            </label>
+          )}
         </div>
 
         <div className="rounded-lg border border-line">

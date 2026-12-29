@@ -521,15 +521,15 @@ describe("NetworkSettings · 代理配置折叠", () => {
     expect(body.id).toBe("proxy-config-body");
   });
 
-  it("旧元素已移除：无 Server 图标、GroupLabel 分组标题、顶部文字链", async () => {
+  it("代理配置头保留 Server 图标，无 GroupLabel 分组标题与顶部文字链", async () => {
     const { container } = renderSettings();
     await screen.findByRole("button", {
       name: /HTTP · 127\.0\.0\.1:7890/,
     });
     const card = container.querySelector('[data-testid="proxy-config-card"]');
     expect(card).toBeTruthy();
-    // 旧 Server 图标（lucide 类名 lucide-server）
-    expect(card!.querySelector(".lucide-server")).toBeNull();
+    // 原来的 Server 图标（lucide 类名 lucide-server）
+    expect(card!.querySelector(".lucide-server")).toBeTruthy();
     // 旧 GroupLabel 分组小标题（uppercase 样式类）
     expect(card!.querySelector("[class*='uppercase']")).toBeNull();
     // 旧顶部文字链 / 外链

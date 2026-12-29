@@ -38,13 +38,22 @@ enum TunnelSwitch {
         #else
         guard let manager = try await manager() else { throw NotSetUp() }
         if on {
-            if !manager.isEnabled {
+            // The app's rules for the kill switch and the Wi-Fi networks
+            // where Linker is off (OnDemand in the app) hold again.
+            let rules = !(manager.onDemandRules ?? []).isEmpty
+            if !manager.isEnabled || manager.isOnDemandEnabled != rules {
                 manager.isEnabled = true
+                manager.isOnDemandEnabled = rules
                 try await manager.saveToPreferences()
                 try await manager.loadFromPreferences()
             }
             try manager.connection.startVPNTunnel()
         } else {
+            // First, or iOS would bring the tunnel straight back.
+            if manager.isOnDemandEnabled {
+                manager.isOnDemandEnabled = false
+                try await manager.saveToPreferences()
+            }
             manager.connection.stopVPNTunnel()
         }
         #endif

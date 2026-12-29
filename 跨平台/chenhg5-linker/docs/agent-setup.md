@@ -90,8 +90,11 @@ linker skill install
 ```
 
 This writes `SKILL.md` to `~/.claude/skills/linker/` and/or `~/.codex/skills/linker/` (every
-agent found on this computer; `--agent claude` or `--agent codex` to pick). It teaches future
-sessions how to use Linker safely. The current session can read it with `linker skill show`.
+agent found on this computer), and to `~/.agents/skills/linker/` when `~/.agents/skills`
+already exists (the output notes it). `--agent claude`, `--agent codex` or `--agent universal`
+picks one; `universal` is the shared `~/.agents/skills` that several agents read, and is created
+if needed. `--dry-run` shows what would be written. It teaches future sessions how to use Linker
+safely. The current session can read it with `linker skill show`.
 
 ## 3. Optional: connect over MCP
 

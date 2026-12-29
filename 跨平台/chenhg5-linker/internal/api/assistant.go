@@ -14,6 +14,14 @@ type Assistant struct {
 	Model    string `json:"model"`
 	BaseURL  string `json:"base_url,omitempty"` // openai only
 	Effort   string `json:"effort,omitempty"`   // anthropic only: low, medium, high
+	// OpenAIAPI is the openai provider's request format: auto (Chat
+	// Completions, and the Responses API for a model the service sends
+	// there), chat_completions or responses. ReasoningEffort is what it
+	// sends as the reasoning effort ("": the service's default).
+	// ResponsesModels are the models auto found need the Responses API.
+	OpenAIAPI       string   `json:"openai_api,omitempty"`
+	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
+	ResponsesModels []string `json:"responses_models,omitempty"`
 	// KeySet says whether a key is saved for Provider; KeySets for each.
 	KeySet  bool            `json:"key_set"`
 	KeySets map[string]bool `json:"key_sets"`
@@ -77,14 +85,19 @@ type AssistantUsage struct {
 
 // AssistantSettings is PATCH /v1/assistant: fields left out keep their value.
 type AssistantSettings struct {
-	Enabled        *bool    `json:"enabled,omitempty"`
-	Provider       *string  `json:"provider,omitempty"`
-	Model          *string  `json:"model,omitempty"`
-	BaseURL        *string  `json:"base_url,omitempty"`
-	Effort         *string  `json:"effort,omitempty"`
-	BudgetUSDMonth *float64 `json:"budget_usd_month,omitempty"`
-	LANWeb         *bool    `json:"lan_web,omitempty"`
-	DryRun         bool     `json:"dry_run,omitempty"`
+	Enabled  *bool   `json:"enabled,omitempty"`
+	Provider *string `json:"provider,omitempty"`
+	Model    *string `json:"model,omitempty"`
+	BaseURL  *string `json:"base_url,omitempty"`
+	Effort   *string `json:"effort,omitempty"`
+	// OpenAIAPI: auto, chat_completions or responses. ReasoningEffort:
+	// none, minimal, low, medium, high, xhigh, or "" for the service's
+	// default.
+	OpenAIAPI       *string  `json:"openai_api,omitempty"`
+	ReasoningEffort *string  `json:"reasoning_effort,omitempty"`
+	BudgetUSDMonth  *float64 `json:"budget_usd_month,omitempty"`
+	LANWeb          *bool    `json:"lan_web,omitempty"`
+	DryRun          bool     `json:"dry_run,omitempty"`
 }
 
 // AssistantKey is POST /v1/assistant/key. With DryRun the key is checked

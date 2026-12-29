@@ -309,24 +309,38 @@ struct ReaderQuickSettingsPanel: View {
                 .accessibilityIdentifier("reader.quickSettings.scopeNotice")
             }
 
-            // 字号与字重（加粗/变细）统一控制区；传入新绑定时追加字距、段距
-            VStack(spacing: 10) {
-                ReaderTypographyStepperRow(title: "字号", value: fontSize,
-                    range: ReaderTypographyLimits.fontSize, step: 1,
-                    onCommit: { fontSize = $0 }, onEditingChanged: { _ in })
-                ReaderTypographyStepperRow(title: "字重", value: fontWeight,
-                    range: ReaderTypographyLimits.fontWeight, step: 1,
-                    onCommit: { fontWeight = $0 }, onEditingChanged: { _ in })
+            // 两行两列紧凑步进卡（字号 / 字重 + 字距 / 段距），复用 ReaderCompactQuickStepper 支持点数值原位输入。
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    ReaderCompactQuickStepper(title: "字号", value: $fontSize,
+                        range: ReaderTypographyLimits.fontSize, step: 1,
+                        accessibilityIdentifierPrefix: "reader.quickSettings.fontSize")
+                    trayVerticalDivider
+                    ReaderCompactQuickStepper(title: "字重", value: $fontWeight,
+                        range: ReaderTypographyLimits.fontWeight, step: 1,
+                        accessibilityIdentifierPrefix: "reader.quickSettings.fontWeight")
+                }
                 if let wordSpacing, let paragraphSpacing {
-                    ReaderTypographyStepperRow(title: "字距", value: wordSpacing.wrappedValue,
-                        range: ReaderTypographyLimits.wordSpacing, step: 0.5,
-                        onCommit: { wordSpacing.wrappedValue = $0 }, onEditingChanged: { _ in },
-                        allowsDecimal: true)
-                    ReaderTypographyStepperRow(title: "段距", value: paragraphSpacing.wrappedValue,
-                        range: ReaderTypographyLimits.paragraphSpacing, step: 1,
-                        onCommit: { paragraphSpacing.wrappedValue = $0 }, onEditingChanged: { _ in })
+                    ReaderSettingsDivider()
+                    HStack(spacing: 0) {
+                        ReaderCompactQuickStepper(title: "字距", value: wordSpacing,
+                            range: ReaderTypographyLimits.wordSpacing, step: 0.5, allowsDecimal: true,
+                            accessibilityIdentifierPrefix: "reader.quickSettings.wordSpacing")
+                        trayVerticalDivider
+                        ReaderCompactQuickStepper(title: "段距", value: paragraphSpacing,
+                            range: ReaderTypographyLimits.paragraphSpacing, step: 1,
+                            accessibilityIdentifierPrefix: "reader.quickSettings.paragraphSpacing")
+                    }
                 }
             }
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(ReaderSettingsStyle.controlBackground)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(Color.black.opacity(0.52), lineWidth: 1.2)
+                    )
+            )
             .padding(.horizontal, AppSpacing.large)
             .padding(.top, AppSpacing.standard)
             .padding(.bottom, 14)
@@ -451,6 +465,10 @@ struct ReaderCompactQuickStepper: View {
         .accessibilityIdentifier(accessibilityIdentifierPrefix)
     }
 
+    private var accentColor: Color {
+        AppSkinLayout.active.readerSettings.isInk ? InkReader.accent : ReaderSettingsStyle.accent
+    }
+
     @ViewBuilder
     private var valueControl: some View {
         if editingText != nil {
@@ -464,8 +482,8 @@ struct ReaderCompactQuickStepper: View {
             .appChromeFont(size: 16, weight: .semibold)
             .foregroundStyle(InkReader.text)
             .frame(width: 40, height: 36)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(InkReader.accentSoft))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(InkReader.accent, lineWidth: 1.2))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(accentColor.opacity(0.16)))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(accentColor, lineWidth: 1.2))
             .onSubmit { commitEditing() }
             .onChange(of: fieldFocused) { focused in
                 if !focused { commitEditing() }
@@ -2219,16 +2237,6 @@ enum ReaderSettingsStyle {
         accent
     }
 
-    static var thumbGradient: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color(red: 0.38, green: 0.38, blue: 0.38),
-                Color(red: 0.24, green: 0.24, blue: 0.24)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
 }
 
 struct ReaderThemeTextureView: View {
@@ -2367,117 +2375,6 @@ struct ReaderTypographySectionPicker: View {
     }
 }
 
-/// iOS 15-compatible wrapping horizontal chip container for footer multi-select toggles.
-private struct ReaderFlowChipItem: Identifiable {
-    let id: String
-    let title: String
-    let isSelected: Bool
-    let accessibilityID: String
-    let onToggle: () -> Void
-}
-
-private struct ReaderFlowChipHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-private struct ReaderFlowChipContainer: View {
-    let items: [ReaderFlowChipItem]
-    var horizontalSpacing: CGFloat = 8
-    var verticalSpacing: CGFloat = 8
-
-    @State private var measuredHeight: CGFloat = 44
-
-    var body: some View {
-        GeometryReader { geometry in
-            generateContent(in: geometry.size.width)
-                .background(
-                    GeometryReader { contentGeo in
-                        Color.clear.preference(key: ReaderFlowChipHeightKey.self, value: contentGeo.size.height)
-                    }
-                )
-        }
-        .frame(height: max(measuredHeight, 44))
-        .onPreferenceChange(ReaderFlowChipHeightKey.self) { height in
-            if height > 0, abs(height - measuredHeight) > 0.5 {
-                measuredHeight = height
-            }
-        }
-    }
-
-    private func generateContent(in availableWidth: CGFloat) -> some View {
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-        let maxWidth = max(availableWidth, 120)
-
-        return ZStack(alignment: .topLeading) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                chipButton(item)
-                    .padding(.trailing, horizontalSpacing)
-                    .padding(.bottom, verticalSpacing)
-                    .alignmentGuide(.leading) { dimension in
-                        if abs(width - dimension.width) > maxWidth {
-                            width = 0
-                            height -= dimension.height
-                        }
-                        let result = width
-                        if index == items.count - 1 {
-                            width = 0
-                        } else {
-                            width -= dimension.width
-                        }
-                        return result
-                    }
-                    .alignmentGuide(.top) { _ in
-                        let result = height
-                        if index == items.count - 1 {
-                            height = 0
-                        }
-                        return result
-                    }
-            }
-        }
-    }
-
-    private func chipButton(_ item: ReaderFlowChipItem) -> some View {
-        let accent = ReaderSettingsStyle.accent
-        let isInk = AppSkinLayout.active.readerSettings.isInk
-        let unselectedFill = isInk ? InkReader.fill : ReadingChromeStyle.wellFill
-        let unselectedText = isInk ? InkReader.text.opacity(0.82) : ReadingChromeStyle.onChrome(0.78)
-        return Button {
-            AppHaptics.selection()
-            item.onToggle()
-        } label: {
-            HStack(spacing: 5) {
-                if item.isSelected {
-                    Image(systemName: "checkmark")
-                        .appChromeFont(size: 11, weight: .bold)
-                }
-                Text(item.title)
-                    .appChromeFont(size: 13.5, weight: item.isSelected ? .semibold : .regular)
-                    .lineLimit(1)
-            }
-            .foregroundStyle(item.isSelected ? accent : unselectedText)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 44)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(item.isSelected ? accent.opacity(0.15) : unselectedFill)
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .stroke(item.isSelected ? accent.opacity(0.65) : Color.clear, lineWidth: 1)
-            )
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(item.isSelected ? .isSelected : [])
-        .accessibilityIdentifier(item.accessibilityID)
-    }
-}
-
 /// Unified 4-tab draft controls for the typography editor (`正文` / `标题` / `页眉` / `页脚`).
 /// Edits `draft` exclusively — never mutates persisted preferences directly.
 private enum ReaderPageInfoModuleGroup: String, CaseIterable, Identifiable {
@@ -2554,10 +2451,6 @@ struct ReaderTypographyDraftControls: View {
         return ReadingChromeStyle.onChrome(0.05)
     }
 
-    private var anyFooterItemEnabled: Bool {
-        draft.showTime || draft.showBatteryView || draft.showBatteryLabel
-            || draft.showChapterProgress || draft.showBookProgress
-    }
 
     /// 当前分区内最长标题的实测宽度（含缓冲）：所有行的标题列都用它，数值框与加减号因此纵向对齐。
     private var labelColumnWidth: CGFloat {
@@ -2611,19 +2504,6 @@ struct ReaderTypographyDraftControls: View {
         ReaderViewportLayout.effectiveFooterBottomRange(safeAreaBottom: referenceSafeAreaInsets.bottom)
     }
 
-    private var headerTopConstraintHint: String? {
-        if draft.widgetTitleTop < headerTopRange.lowerBound - 0.001 {
-            return "已保留跨设备偏移，当前设备下限为 \(Int(headerTopRange.lowerBound.rounded()))（已贴边）"
-        }
-        return nil
-    }
-
-    private var footerBottomConstraintHint: String? {
-        if draft.widgetBottom < footerBottomRange.lowerBound - 0.001 {
-            return "已保留跨设备偏移，当前设备下限为 \(Int(footerBottomRange.lowerBound.rounded()))（已贴边）"
-        }
-        return nil
-    }
 
     private var referenceViewportLayout: ReaderViewportLayout {
         let resolvedSize = CGSize(
@@ -3127,8 +3007,8 @@ struct ReaderTypographyDraftControls: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(kind.title).foregroundStyle(.primary)
-                        if kind == .bookTitle {
-                            Text("每章首页")
+                        if kind == .bookTitle, draft.pageInfoBars[slot].contains(.chapterTitle) {
+                            Text("章首页交替")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(XiangseStyle.accent)
                                 .padding(.horizontal, 5)

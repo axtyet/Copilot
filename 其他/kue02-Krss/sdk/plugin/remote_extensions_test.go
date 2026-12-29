@@ -72,7 +72,7 @@ func metaMux(t *testing.T) http.Handler {
 	mux.HandleFunc("/meta", func(w http.ResponseWriter, _ *http.Request) {
 		testWriteJSON(w, metaResponse{
 			ID: "fake-external",
-			TaskHandlers: []idOnly{
+			TaskHandlers: []TaskHandlerMeta{
 				{ID: "echo"}, {ID: "fail"}, {ID: "slow"},
 			},
 			PipelineStages: []remoteStage{
@@ -159,6 +159,35 @@ func TestRemoteTaskHandler_TimeoutIsolation(t *testing.T) {
 	_, err := slow.Run(ctx, TaskRequest{Handler: "slow"})
 	require.Error(t, err)
 	require.Less(t, time.Since(start), 400*time.Millisecond, "超时应在 ctx 到期后快速返回，不等满 500ms")
+}
+
+func TestRemoteTaskHandler_ScheduleRoundTrip(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/meta", func(w http.ResponseWriter, _ *http.Request) {
+		testWriteJSON(w, metaResponse{
+			ID: "fake-sched",
+			TaskHandlers: []TaskHandlerMeta{
+				{ID: "cron", Schedule: &TaskSchedule{IntervalSeconds: 300, RunOnStart: true}},
+				{ID: "manual"},
+			},
+		})
+	})
+	env := startExtPlugin(t, mux)
+
+	byID := map[string]TaskHandler{}
+	for _, h := range env.p.TaskHandlers() {
+		byID[h.HandlerID()] = h
+	}
+
+	scheduled, ok := byID["cron"].(ScheduledTaskHandler)
+	require.True(t, ok)
+	require.NotNil(t, scheduled.TaskSchedule())
+	require.Equal(t, 300, scheduled.TaskSchedule().IntervalSeconds)
+	require.True(t, scheduled.TaskSchedule().RunOnStart)
+
+	manual, ok := byID["manual"].(ScheduledTaskHandler)
+	require.True(t, ok)
+	require.Nil(t, manual.TaskSchedule())
 }
 
 func TestRemotePipelineStage_RoundTripWritesBack(t *testing.T) {

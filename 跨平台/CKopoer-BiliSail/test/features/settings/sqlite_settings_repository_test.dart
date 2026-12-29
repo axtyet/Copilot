@@ -13,6 +13,52 @@ void main() {
   late AppDatabase database;
   late SqliteSettingsRepository repository;
 
+  test(
+    'preserves legacy themes and defaults invalid values to system',
+    () async {
+      for (final (field, expected) in [
+        (null, AppThemePreference.system),
+        (42, AppThemePreference.system),
+        ('unknown', AppThemePreference.system),
+        ('system', AppThemePreference.system),
+        ('light', AppThemePreference.light),
+        ('dark', AppThemePreference.dark),
+      ]) {
+        await database.writeSetting(
+          'preferences.v1',
+          jsonEncode({'schemaVersion': 95, 'theme': ?field}),
+        );
+        expect((await repository.load()).theme, expected);
+      }
+    },
+  );
+
+  test('pure black upgrades to neutral gray and survives restart', () async {
+    await database.writeSetting(
+      'preferences.v1',
+      jsonEncode({
+        'schemaVersion': 96,
+        'theme': 'darkAmoled',
+        'autoPlay': false,
+      }),
+    );
+    final migrated = await repository.load();
+    expect(migrated.theme, AppThemePreference.darkNeutral);
+    await repository.save(migrated);
+    final saved = jsonDecode(
+      (await database.readSetting('preferences.v1')) ?? '{}',
+    ) as Map<String, Object?>;
+    expect(saved['theme'], 'darkNeutral');
+    expect(saved['schemaVersion'], 97);
+    final reloaded = await SqliteSettingsRepository(database).load();
+    expect(reloaded.theme, AppThemePreference.darkNeutral);
+    expect(reloaded.autoPlay, isFalse);
+    await repository.save(reloaded.copyWith(theme: AppThemePreference.dark));
+    expect((await repository.load()).theme, AppThemePreference.dark);
+    await repository.save(repository.defaults);
+    expect((await repository.load()).theme, AppThemePreference.system);
+  });
+
   test('live SC retention defaults off and survives unrelated saves', () async {
     expect(AppSettings().keepLiveSuperChats, isFalse);
     expect((await repository.load()).keepLiveSuperChats, isFalse);
@@ -203,7 +249,7 @@ void main() {
           final saved = jsonDecode(
             (await database.readSetting('preferences.v1'))!,
           ) as Map<String, Object?>;
-          expect(saved['schemaVersion'], 95);
+          expect(saved['schemaVersion'], 97);
           expect(saved['androidInterfaceMode'], mode.name);
           expect(saved['tvResourceMode'], resources.name);
           expect(saved['tvSafeInsetPercent'], inset);
@@ -498,7 +544,7 @@ void main() {
         final snapshot = jsonDecode(
           (await database.readSetting('preferences.v1'))!,
         ) as Map<String, Object?>;
-        expect(snapshot['schemaVersion'], 95);
+        expect(snapshot['schemaVersion'], 97);
         expect(snapshot['wheelScrollAnimation'], mode.name);
       }
       expect(database.schemaVersion, 4);
@@ -1612,7 +1658,7 @@ void main() {
           final snapshot = jsonDecode(
             (await database.readSetting('preferences.v1'))!,
           ) as Map<String, Object?>;
-          expect(snapshot['schemaVersion'], 95);
+          expect(snapshot['schemaVersion'], 97);
           expect(snapshot['playerDoubleTapAction'], action.name);
         }
         expect(database.schemaVersion, 4);
@@ -1858,7 +1904,7 @@ void main() {
       final snapshot = jsonDecode(
         (await database.readSetting('preferences.v1'))!,
       );
-      expect(snapshot['schemaVersion'], 95);
+      expect(snapshot['schemaVersion'], 97);
       expect(snapshot['playbackTabLimit'], expected);
     }
   });
@@ -1916,7 +1962,7 @@ void main() {
       expect(migrated.systemFontFamily, 'Microsoft YaHei');
       expect(jsonDecode((await database.readSetting('preferences.v1'))!), {
         ...legacy,
-        'schemaVersion': 95,
+        'schemaVersion': 97,
         'font': 'douyinSans',
       });
 

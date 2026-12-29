@@ -173,6 +173,12 @@ rules:
 	if got := answers(t, c, "router.lan", "TXT"); len(got) != 0 {
 		t.Errorf("router.lan TXT = %v, want nothing", got)
 	}
+	// LookupDirect skips the rules: the direct server's real answer where
+	// the rules give a fake IP (a provider's rule list in enhanced mode).
+	got, err := c.LookupDirect(context.Background(), "dev.test")
+	if err != nil || len(got) == 0 || got[0].String() != "10.2.2.2" {
+		t.Errorf("LookupDirect(dev.test) = %v, %v", got, err)
+	}
 }
 
 // TestHostsKeepRuleMatching proves, with the real core and the system

@@ -176,6 +176,12 @@ interface EntryListHeaderProps {
   hidden?: boolean;
   /** 移动端顶栏的搜索入口；不传则不渲染搜索按钮 */
   onSearchClick?: () => void;
+  /**
+   * 当前条目栏所属视图（推荐 / 文章 / 图片 / 通知 / 社交 / 视频 / 播客）。
+   * 传入后桌面标题旁渲染「查看选项」触发按钮；星标（收藏）视图下不渲染。
+   * 不传则不渲染（复用本组件的其它视图行为零变化）。
+   */
+  entryView?: EntryViewOptionsView;
 }
 
 export function EntryListHeader({
@@ -220,6 +226,7 @@ export function EntryListHeader({
   onToggleVideoLayout,
   selectedEntryIds,
   onSearchClick,
+  entryView,
   hidden = false,
 }: EntryListHeaderProps) {
   const { t } = useTranslation();
@@ -268,31 +275,36 @@ export function EntryListHeader({
     videoOrder[(currentVideoIdx + 1) % videoOrder.length] ?? "list";
 
   /*
-   * 桌面标题行的「查看选项」复合按钮：四组旧循环圆钮合并成一个入口。
-   * 哪一组旧按钮本该渲染，就把哪一组的视图 / 当前档 / 可见档位顺序交给新组件；
-   * 移动端「更多」面板里的布局项与 onToggle* props 原样保留不动。
+   * 桌面标题行的「查看选项」复合按钮：除收藏（星标）视图外，7 个内容视图都给入口。
+   * 视图标识由调用方通过 entryView 传入；布局视图的当前档位 / 可见档位顺序沿用
+   * 既有 article/notification/picture/video 档位状态，非布局视图（推荐/社交/播客）
+   * 没有布局档位，current/order 留空。移动端「更多」面板里的布局项原样保留不动。
    */
   const viewOptions: {
     view: EntryViewOptionsView;
     current: string;
     order: readonly string[];
-  } | null = showArticleToggle
-    ? { view: "article", current: articleLayout ?? "list", order: articleOrder }
-    : showNotificationToggle
+  } | null =
+    entryView && !starredActive
       ? {
-          view: "notification",
-          current: notificationLayout ?? "timeline",
-          order: notificationOrder,
+          view: entryView,
+          ...(entryView === "article"
+            ? { current: articleLayout ?? "list", order: articleOrder }
+            : entryView === "notification"
+              ? {
+                  current: notificationLayout ?? "timeline",
+                  order: notificationOrder,
+                }
+              : entryView === "picture"
+                ? {
+                    current: pictureLayout ?? "grid",
+                    order: pictureOrder,
+                  }
+                : entryView === "video"
+                  ? { current: videoLayout ?? "grid", order: videoOrder }
+                  : { current: "", order: [] as readonly string[] }),
         }
-      : showPictureToggle
-        ? {
-            view: "picture",
-            current: pictureLayout ?? "grid",
-            order: pictureOrder,
-          }
-        : showVideoToggle
-          ? { view: "video", current: videoLayout ?? "grid", order: videoOrder }
-          : null;
+      : null;
 
   /*
    * 已读按钮：左键动作由设置 markReadAction 决定（默认 all=全部已读）；

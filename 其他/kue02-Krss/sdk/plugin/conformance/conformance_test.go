@@ -118,12 +118,56 @@ func goodI18n() map[string]map[string]string {
 
 func boolPtr(value bool) *bool { return &value }
 
+// confTaskHandler 契约测试用的任务处理器。
+type confTaskHandler struct {
+	id       string
+	schedule *plugin.TaskSchedule
+}
+
+func (h *confTaskHandler) HandlerID() string { return h.id }
+
+func (h *confTaskHandler) TaskSchedule() *plugin.TaskSchedule { return h.schedule }
+
+func (h *confTaskHandler) Run(_ context.Context, _ plugin.TaskRequest) (plugin.TaskResult, error) {
+	return plugin.TaskResult{}, nil
+}
+
+type confTaskFixture struct {
+	*fixture
+	handlers []plugin.TaskHandler
+}
+
+func (p *confTaskFixture) TaskHandlers() []plugin.TaskHandler { return p.handlers }
+
+func TestRun_周期任务间隔过短要报(t *testing.T) {
+	p := &confTaskFixture{
+		fixture: goodFixture(),
+		handlers: []plugin.TaskHandler{
+			&confTaskHandler{id: "cron", schedule: &plugin.TaskSchedule{IntervalSeconds: 30}},
+		},
+	}
+	report := conformance.Run(context.Background(), p, conformance.Options{Areas: goodAreas(), I18n: goodI18n()})
+	require.False(t, report.OK())
+	require.Contains(t, report.Error(), "周期间隔")
+}
+
+func TestRun_周期任务间隔达标通过(t *testing.T) {
+	p := &confTaskFixture{
+		fixture: goodFixture(),
+		handlers: []plugin.TaskHandler{
+			&confTaskHandler{id: "cron", schedule: &plugin.TaskSchedule{IntervalSeconds: 60, RunOnStart: true}},
+		},
+	}
+	report := conformance.Run(context.Background(), p, conformance.Options{Areas: goodAreas(), I18n: goodI18n()})
+	require.True(t, report.OK(), "%s", report.Error())
+}
+
 // TestPermissionTable_词与说明一一对应 权限词表的单一出处（sdk/plugin/permissions.go）：
 // 每个词都必须有非空中英说明，说明表的键集合必须与 PermissionWords() 完全一致 ——
 // 防止以后加词只加常量、漏了人话说明（多词 / 缺说明 / 空串都失败）。
 func TestPermissionTable_词与说明一一对应(t *testing.T) {
 	words := plugin.PermissionWords()
-	require.Len(t, words, 10, "词表数量与既有契约一致；新增词需同步补中英说明")
+	require.Len(t, words, 11, "词表数量与既有契约一致；新增词需同步补中英说明")
 
 	zh := plugin.PermissionDescriptions("zh")
 	en := plugin.PermissionDescriptions("en")
@@ -166,6 +210,26 @@ func TestRun_声明过的能力词可以登记(t *testing.T) {
 	p.capKey = plugin.PermissionThemeWrite
 	report := conformance.Run(context.Background(), p, conformance.Options{Areas: goodAreas(), I18n: goodI18n()})
 	require.True(t, report.OK(), "%s", report.Error())
+}
+
+func TestRun_syncSource能力词与权限词同名可登记(t *testing.T) {
+	p := goodFixture()
+	p.meta.Permissions = append(p.meta.Permissions, plugin.PermissionSyncSource)
+	p.capKey = plugin.CapabilityKeySyncSource
+	report := conformance.Run(context.Background(), p, conformance.Options{Areas: goodAreas(), I18n: goodI18n()})
+	require.True(t, report.OK(), "%s", report.Error())
+	require.Equal(t, "sync.source", plugin.CapabilityKeySyncSource)
+	require.True(t, plugin.IsValidPermission(plugin.PermissionSyncSource))
+	require.NotEmpty(t, plugin.PermissionDescription(plugin.PermissionSyncSource).Zh)
+	require.NotEmpty(t, plugin.PermissionDescription(plugin.PermissionSyncSource).En)
+}
+
+func TestRun_登记syncSource能力但未声明权限失败(t *testing.T) {
+	p := goodFixture()
+	p.capKey = plugin.CapabilityKeySyncSource
+	report := conformance.Run(context.Background(), p, conformance.Options{Areas: goodAreas(), I18n: goodI18n()})
+	require.False(t, report.OK())
+	require.Contains(t, report.Error(), "Meta.Permissions 没声明")
 }
 
 func TestRun_登记了没声明的能力词要报(t *testing.T) {

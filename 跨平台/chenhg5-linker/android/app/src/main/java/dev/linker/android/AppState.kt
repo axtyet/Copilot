@@ -132,11 +132,18 @@ class AppState(
     }
 
     /** The request history with these filters, or why it cannot be read. */
-    suspend fun requests(state: String?, q: String?): Result<List<Request>> =
-        runCatching { api().requests(state, q) }
+    suspend fun requests(state: String?, q: String?, app: String? = null): Result<List<Request>> =
+        runCatching { api().requests(state, q, app) }
+
+    /** The same requests summed by app. */
+    suspend fun requestApps(state: String?, q: String?, sort: String): Result<List<RequestApp>> =
+        runCatching { api().requestApps(state, q, sort) }
 
     /** Apps seen online with their route choice ([] while they cannot be read). */
     suspend fun apps(): List<SeenApp> = runCatching { api().apps() }.getOrDefault(emptyList())
+
+    /** How a site goes now, or null while it cannot be read. */
+    suspend fun siteRoute(site: String): SiteRoute? = runCatching { api().siteRoute(site) }.getOrNull()
 
     /** One API call for the AI assistant's screen; it throws ApiException. */
     suspend fun assistantCall(method: String, path: String, body: org.json.JSONObject? = null): org.json.JSONObject =
@@ -149,6 +156,16 @@ class AppState(
 
     /** The rules, or null while they cannot be read. */
     suspend fun rules(): RuleList? = runCatching { api().rules() }.getOrNull()
+
+    /** Whether Linker tells about subscriptions with a problem, or null while it cannot be read. */
+    suspend fun subscriptionNotes(): Boolean? = runCatching { api().subscriptionNotes() }.getOrNull()
+
+    /** What a rule can be made of, or null while it cannot be read. */
+    suspend fun ruleTypes(): RuleTypes? = runCatching { api().ruleTypes() }.getOrNull()
+
+    /** Whether a rule is valid (in place of rule [index]); not when Linker cannot say, with the reason. */
+    suspend fun checkRule(line: String, index: Int?): RuleCheck =
+        runCatching { api().checkRule(line, index) }.getOrElse { RuleCheck(false, it.message) }
 
     /** The modules, or null while they cannot be read. */
     suspend fun modules(): List<Module>? = runCatching { api().modules() }.getOrNull()
@@ -167,6 +184,37 @@ class AppState(
         runCatching { api().setAccent(id) }.onFailure { fail(it) }
         refresh()
         choosingAccent = null
+    }
+
+    /** Newer versions of the app; null until asked. */
+    var update by mutableStateOf<Update?>(null)
+        private set
+    var checkingUpdate by mutableStateOf(false)
+        private set
+    /** The switch's new place while it is being saved. */
+    var choosingReminders by mutableStateOf<Boolean?>(null)
+        private set
+    private var updateLoad = 0
+
+    /** Reads whether a newer version is out; [check] asks GitHub now. The last one started wins. */
+    suspend fun refreshUpdate(check: Boolean = false) {
+        val mine = ++updateLoad
+        if (check) checkingUpdate = true
+        val r = try {
+            runCatching { api().update(check) }
+        } finally {
+            if (check) checkingUpdate = false
+        }
+        if (mine != updateLoad) return
+        r.onSuccess { update = it }.onFailure { if (check) fail(it) }
+    }
+
+    suspend fun setUpdateReminders(on: Boolean) {
+        choosingReminders = on
+        error = null
+        runCatching { api().setUpdateReminders(on) }.onFailure { fail(it) }
+        refreshUpdate()
+        choosingReminders = null
     }
 
     /** Refreshes every second until cancelled (the screen went away). */

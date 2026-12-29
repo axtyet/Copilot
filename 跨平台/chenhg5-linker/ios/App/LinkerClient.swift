@@ -33,14 +33,17 @@ final class LinkerClient {
 
     /// Opens Linker in the shared directory. In the Simulator, which runs no
     /// Network Extensions, the core runs in the app with a local proxy on
-    /// 127.0.0.1 (Shared.simulatorProxyPort) instead of the VPN.
-    private static func open() throws -> LinkerClient {
+    /// 127.0.0.1 (port) instead of the VPN. Tests open a directory of their
+    /// own.
+    static func open(in directory: URL = Shared.directory, port: Int = Shared.simulatorProxyPort) throws -> LinkerClient {
         var error: NSError?
-        let dir = Shared.directory.path
+        let dir = directory.path
+        // Before the daemon opens its files there.
+        Shared.keepUsageOutOfBackups(in: directory)
         // A new profile starts with this country's rules.
         LinkerkitSetSystemRegion(Locale.current.region?.identifier ?? "", Locale.preferredLanguages.joined(separator: ","))
         #if targetEnvironment(simulator)
-        let manager = LinkerkitNewInProcessManager(dir, Int32(Shared.simulatorProxyPort), &error)
+        let manager = LinkerkitNewInProcessManager(dir, Int32(port), &error)
         #else
         let manager = LinkerkitNewManager(dir, VPNController(), &error)
         #endif
@@ -69,7 +72,17 @@ final class LinkerClient {
     /// PATCH: changes only the fields in body (PATCH /v1/settings).
     @discardableResult
     func patch(_ path: String, _ body: some Encodable) throws -> Change {
-        try call("PATCH", path, body: try encoder.encode(body), as: Change.self)
+        try patch(path, body, as: Change.self)
+    }
+
+    func patch<T: Decodable>(_ path: String, _ body: some Encodable, as type: T.Type) throws -> T {
+        try call("PATCH", path, body: try encoder.encode(body), as: type)
+    }
+
+    /// Updates what is due for at most seconds; the notifications to show, as
+    /// JSON (SubscriptionRefresh). tell: whether iOS lets Linker show them.
+    func backgroundUpdate(languages: [String], tell: Bool, seconds: Int) -> String {
+        manager.backgroundUpdate(languages.joined(separator: ","), tell: tell, seconds: seconds)
     }
 
     private func call<T: Decodable>(_ method: String, _ path: String, body: Data?, as type: T.Type) throws -> T {
@@ -151,6 +164,8 @@ struct Change: Decodable {
 }
 
 struct Status: Decodable {
+    /// The version of the Linker inside the app, such as v0.8.0.
+    var version: String?
     var running: Bool
     var mode: String
     var nodes: Int?
@@ -261,6 +276,8 @@ struct RequestEntry: Decodable, Identifiable {
     var chain: [String]?
     var upload: Int64
     var download: Int64
+    /// The registrable domain of host; nil for an address.
+    var site: String?
     var via: String?
     var active: Bool?
     var error: String?
@@ -552,6 +569,11 @@ struct RuleInfo: Decodable {
     var removedBy: String?
 }
 
+/// GET and PATCH /v1/notifications: what Linker tells about, by kind.
+struct NotificationSwitches: Codable {
+    var settings: [String: Bool]
+}
+
 /// GET /v1/modules.
 struct ModuleList: Decodable {
     var modules: [ModuleInfo]
@@ -654,6 +676,9 @@ struct SiteRouteRequest: Encodable {
     var `final`: Bool?
     var exact: Bool?
     var via: String
+    /// For a while only: a duration ("1h") or an end (RFC 3339).
+    var `for`: String?
+    var until: String?
 }
 
 /// POST /v1/rulelists.
@@ -670,6 +695,9 @@ struct RuleListUpdateResult: Decodable {
 }
 
 // MARK: Data usage (GET /v1/stats, GET /v1/stats/series)
+
+/// POST /v1/stats/sites/clear.
+struct ClearSitesRequest: Encodable {}
 
 /// Data used per day (the last N days) and per month, oldest first.
 struct UsageInfo: Decodable {
@@ -717,4 +745,6 @@ struct UsageSeriesItem: Decodable {
     var down: Int64
     var series: [UsagePoint]
     var other: Bool?
+    /// By site only: the same bytes by line, the most first.
+    var lines: [UsageItem]?
 }

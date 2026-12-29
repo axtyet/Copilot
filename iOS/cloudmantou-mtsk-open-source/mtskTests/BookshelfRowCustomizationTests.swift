@@ -292,6 +292,7 @@ final class BookshelfRowCustomizationTests: XCTestCase {
 
     func testManualLineReorderingAndMovingAcrossLines() {
         var config = BookshelfRowCustomizationConfiguration()
+        config.lines[0] = ShelfLine([.title, .percentage], trailing: .percentage)
         let original = config.lines
         config.moveLine(from: 2, to: 0)
         XCTAssertEqual(config.lines, [original[2], original[0], original[1]])

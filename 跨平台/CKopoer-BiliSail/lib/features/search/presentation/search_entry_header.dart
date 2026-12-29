@@ -16,6 +16,7 @@ import '../../../core/platform/window_size_policy.dart';
 import '../../../core/presentation/television_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
 import '../../../shared/ui/bili_icons.dart';
+import '../../../shared/ui/bili_theme.dart';
 import '../../../shared/ui/television_text_field.dart';
 import '../application/search_discovery_controller.dart';
 import 'search_discovery_panel.dart';
@@ -158,9 +159,10 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final television = TelevisionScope.active(context);
+      final theme = Theme.of(context);
       final useSearchPage = _useSearchPage =
           television ||
-          WindowSizePolicy.isMobile(Theme.of(context).platform) ||
+          WindowSizePolicy.isMobile(theme.platform) ||
           (!widget.integrated &&
               constraints.maxWidth < WindowSizePolicy.expandedWidth);
       if (useSearchPage && _open) {
@@ -190,9 +192,9 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
       final pill = widget.integrated
           ? OutlineInputBorder(
               borderRadius: BorderRadius.circular(20),
-              borderSide: BorderSide(
-                color: Theme.of(context).colorScheme.outlineVariant,
-              ),
+              borderSide:
+                  theme.inputDecorationTheme.enabledBorder?.borderSide ??
+                  BorderSide(color: theme.colorScheme.outlineVariant),
             )
           : null;
       final tools = Row(
@@ -238,15 +240,14 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
                                     ? searchButton
                                     : null,
                                 fillColor: widget.integrated
-                                    ? Theme.of(context).colorScheme.surface
+                                    ? theme.inputDecorationTheme.fillColor ??
+                                          theme.colorScheme.surface
                                     : null,
                                 filled: widget.integrated ? true : null,
                                 enabledBorder: pill,
                                 focusedBorder: pill?.copyWith(
                                   borderSide: BorderSide(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .primary,
+                                    color: theme.colorScheme.primary,
                                   ),
                                 ),
                                 isDense: true,
@@ -437,7 +438,7 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
               child: Material(
                 elevation: 8,
                 shadowColor: Colors.black26,
-                color: Theme.of(context).colorScheme.surface,
+                color: BiliSurfaces.of(context).popup,
                 borderRadius: BorderRadius.circular(12),
                 clipBehavior: Clip.antiAlias,
                 child: SearchDiscoveryPanel(

@@ -298,6 +298,37 @@ func TestAreaContribution_manifest形状(t *testing.T) {
 	require.Equal(t, "secondary", query["actions"].([]any)[0].(map[string]any)["style"])
 }
 
+// TestAreaList 目录名单自洽：Areas 逐项被 IsSupportedArea 认可；unifiedAreas 是 Areas 的子集；
+// 名单外 / 空串一律不认。
+func TestAreaList(t *testing.T) {
+	for _, area := range plugin.Areas {
+		require.True(t, plugin.IsSupportedArea(area), "列在 Areas 里的必须被认可：%s", area)
+		if plugin.IsUnifiedArea(area) {
+			require.Contains(t, plugin.Areas, area, "unifiedAreas 必须是 Areas 的子集：%s", area)
+		}
+	}
+	require.NotEmpty(t, plugin.Areas)
+	require.True(t, plugin.IsSupportedArea(plugin.AreaFeedEdit))
+	require.True(t, plugin.IsUnifiedArea(plugin.AreaFeedEdit))
+	require.False(t, plugin.IsSupportedArea("feed.whatever"))
+	require.False(t, plugin.IsSupportedArea(""))
+}
+
+// TestAreaContribution_FeedEditArea feed.edit 是统一形状区域：合规贡献归一后保留，
+// 不合法的入口（没有 action/modal/query）按既有口径丢弃。
+func TestAreaContribution_FeedEditArea(t *testing.T) {
+	item := queryOnly()
+	item.Area = plugin.AreaFeedEdit
+	out := normalizedOne(t, item)
+	require.Equal(t, plugin.AreaFeedEdit, out.Area)
+
+	// 名单外的 area 仍然丢弃。
+	unknown := queryOnly()
+	unknown.Area = plugin.Area("feed.whatever")
+	require.Contains(t, plugin.AreaContributionProblem(unknown), "unsupported area")
+	require.Empty(t, plugin.NormalizeAreaContributions("demo", []plugin.AreaContribution{unknown}, nil))
+}
+
 // TestNormalizeAreaContributions_不改插件传进来的对象 归一只读插件的输入（拷贝 props / 动作）。
 func TestNormalizeAreaContributions_不改插件传进来的对象(t *testing.T) {
 	item := queryOnly()

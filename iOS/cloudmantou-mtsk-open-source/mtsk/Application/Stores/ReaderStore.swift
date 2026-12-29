@@ -4154,20 +4154,6 @@ let catalogNavigationTitles: Set<String> = [
     "下一章"
 ]
 
-private actor CatalogSyncTimeoutLatch {
-    private var continuation: CheckedContinuation<ReaderStore.CatalogSyncOutcome, Never>?
-
-    init(continuation: CheckedContinuation<ReaderStore.CatalogSyncOutcome, Never>) {
-        self.continuation = continuation
-    }
-
-    func resolve(_ outcome: ReaderStore.CatalogSyncOutcome) {
-        guard let continuation else { return }
-        self.continuation = nil
-        continuation.resume(returning: outcome)
-    }
-}
-
 private struct ReaderPageProgressSnapshot: Codable {
     let bookID: String
     let chapterID: String

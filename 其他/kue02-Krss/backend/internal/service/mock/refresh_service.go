@@ -223,3 +223,17 @@ func (mr *MockRefreshServiceMockRecorder) WithReadingDecisionScorer(scorer any) 
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithReadingDecisionScorer", reflect.TypeOf((*MockRefreshService)(nil).WithReadingDecisionScorer), scorer)
 }
+
+// WithSyncSource mocks base method.
+func (m *MockRefreshService) WithSyncSource(sync service.SyncSourceRunner) service.RefreshService {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithSyncSource", sync)
+	ret0, _ := ret[0].(service.RefreshService)
+	return ret0
+}
+
+// WithSyncSource indicates an expected call of WithSyncSource.
+func (mr *MockRefreshServiceMockRecorder) WithSyncSource(sync any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithSyncSource", reflect.TypeOf((*MockRefreshService)(nil).WithSyncSource), sync)
+}

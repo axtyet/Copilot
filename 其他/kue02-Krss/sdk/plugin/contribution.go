@@ -26,6 +26,9 @@ const (
 	// SurfaceEntryDetailFooter 条目详情页底部的「富面板」挂点（视频评论区从这挂）。
 	// 与其它「按钮/菜单项」挂点不同：这里的贡献带 Page，渲染成沙箱 iframe 面板，不带 Action。
 	SurfaceEntryDetailFooter Surface = "entry.detail.footer"
+	// SurfaceFeedEdit 订阅编辑弹窗（三期）内的「富面板」挂点：贡献带 Page，渲染成沙箱
+	// iframe 面板；不带 Action。该挂点只接受带 Page 的贡献，非 Page 项由宿主丢弃并留 warn。
+	SurfaceFeedEdit Surface = "feed.edit"
 )
 
 var Surfaces = []Surface{
@@ -39,6 +42,7 @@ var Surfaces = []Surface{
 	SurfaceAppCommand,
 	SurfaceViewToolbar,
 	SurfaceEntryDetailFooter,
+	SurfaceFeedEdit,
 }
 
 func IsSupportedSurface(s Surface) bool {

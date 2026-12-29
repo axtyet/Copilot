@@ -14,6 +14,7 @@ import (
 	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/core/remote"
 	"github.com/chenhg5/linker/internal/core/singbox"
+	"github.com/chenhg5/linker/internal/daemon"
 )
 
 // Host is what the app (Swift or Kotlin) does for the daemon: turn the VPN
@@ -24,7 +25,8 @@ type Host interface {
 	// StartVPN starts the VPN (the first time, the system asks the person
 	// to allow it). It may return before the VPN is up; Linker waits for
 	// its control socket. When it was not allowed, the error's text is
-	// VPNDenied.
+	// VPNDenied; when the system turned it off again (iOS, on a Wi-Fi
+	// network where Linker is off), VPNHeld.
 	StartVPN() error
 	// StopVPN stops the VPN.
 	StopVPN() error
@@ -48,6 +50,10 @@ type Host interface {
 // did not allow the VPN. Errors cross the language boundary as text only.
 const VPNDenied = "vpn.denied"
 
+// VPNHeld is the text of StartVPN's error when the system did not start the
+// VPN or turned it off again at once.
+const VPNHeld = "vpn.held"
+
 // startWait is how long Start waits for a tunnel it asked for to answer (tests
 // shorten it).
 var startWait = 20 * time.Second
@@ -66,7 +72,10 @@ type vpnCore struct {
 	cfg []byte // last config written, for line choices (Select)
 }
 
-var _ core.Core = (*vpnCore)(nil)
+var (
+	_ core.Core          = (*vpnCore)(nil)
+	_ daemon.ConfigSaver = (*vpnCore)(nil)
+)
 
 func newVPNCore(dir string, host Host) *vpnCore {
 	return &vpnCore{Client: remote.Dial(filepath.Join(dir, SocketFile)), dir: dir, host: host, check: singbox.NewWithPlatform(newPlatform(checkOnly{}))}
@@ -102,6 +111,10 @@ func (v *vpnCore) writeConfig(config []byte) error {
 	return nil
 }
 
+// SaveConfig implements daemon.ConfigSaver: the tunnel can start without the
+// app (the widget, connect on demand, Always-on VPN), from this file.
+func (v *vpnCore) SaveConfig(config []byte) error { return v.writeConfig(config) }
+
 // Start implements core.Core.
 func (v *vpnCore) Start(config []byte) error {
 	if err := v.writeConfig(config); err != nil {
@@ -116,6 +129,9 @@ func (v *vpnCore) Start(config []byte) error {
 	if err := v.host.StartVPN(); err != nil {
 		if strings.Contains(err.Error(), VPNDenied) { // Java puts the exception's class before it
 			return core.ErrVPNDenied
+		}
+		if strings.Contains(err.Error(), VPNHeld) {
+			return daemon.ErrVPNHeld
 		}
 		return fmt.Errorf("start the VPN: %w", err)
 	}

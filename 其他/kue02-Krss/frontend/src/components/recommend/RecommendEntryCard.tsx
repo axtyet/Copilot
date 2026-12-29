@@ -26,6 +26,8 @@ interface RecommendEntryCardProps {
   /** 推荐流已加载的图片条目画廊（与图片视图同一个灯箱，支持跨条目左右切图）。 */
   pictureGallery?: LightboxGalleryItem[];
   videoLayout?: "grid" | "list";
+  /** 预览开关：播客 / 视频把头像 + 订阅栏 + 一句话摘要移到图片右侧 */
+  mediaInlineHeader?: boolean;
   autoTranslate?: boolean;
   targetLanguage?: string;
   fetchReadable?: boolean;
@@ -43,7 +45,7 @@ export function recommendEntryKind(feed?: Feed): Feed["type"] {
  * 推荐视图 · 单条混排卡片。
  *
  * 第二栏以社媒单列形态为底稿，每条按所属订阅类型渲染原生卡片：
- * - 社交 / 文章 → EntryListItem（社媒态 / 普通文章卡，自带理由标签与反馈按钮）
+ * - 社交 / 文章 → EntryListItem（社媒推荐态 / 文章卡，均为头像左列 + 统一顶行：订阅名 → 视图标签 → 理由 → 反馈 → 时间贴右）
  * - 图片 → 照片叠卡（原图比例、限宽限高居中、多图叠层与张数角标、点图开灯箱）
  * - 视频 → VideoCard（布局继承视频视图的网格 / 列表设置）
  * - 通知 → 复用通知视图原生卡片的 embedded 模式（原地展开完整 reader，不打开推荐详情栏）
@@ -64,6 +66,7 @@ export const RecommendEntryCard = memo(function RecommendEntryCard({
   pictureMultiStack = true,
   pictureGallery,
   videoLayout = "grid",
+  mediaInlineHeader = false,
   autoTranslate = false,
   targetLanguage = "zh-CN",
   fetchReadable = false,
@@ -86,6 +89,7 @@ export const RecommendEntryCard = memo(function RecommendEntryCard({
           autoTranslate={autoTranslate}
           targetLanguage={targetLanguage}
           social
+          avatarAside
           showContentTypeBadge
           fetchReadable={fetchReadable}
           autoExpandLong={socialExpandLong}
@@ -100,6 +104,7 @@ export const RecommendEntryCard = memo(function RecommendEntryCard({
         <RecommendedPictureCard
           entry={entry}
           feed={feed}
+          feedUnreadCount={feedUnreadCount}
           isSelected={isSelected}
           multiStack={pictureMultiStack}
           pictureGallery={pictureGallery}
@@ -115,6 +120,7 @@ export const RecommendEntryCard = memo(function RecommendEntryCard({
         <VideoCard
           entry={entry}
           feed={feed}
+          feedUnreadCount={feedUnreadCount}
           onOpen={onSelectEntry}
           onSelectFeedFromEntry={onSelectFeedFromEntry}
           isMobile={isMobile}
@@ -123,6 +129,8 @@ export const RecommendEntryCard = memo(function RecommendEntryCard({
           targetLanguage={targetLanguage}
           layout={videoLayout}
           showContentTypeBadge
+          avatarAside
+          mediaInlineHeader={mediaInlineHeader}
         />
       );
     case "notification":
@@ -145,6 +153,7 @@ export const RecommendEntryCard = memo(function RecommendEntryCard({
         <PodcastEpisodeRow
           entry={entry}
           feed={feed}
+          feedUnreadCount={feedUnreadCount}
           progress={podcastProgress}
           onOpen={onSelectEntry}
           onPlay={onPodcastPlay}
@@ -152,7 +161,8 @@ export const RecommendEntryCard = memo(function RecommendEntryCard({
           isMobile={isMobile}
           onMarkAboveEntry={onMarkAboveEntry}
           onLongPress={onLongPress}
-          compact
+          avatarAside
+          mediaInlineHeader={mediaInlineHeader}
           showContentTypeBadge
         />
       );
@@ -172,6 +182,7 @@ export const RecommendEntryCard = memo(function RecommendEntryCard({
           showContentTypeBadge
           fetchReadable={fetchReadable}
           autoExpandLong={articleExpandLong}
+          avatarAside
           isMobile={isMobile}
           onLongPress={onLongPress}
           onSelectFeedFromEntry={onSelectFeedFromEntry}

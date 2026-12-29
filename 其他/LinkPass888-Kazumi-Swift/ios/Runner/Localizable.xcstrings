@@ -8149,6 +8149,16 @@
         }
       }
     },
+    "服务器返回的分段和列表对不上": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "伺服器傳回的分段和清單對不上"
+          }
+        }
+      }
+    },
     "未发现状态差异，无需同步": {
       "localizations": {
         "zh-Hant": {
@@ -12914,12 +12924,12 @@
         }
       }
     },
-    "这一集有多个初始化段，下不了": {
+    "这一集的音轨是空的，下不了": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "這一集有多個初始化區段，無法下載"
+            "value": "這一集的音軌是空的，無法下載"
           }
         }
       }

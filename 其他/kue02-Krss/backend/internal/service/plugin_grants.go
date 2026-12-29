@@ -92,6 +92,14 @@ func WithPluginGrantRepo(repo repository.PluginGrantRepository) PluginServiceOpt
 	}
 }
 
+// WithPluginNetHostRepo 接上用户显式放行主机仓储（迁移 82 的 plugin_net_user_hosts 表）。
+// 不接 = 用户主机读写回 ErrPluginNetHostStoreUnavailable（受控私网放行不可用）。
+func WithPluginNetHostRepo(repo repository.PluginNetHostRepository) PluginServiceOption {
+	return func(s *pluginService) {
+		s.netHosts = repo
+	}
+}
+
 // pluginPermissionWords 宿主能力词表（可授予的词）。按宿主设施命名，不按插件功能命名。
 // 词表与 SDK 同源（sdk/plugin.PermissionWords）：加词只在 SDK 加一行，宿主不另抄一份。
 func pluginPermissionWords() []string {
@@ -209,6 +217,17 @@ func (s *pluginService) grantRows(ctx context.Context, pluginID string) (capabil
 	sort.Strings(hosts)
 	sort.Strings(replaces)
 	return capabilities, hosts, replaces, sources, nil
+}
+
+// PermissionGranted 该插件当前是否「声明 ∩ 已授权」某个能力词（内置 / 未接授权仓储按声明放行）。
+// 给同步源服务等宿主动态消费方做授权门判断用；只认词表内的词。
+// 同 PluginNet / DataTokenResolver 的取舍：handler / service 侧用类型断言取，不往共享接口加方法。
+func (s *pluginService) PermissionGranted(ctx context.Context, pluginID, perm string) bool {
+	meta, ok := s.registry.Meta(pluginID)
+	if !ok {
+		return false
+	}
+	return permissionAllowed(s.effectivePermissions(ctx, meta), strings.TrimSpace(perm))
 }
 
 // effectivePermissions 该插件**现在能用**的能力词集合 = 声明 ∩ 已授权。
@@ -873,7 +892,7 @@ func areaPermittedBy(effective map[string]bool, item plugin.AreaContribution) bo
 
 // authorizePluginNet 出网授权门（K0 · F2）：能力词 network + 逐域名授权，两道都要过。
 // 没接授权仓储 / 内置插件 = 沿用 manifest 声明即放行。
-func (s *pluginService) authorizePluginNet(ctx context.Context, pluginID, host string) error {
+func (s *pluginService) authorizePluginNet(ctx context.Context, pluginID, host, origin string) error {
 	meta, ok := s.registry.Meta(pluginID)
 	if !ok {
 		return ErrPluginNotFound
@@ -888,8 +907,38 @@ func (s *pluginService) authorizePluginNet(ctx context.Context, pluginID, host s
 	if meta.Network != nil {
 		declared = plugin.NormalizeHosts(meta.Network.Hosts)
 	}
-	if !s.hostGranted(ctx, pluginID, host, declared) {
-		return fmt.Errorf("%w: %s", ErrPluginHostNotGranted, host)
+	// 逐域名授权：manifest 声明主机在 plugin_grants 授过；用户显式新增的 origin（迁移 82 表）
+	// 本身就是用户在插件页点的放行，不再要求出现在 plugin_grants 的 host 行里。
+	if s.hostGranted(ctx, pluginID, host, declared) || pluginNetOriginExactMatch(origin, s.listUserHostsForNet(ctx, pluginID)) {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("%w: %s", ErrPluginHostNotGranted, host)
+}
+
+// listUserHostsForNet 代抓服务读取用户显式放行主机；仓储未接或读失败返回 nil（fail-closed）。
+func (s *pluginService) listUserHostsForNet(ctx context.Context, pluginID string) []string {
+	if s.netHosts == nil {
+		return nil
+	}
+	hosts, err := s.netHosts.List(ctx, pluginID)
+	if err != nil {
+		logger.Warn("plugin net user hosts read failed",
+			"module", "service", "action", "net_user_hosts", "resource", "plugin",
+			"result", "denied", "plugin_id", pluginID, "error", err)
+		return nil
+	}
+	return hosts
+}
+
+// permissionGranted 判断某插件是否已授予某能力词（限速放宽分支探测用）。
+// 内置插件 / 未接授权仓储沿用「声明即放行」。
+func (s *pluginService) permissionGranted(ctx context.Context, pluginID, perm string) bool {
+	meta, ok := s.registry.Meta(pluginID)
+	if !ok {
+		return false
+	}
+	if meta.Builtin || s.grants == nil {
+		return plugin.DeclaresPermission(meta, perm)
+	}
+	return permissionAllowed(s.effectivePermissions(ctx, meta), perm)
 }

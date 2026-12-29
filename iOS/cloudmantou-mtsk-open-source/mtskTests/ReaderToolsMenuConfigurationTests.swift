@@ -37,7 +37,7 @@ final class ReaderToolsMenuConfigurationTests: XCTestCase {
 
         // 重新显示时追加到已显示区末尾
         config.setEnabled(true, for: .filter)
-        XCTAssertEqual(config.enabledItems, [.refresh, .search, .autoRead, .fanjian, .exportTXT, .exportEPUB, .diagnostics, .selectionToolbar, .retryCatalog, .bottomMenu, .addToBookshelf, .filter])
+        XCTAssertEqual(config.enabledItems, [.refresh, .search, .autoRead, .fanjian, .exportEPUB, .diagnostics, .selectionToolbar, .retryCatalog, .bottomMenu, .addToBookshelf, .filter])
         XCTAssertEqual(config.hiddenItems, [.exportTXT])
     }
 

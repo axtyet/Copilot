@@ -41,8 +41,8 @@ import { VideoStageProvider } from "@/components/video/video-stage";
 import { PodcastList, PodcastDetail, MiniPodcastPlayer } from "@/components/podcast";
 import { RecommendedDetail } from "@/components/recommend/RecommendedDetail";
 import { MobileTabBar } from "@/components/mobile/MobileTabBar";
-import { MobileEntryContentSwitch } from "@/components/mobile/MobileEntryContentSwitch";
 import { MobileEntryPager } from "@/components/mobile/MobileEntryPager";
+import { getMobileEntryPagerBackProps } from "@/components/mobile/mobile-entry-pager-back";
 import { applyMobileSwipeBackVisual } from "@/components/mobile/mobile-swipe-back-visual";
 import {
   applyMobileTabTap,
@@ -59,6 +59,7 @@ import { UpdateDetailsDialog } from "@/components/update-details-dialog";
 import { Toaster } from "@/components/ui/toaster";
 import { RefreshReportDialog } from "@/components/refresh/RefreshReportDialog";
 import { useRefreshReportWatcher } from "@/hooks/useRefreshReportWatcher";
+import { useSyncSourceMetadataWatcher } from "@/hooks/useSyncSourceMetadataWatcher";
 import { FilterEditorDialog } from "@/components/automation/FilterEditorDialog";
 import { FilterEntrySelectionBar } from "@/components/automation/FilterEntrySelectionBar";
 import { useFilterEntrySelectionStore } from "@/stores/filter-entry-selection-store";
@@ -67,6 +68,7 @@ import { FavoritesList } from "@/components/favorites/FavoritesList";
 import { FavoritesDetail } from "@/components/favorites/FavoritesDetail";
 import { FavoritesSourcesDialog } from "@/components/favorites/FavoritesSourcesDialog";
 import { PluginActionDialog } from "@/plugins/PluginSlot";
+import { ConvertToLocalDialogHost } from "@/plugins/ConvertToLocalDialog";
 import { AreaHostDialog } from "@/plugins/AreaHost";
 import { EntryViewOptionsPanel } from "@/components/entry-list/EntryViewOptions";
 import { PluginViewOutlet } from "@/plugins/PluginViewPane";
@@ -306,6 +308,8 @@ function AuthenticatedApp() {
 
   // Poll refresh status and auto-invalidate entries when scheduled refresh completes
   useRefreshStatus();
+  // 页面回前台（focus / visibilitychange）时补一次轻量元数据同步（30s 节流、失败静默）
+  useSyncSourceMetadataWatcher();
 
   // ── 全局快捷键：? 快捷键帮助，r 刷新订阅 ──────────────────────────────
   const isShortcutsOpen = useShortcutsHelpOpen();
@@ -895,28 +899,39 @@ function AuthenticatedApp() {
 
   const mobileEntryContent = retainedDetailEntryId ? (
     contentType === "recommended" ? (
-      // 推荐详情（视频/播客混排）保持原切换层，不接入左右滑动 pager
-      <MobileEntryContentSwitch entryId={retainedDetailEntryId}>
-        <RecommendedDetail
-          key={retainedDetailEntryId}
-          entryId={retainedDetailEntryId}
-          isMobile
-          onBack={handleMobileBack}
-          onSelectFeedFromEntry={handleJumpToFeed}
-          tocSide={tocSide}
-          tocDefaultExpanded={tocDefaultExpanded}
-          tocOffsetY={tocOffsetY}
-          tocPinned={tocPinned}
-          onTocChange={handleTocChange}
-        />
-      </MobileEntryContentSwitch>
-    ) : (
-      // 普通详情（文章 / 通知 / 社交等）：左右滑动 1:1 跟手切换上下篇
+      // 推荐详情（文章 / 视频 / 播客混排）：与所有视图正文共用滑动切篇 pager；
+      // 跟手返回只在文章视图正文启用，这里不传 onBack（顶栏返回按钮照常走 handleMobileBack）。
       <MobileEntryPager
         entryId={retainedDetailEntryId}
         active={mobileView === "detail"}
-        onBack={handleMobileSwipeBack}
-        onBackDragOffset={handleMobileSwipeBackDragOffset}
+        renderEntry={(id, { pageActive, arrivedBySwitch }) => (
+          <RecommendedDetail
+            key={id}
+            entryId={id}
+            isMobile
+            pageActive={pageActive}
+            arrivedBySwitch={arrivedBySwitch}
+            onBack={handleMobileBack}
+            onSelectFeedFromEntry={handleJumpToFeed}
+            tocSide={tocSide}
+            tocDefaultExpanded={tocDefaultExpanded}
+            tocOffsetY={tocOffsetY}
+            tocPinned={tocPinned}
+            onTocChange={handleTocChange}
+          />
+        )}
+      />
+    ) : (
+      // 普通详情（文章 / 通知 / 社交等）：左右滑动 1:1 跟手切换上下篇。
+      // 跟手返回只在文章视图正文生效；其它视图整屏都归滑动切篇。
+      <MobileEntryPager
+        entryId={retainedDetailEntryId}
+        active={mobileView === "detail"}
+        {...getMobileEntryPagerBackProps(
+          contentType,
+          handleMobileSwipeBack,
+          handleMobileSwipeBackDragOffset,
+        )}
         renderEntry={(id, { pageActive, arrivedBySwitch }) => (
           <Suspense fallback={<EntryContentFallback />}>
             <LazyEntryContent
@@ -1280,11 +1295,20 @@ function AuthenticatedApp() {
             onTransitionEnd={handleDetailTransitionEnd}
           >
             {retainedDetailEntryId ? (
-              <PodcastDetail
+              <MobileEntryPager
                 entryId={retainedDetailEntryId}
-                onBack={handleMobileBack}
-                isMobile
-                onSelectFeedFromEntry={handleJumpToFeed}
+                active={mobileView === "detail"}
+                renderEntry={(id, { pageActive, arrivedBySwitch }) => (
+                  <PodcastDetail
+                    key={id}
+                    entryId={id}
+                    onBack={handleMobileBack}
+                    isMobile
+                    pageActive={pageActive}
+                    arrivedBySwitch={arrivedBySwitch}
+                    onSelectFeedFromEntry={handleJumpToFeed}
+                  />
+                )}
               />
             ) : (
               <EntryContentPlaceholder message={t("podcast.select_episode")} />
@@ -1340,10 +1364,19 @@ function AuthenticatedApp() {
             onTransitionEnd={handleDetailTransitionEnd}
           >
             {retainedDetailEntryId ? (
-              <VideoDetail
+              <MobileEntryPager
                 entryId={retainedDetailEntryId}
-                onBack={handleMobileBack}
-                isMobile
+                active={mobileView === "detail"}
+                renderEntry={(id, { pageActive, arrivedBySwitch }) => (
+                  <VideoDetail
+                    key={id}
+                    entryId={id}
+                    onBack={handleMobileBack}
+                    isMobile
+                    pageActive={pageActive}
+                    arrivedBySwitch={arrivedBySwitch}
+                  />
+                )}
               />
             ) : (
               <EntryContentPlaceholder message={t("video.select_video")} />
@@ -1991,6 +2024,11 @@ function App() {
   // 这条约束不变；2026-09-20 移动端设置滑不动也是同一处布局问题）。开关走 store。
   const editingFeed = useEditingFeedStore((state) => state.feed);
   const closeEditingFeed = useEditingFeedStore((state) => state.close);
+  // 弹层显示对象取 feeds 查询里的最新版本：预检 / 晚到 refetch 后缓存更新，prop 跟着刷新
+  const { data: feedsForDialog = [] } = useFeeds();
+  const editingFeedLatest = editingFeed
+    ? feedsForDialog.find((item) => item.id === editingFeed.id) ?? editingFeed
+    : null;
 
   return (
     <div className="app-shell">
@@ -2006,6 +2044,8 @@ function App() {
             {/* 插件动作的弹窗（参数表单 / 确认）：同样必须在顶层 ——
                 右键菜单一点就卸载，挂在菜单项里的弹窗会跟着消失 */}
             <PluginActionDialog />
+            {/* 宿主原生「转换为订阅」确认框：订阅右键一点就卸载，弹窗必须挂在顶层 */}
+            <ConvertToLocalDialogHost />
             {/* 统一贡献（areas）的模态框层：与 PluginActionDialog 同理必须挂顶层 ——
                 右键菜单 / 行内动作一点就卸载，挂点里的弹窗会跟着消失 */}
             <AreaHostDialog />
@@ -2024,8 +2064,8 @@ function App() {
               onOpenChange={setOpmlImportOpen}
             />
             <EditFeedDialog
-              feed={editingFeed}
-              open={editingFeed !== null}
+              feed={editingFeedLatest}
+              open={editingFeedLatest !== null}
               onOpenChange={(open) => {
                 if (!open) closeEditingFeed();
               }}

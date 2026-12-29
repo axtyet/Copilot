@@ -461,46 +461,6 @@ extension View {
     }
 }
 
-// MARK: - 抽屉推开效果
-
-/// 新版：抽屉拉出时，书架页随手指进度后退缩小、圆角浮起并轻微压暗，像一张纸被推到一旁。
-/// 进度为 0 时是恒等变换；经典皮肤原样返回。
-struct InkDrawerPushEffect: ViewModifier {
-    let progress: CGFloat
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        // 只按皮肤分支（整个运行期不变）；不要按 progress 分支，否则抽屉一拉开书架页就会被
-        // 重建，丢掉滚动位置。新版下始终挂同一组修饰器，progress 为 0 时都是恒等变换。
-        if AppSkinLayout.active.drawerPush.isInk {
-            let scale = reduceMotion ? 1 : 1 - 0.07 * progress
-            content
-                .overlay(Color.black.opacity(0.12 * progress).allowsHitTesting(false))
-                .clipShape(RoundedRectangle(cornerRadius: 30 * progress, style: .continuous))
-                .shadow(color: .black.opacity(0.28 * progress), radius: 28, x: -6, y: 0)
-                // 页面左缘紧贴抽屉右缘：裁掉投到左侧（局部坐标 x < 0）的投影。否则这层黑影会垫在抽屉下面，
-                // 灯下 / 夜阑（以及液态玻璃形态的纸墨）抽屉会把它透出来，在接缝处显示成一条黑色线。
-                // 圆角缺口与底边外侧的浮起阴影都落在 x >= 0，保留。
-                .clipShape(DrawerLeadingEdgeShadowClip())
-                // 以左上角为锚点：左缘贴住抽屉边，顶缘原地不动，只有右缘和下缘向内收。
-                // 不能用 `.leading`（左中）：纵向以页面中线缩放，抽屉拉开途中整页会向下沉一段
-                // （灯下主题页面透明、山水底固定，下沉最明显）。
-                .scaleEffect(scale, anchor: .topLeading)
-        } else {
-            content
-        }
-    }
-}
-
-/// 抽屉推挤页面的投影裁切：保留局部坐标 `x >= 0`（页面左缘及其右侧）的全部区域，
-/// 只去掉向左投到抽屉一侧的阴影。上下各留出一倍页面高度的余量，不裁圆角与底边外侧的阴影。
-struct DrawerLeadingEdgeShadowClip: Shape {
-    func path(in rect: CGRect) -> Path {
-        Path(CGRect(x: rect.minX, y: rect.minY - rect.height, width: rect.width * 2, height: rect.height * 3))
-    }
-}
-
 // MARK: - 书脊
 
 /// 新版真封面左侧的书脊：一段由深到浅的阴影带加一道细高光，顶部一层极淡的纸面反光。

@@ -245,6 +245,46 @@ private func runTests() throws {
     expect(FileManager.default.fileExists(atPath: sampleURL.path), "sample IPA exists at Resources/LocalDevVPN_1.3.0.c1f2.ipa")
     guard FileManager.default.fileExists(atPath: sampleURL.path) else { return }
 
+    // ── a775（i4 / 爱思）样例 ────────────────────────────────────────────
+    let a775URL = repoRoot.appendingPathComponent("Resources/LocalDevVPN_1.3.0.a775.ipa")
+    expect(FileManager.default.fileExists(atPath: a775URL.path), "a775 sample IPA exists at Resources/LocalDevVPN_1.3.0.a775.ipa")
+    if FileManager.default.fileExists(atPath: a775URL.path) {
+        let a775OutURL = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("fpsync-ipa-a775-test-\(UUID().uuidString).ipa")
+        defer { try? FileManager.default.removeItem(at: a775OutURL) }
+
+        let a775Archive = try ZipArchive(url: a775URL)
+        defer { a775Archive.close() }
+        let a775SINF = try readSINF(a775Archive)
+        let a775Dec = try SINFProcessor.decrypt(sinfData: a775SINF, credentialHex: SINFProcessor.Target.a775.credentialHex)
+        expect(a775Dec.user == SINFProcessor.Target.a775.user, "a775 outer selector user is a775eea7")
+        expect(a775Dec.key == SINFProcessor.Target.a775.key, "a775 outer selector key is 00000005")
+        expect(a775Dec.name == "Anonymous", "a775 outer name is Anonymous")
+
+        let a775Result = try IPAPersonalizer.personalize(ipaURL: a775URL, outputURL: a775OutURL, target: .a775, log: { _ in })
+        expect(a775Result.totalSINFs == 1, "a775 sample has 1 SINF")
+        expect(a775Result.modifiedSINFs == 0 && a775Result.skippedSINFs == 1, "a775 sample SINF already target: modified=0 skipped=1")
+        expect(a775Result.bundleIdentifier == "com.jkcoxson.LocalDevVPN", "a775 bundle identifier parsed from Info.plist")
+        expect(a775Result.displayName == "LocalDevVPN", "a775 display name parsed from Info.plist")
+        expect(FileManager.default.fileExists(atPath: a775OutURL.path), "a775 output IPA written")
+
+        let a775OutArchive = try ZipArchive(url: a775OutURL)
+        defer { a775OutArchive.close() }
+        let a775OutDec = try SINFProcessor.decrypt(sinfData: try readSINF(a775OutArchive), credentialHex: SINFProcessor.Target.a775.credentialHex)
+        expect(a775OutDec.clear == a775Dec.clear, "a775 skipped SINF clear unchanged")
+
+        // a775 样例用 c1f2 target 处理 → 应跨账号重写为 c1f2
+        let a775ToC1f2URL = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("fpsync-ipa-a775-to-c1f2-\(UUID().uuidString).ipa")
+        defer { try? FileManager.default.removeItem(at: a775ToC1f2URL) }
+        let converted = try IPAPersonalizer.personalize(ipaURL: a775URL, outputURL: a775ToC1f2URL, target: .c1f2, log: { _ in })
+        expect(converted.modifiedSINFs == 1 && converted.skippedSINFs == 0, "a775 sample converts to c1f2 target")
+        let convertedArchive = try ZipArchive(url: a775ToC1f2URL)
+        defer { convertedArchive.close() }
+        let convertedDec = try SINFProcessor.decrypt(sinfData: try readSINF(convertedArchive), credentialHex: IPAPersonalizer.credentialHex)
+        expect(convertedDec.user == SINFProcessor.targetUser && convertedDec.key == SINFProcessor.targetKey, "converted a775 SINF selector is c1f2")
+    }
+
     let outputURL = URL(fileURLWithPath: NSTemporaryDirectory())
         .appendingPathComponent("fpsync-ipa-test-\(UUID().uuidString).ipa")
     defer { try? FileManager.default.removeItem(at: outputURL) }

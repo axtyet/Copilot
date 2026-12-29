@@ -43,11 +43,16 @@ enum PluginControllerError: Error, LocalizedError, Sendable {
     }
 }
 
+private struct CatalogSourceFailure: Error, LocalizedError, Sendable {
+    let message: String
+    var errorDescription: String? { message }
+}
+
 @MainActor
 @Observable
 final class PluginsController {
-    typealias CatalogLoader = @Sendable () async throws -> [PluginHTTPItem]
-    typealias PluginLoader = @Sendable (String) async throws -> Plugin
+    typealias CatalogLoader = @Sendable (PluginCatalogSource) async throws -> [PluginHTTPItem]
+    typealias PluginLoader = @Sendable (String, PluginCatalogSource) async throws -> Plugin
 
     static var defaultFileURL: URL {
         AppStoragePaths.rulesRoot
@@ -67,9 +72,9 @@ final class PluginsController {
     @ObservationIgnored private var pluginsByName: [String: Plugin] = [:]
     private var catalogByName: [String: PluginHTTPItem] = [:]
     private var catalogRefreshedAt: Date?
-    private var catalogSource: String?
+    private var catalogSources: [PluginCatalogSource]?
     @ObservationIgnored private var inFlightCatalogTask: Task<[PluginHTTPItem], Error>?
-    @ObservationIgnored private var inFlightCatalogSource: String?
+    @ObservationIgnored private var inFlightCatalogSources: [PluginCatalogSource]?
 
     private let fileURL: URL
     private let catalogLoader: CatalogLoader
@@ -79,8 +84,8 @@ final class PluginsController {
 
     init(
         fileURL: URL = PluginsController.defaultFileURL,
-        catalogLoader: @escaping CatalogLoader = { try await PluginCatalogAPI().getPluginList() },
-        pluginLoader: @escaping PluginLoader = { try await PluginCatalogAPI().getPlugin(name: $0) },
+        catalogLoader: @escaping CatalogLoader = { source in try await PluginCatalogAPI().getPluginList(from: source) },
+        pluginLoader: @escaping PluginLoader = { name, source in try await PluginCatalogAPI().getPlugin(name: name, from: source) },
         errorReporter: (@Sendable (String, Error) -> Void)? = nil
     ) {
         self.fileURL = fileURL
@@ -181,9 +186,15 @@ final class PluginsController {
     }
 
     var isCatalogFresh: Bool {
-        guard catalogSource == KazumiEndpoints.pluginShopIndex,
+        guard let catalogSources,
+              catalogSources == KazumiEndpoints.pluginShopSources,
               let refreshedAt = catalogRefreshedAt else { return false }
         return Date().timeIntervalSince(refreshedAt) < Self.catalogMaxAge
+    }
+
+    func catalogSourceName(for pluginName: String) -> String? {
+        let name = catalogByName[pluginNameKey(pluginName)]?.sourceName ?? ""
+        return name.isEmpty ? nil : name
     }
 
     func pluginStatus(_ item: PluginHTTPItem) -> PluginCatalogItemStatus {
@@ -328,42 +339,97 @@ final class PluginsController {
     // MARK: - 规则目录
 
     func refreshPluginCatalog() async throws -> [PluginHTTPItem] {
-        let currentSource = KazumiEndpoints.pluginShopIndex
+        let sources = KazumiEndpoints.pluginShopSources
         if let existing = inFlightCatalogTask {
-            if inFlightCatalogSource == currentSource {
+            if inFlightCatalogSources == sources {
                 return try await existing.value
             }
             _ = try? await existing.value
             return try await refreshPluginCatalog()
         }
-        let source = currentSource
         let loader = catalogLoader
         let task = Task<[PluginHTTPItem], Error> { @MainActor in
-            do {
-                let catalog = try await loader()
-                self.inFlightCatalogTask = nil
-                self.inFlightCatalogSource = nil
-                guard source == KazumiEndpoints.pluginShopIndex else {
-                    return try await self.refreshPluginCatalog()
-                }
-                self.catalogByName = Dictionary(
-                    catalog.map { (pluginNameKey($0.name), $0) },
-                    uniquingKeysWith: { _, latest in latest }
-                )
-                self.pluginHTTPList = catalog
-                self.catalogRefreshedAt = Date()
-                self.catalogSource = source
-                return catalog
-            } catch {
-                self.inFlightCatalogTask = nil
-                self.inFlightCatalogSource = nil
-                self.errorReporter("Plugin: failed to refresh rule catalog", error)
-                throw error
+            let results = await Self.loadCatalog(sources: sources, loader: loader)
+            self.inFlightCatalogTask = nil
+            self.inFlightCatalogSources = nil
+            guard sources == KazumiEndpoints.pluginShopSources else {
+                return try await self.refreshPluginCatalog()
             }
+            var perSource: [Int: [PluginHTTPItem]] = [:]
+            var firstFailure: String?
+            var successCount = 0
+            for (index, result) in results.enumerated() {
+                switch result {
+                case .success(let items):
+                    perSource[index] = items
+                    successCount += 1
+                case .failure(let failure):
+                    if firstFailure == nil { firstFailure = failure.message }
+                }
+            }
+            if !sources.isEmpty, successCount == 0 {
+                let failure = CatalogSourceFailure(message: firstFailure ?? "规则仓库访问失败")
+                self.errorReporter("Plugin: failed to refresh rule catalog", failure)
+                throw failure
+            }
+            var catalog: [PluginHTTPItem] = []
+            var seen: Set<String> = []
+            for index in sources.indices {
+                guard let items = perSource[index] else { continue }
+                for var item in items {
+                    let key = pluginNameKey(item.name)
+                    guard seen.insert(key).inserted else { continue }
+                    if item.sourceName.isEmpty { item.sourceName = sources[index].name }
+                    if item.sourceURL.isEmpty { item.sourceURL = sources[index].url }
+                    catalog.append(item)
+                }
+            }
+            if let firstFailure, successCount > 0 {
+                KazumiLog.plugin.warning(
+                    "Plugin: one repository failed to refresh: \(firstFailure, privacy: .public)"
+                )
+            }
+            self.catalogByName = Dictionary(
+                catalog.map { (pluginNameKey($0.name), $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            self.pluginHTTPList = catalog
+            self.catalogRefreshedAt = Date()
+            self.catalogSources = sources
+            return catalog
         }
         inFlightCatalogTask = task
-        inFlightCatalogSource = source
+        inFlightCatalogSources = sources
         return try await task.value
+    }
+
+    private nonisolated static func loadCatalog(
+        sources: [PluginCatalogSource],
+        loader: @escaping CatalogLoader
+    ) async -> [Result<[PluginHTTPItem], CatalogSourceFailure>] {
+        guard !sources.isEmpty else { return [] }
+        var results = [Result<[PluginHTTPItem], CatalogSourceFailure>?](
+            repeating: nil,
+            count: sources.count
+        )
+        await withTaskGroup(
+            of: (Int, Result<[PluginHTTPItem], CatalogSourceFailure>).self
+        ) { group in
+            for (index, source) in sources.enumerated() {
+                group.addTask {
+                    do {
+                        let items = try await loader(source)
+                        return (index, .success(items))
+                    } catch {
+                        return (index, .failure(CatalogSourceFailure(message: error.localizedDescription)))
+                    }
+                }
+            }
+            for await (index, result) in group {
+                results[index] = result
+            }
+        }
+        return results.compactMap { $0 }
     }
 
     func ensurePluginCatalog() async throws -> [PluginHTTPItem] {
@@ -381,6 +447,9 @@ final class PluginsController {
 
     @discardableResult
     func tryUpdatePlugin(named name: String) async -> PluginUpdateResult {
+        if catalogByName.isEmpty || catalogRefreshedAt == nil {
+            _ = try? await ensurePluginCatalog()
+        }
         let catalogName = catalogByName[pluginNameKey(name)]?.name ?? name
         let attempt = await prepareUpdate(named: catalogName)
         guard case .updated = attempt.result, let plugin = attempt.plugin else {
@@ -441,9 +510,11 @@ final class PluginsController {
     }
 
     private func prepareUpdate(named name: String) async -> UpdateAttempt {
+        let key = pluginNameKey(name)
+        let source = catalogSource(forPluginKey: key)
         let remotePlugin: Plugin
         do {
-            remotePlugin = try await pluginLoader(name)
+            remotePlugin = try await pluginLoader(name, source)
         } catch {
             errorReporter("Plugin: failed to download rule \(name)", error)
             return UpdateAttempt(result: .failed, plugin: nil)
@@ -464,6 +535,23 @@ final class PluginsController {
             return UpdateAttempt(result: .notNewer, plugin: nil)
         }
         return UpdateAttempt(result: .updated, plugin: remote)
+    }
+
+    private func catalogSource(forPluginKey key: String) -> PluginCatalogSource {
+        let sources = KazumiEndpoints.pluginShopSources
+        if let sourceURL = catalogByName[key]?.sourceURL,
+           !sourceURL.isEmpty,
+           let match = sources.first(where: { $0.url == sourceURL }) {
+            return match
+        }
+        if let first = sources.first {
+            return first
+        }
+        return PluginCatalogSource(
+            url: KazumiEndpoints.officialPluginShopIndex,
+            name: RulesRepositoryStore.builtInName,
+            isBuiltIn: true
+        )
     }
 
     private func prepareUpdate(index: Int, names: [String]) async -> UpdateAttempt {

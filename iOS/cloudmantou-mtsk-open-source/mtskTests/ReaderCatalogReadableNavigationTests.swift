@@ -377,7 +377,7 @@ private actor CatalogNavTestRunner: SourceActionRunning {
     func runChapterContent(source: NormalizedBookSource, inputURL: String, maxPageCount: Int, nextChapterURL: String?, chapterTitle: String?, book: [String: String]) async throws -> (ChapterContentModel, SourceRunReport) {
         counts[inputURL, default: 0] += 1
         let matched = chapters.first { $0.url == inputURL }
-        let body = "\(matched?.title ?? "未知")正文内容。"
+        let body = "\(matched?.title ?? "未知")正文内容。" + String(repeating: "章节内可正常阅读的测试文字。", count: 15)
         let content = ChapterContentModel(
             sourceID: source.alias,
             title: matched?.title,

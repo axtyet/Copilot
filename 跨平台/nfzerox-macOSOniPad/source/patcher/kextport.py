@@ -2226,6 +2226,64 @@ def port_kexts(
                 if xnm in pk.exports:
                     fo_x = _vpks_fo(xnm)
                     struct.pack_into("<III", new_buf, fo_x, 0xD503245F, 0x12800000, 0xD65F03C0)  # bti c; mov w0, #-1; ret
+            # Handle -6 (system bag) resolves to the volume bag of the boot volume. Its key was wrapped by
+            # a real SEP, so the bag never opens here although the data volume is not encrypted. Root
+            # daemons (searchpartyd) then wait for the first unlock forever. Answer the state query for
+            # this handle like a Mac: been unlocked (4), lock state 0. User bags are not affected.
+            #   cmn w20, #6 ; b.ne +0x14 ; mov w0, #0 ; mov w8, #-6 ; stur w8, [x19, #0x2a] ; b +8 ; mov w0, #0
+            seq = (0x31001A9F, 0x540000A1, 0x52800000, 0x128000A8, 0xB802A268, 0x14000002, 0x52800000)
+            hits = [
+                off
+                for off in range(0, e_copy - 28, 4)
+                if struct.unpack_from("<7I", new_buf, dst_exec_fo + off) == seq
+            ]
+            if len(hits) != 1:
+                raise LookupError(f"AppleVPKeyStore: expected 1 system bag state site, got {len(hits)}")
+            # mov w8, #-6 ; stur w8, [x19, #0x2a] ; mov w8, #4 ; str x8, [x19] ; (falls into mov w0, #0)
+            struct.pack_into("<4I", new_buf, dst_exec_fo + hits[0] + 8, 0x128000A8, 0xB802A268, 0x52800088, 0xF9000268)
+            if verbose:
+                print(f"[kextport] AppleVPKeyStore: system bag reports unlocked (@ {pk.new_exec_va + hits[0]:#x})")
+            # The same bag has no usable keys for the classes "when unlocked" and "after first unlock", so
+            # securityd_system cannot store such items for root daemons (errSecInteractionNotAllowed).
+            # A Mac opens the system bag at boot. While this bag is locked, use its "always" class
+            # instead, which is bound to the device as well: 9, 10 -> 11 and 6, 7 -> 8. User bags are not
+            # affected. The code lives in the unused rest of _system_key_operate (stubbed above).
+            seq = {0: 0xAA0203E0, 8: 0xAA0003F6, 12: 0x7100001F, 20: 0x710036DF, 28: 0x710012DF}
+            hits = [
+                off
+                for off in range(0, e_copy - 32, 4)
+                if all(struct.unpack_from("<I", new_buf, dst_exec_fo + off + o)[0] == w for o, w in seq.items())
+            ]
+            if len(hits) != 1:
+                raise LookupError(f"AppleVPKeyStore: expected 1 class key lookup, got {len(hits)}")
+            cave = pk.exports["_system_key_operate"] - e_vm + 0x10
+            code = [
+                0xB4000237,  # cbz x23, 0x44
+                0x394902E8,  # ldrb w8, [x23, #0x240]
+                0x360001E8,  # tbz w8, #0x0, 0x44
+                0xB94256E8,  # ldr w8, [x23, #0x254]
+                0x3100151F,  # cmn w8, #0x5
+                0x54000181,  # b.ne 0x44
+                0x12001048,  # and w8, w2, #0x1f
+                0x5280D809,  # mov w9, #0x6c0
+                0x1AC82529,  # lsr w9, w9, w8
+                0x36000109,  # tbz w9, #0x0, 0x44
+                0x7100211F,  # cmp w8, #0x8
+                0x52800109,  # mov w9, #0x8
+                0x5280016A,  # mov w10, #0xb
+                0x1A898149,  # csel w9, w10, w9, hi
+                0x121B6848,  # and w8, w2, #0xffffffe0
+                0x2A090102,  # orr w2, w8, w9
+                0xAA0203F9,  # mov x25, x2
+                0xAA0203E0,  # mov x0, x2
+            ]
+            if min(v - e_vm for v in pk.exports.values() if v - e_vm > cave) < cave + 4 * len(code) + 4:
+                raise LookupError("AppleVPKeyStore: no room for the class key hook")
+            code.append(_encode_b(cave + 4 * len(code), hits[0] + 4))
+            struct.pack_into(f"<{len(code)}I", new_buf, dst_exec_fo + cave, *code)
+            struct.pack_into("<I", new_buf, dst_exec_fo + hits[0], _encode_b(hits[0], cave))
+            if verbose:
+                print(f"[kextport] AppleVPKeyStore: system bag class keys (@ {pk.new_exec_va + hits[0]:#x} -> {pk.new_exec_va + cave:#x})")
             # _get_session_uid: reads cred->cr_audit.as_aia_p->ai_auid ([x0, #0x80] -> [x8]),
             # which is always AU_DEFAUDITID (-1) on CONFIG_AUDIT=0 iPadOS. Read cred->cr_uid
             # ([x0, #0x18]) instead so user-session daemons (secd, transparencyd, coreauthd)

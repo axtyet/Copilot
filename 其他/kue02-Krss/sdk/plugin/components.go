@@ -90,7 +90,7 @@ external-link eye file-text filter flame flask-conical folder folder-closed fold
 folder-input gallery-horizontal-end gauge globe globe2 grip-vertical hash heart history image
 image-off image-plus images inbox info keyboard languages layers layout-grid layout-list
 lightbulb link link2 list-checks list-filter list-ordered list-tree loader2 log-out mail
-message-circle message-square messages-square minus monitor-play more-horizontal music network
+message-circle message-square messages-square miniflux minus monitor-play more-horizontal music network
 newspaper package palette panel-top pause pen-line pencil pin play plus puzzle radar refresh-cw
 rotate-ccw rss scroll-text search send server settings2 shapes share2 shield shield-alert
 shield-check shield-off shuffle skip-back skip-forward sliders-horizontal smartphone smile

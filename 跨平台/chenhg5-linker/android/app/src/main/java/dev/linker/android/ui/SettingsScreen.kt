@@ -2,15 +2,14 @@ package dev.linker.android.ui
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -19,11 +18,11 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -49,16 +49,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.linker.android.AppLabels
 import dev.linker.android.AppState
+import dev.linker.android.BuildConfig
+import dev.linker.android.Plan
 import dev.linker.android.R
 import dev.linker.android.SCOPE_ALL
 import dev.linker.android.SCOPE_SUB
 import dev.linker.android.Subscription
+import dev.linker.android.Update
 import dev.linker.android.orphanScopes
 import dev.linker.android.overrideScope
+import dev.linker.android.planBytes
 import dev.linker.android.problemOf
-import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.OffsetDateTime
+import kotlinx.coroutines.launch
 
 private const val SOURCE_URL = "https://github.com/chenhg5/linker"
 
@@ -86,7 +90,9 @@ fun SettingsScreen(
     val c = linkerColors
     var dialog by remember { mutableStateOf<Dialog?>(null) }
     var adding by remember { mutableStateOf<AddLines?>(null) }
-    // A read-only subpage: rules or modules.
+    // The subscription its row's button is updating: the button spins.
+    var updating by remember { mutableStateOf<String?>(null) }
+    // A subpage: rules or modules.
     var page by rememberSaveable { mutableStateOf<String?>(null) }
     // Remembered before a subpage takes the screen, so Back returns to the
     // row the person left from, not to the top (V2EX #214).
@@ -101,12 +107,25 @@ fun SettingsScreen(
     page?.takeIf { it.startsWith("ovr:") }?.let { return OverridesScreen(state, it.removePrefix("ovr:")) { page = null } }
 
     LaunchedEffect(Unit) { state.refreshSubscriptions() }
+    LaunchedEffect(Unit) { state.refreshUpdate() }
 
     Column(
         Modifier.verticalScroll(scroll).padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         PageHeader(stringResource(R.string.nav_settings))
+
+        // A newer version of the app: its page on GitHub, where the person
+        // downloads it (Linker installs nothing itself).
+        state.update?.let { u ->
+            u.offer?.let { v ->
+                Section(null) {
+                    NavRow(stringResource(R.string.upd_new_version, v), stringResource(R.string.upd_page), icon = R.drawable.lc_arrow_down) {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.url)))
+                    }
+                }
+            }
+        }
 
         Section(stringResource(R.string.sub_title), stringResource(R.string.sub_subtitle)) {
             val subs = state.subscriptions
@@ -134,15 +153,19 @@ fun SettingsScreen(
                 }
             } else {
                 subs.forEach { s ->
-                    val update = { updateSubscriptions(context, scope, state, listOf(s.name)) }
+                    val update = {
+                        updating = s.name
+                        updateSubscriptions(context, scope, state, listOf(s.name)).invokeOnCompletion { updating = null }
+                        Unit
+                    }
                     val remove = { dialog = Dialog.Remove(s.name) }
                     // Swipe right to update, left to remove (it asks first), as
-                    // the phone spec has it; the row's own button stays.
+                    // the phone spec has it; the row's own buttons do the same.
                     SwipeRow(
                         start = SwipeAction(stringResource(R.string.sub_update_one, s.name), R.drawable.lc_refresh_cw, c.accent2, update),
                         end = SwipeAction(stringResource(R.string.sub_remove), R.drawable.lc_trash_2, c.bad, remove),
                     ) {
-                        SubscriptionRow(s, enabled = !state.busy, onUpdate = update, onRemove = remove)
+                        SubscriptionRow(s, enabled = !state.busy, updating = updating == s.name, onUpdate = update, onRemove = remove)
                     }
                     // Its overrides (read only), when it has some.
                     val sub = SCOPE_SUB + s.name
@@ -152,6 +175,8 @@ fun SettingsScreen(
                 Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
                     LinkButton(stringResource(R.string.sub_update_all), { updateSubscriptions(context, scope, state) }, enabled = !state.busy)
                 }
+                RowDivider(0.dp)
+                SubscriptionNotesRow(state)
                 RowDivider(0.dp)
             }
             Column(Modifier.padding(16.dp)) {
@@ -173,8 +198,8 @@ fun SettingsScreen(
             NavRow(stringResource(R.string.ag_title), icon = R.drawable.lc_sparkles) { page = "assistant" }
         }
 
-        // Advanced, as on the desktop: Requests, and the rules and modules,
-        // read only (edited on a computer).
+        // Advanced, as on the desktop: Requests, the rules, and the modules
+        // with their switches (added and removed on a computer).
         Section(stringResource(R.string.nav_advanced)) {
             NavRow(stringResource(R.string.stats_title), icon = R.drawable.lc_bar_chart) { page = "usage" }
             RowDivider(50.dp)
@@ -198,9 +223,23 @@ fun SettingsScreen(
                     Box(Modifier.size(28.dp).background(c.fg, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
                         Icon(painterResource(R.drawable.ic_logo_mark), contentDescription = null, tint = c.bg, modifier = Modifier.size(15.dp))
                     }
-                    Text("Linker ${state.status?.version.orEmpty()}", style = MaterialTheme.typography.titleSmall.merge(Numeric))
+                    // The app's own version, and the Linker core's inside it (docs/versioning.md).
+                    Column {
+                        Text("Linker v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleSmall.merge(Numeric))
+                        state.status?.version?.takeIf { it.isNotEmpty() }?.let { core ->
+                            Text(
+                                "${stringResource(R.string.about_core_version)} $core",
+                                style = MaterialTheme.typography.bodySmall.merge(Numeric),
+                                color = c.muted,
+                            )
+                        }
+                    }
                 }
                 Text(stringResource(R.string.about_license), style = MaterialTheme.typography.bodySmall, color = c.muted)
+            }
+            state.update?.takeIf { !it.off }?.let { u ->
+                RowDivider(0.dp)
+                UpdateRows(u, state)
             }
             RowDivider(0.dp)
             NavRow(stringResource(R.string.about_source), icon = R.drawable.lc_link) {
@@ -220,6 +259,46 @@ fun SettingsScreen(
         ) { Text(stringResource(R.string.sub_remove_confirm, d.name), style = MaterialTheme.typography.bodyMedium) }
         null -> {}
     }
+}
+
+/** Checking for a newer version of the app, now or by itself (the GitHub APKs only). */
+@Composable
+private fun UpdateRows(u: Update, state: AppState) {
+    val scope = rememberCoroutineScope()
+    val c = linkerColors
+    val result = when {
+        state.checkingUpdate -> stringResource(R.string.upd_checking)
+        u.offer != null -> stringResource(R.string.upd_new_version, u.offer.orEmpty())
+        u.failed -> stringResource(
+            when (u.errorKind) {
+                "rate_limited" -> R.string.upd_rate_limited
+                "unreachable" -> R.string.upd_unreachable
+                else -> R.string.upd_check_failed
+            },
+        )
+        u.checked -> stringResource(R.string.upd_up_to_date)
+        else -> null
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            result.orEmpty(),
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (u.failed && u.offer == null && !state.checkingUpdate) c.bad else c.muted,
+        )
+        LinkButton(stringResource(R.string.upd_check), { scope.launch { state.refreshUpdate(check = true) } }, enabled = !state.checkingUpdate)
+    }
+    RowDivider()
+    SwitchRow(
+        stringResource(R.string.set_update_reminders),
+        stringResource(R.string.upd_hint),
+        checked = state.choosingReminders ?: u.reminders,
+        onChange = { on -> scope.launch { state.setUpdateReminders(on) } },
+        enabled = state.choosingReminders == null,
+    )
 }
 
 /** A settings group: its label, then a card (the desktop's .label above a .card). */
@@ -311,27 +390,86 @@ private fun ago(iso: String?): String {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+/**
+ * A subscription: its lines and when they came, what is left of its plan,
+ * and why the last update failed. Update and Remove are its buttons, so
+ * touching the row does nothing by surprise.
+ */
 @Composable
-private fun SubscriptionRow(s: Subscription, enabled: Boolean, onUpdate: () -> Unit, onRemove: () -> Unit) {
+fun SubscriptionRow(s: Subscription, enabled: Boolean, updating: Boolean, onUpdate: () -> Unit, onRemove: () -> Unit) {
     val c = linkerColors
-    Row(
-        Modifier.fillMaxWidth().combinedClickable(enabled = enabled, onClick = onUpdate, onLongClick = onRemove)
-            .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(painterResource(R.drawable.lc_rss), contentDescription = null, tint = c.muted, modifier = Modifier.size(18.dp))
-        Column(Modifier.weight(1f)) {
-            Text(s.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(pluralStringResource(R.plurals.sub_line, s.nodes, s.nodes, ago(s.updatedAt)), style = MaterialTheme.typography.bodySmall, color = c.muted)
+    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(painterResource(R.drawable.lc_rss), contentDescription = null, tint = c.muted, modifier = Modifier.size(18.dp))
+            Column(Modifier.weight(1f)) {
+                Text(s.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(pluralStringResource(R.plurals.sub_line, s.nodes, s.nodes, ago(s.updatedAt)), style = MaterialTheme.typography.bodySmall, color = c.muted)
+            }
+            Row {
+                IconAction(stringResource(R.string.sub_update_one, s.name), R.drawable.lc_refresh_cw, enabled = enabled, onClick = onUpdate) {
+                    if (updating) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = c.accent)
+                    } else {
+                        Icon(painterResource(R.drawable.lc_refresh_cw), contentDescription = null, modifier = Modifier.size(20.dp))
+                    }
+                }
+                IconAction(stringResource(R.string.sub_remove), R.drawable.lc_trash_2, enabled = enabled, onClick = onRemove) {
+                    Icon(painterResource(R.drawable.lc_trash_2), contentDescription = null, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+        // Under the name, over the buttons' width too.
+        Column(Modifier.padding(start = 46.dp, end = 16.dp)) {
+            s.plan?.let { PlanBar(it) }
             when {
                 s.updatedAt == null && s.lastError != null -> Text(stringResource(R.string.sub_never_ok), style = MaterialTheme.typography.bodySmall, color = c.bad)
                 s.lastError != null -> Text(problemOf(LocalContext.current, s.lastError, s.lastErrorCode, s.lastErrorArgs).text, style = MaterialTheme.typography.bodySmall, color = c.warn, maxLines = 2)
             }
         }
-        TextButton(onClick = onRemove, enabled = enabled, colors = ButtonDefaults.textButtonColors(contentColor = c.muted)) {
-            Text(stringResource(R.string.sub_remove), style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+/**
+ * Data used against the plan, what is left, and when it ends, each on its
+ * own line. What Linker warns about is amber, or red when it is over.
+ */
+@Composable
+private fun PlanBar(p: Plan) {
+    val c = linkerColors
+    val tone = if (p.ended) c.bad else c.warn
+    val dataAlert = p.alert == "low" || p.alert == "exhausted"
+    val dateAlert = p.alert == "expiring" || p.alert == "expired"
+    Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (p.total > 0) {
+            val used = stringResource(R.string.plan_used)
+            LinearProgressIndicator(
+                progress = { p.share },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).height(4.dp).semantics { contentDescription = used },
+                color = if (dataAlert) tone else c.accent,
+                trackColor = c.fg.copy(alpha = 0.08f),
+                strokeCap = StrokeCap.Round,
+                gapSize = 0.dp,
+                drawStopIndicator = {},
+            )
+            val left = stringResource(R.string.plan_left, planBytes(p.remaining), planBytes(p.total))
+            val alert = when (p.alert) {
+                "exhausted" -> stringResource(R.string.plan_alert_exhausted)
+                "low" -> stringResource(R.string.plan_alert_low)
+                else -> null
+            }
+            Text(listOfNotNull(left, alert).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = if (dataAlert) tone else c.muted)
+        }
+        val days = p.daysLeft
+        if (p.expire != null && days != null) {
+            Text(
+                if (days <= 0) stringResource(R.string.plan_expired, p.expire) else pluralStringResource(R.plurals.plan_expires, days, days, p.expire),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (dateAlert) tone else c.muted,
+            )
         }
     }
 }

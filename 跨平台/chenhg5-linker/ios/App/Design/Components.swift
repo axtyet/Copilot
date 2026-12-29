@@ -355,7 +355,7 @@ struct LinkerSegmented<Value: Hashable>: View {
                         .background {
                             if on {
                                 RoundedRectangle(cornerRadius: Radius.control - 2, style: .continuous)
-                                    .fill(Palette.panel)
+                                    .fill(Palette.raised)
                                     .shadow(color: .black.opacity(0.08), radius: 1.5, x: 0, y: 1)
                                     .matchedGeometryEffect(id: "thumb", in: thumb)
                             }

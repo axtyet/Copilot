@@ -19,6 +19,7 @@ import {
   setEntryInterested,
 } from "@/api";
 import { countLoadedEntriesMatchingFilter } from "@/lib/entry-pagination";
+import { entriesInfiniteQueryKey } from "@/lib/entries-query-key";
 import {
   deferUnreadRemovals,
   deferStarredRemovals,
@@ -32,10 +33,6 @@ import type {
   RecommendationMeta,
   UnreadCountsResponse,
 } from "@/types/api";
-
-function entriesQueryKey(params: EntryListParams) {
-  return ["entries", params] as const;
-}
 
 interface EntriesPages {
   pages: { entries: Entry[] }[];
@@ -319,7 +316,7 @@ export function useEntriesInfinite(
   const pageSize = params.limit ?? 50;
 
   return useInfiniteQuery({
-    queryKey: entriesQueryKey({ ...params, limit: pageSize }),
+    queryKey: entriesInfiniteQueryKey(params),
     enabled,
     queryFn: ({ pageParam = 0, signal }) =>
       listEntries({ ...params, limit: pageSize, offset: pageParam }, signal),

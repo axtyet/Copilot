@@ -1,0 +1,110 @@
+name: TTS unit tests
+
+# 在 GitHub 的 macOS runner 上编译并运行单元测试（mtskTests）。
+# Windows + xcross 不能跑单测（测试 target 会被跳过、模拟器只编译不运行），
+# 所以单测验证走这里。
+#
+# 触发：
+# - 指向 main 的 PR，改动 TTS 相关路径时自动运行。pull_request 事件会使用 PR
+#   合并提交里的 workflow，因此从 fork 提 PR 时上游同样会运行，不需要在 fork
+#   分支 push 上再触发一次（否则 fork 与上游会重复跑两条）；
+# - push 到 main 时运行，作为合入后的回归；
+# - Actions 页手动 Run workflow。
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'mtsk/Core/Speech/**'
+      - 'mtsk/Presentation/Speech/**'
+      - 'mtsk/App/ListeningActivityController.swift'
+      - 'mtskTests/Speech/**'
+      - 'mtskTests/ReadAloudPositionChoiceTests.swift'
+      - 'mtsk.xcodeproj/**'
+      - '.github/workflows/tts-unit-tests.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'mtsk/Core/Speech/**'
+      - 'mtsk/Presentation/Speech/**'
+      - 'mtsk/App/ListeningActivityController.swift'
+      - 'mtskTests/Speech/**'
+      - 'mtskTests/ReadAloudPositionChoiceTests.swift'
+      - 'mtsk.xcodeproj/**'
+      - '.github/workflows/tts-unit-tests.yml'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '要跑测试的分支或提交（默认 main）'
+        required: true
+        default: main
+      test_filter:
+        description: '只跑某个测试类（如 mtskTests/TTSRefactorFixtureSmokeTests），留空跑全部 mtskTests'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tts-unit-tests-${{ github.event.pull_request.number || inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # 手动触发时用输入的 ref；push / pull_request 时留空，默认检出触发它的提交/合并提交。
+          ref: ${{ inputs.ref || '' }}
+          persist-credentials: false
+
+      - name: Show Xcode
+        run: |
+          xcodebuild -version
+          xcodebuild -project mtsk.xcodeproj -scheme mtsk -showdestinations 2>/dev/null | grep 'iOS Simulator' | head -10
+
+      - name: Resolve Swift packages
+        run: xcodebuild -resolvePackageDependencies -project mtsk.xcodeproj -scheme mtsk
+
+      - name: Run unit tests
+        env:
+          TEST_FILTER: ${{ inputs.test_filter }}
+        run: |
+          set -o pipefail
+          # runner 镜像里的模拟器型号会变（例如 macos-26 上没有 iPhone SE 3），
+          # 所以不写死机型，直接取当前机器上第一个可用的 iPhone 模拟器。
+          SIM_UDID=$(xcrun simctl list devices available \
+            | sed -nE 's/^[[:space:]]+iPhone[^(]*\(([0-9A-Fa-f-]+)\).*/\1/p' \
+            | head -1)
+          if [ -z "$SIM_UDID" ]; then
+            echo "No available iPhone simulator found:"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          DEST="platform=iOS Simulator,id=$SIM_UDID"
+          FILTER="${TEST_FILTER:-mtskTests}"
+          echo "Running: $FILTER on $DEST"
+          xcodebuild test \
+            -project mtsk.xcodeproj -scheme mtsk \
+            -configuration Debug \
+            -destination "$DEST" \
+            -only-testing:"$FILTER" \
+            -resultBundlePath "$RUNNER_TEMP/unit-tests.xcresult" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee "$RUNNER_TEMP/unit-tests.log" | tail -150
+
+      - name: Upload test results and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tts-unit-test-results
+          path: |
+            ${{ runner.temp }}/unit-tests.xcresult
+            ${{ runner.temp }}/unit-tests.log
+          if-no-files-found: ignore
+          retention-days: 7

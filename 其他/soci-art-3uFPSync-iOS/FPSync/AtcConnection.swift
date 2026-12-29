@@ -127,6 +127,18 @@ final class AtcConnection {
         }
     }
 
+    /// Generic transport (for TLS sockets / custom read-write bridges).
+    init(readChunk: @escaping () -> Data?,
+         writeChunk: @escaping (Data) -> String?,
+         closeTransport: @escaping () -> Void,
+         log: @escaping (String) -> Void) {
+        self.log = log
+        self.closeState = CloseState()
+        self.readChunk = readChunk
+        self.writeChunk = writeChunk
+        self.closeTransport = closeTransport
+    }
+
     /// `ReadWriteOpaque` is `{ Option<Box<dyn ReadWrite>> }` (fat pointer); the
     /// data pointer at offset 0 is the heap `StreamHandle` that the adapter I/O
     /// functions expect.

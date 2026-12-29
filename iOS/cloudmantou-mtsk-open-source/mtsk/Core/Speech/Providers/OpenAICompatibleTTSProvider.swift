@@ -18,6 +18,21 @@ private enum RemoteListResult<Value> {
     case endpointUnsupported
 }
 
+/// 连接测试（`testConnectionOutcome()`）的结果。
+///
+/// 合成是否真的跑通由**抛错**表达；这里只带两件界面需要如实说出口的事：
+/// 实际用了哪个音色，以及音色目录是不是**临时**没拿到。
+struct OpenAICompatibleConnectionTestOutcome: Sendable, Equatable {
+    /// 实际用于合成测试的音色；nil 表示交给 `synthesize` 自己回落。
+    let testedVoice: String?
+    /// 音色目录（`GET /v1/audio/voices`）**临时**不可用的原因。
+    ///
+    /// 非 nil 时合成仍然真跑过一次并成功，连接测试算通过；但界面必须如实提示
+    /// 「音色列表暂不可用」，不能假装目录正常。服务端本来就没有这个端点
+    /// （404/405/501）属于正常分支，这里保持 nil。
+    let voiceListUnavailableReason: TTSServiceError?
+}
+
 final class OpenAICompatibleTTSProvider: TTSProvider, Sendable {
     let id: String
     let displayName: String
@@ -155,23 +170,64 @@ final class OpenAICompatibleTTSProvider: TTSProvider, Sendable {
     }
 
     func testConnection() async throws {
+        _ = try await testConnectionOutcome()
+    }
+
+    /// 连接测试：**音色目录与合成解耦**——目录拿不到并不能证明合成不可用。
+    ///
+    /// - 配置了音色：不 GET，直接用配置音色做真实合成。
+    /// - 未配置音色：GET 一次 `/v1/audio/voices`（不重试）
+    ///   - 拿到列表：用列表第一个音色（自建服务只认自己的音色）。
+    ///   - 端点不存在（404/405/501）：用默认 `alloy` 做真实合成。
+    ///   - 目录**临时**故障（5xx / 408 / 超时 / 网络错误）：**不重试目录**，仍用默认
+    ///     `alloy` 做一次真实合成；合成成功即通过，但结果带上 `voiceListUnavailableReason`。
+    ///   - 鉴权 / 限流（401/403/429）、其他 4xx、地址无效：**不重试、也不静默降级去合成**，
+    ///     直接按可区分的原因失败——降级会把「Key 不对 / 被限流」报成「合成失败」。
+    /// - POST 失败一律抛出，不算成功；GET 与 POST 各最多一次。
+    func testConnectionOutcome() async throws -> OpenAICompatibleConnectionTestOutcome {
         // A self-hosted service may only accept its custom voices. Prefer
         // the configured selection; when none is selected, use a voice the
         // server actually advertises instead of assuming OpenAI's "alloy".
         let voice: String?
+        var voiceListUnavailableReason: TTSServiceError?
         if !configuredVoice.isEmpty {
             voice = configuredVoice
         } else {
-            // 只有服务端没有音色端点才回退 alloy；鉴权 / 限流 / 超时要原样抛出，
-            // 否则「测试连接」会把配置错误报成合成失败。
-            switch try await fetchRemoteVoices() {
-            case .list(let voices): voice = voices.first?.id
-            case .endpointUnsupported: voice = "alloy"
+            do {
+                switch try await fetchRemoteVoices() {
+                case .list(let voices): voice = voices.first?.id
+                case .endpointUnsupported: voice = "alloy"
+                }
+            } catch let error as TTSServiceError where Self.isTransientCatalogFailure(error) {
+                // 目录临时不可用 ≠ 合成不可用：保留一次真实合成测试，如实记下目录状态。
+                voice = "alloy"
+                voiceListUnavailableReason = error
             }
+            // 其余错误（401/403/429、其他 4xx、地址无效）原样抛出：不重试、不降级。
         }
         _ = try await synthesize(
             TTSSynthesisRequest(text: "测试", voice: voice, profileID: UUID())
         )
+        return OpenAICompatibleConnectionTestOutcome(
+            testedVoice: voice,
+            voiceListUnavailableReason: voiceListUnavailableReason
+        )
+    }
+
+    /// 目录**临时**不可用：值得用默认音色再真跑一次合成。
+    ///
+    /// 401/403/429 是鉴权 / 配额问题，地址无效是配置问题，都不该降级成「合成测试」，
+    /// 否则用户看到的错误会从「该换 Key」变成「合成失败」，typed error 就白区分了。
+    private static func isTransientCatalogFailure(_ error: TTSServiceError) -> Bool {
+        switch error {
+        case .serverError(let statusCode, _):
+            return statusCode >= 500 || statusCode == 408
+        case .networkFailure:
+            return true
+        case .unauthorized, .rateLimited, .invalidURL, .unconfigured,
+             .emptyAudioData, .unsupportedFormat, .synthesisFailed:
+            return false
+        }
     }
 
     func voices() async throws -> [TTSVoice] {

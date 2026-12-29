@@ -55,6 +55,7 @@ struct HomeImportMenuSettingsView: View {
         .tint(ShelfCustomizationTheme.accent)
         .navigationTitle("书架加号菜单")
         .navigationBarTitleDisplayMode(.inline)
+        .immersiveNavigationBarCompat()
         .onReceive(PremiumGate.observedAccess(for: .lanReading)) { allowsLANReading = $0 }
     }
 

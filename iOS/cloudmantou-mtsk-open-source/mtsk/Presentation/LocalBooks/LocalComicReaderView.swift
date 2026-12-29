@@ -162,6 +162,9 @@ struct LocalComicReaderView: View {
         _awaitsInitialTargetConfirmation = State(initialValue: initialChapter != nil)
     }
     @State private var isReaderVisible = false
+    @State private var didRequestReaderExit = false
+    @State private var swipeGestureFeedback = ReaderSwipeGestureFeedbackState()
+    @AppStorage(ReaderPopGestureMode.comicPopGestureKey) private var popGestureType = ReaderPopGestureMode.guarded.rawValue
     @State private var viewportSafeAreaInsets = EdgeInsets()
     @StateObject private var readerPreferences = ReaderPreferencesStore()
     @AppStorage(ReaderTimedKeepScreenOn.storageKey) private var keepScreenOnMinutes = 0
@@ -199,6 +202,15 @@ struct LocalComicReaderView: View {
     private var readerChromeAnimation: Animation { ReaderChromePolicy.animation(reduceMotion: reduceMotion) }
     private var capabilities: ReaderCapabilities { .localComic }
 
+    private var allowsReaderBackGesture: Bool {
+        ReaderChromePolicy.allowsComicBackGesture(
+            mode: ReaderPopGestureMode(rawValue: popGestureType) ?? .guarded,
+            isChromeVisible: chromeVisible,
+            isBlockedByPanel: activePanel != nil || renderedPanel != nil,
+            isExiting: didRequestReaderExit
+        )
+    }
+
     /// 经典皮肤下保持深色 chrome；其余主题随 App 外观，App 跟随系统时按真实设备明暗切换。
     private var panelColorScheme: ColorScheme {
         if AppSkinBehavior.active.comicForcesDarkScheme { return .dark }
@@ -228,6 +240,19 @@ struct LocalComicReaderView: View {
                     .environment(\.colorScheme, panelColorScheme)
                     .zIndex(8)
             }
+            ReaderSwipeGestureHintOverlay(
+                hint: swipeGestureFeedback.hint,
+                context: ReaderSwipeActionContext(
+                    isDarkMode: panelColorScheme == .dark,
+                    isMenuVisible: chromeVisible
+                ),
+                topInset: viewportSafeAreaInsets.top,
+                isDarkTheme: panelColorScheme == .dark,
+                onThresholdHaptic: {
+                    swipeGestureFeedback.recordThresholdHaptic()
+                }
+            )
+            .zIndex(45)
         }
         .modifier(ReaderSafeAreaObserver(insets: $viewportSafeAreaInsets, hasMeasured: .constant(true)))
         .readerSystemStatusBar(
@@ -239,7 +264,24 @@ struct LocalComicReaderView: View {
         .environment(\.colorScheme, panelColorScheme)
         .readerPersistentOverlaysHidden(readerPreferences.autoHideHomeIndicator && !chromeVisible && activePanel == nil)
         .readerKeepScreenOn(readerPreferences.keepScreenOn, minutes: keepScreenOnMinutes)
+        .hidesNavigationBarCompat(
+            allowsBackGesture: allowsReaderBackGesture,
+            onEdgeBackDismiss: finish,
+            onBackSwipeProgress: { progress in
+                swipeGestureFeedback.updateHint(
+                    progress.map {
+                        ReaderSwipeGestureHintState(
+                            direction: .right,
+                            action: .exitReader,
+                            progress: $0.progress,
+                            isArmed: $0.isArmed
+                        )
+                    }
+                )
+            }
+        )
         .onAppear {
+            didRequestReaderExit = false
             isReaderVisible = true
             actualReadingGate.reset(active: true)
             LocalReaderPresentationState.shared.begin()
@@ -270,6 +312,7 @@ struct LocalComicReaderView: View {
             withAnimation(readerChromeAnimation) { chromeVisible = false }
         }
         .onDisappear {
+            swipeGestureFeedback.updateHint(nil)
             isReaderVisible = false
             let updateSource = actualReadingGate.invalidateCapturingProgressSaveSource()
             LocalReaderPresentationState.shared.end()
@@ -669,6 +712,8 @@ struct LocalComicReaderView: View {
     }
 
     private func finish() {
+        guard !didRequestReaderExit else { return }
+        didRequestReaderExit = true
         isReaderVisible = false
         let updateSource = actualReadingGate.invalidateCapturingProgressSaveSource()
         readingSession.end()

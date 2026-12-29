@@ -1285,6 +1285,44 @@ def patch_amfi_vnode_check_signature(fk: FilesetKernel) -> None:
     raise LookupError(f"Could not find vnode_check_signature accept branch after {start:#x}")
 
 
+def patch_amfi_platform_entitlements_validated(fk: FilesetKernel) -> None:
+    """Report platform binaries as CS_ENTITLEMENTS_VALIDATED (0x4000), as AMFI does on a Mac.
+
+    iPadOS sets that flag only for App Store, locally signed and profile validated code; its own
+    daemons are recognised by CS_PLATFORM_BINARY. The macOS Security framework ignores
+    application-identifier and application-groups without it (SecTaskEntitlementsValidated), so
+    searchpartyuseragent, identityservicesd and others get errSecMissingEntitlement from secd.
+    """
+    amfi = "com.apple.driver.AppleMobileFileIntegrity"
+    te = fk.entries[amfi].segments["__TEXT_EXEC"]
+    hits = []
+    for va in range(te.vmaddr, te.vmaddr + te.filesize - 16, 4):
+        if fk.read_u32(va + 4) != 0x32060108:  # orr w8, w8, #0x4000000 (CS_PLATFORM_BINARY)
+            continue
+        ldr, st = fk.read_u32(va), fk.read_u32(va + 8)
+        # cbz w0, <not in trust cache> ; ldr w8, [xR] ; orr ; str w8, [xR]
+        if (ldr & 0xFFFFFC1F) == 0xB9400008 and st == ldr - 0x400000 and (fk.read_u32(va - 4) & 0xFF00001F) == 0x34000000:
+            hits.append(va + 4)
+    if len(hits) != 1:
+        raise LookupError(f"Expected 1 platform binary flag site in AMFI, got {len(hits)}")
+    site = hits[0]
+    cave = fk.allocate_exec_cave(12, align=16, near_va=site)
+    fk.patch_bytes(
+        "amfi.platform_entitlements_validated_cave",
+        cave,
+        struct.pack("<3I", 0x32060108, 0x32120108, fk.encode_b(cave + 8, site + 4)),
+        expected=bytes(12),
+        note="CS_PLATFORM_BINARY | CS_ENTITLEMENTS_VALIDATED",
+    )
+    fk.patch_u32(
+        "amfi.platform_entitlements_validated",
+        site,
+        fk.encode_b(site, cave),
+        expected_insn=0x32060108,
+        note="Platform binaries carry CS_ENTITLEMENTS_VALIDATED as on macOS",
+    )
+
+
 def _find_kalloc_kfree_data(fk: FilesetKernel) -> tuple[int, int]:
     """Locate XNU's `_kalloc_data` and `_kfree_data` dynamically via KHEAP_DATA_BUFFERS."""
     k_exec = fk.entries["com.apple.kernel"].segments["__TEXT_EXEC"]
@@ -14345,6 +14383,8 @@ def _apply_all_kernel_patches_inner(
             struct.pack("<Q", len(fk.buf)),
             note=f"DEBUG_SOFTREBOOT: final post-kextport kernelcache size = {len(fk.buf):#x}",
         )
+
+    patch_amfi_platform_entitlements_validated(fk)
 
     if not fk.verify_corecrypto_fips():
         raise AssertionError("Patched kernelcache corrupted corecrypto FIPS HMAC!")

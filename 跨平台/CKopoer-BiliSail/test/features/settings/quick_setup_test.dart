@@ -496,6 +496,45 @@ void main() {
     expect(repo.writes, 0);
   });
 
+  testWidgets(
+    'quick setup previews both dark palettes before saving',
+    (tester) async {
+      tester.binding.platformDispatcher.platformBrightnessTestValue =
+          Brightness.dark;
+      addTearDown(
+        tester.binding.platformDispatcher.clearPlatformBrightnessTestValue,
+      );
+      final repo = _Repository();
+      await _show(tester, repo);
+      for (final label in ['跟随系统', '中性深灰', '深色', '中性深灰']) {
+        await _tap(tester, find.widgetWithText(ChoiceChip, label));
+        final theme = Theme.of(tester.element(find.text('界面主题')));
+        expect(theme.brightness, Brightness.dark);
+        expect(
+          theme.scaffoldBackgroundColor,
+          label == '中性深灰' ? const Color(0xFF141414) : const Color(0xFF141D27),
+        );
+        final content = label == '中性深灰'
+            ? const Color(0xFF1C1C1C)
+            : const Color(0xFF1C2530);
+        for (final key in ['quick-setup-panel', 'quick-preview-frame']) {
+          expect(tester.widget<Material>(_key(key)).color, content);
+        }
+        expect(repo.writes, 0);
+      }
+      await _tap(tester, _key('quick-review'));
+      expect(find.textContaining('跟随系统 → 中性深灰'), findsOneWidget);
+      expect(repo.settings.theme, AppThemePreference.system);
+      await _tap(tester, _key('quick-next'));
+      expect(repo.settings.theme, AppThemePreference.darkNeutral);
+      expect(repo.writes, 1);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.windows,
+    }),
+  );
+
   testWidgets('rotation keeps theme preview and step without applying early', (
     tester,
   ) async {

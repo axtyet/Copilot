@@ -32,4 +32,50 @@ struct ReadingDataHealthTests {
             #expect(ReadingDataHealth.looksLikeBookRootURL(url), "Expected book root URL to match: \(url)")
         }
     }
+
+    @Test func persistedChapterCachePreservesComicAndRejectsEphemeralMediaStreams() {
+        let chapterURL = "https://example.com/comic/101/ep1"
+        let comicHTML = #"<img src="https://cdn.example.com/p1.jpg"><img src="https://cdn.example.com/p2.jpg">"#
+        let comicMarker = "\(XBSKernelService.comicManifestMarker)https://cdn.example.com/p1.jpg"
+        let videoStreamURL = "https://cdn.example.com/live/ep1.m3u8?token=abc"
+
+        #expect(ReadingDataHealth.isValidPersistedChapterCache(cleanContent: "", rawContent: comicHTML, chapterURL: chapterURL))
+        #expect(ReadingDataHealth.isValidPersistedChapterCache(cleanContent: "", rawContent: comicMarker, chapterURL: chapterURL))
+        #expect(!ReadingDataHealth.isValidPersistedChapterCache(cleanContent: videoStreamURL, rawContent: videoStreamURL, chapterURL: chapterURL))
+        #expect(!ChapterContentCachePolicy.ephemeralMedia.persistsToDisk)
+        #expect(ChapterContentCachePolicy.comic.persistsToDisk)
+        #expect(ChapterContentCachePolicy.text.persistsToDisk)
+    }
+
+    @Test func progressRepairChecksOnlyProgressStructure() {
+        let validProgress = ReadingProgressEntry(
+            bookID: "src::https://example.com/book/123",
+            bookTitle: "测试作品",
+            author: "作者",
+            coverURL: "",
+            coverLocalPath: "",
+            chapterURL: "https://example.com/chapter/456",
+            chapterTitle: "第10集",
+            offset: 120,
+            createdAt: .distantPast,
+            updatedAt: .distantPast,
+            isInBookshelf: true
+        )
+        #expect(!ReadingDataHealth.needsProgressRepair(validProgress))
+
+        let brokenRootProgress = ReadingProgressEntry(
+            bookID: "src::https://example.com/book/123",
+            bookTitle: "测试作品",
+            author: "作者",
+            coverURL: "",
+            coverLocalPath: "",
+            chapterURL: "https://example.com/book/123",
+            chapterTitle: "测试作品",
+            offset: 0,
+            createdAt: .distantPast,
+            updatedAt: .distantPast,
+            isInBookshelf: true
+        )
+        #expect(ReadingDataHealth.needsProgressRepair(brokenRootProgress))
+    }
 }

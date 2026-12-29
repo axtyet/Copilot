@@ -29,6 +29,7 @@ func TestVPNFailuresHaveReasonCodes(t *testing.T) {
 	}{
 		"not allowed, iOS":     {errors.New(VPNDenied), "core.vpn_denied"},
 		"not allowed, Android": {errors.New("java.lang.IllegalStateException: " + VPNDenied), "core.vpn_denied"},
+		"turned off again":     {errors.New(VPNHeld), "core.vpn_held"},
 		"never up":             {nil, "core.vpn_timeout"},
 		"another failure":      {errors.New("out of memory"), ""},
 	} {

@@ -405,17 +405,21 @@ struct ReaderAutoReadSessionTests {
 
         var countdown = ReaderTimedKeepAwakeCountdown()
         #expect(!countdown.isActive)
-        #expect(!countdown.tick())
+        let beforeStart = countdown.tick()
+        #expect(!beforeStart)
 
         countdown.start(minutes: 3)
         #expect(countdown.remainingSeconds == 180)
         #expect(countdown.isActive)
         for _ in 0..<179 {
-            #expect(!countdown.tick())
+            let early = countdown.tick()
+            #expect(!early)
         }
-        #expect(countdown.tick())
+        let expired = countdown.tick()
+        #expect(expired)
         #expect(!countdown.isActive)
-        #expect(!countdown.tick())
+        let afterExpiration = countdown.tick()
+        #expect(!afterExpiration)
 
         countdown.start(minutes: 5)
         countdown.stop()

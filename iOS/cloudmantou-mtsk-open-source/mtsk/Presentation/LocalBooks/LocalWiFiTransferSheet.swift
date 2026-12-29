@@ -14,6 +14,8 @@ struct LocalWiFiTransferSheet: View {
     let initialTab: LocalWiFiTransferKind
     var localLibrary: LocalBookLibrary? = nil
     var onImportedFont: ((String) -> Void)? = nil
+    /// 阅读器字体管理内仍以弹窗呈现；功能页与书架走标准导航推入。
+    var presentsAsSheet: Bool = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -36,136 +38,24 @@ struct LocalWiFiTransferSheet: View {
     }
 
     var body: some View {
-        CompatibleNavigationRoot {
-            VStack(spacing: 0) {
-                AppChromeBar(
-                    title: titleText,
-                    leading: { Color.clear.frame(width: AppControlMetrics.minimumTouchTarget, height: AppControlMetrics.minimumTouchTarget) },
-                    trailing: {
-                        Button("完成") {
-                            stopServer()
-                            dismiss()
-                        }
-                        .buttonStyle(AppPressableButtonStyle())
-                        .appChromeFont(size: 16, weight: .medium)
-                        .foregroundStyle(XiangseStyle.accent)
-                        .frame(minWidth: 44, minHeight: AppControlMetrics.minimumTouchTarget)
-                        .accessibilityIdentifier("wifiTransfer.done")
-                    }
-                )
-
-                List {
-                    Section {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack(spacing: 10) {
-                                Image(systemName: statusIcon)
-                                    .font(.system(size: 20))
-                                    .foregroundStyle(statusColor)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(statusTitle)
-                                        .appFont(size: 15, weight: .semibold)
-                                    Text("确保电脑与本设备连接同一 Wi-Fi，在浏览器中打开以下地址：")
-                                        .appFont(size: 12)
-                                        .foregroundStyle(.secondary)
+        Group {
+            if presentsAsSheet {
+                CompatibleNavigationRoot {
+                    contentList
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") {
+                                    stopServer()
+                                    dismiss()
                                 }
-                            }
-
-                            switch state {
-                            case .running(_, let urlString):
-                                HStack {
-                                    Text(urlString)
-                                        .font(.system(size: 17, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(XiangseStyle.accent)
-                                        .textSelection(.enabled)
-                                    Spacer()
-                                    Button {
-                                        #if canImport(UIKit)
-                                        UIPasteboard.general.string = urlString
-                                        #endif
-                                        copiedToast = true
-                                        Task {
-                                            try? await Task.sleep(nanoseconds: 1_800_000_000)
-                                            copiedToast = false
-                                        }
-                                    } label: {
-                                        Label(copiedToast ? "已复制" : "复制", systemImage: copiedToast ? "checkmark" : "doc.on.doc")
-                                            .appFont(size: 13, weight: .medium)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .tint(XiangseStyle.accent)
-                                }
-                                .padding(12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .fill(Color(.secondarySystemBackground))
-                                )
-                            case .starting:
-                                HStack(spacing: 8) {
-                                    ProgressView().controlSize(.small)
-                                    Text("正在启动局域网服务…")
-                                        .appFont(size: 13)
-                                        .foregroundStyle(.secondary)
-                                }
-                            case .failed(let message):
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text(message)
-                                        .appFont(size: 13)
-                                        .foregroundStyle(.red)
-                                    Button("重新启动服务") { startServer() }
-                                        .buttonStyle(.borderedProminent)
-                                        .tint(XiangseStyle.accent)
-                                }
-                            case .stopped:
-                                Button("启动局域网服务") { startServer() }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(XiangseStyle.accent)
+                                .accessibilityIdentifier("wifiTransfer.done")
                             }
                         }
-                        .padding(.vertical, 6)
-                    } footer: {
-                        Text(footerDescription)
-                            .appChromeFont(size: 12)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Section {
-                        if events.isEmpty {
-                            Text("等待接收文件…")
-                                .appFont(size: 14)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(events) { event in
-                                HStack(spacing: 10) {
-                                    Image(systemName: event.succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                        .foregroundStyle(event.succeeded ? Color.green : Color.red)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(event.fileName)
-                                            .appFont(size: 14, weight: .medium)
-                                            .lineLimit(1)
-                                        Text(event.message)
-                                            .appFont(size: 12)
-                                            .foregroundStyle(event.succeeded ? Color.secondary : Color.red)
-                                    }
-                                    Spacer()
-                                    Text(event.kind == .book ? "书籍" : "字体")
-                                        .appFont(size: 11, weight: .medium)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(Color(.tertiarySystemFill)))
-                                }
-                            }
-                        }
-                    } header: {
-                        Text("本次传输记录")
-                            .appChromeFont(size: 13, weight: .medium)
-                            .foregroundStyle(.secondary)
-                            .textCase(nil)
-                    }
                 }
-                .listStyle(.insetGrouped)
+            } else {
+                contentList
+                    .hidesNavigationBarCompat(false)
             }
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .hidesNavigationBarCompat(isNavigationRoot: true)
         }
         .onAppear {
             #if canImport(UIKit)
@@ -187,6 +77,125 @@ struct LocalWiFiTransferSheet: View {
                 startServer()
             }
         }
+    }
+
+    private var contentList: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Image(systemName: statusIcon)
+                            .font(.system(size: 20))
+                            .foregroundStyle(statusColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(statusTitle)
+                                .font(.headline)
+                            Text("确保电脑与本设备连接同一 Wi-Fi，在浏览器中打开以下地址：")
+                                .font(.footnote)
+                                .foregroundStyle(InkPaper.secondaryText)
+                        }
+                    }
+
+                    switch state {
+                    case .running(_, let urlString):
+                        HStack {
+                            Text(urlString)
+                                .font(.system(.callout, design: .monospaced).weight(.semibold))
+                                .foregroundStyle(XiangseStyle.accent)
+                                .textSelection(.enabled)
+                            Spacer()
+                            Button {
+                                #if canImport(UIKit)
+                                UIPasteboard.general.string = urlString
+                                #endif
+                                copiedToast = true
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 1_800_000_000)
+                                    copiedToast = false
+                                }
+                            } label: {
+                                Label(copiedToast ? "已复制" : "复制", systemImage: copiedToast ? "checkmark" : "doc.on.doc")
+                                    .font(.subheadline.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(XiangseStyle.accent)
+                        }
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(InkPaper.fieldFill)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(InkPaper.separator, lineWidth: 0.6)
+                                )
+                        )
+                    case .starting:
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在启动局域网服务…")
+                                .font(.subheadline)
+                                .foregroundStyle(InkPaper.secondaryText)
+                        }
+                    case .failed(let message):
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(message)
+                                .font(.subheadline)
+                                .foregroundStyle(.red)
+                            Button("重新启动服务") { startServer() }
+                                .buttonStyle(.borderedProminent)
+                                .tint(XiangseStyle.accent)
+                        }
+                    case .stopped:
+                        Button("启动局域网服务") { startServer() }
+                            .buttonStyle(.borderedProminent)
+                            .tint(XiangseStyle.accent)
+                    }
+                }
+                .padding(.vertical, 4)
+            } footer: {
+                Text(footerDescription)
+                    .foregroundStyle(InkPaper.secondaryText)
+            }
+            .inkListRowSurface()
+
+            Section {
+                if events.isEmpty {
+                    Text("等待接收文件…")
+                        .font(.subheadline)
+                        .foregroundStyle(InkPaper.secondaryText)
+                } else {
+                    ForEach(events) { event in
+                        HStack(spacing: 10) {
+                            Image(systemName: event.succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(event.succeeded ? Color.green : Color.red)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(event.fileName)
+                                    .lineLimit(1)
+                                Text(event.message)
+                                    .font(.footnote)
+                                    .foregroundStyle(event.succeeded ? InkPaper.secondaryText : Color.red)
+                            }
+                            Spacer()
+                            Text(event.kind == .book ? "书籍" : "字体")
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(InkPaper.fieldFill))
+                        }
+                    }
+                }
+            } header: {
+                Text("本次传输记录")
+                    .foregroundStyle(InkPaper.secondaryText)
+            }
+            .inkListRowSurface()
+        }
+        .listStyle(.insetGrouped)
+        .appSettingsSurface()
+        .tint(XiangseStyle.accent)
+        .navigationTitle(titleText)
+        .navigationBarTitleDisplayMode(.inline)
+        .immersiveNavigationBarCompat()
     }
 
     private var statusIcon: String {

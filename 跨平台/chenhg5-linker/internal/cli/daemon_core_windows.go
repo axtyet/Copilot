@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"github.com/chenhg5/linker/internal/helperrev"
+	"net/netip"
 	"time"
 
 	"github.com/chenhg5/linker/internal/core"
@@ -30,6 +31,7 @@ var (
 	_ core.Prober            = inProcessRemote{}
 	_ core.GroupProber       = inProcessRemote{}
 	_ core.DNSResolver       = inProcessRemote{}
+	_ core.DirectLookup      = inProcessRemote{}
 	_ core.DNSHealthReporter = inProcessRemote{}
 	_ core.URLTestHistory    = inProcessRemote{}
 	_ core.ConnCounter       = inProcessRemote{}
@@ -109,6 +111,13 @@ func (r inProcessRemote) QueryDNS(ctx context.Context, name, qtype string) (*cor
 		return d.QueryDNS(ctx, name, qtype)
 	}
 	return nil, errors.New("this core cannot answer DNS queries")
+}
+
+func (r inProcessRemote) LookupDirect(ctx context.Context, name string) ([]netip.Addr, error) {
+	if d, ok := r.Core.(core.DirectLookup); ok {
+		return d.LookupDirect(ctx, name)
+	}
+	return nil, errors.New("this core cannot look names up directly")
 }
 
 func (r inProcessRemote) DNSHealth() (core.DNSHealth, error) {

@@ -283,6 +283,7 @@ final class AudioBookPlayerCurrentPositionMarkerTests: XCTestCase {
             AudioChapterSkipPolicy.load(bookID: bookID, defaults: defaults)
         }
 
+        @MainActor
         func cleanUp() {
             viewModel.leave()
             removeDefaults()

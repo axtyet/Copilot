@@ -207,6 +207,7 @@ enum AppConstants {
 
 /// 房间网格和收藏横向列表共用的尺寸。传入宽度已扣除左右安全区。
 struct LiveRoomGridMetrics: Equatable {
+    let poster: PosterGridMetrics?
     let columns: Int
     let horizontalPadding: CGFloat
     let interitemSpacing: CGFloat
@@ -223,36 +224,48 @@ struct LiveRoomGridMetrics: Equatable {
         containerWidth: CGFloat,
         horizontalSizeClass: UIUserInterfaceSizeClass,
         density: PlatformGridDensity,
-        isAccessibilityCategory: Bool
+        isAccessibilityCategory: Bool,
+        poster: PosterGridMetrics? = nil
     ) {
         self.horizontalSizeClass = horizontalSizeClass
         self.density = density
-        let layout: (columns: Int, padding: CGFloat, gap: CGFloat, line: CGFloat, visible: CGFloat)
+        self.poster = poster
+        if let poster {
+            columns = poster.columns
+            horizontalPadding = poster.horizontalPadding
+            interitemSpacing = poster.interitemSpacing
+            lineSpacing = poster.lineSpacing
+            itemWidth = poster.itemWidth
+            horizontalRailVisibleItems = 0
+            horizontalRailItemWidth = 0
+            return
+        }
+        let layout: (columns: Int, gap: CGFloat, line: CGFloat, visible: CGFloat)
         if horizontalSizeClass != .regular {
             layout = switch density {
-            case .comfortable: (1, 20, 14, 22, 1.18)
-            case .compact where !isAccessibilityCategory: (3, 16, 10, 16, 3.20)
-            case .standard, .compact: (2, 20, 15, 22, 2.20)
+            case .comfortable: (1, 14, 22, 1.18)
+            case .compact where !isAccessibilityCategory: (3, 10, 16, 3.20)
+            case .standard, .compact: (2, 15, 22, 2.20)
             }
         } else if containerWidth < 720 {
             layout = switch density {
-            case .comfortable: (2, 20, 16, 24, 2.15)
-            case .standard: (2, 20, 16, 24, 2.20)
-            case .compact: (3, 16, 12, 18, 3.20)
+            case .comfortable: (2, 16, 24, 2.15)
+            case .standard: (2, 16, 24, 2.20)
+            case .compact: (3, 12, 18, 3.20)
             }
         } else {
             layout = switch density {
-            case .comfortable: (2, 20, 16, 24, 2.20)
-            case .standard: (3, 20, 16, 24, 3.20)
-            case .compact: (containerWidth >= 1100 ? 5 : 4, 20, 14, 20, 4.20)
+            case .comfortable: (2, 16, 24, 2.20)
+            case .standard: (3, 16, 24, 3.20)
+            case .compact: (containerWidth >= 1100 ? 5 : 4, 14, 20, 4.20)
             }
         }
-        horizontalPadding = layout.padding
+        horizontalPadding = PosterGridMetrics.pageMargin(for: containerWidth)
         interitemSpacing = layout.gap
         lineSpacing = layout.line
         horizontalRailVisibleItems = layout.visible
 
-        let availableWidth = max(0, containerWidth - 2 * layout.padding)
+        let availableWidth = max(0, containerWidth - 2 * horizontalPadding)
         var count = layout.columns
         while count > 1 && availableWidth <= layout.gap * CGFloat(count - 1) {
             count -= 1
@@ -264,13 +277,21 @@ struct LiveRoomGridMetrics: Equatable {
     }
 
     @MainActor
-    init(containerWidth: CGFloat, traitCollection: UITraitCollection) {
+    init(containerWidth: CGFloat, traitCollection: UITraitCollection, usesPosters: Bool = false) {
         let sizeClass = traitCollection.horizontalSizeClass
+        let density = PlatformAppearanceStore.shared.liveRoomDensity(for: sizeClass == .regular ? .pad : .phone)
+        let accessible = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let poster = usesPosters ? PosterGridMetrics(
+            containerWidth: containerWidth, isPad: AppConstants.Device.isIPad,
+            isLandscape: traitCollection.verticalSizeClass == .compact, density: density,
+            isAccessibilityCategory: accessible
+        ) : nil
         self.init(
             containerWidth: containerWidth,
             horizontalSizeClass: sizeClass,
-            density: PlatformAppearanceStore.shared.liveRoomDensity(for: sizeClass == .regular ? .pad : .phone),
-            isAccessibilityCategory: traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+            density: density,
+            isAccessibilityCategory: accessible,
+            poster: poster
         )
     }
 }

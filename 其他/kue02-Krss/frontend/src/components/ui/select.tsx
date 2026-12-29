@@ -20,6 +20,8 @@ export interface SelectOption {
   icon?: ReactNode;
   /** 选项右侧的次要说明（例如命中数），可选 */
   hint?: string;
+  /** 层级缩进（例如文件夹树）；仅下拉列表渲染时缩进，触发器选中值仍显示纯 label，可选 */
+  depth?: number;
   /** 该选项不可选（例如「第一版不支持」的 SSE 传输）：照常显示并注明原因，别偷偷藏起来 */
   disabled?: boolean;
 }
@@ -116,8 +118,15 @@ export function Select(props: SelectComponentProps) {
     hasEmptyOption && optionValue === "" ? EMPTY_KEY : optionValue;
   const valueOf = (key: string) => (key === EMPTY_KEY ? "" : key);
 
-  const optionLabel = (option: SelectOption) => (
-    <span className="flex min-w-0 items-center gap-2">
+  const optionLabel = (option: SelectOption, withDepth = false) => (
+    <span
+      className="flex min-w-0 items-center gap-2"
+      style={
+        withDepth && option.depth && option.depth > 0
+          ? { paddingLeft: option.depth * 14 }
+          : undefined
+      }
+    >
       {option.icon ? (
         <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground">
           {option.icon}
@@ -138,7 +147,7 @@ export function Select(props: SelectComponentProps) {
           （照 Dropdown.Menu 的写法：用 [data-selected] 驱动，颜色全走 HeroUI 的 currentColor/text-primary） */}
       {multiple ? (
         <span className="flex w-full items-center justify-between gap-3">
-          {optionLabel(option)}
+          {optionLabel(option, true)}
           {option.hint ? (
             <span className="shrink-0 text-xs text-muted-foreground">{option.hint}</span>
           ) : null}
@@ -146,7 +155,7 @@ export function Select(props: SelectComponentProps) {
         </span>
       ) : (
         <span className="flex w-full items-center justify-between gap-3">
-          {optionLabel(option)}
+          {optionLabel(option, true)}
           {option.hint ? (
             <span className="shrink-0 text-xs text-muted-foreground">{option.hint}</span>
           ) : null}

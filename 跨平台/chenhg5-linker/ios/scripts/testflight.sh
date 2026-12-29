@@ -24,8 +24,9 @@
 # ASC_ISSUER_ID   the issuer ID (Users and Access > Integrations)
 # ASC_KEY_PATH    the AuthKey_<id>.p8 file; never commit it
 #
-# Nothing secret is printed. VERSION and MARKETING_VERSION are not changed:
-# the app's version comes from ios/project.yml.
+# Nothing secret is printed. The app's version is its own, not Linker's: raise
+# MARKETING_VERSION in ios/project.yml by hand before an upload. The script
+# prints the version and build it uploads.
 set -eu
 
 : "${TEAM:?set TEAM to the Apple developer team ID (Membership details in the developer account)}"
@@ -79,7 +80,8 @@ for bundle in "$app" "$app/PlugIns/LinkerTunnel.appex" "$app/PlugIns/LinkerWidge
 		exit 1
 	fi
 done
-echo "testflight: archived $archive"
+version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")
+echo "testflight: archived $archive: version $version, build $BUILD"
 
 if [ "$UPLOAD" = 0 ]; then
 	echo "testflight: UPLOAD=0, not uploading"
@@ -117,4 +119,4 @@ xcodebuild \
 	-exportOptionsPlist "$options" \
 	-allowProvisioningUpdates $auth
 
-echo "testflight: uploaded build $BUILD; it shows in App Store Connect > TestFlight once processed (about 10-30 minutes)"
+echo "testflight: uploaded version $version, build $BUILD; it shows in App Store Connect > TestFlight once processed (about 10-30 minutes)"

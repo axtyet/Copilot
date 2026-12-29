@@ -11,7 +11,9 @@ settings:
     # iPhone only for the first TestFlight builds; iPad ("1,2") returns
     # once its layouts are tested.
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.0"
+    # The iPhone app's own version, separate from Linker's on computers:
+    # raise it by hand for a TestFlight upload.
+    MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
     # Set with `xcodebuild DEVELOPMENT_TEAM=...` or in Xcode; empty builds

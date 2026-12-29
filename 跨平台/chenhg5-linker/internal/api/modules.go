@@ -16,8 +16,13 @@ type ModuleInfo struct {
 	Description string `json:"description,omitempty"`
 	Source      string `json:"source"`
 	Remote      bool   `json:"remote"`
-	Interval    string `json:"interval,omitempty"` // remote: how often it is checked
-	Enabled     bool   `json:"enabled"`
+	// Subscription: the module is this subscription's rules and policy
+	// groups (rules_and_groups; Source is ModuleSourceSubscription). It
+	// follows the subscription's updates: it cannot be checked or
+	// removed on its own.
+	Subscription string `json:"subscription,omitempty"`
+	Interval     string `json:"interval,omitempty"` // remote: how often it is checked
+	Enabled      bool   `json:"enabled"`
 	// Via is where rules go whose policy Linker does not have (PROXY,
 	// say): proxy (the home page choice), auto, a country, node:<name>,
 	// direct.
@@ -36,6 +41,10 @@ type ModuleInfo struct {
 	// Update is a newer version waiting to be looked at and applied.
 	Update *ModulePreview `json:"update,omitempty"`
 }
+
+// ModuleSourceSubscription is ModuleInfo.Source of a subscription's
+// rules and groups.
+const ModuleSourceSubscription = "subscription"
 
 // ModuleList is GET /v1/modules.
 type ModuleList struct {

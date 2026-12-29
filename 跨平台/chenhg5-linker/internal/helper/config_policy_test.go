@@ -410,3 +410,41 @@ func TestHelperConfigUnboundTailnetLines(t *testing.T) {
 		})
 	}
 }
+
+// IPv6 off in enhanced mode: the Helper takes the refusals of public IPv6
+// with no_drop (#573), and advertises that it does.
+func TestHelperConfigIPv6OffNoDrop(t *testing.T) {
+	if !slices.Contains(core.HelperFeatures, core.FeatureRejectNoDrop) {
+		t.Fatal("the Helper does not advertise reject_no_drop")
+	}
+	p, err := profile.Parse([]byte("mode: rule\ntun: true\nipv6: false\nproxies:\n  - {name: hk, type: socks, server: 10.0.0.1, port: 1080}\nrules: [\"MATCH,hk\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := compile.SingBox(r, compile.Options{TUNDNS: "127.0.0.1:53"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(res.JSON()), `"no_drop":true`) && !strings.Contains(string(res.JSON()), `"no_drop": true`) {
+		t.Fatal("no no_drop in the compiled config")
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(res.JSON(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateHelperConfig(cfg); err != nil {
+		t.Fatalf("IPv6-off config refused: %v", err)
+	}
+	// no_drop is taken on rules only, where sing-box knows it.
+	var bad map[string]any
+	if err := json.Unmarshal([]byte(`{"inbounds":[{"type":"mixed","tag":"mixed","listen":"127.0.0.1","listen_port":7890,"no_drop":true}]}`), &bad); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateHelperConfig(bad); err == nil {
+		t.Fatal("no_drop taken on an inbound")
+	}
+}

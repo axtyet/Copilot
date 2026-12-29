@@ -88,6 +88,30 @@ func TestIPv6OffRefusedBeforeHandshake(t *testing.T) {
 	})
 }
 
+// IPv6 off refuses every new connection to public IPv6, however many
+// (#573). sing-box's reject turns into a silent drop after 50 refusals in
+// 30 s, counted for the rule across all apps; on a network without IPv6,
+// where apps with their own DNS (WeChat's HTTPDNS, a browser's DoH) try
+// IPv6 first, that is soon reached, and then each IPv6 attempt waits for
+// its own timeout before the app falls back to IPv4: seconds of stall.
+func TestIPv6OffRefusesWithoutLimit(t *testing.T) {
+	for _, stack := range []string{"mixed", "gvisor", "system"} {
+		t.Run(stack, func(t *testing.T) {
+			pre, _ := preMatcher(t, "tun: true\ntun_stack: "+stack+"\nipv6: false\n", compile.Options{TUNDNS: "127.0.0.1:53"})
+			for i := range 200 {
+				network := N.NetworkTCP
+				if i%4 == 0 {
+					network = N.NetworkUDP // QUIC
+				}
+				dst := fmt.Sprintf("[2408:8000::%x]:%d", i%16+1, 443+i)
+				if got := pre(network, dst); got != adapter.PreMatchReject {
+					t.Fatalf("attempt %d (%s %s): pre-match %v, want a refusal", i+1, network, dst, got)
+				}
+			}
+		})
+	}
+}
+
 // A refusal repeated within refusedRepeat is recorded once; after it, or
 // to another target, again.
 func TestRefusedRepeat(t *testing.T) {

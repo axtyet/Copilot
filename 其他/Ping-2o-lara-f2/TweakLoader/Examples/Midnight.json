@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "id": "example.midnight",
+  "name": "Midnight",
+  "author": "Loader Demo",
+  "summary": "Dark wallpaper with a violet dock and five columns.",
+  "params": [
+    "@param:switch|dark|Dark wallpaper|true",
+    "@param:color|accent|Dock tint|#7256DF",
+    "@param:slider|columns|Columns|5"
+  ]
+}

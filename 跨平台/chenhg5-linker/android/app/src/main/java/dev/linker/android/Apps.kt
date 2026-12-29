@@ -62,6 +62,9 @@ sealed interface RouteKind {
     data object Direct : RouteKind
     data class Country(val code: String) : RouteKind
     data class Line(val node: String) : RouteKind
+    data object Block : RouteKind
+    /** No rule of its own (sites only). */
+    data object Off : RouteKind
     data object Custom : RouteKind
 }
 
@@ -69,6 +72,8 @@ fun routeKind(route: String): RouteKind = when {
     route == "follow" || route == "proxy" || route.isEmpty() -> RouteKind.Follow
     route == "auto" -> RouteKind.Fastest
     route == "direct" -> RouteKind.Direct
+    route == "reject" -> RouteKind.Block
+    route == "off" -> RouteKind.Off
     route.startsWith("node:") -> RouteKind.Line(route.removePrefix("node:"))
     Regex("^[A-Z]{2}$").matches(route) -> RouteKind.Country(route)
     else -> RouteKind.Custom

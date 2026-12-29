@@ -9,9 +9,6 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var model: AppModel
     @AppStorage(OnboardingView.key) private var guide = ""
-    /// The tap that turned Linker on or off is in progress (the control
-    /// shows a spinner only for its own action).
-    @State private var toggling = false
     /// A mode just picked, shown until the status says it.
     @State private var pendingMode: String?
     /// Heights for fitting Fastest lines: the page and the cards above it.
@@ -97,9 +94,6 @@ struct HomeView: View {
         .onChange(of: model.running) { _, on in
             if on { model.loadRegions() }
         }
-        .onChange(of: model.busy) { _, busy in
-            if !busy { toggling = false }
-        }
         .onChange(of: model.status?.mode) { _, _ in pendingMode = nil }
         .onChange(of: model.errorMessage) { _, e in
             if e != nil { pendingMode = nil }
@@ -163,17 +157,15 @@ struct HomeView: View {
     }
 
     /// Turn on (primary) when off, Turn off (ghost) when on; a spinner while
-    /// its own action runs. Turning off stops the VPN; Direct mode is the
+    /// it does so. Other actions (updating a subscription) do not hold it up. Turning off stops the VPN; Direct mode is the
     /// pause, as on the desktop.
     private var toggleButton: some View {
         let on = model.running
         return Button {
-            guard !model.busy else { return }
-            toggling = true
             model.toggle()
         } label: {
             HStack(spacing: 5) {
-                if toggling && model.busy {
+                if model.switching {
                     ProgressView().controlSize(.small)
                 }
                 Text(Words.ui(on ? "home.turnOff" : "home.turnOn"))

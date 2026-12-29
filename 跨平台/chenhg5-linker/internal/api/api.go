@@ -302,9 +302,13 @@ type NodeList struct {
 // NodeInfo is a node plus where it came from.
 type NodeInfo struct {
 	node.Node
-	Source string `json:"source"` // "profile" or "subscription:<name>"
+	Source string `json:"source"` // "profile", "subscription:<name>" or "chain"
 	// Via is the node or group this node connects through, if any.
 	Via string `json:"via,omitempty"`
+	// Chain is set on a chained line (Source "chain"): its entry and
+	// exit. Such a line is not a server of its own: it cannot be shared,
+	// exported, edited or removed as a node (see /v1/chains).
+	Chain *ChainHops `json:"chain,omitempty"`
 	// AddedBy is the override that added the node (docs/profile.md,
 	// "Overrides"); ChangedBy are the overrides whose patches changed it,
 	// each with the fields it changed (names only, never values; "via"
@@ -448,6 +452,21 @@ type GroupSet struct {
 type GroupConfigList struct {
 	Groups        []profile.Group `json:"groups"`
 	Subscriptions []string        `json:"subscriptions"`
+	// SubscriptionGroups are the groups subscriptions bring with their
+	// rules (rules_and_groups), as used now. Editing one (POST
+	// /v1/groups/set under its name) saves a copy among Groups, which is
+	// used from then on and not updated: Detached names those copies
+	// (group -> subscription). Removing the copy (POST /v1/groups/remove)
+	// brings the subscription's back; removing a subscription's group
+	// leaves it out (the subscription's skip_groups).
+	SubscriptionGroups []SubscriptionGroup `json:"subscription_groups,omitempty"`
+	Detached           map[string]string   `json:"detached,omitempty"`
+}
+
+// SubscriptionGroup is a policy group a subscription brings.
+type SubscriptionGroup struct {
+	Subscription string        `json:"subscription"`
+	Group        profile.Group `json:"group"`
 }
 
 // GroupRemove is POST /v1/groups/remove. A group still referred to (by
@@ -556,9 +575,15 @@ type SubscriptionInstall struct {
 // the provider's token.
 type SubscriptionInfo struct {
 	profile.Subscription
-	Nodes     int    `json:"nodes"`
-	UpdatedAt string `json:"updated_at,omitempty"` // last successful update
-	LastError string `json:"last_error,omitempty"` // of the last attempt, if it failed
+	Nodes int `json:"nodes"`
+	// Routing: its last download was a Clash config with policy groups or
+	// rules, which rules_and_groups can use; RoutingGroups and
+	// RoutingRules count them as the provider wrote them.
+	Routing       bool   `json:"routing,omitempty"`
+	RoutingGroups int    `json:"routing_groups,omitempty"`
+	RoutingRules  int    `json:"routing_rules,omitempty"`
+	UpdatedAt     string `json:"updated_at,omitempty"` // last successful update
+	LastError     string `json:"last_error,omitempty"` // of the last attempt, if it failed
 	// LastErrorCode and LastErrorArgs: which known problem it was (Reasons).
 	LastErrorCode string            `json:"last_error_code,omitempty"`
 	LastErrorArgs map[string]string `json:"last_error_args,omitempty"`
@@ -600,7 +625,13 @@ type SubscriptionSet struct {
 	UserAgent *string `json:"user_agent,omitempty"`
 	// UpdateVia: "" (automatic) or "system_proxy" (Subscription.UpdateVia).
 	UpdateVia *string `json:"update_via,omitempty"`
-	DryRun    bool    `json:"dry_run,omitempty"`
+	// RulesAndGroups: also use the Clash config's rules, policy groups
+	// and rule lists (Subscription.RulesAndGroups).
+	RulesAndGroups *bool `json:"rules_and_groups,omitempty"`
+	// SkipGroups replaces the list of its groups left out
+	// (Subscription.SkipGroups); [] brings them all back.
+	SkipGroups *[]string `json:"skip_groups,omitempty"`
+	DryRun     bool      `json:"dry_run,omitempty"`
 }
 
 // SubscriptionPreview is POST /v1/subscriptions/preview: the cached nodes
@@ -948,13 +979,18 @@ type ClashReplaced struct {
 
 // Traffic is GET /v1/traffic.
 type Traffic struct {
-	Running     bool           `json:"running"`
-	UpBPS       int64          `json:"up_bps"`
-	DownBPS     int64          `json:"down_bps"`
-	UpTotal     int64          `json:"up_total"`
-	DownTotal   int64          `json:"down_total"`
-	Connections int            `json:"connections"`
-	History     []TrafficPoint `json:"history"` // one point a second, oldest first
+	Running bool  `json:"running"`
+	UpBPS   int64 `json:"up_bps"`
+	DownBPS int64 `json:"down_bps"`
+	// ProxiedUpBPS and ProxiedDownBPS are the part of the speed that goes
+	// through a line (not DIRECT, not refused), measured over the two
+	// seconds between the daemon's looks at the open connections.
+	ProxiedUpBPS   int64          `json:"proxied_up_bps"`
+	ProxiedDownBPS int64          `json:"proxied_down_bps"`
+	UpTotal        int64          `json:"up_total"`
+	DownTotal      int64          `json:"down_total"`
+	Connections    int            `json:"connections"`
+	History        []TrafficPoint `json:"history"` // one point a second, oldest first
 }
 
 // TrafficPoint is one second of traffic.
@@ -974,6 +1010,9 @@ type Request struct {
 	core.Connection
 	// App is the display name of Process, e.g. "Google Chrome".
 	App string `json:"app,omitempty"`
+	// Site is the registrable domain of Host (public suffix list), e.g.
+	// "youtube.com" for "www.youtube.com"; empty for an address.
+	Site string `json:"site,omitempty"`
 	// Via is where the connection went: direct, proxy or reject (from the
 	// last hop of Chain).
 	Via    string `json:"via,omitempty"`
@@ -1060,12 +1099,12 @@ type UsageDay struct {
 	Devices []UsageItem `json:"devices"`
 }
 
-// UsageSeries is GET /v1/stats/series: data used over time by app, line
-// or device, for today (hourly), the last 7 or 30 days (daily). Items are
+// UsageSeries is GET /v1/stats/series: data used over time by app, line,
+// device or (iPhone) site, for today (hourly), the last 7 or 30 days (daily). Items are
 // the largest first, each with its own curve; the rest are one item
 // "Other" (Other true), always last.
 type UsageSeries struct {
-	By    string `json:"by"`    // app, line or device
+	By    string `json:"by"`    // app, line, device or site
 	Range string `json:"range"` // today, 7d or 30d
 	// Buckets are local hours (2006-01-02T15) for today, dates otherwise.
 	Buckets []string          `json:"buckets"`
@@ -1075,13 +1114,19 @@ type UsageSeries struct {
 	Items   []UsageSeriesItem `json:"items"`
 }
 
+// ClearSites is POST /v1/stats/sites/clear: forget the sites in the data
+// usage (only Linker for iPhone keeps any).
+type ClearSites struct {
+	DryRun bool `json:"dry_run,omitempty"`
+}
+
 // UsagePoint is the bytes of one bucket.
 type UsagePoint struct {
 	Up   int64 `json:"up"`
 	Down int64 `json:"down"`
 }
 
-// UsageSeriesItem is one app, line or device: its total and its curve
+// UsageSeriesItem is one app, line, device or site: its total and its curve
 // (one point per bucket). Label is a device's name as the Devices page
 // shows it.
 type UsageSeriesItem struct {
@@ -1091,6 +1136,10 @@ type UsageSeriesItem struct {
 	Down   int64        `json:"down"`
 	Series []UsagePoint `json:"series"`
 	Other  bool         `json:"other,omitempty"`
+	// Lines is, by site only, the same bytes by the line that carried them
+	// (a node name or DIRECT), largest first. A site named "" is the
+	// connections to an address without a name.
+	Lines []UsageItem `json:"lines,omitempty"`
 }
 
 // UsageItem is the bytes one app or line moved.
@@ -1194,6 +1243,11 @@ type Settings struct {
 	// a PUT with them is refused.
 	MenuBarStyle      *string `json:"menu_bar_style,omitempty"`
 	MenuBarSpeedLines *int    `json:"menu_bar_speed_lines,omitempty"`
+	// MenuBarSpeedTraffic is what the speed in the menu bar (Windows, Linux:
+	// in the tray) counts, one of MenuBarTraffics: everything that goes
+	// through Linker (the default) or only what goes through a line. App
+	// only, like MenuBarSpeed.
+	MenuBarSpeedTraffic *string `json:"menu_bar_speed_traffic,omitempty"`
 	// QuickLinksTrusted are the kinds of linker:// link (mode, select) that
 	// run without asking. App only, like MenuBarSpeed: nil when unchanged
 	// (PUT) or outside the app (GET).
@@ -1241,7 +1295,16 @@ const (
 	MenuBarSpeedOnly = "speed"
 )
 
-// MenuBarStyles lists them.
+// What the speed there counts (Settings.MenuBarSpeedTraffic).
+const (
+	MenuBarTrafficAll     = "all"
+	MenuBarTrafficProxied = "proxied"
+)
+
+// MenuBarTraffics lists them.
+var MenuBarTraffics = []string{MenuBarTrafficAll, MenuBarTrafficProxied}
+
+// MenuBarStyles lists the styles.
 var MenuBarStyles = []string{MenuBarIcon, MenuBarIconSpeed, MenuBarSpeedOnly}
 
 // SettingsPatch is PATCH /v1/settings: only the fields given change, so
@@ -1273,6 +1336,7 @@ type SettingsPatch struct {
 	MenuBarSpeed         *bool                         `json:"menu_bar_speed,omitempty"`
 	MenuBarStyle         *string                       `json:"menu_bar_style,omitempty"`
 	MenuBarSpeedLines    *int                          `json:"menu_bar_speed_lines,omitempty"`
+	MenuBarSpeedTraffic  *string                       `json:"menu_bar_speed_traffic,omitempty"`
 	QuickLinksTrusted    *[]string                     `json:"quick_links_trusted,omitempty"`
 	LaunchSilently       *bool                         `json:"launch_silently,omitempty"`
 	LightweightWindow    *bool                         `json:"lightweight_window,omitempty"`
@@ -1556,6 +1620,54 @@ type Nickname struct {
 type Via struct {
 	Name   string `json:"name"`
 	Via    string `json:"via"`
+	DryRun bool   `json:"dry_run,omitempty"`
+}
+
+// Chain is a chained line (GET /v1/chains): traffic goes to Entry first
+// and leaves through Exit. The line is named Name, which groups, rules
+// and selections use like any other line's.
+type Chain struct {
+	// Name is the line's name: the chain's own name, else
+	// "Entry → Exit" (Named is false then).
+	Name  string `json:"name"`
+	Named bool   `json:"named,omitempty"`
+	// Entry is a line, a group or another chain; Exit is a line.
+	Entry string `json:"entry"`
+	Exit  string `json:"exit"`
+	// Missing is the entry or exit that does not exist now (a
+	// subscription dropped it): the chain is unavailable until it is
+	// back, and what names the chain uses what it would for a gone line.
+	Missing string `json:"missing,omitempty"`
+	// Why is "wireguard" when Missing is an exit that is there but has
+	// become a WireGuard line, which cannot be chained.
+	Why string `json:"why,omitempty"`
+}
+
+// ChainList is GET /v1/chains, in profile order.
+type ChainList struct {
+	Chains []Chain `json:"chains"`
+}
+
+// ChainSet is POST /v1/chains/set: add a chained line, or change the one
+// named Old. An empty Name names it "Entry → Exit". A new name is
+// followed by what names the chain (groups, rules, selections).
+type ChainSet struct {
+	Old    string `json:"old,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Entry  string `json:"entry"`
+	Exit   string `json:"exit"`
+	DryRun bool   `json:"dry_run,omitempty"`
+}
+
+// ChainHops are a chained line's entry and exit.
+type ChainHops struct {
+	Entry string `json:"entry"`
+	Exit  string `json:"exit"`
+}
+
+// ChainRemove is POST /v1/chains/remove.
+type ChainRemove struct {
+	Name   string `json:"name"`
 	DryRun bool   `json:"dry_run,omitempty"`
 }
 

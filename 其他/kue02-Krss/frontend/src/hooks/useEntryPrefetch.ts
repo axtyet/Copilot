@@ -166,8 +166,9 @@ export async function runEntryPrefetch(args: {
     } catch {
       // 预载失败不该影响别的任务；用户点开时会照旧自己发一次
     }
-    // 50-2：顺带把正文头几张图也 warm 进代理缓存（后端落盘后，点开就是毫秒级）
-    warmEntryImages(content, entry.url);
+    // 50-2：顺带把正文头几张图也 warm 进代理缓存（后端落盘后，点开就是毫秒级）；
+    // 预载信号随预载任务一起取消（换列表 / 卸载时撤掉在途的低优先级预取）
+    warmEntryImages(content, entry.url, undefined, signal);
   }
 
   // 3) 摘要：等翻译完成后基于译文生成；翻译失败/超时回退当前正文。

@@ -249,11 +249,35 @@ func (s *folderService) Delete(ctx context.Context, id int64) error {
 		}
 	}
 
-	// Delete all feeds in this folder using batch operation (entries will be cascade deleted by DB)
-	feeds, err := s.feeds.List(ctx, &id)
-	if err != nil {
-		return fmt.Errorf("list feeds in folder: %w", err)
+	// 同步源托管的订阅只读：文件夹子树（含子文件夹）里只要有插件源订阅就整棵拒绝删除，
+	// 避免删到一半才报错留下半删状态。
+	subtreeIDs := make(map[int64]bool, len(all))
+	subtreeIDs[id] = true
+	for changed := true; changed; {
+		changed = false
+		for _, folder := range all {
+			if folder.ParentID != nil && subtreeIDs[*folder.ParentID] && !subtreeIDs[folder.ID] {
+				subtreeIDs[folder.ID] = true
+				changed = true
+			}
+		}
 	}
+	feedsByFolder := make(map[int64][]model.Feed, len(subtreeIDs))
+	for folderID := range subtreeIDs {
+		feedsInFolder, ferr := s.feeds.List(ctx, &folderID)
+		if ferr != nil {
+			return fmt.Errorf("list feeds in folder: %w", ferr)
+		}
+		for _, feed := range feedsInFolder {
+			if feed.IsPluginSource() {
+				return ErrPluginFeedManaged
+			}
+		}
+		feedsByFolder[folderID] = feedsInFolder
+	}
+
+	// Delete all feeds in this folder using batch operation (entries will be cascade deleted by DB)
+	feeds := feedsByFolder[id]
 	if len(feeds) > 0 {
 		feedIDs := make([]int64, len(feeds))
 		for i, feed := range feeds {

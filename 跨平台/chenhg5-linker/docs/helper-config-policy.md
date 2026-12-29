@@ -45,6 +45,11 @@ physical interface). Any other local address is refused. A Helper that accepts
 them lists `unbound_dial` in its features; on a Helper without it, Linker leaves
 those lines bound, with a warning.
 
+Route and DNS rules may set `no_drop` (a `reject` that never turns to a silent
+drop): IPv6 off refuses public IPv6 with it (#573). A Helper that accepts it
+lists `reject_no_drop` in its features; on a Helper without it, Linker compiles
+those refusals without it, as before.
+
 Shadowsocks accepts only the built-in `obfs-local` and `v2ray-plugin` options
 reviewed here. SIP003 options have an independent key allow-list and a 64 KiB
 limit, including escaped key/separator handling. In particular `cert` becomes

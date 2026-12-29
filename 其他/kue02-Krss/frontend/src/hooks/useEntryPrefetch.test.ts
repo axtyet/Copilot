@@ -262,9 +262,14 @@ describe("runEntryPrefetch", () => {
     expect(mockWarmTranslate).toHaveBeenCalled();
   });
 
-  it("顺带把正文头几张图 warm 进代理缓存（50-2）", async () => {
+  it("顺带把正文头几张图 warm 进代理缓存（50-2），并透传取消信号", async () => {
     await run(entry(), plan({ autoTranslate: true }));
-    expect(mockWarmEntryImages).toHaveBeenCalledWith("<p>body</p>", "https://example.com/a");
+    expect(mockWarmEntryImages).toHaveBeenCalledWith(
+      "<p>body</p>",
+      "https://example.com/a",
+      undefined,
+      expect.any(AbortSignal),
+    );
   });
 
   it("不开自动翻译就不 warm 图片（别替用户瞎拉流量）", async () => {

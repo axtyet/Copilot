@@ -72,6 +72,11 @@ type IconService interface {
 	BackfillIcons(ctx context.Context) error
 	// GetIconPath returns the full path for an icon file
 	GetIconPath(filename string) string
+	// SaveRemoteIcon 校验同步源插件提供的远端图标字节并写入本地图标存储，
+	// 返回确定性文件名 remote-<hash>.<ext>（哈希取自内容，供后续同步跳过重复传输）。
+	SaveRemoteIcon(feedID int64, hash, mimeType string, data []byte) (string, error)
+	// RemoteIconHash 若 iconPath 是仍存在的远端图标文件则返回其内容哈希，否则返回空串。
+	RemoteIconHash(iconPath string) string
 	// ClearAllIcons deletes all icon files and clears icon_path in database
 	ClearAllIcons(ctx context.Context) (int64, error)
 }
@@ -404,6 +409,14 @@ var rsshubRouteRules = []rsshubRouteRule{
 // **绝不拿 RSSHub 实例自己的 favicon 当订阅图标** —— 那会让几十条不同订阅共用同一个文件，
 // 表现就是「一堆源看起来都没图标」（28-1：25/74 条共用 rsshub.wxhdj.xyz.png）。
 func (s *iconService) FetchAndSaveIconForFeed(ctx context.Context, feedID int64, feedImageURL, siteURL string) (string, error) {
+	// 同步源插件写入的远端图标优先：通用 favicon / 插件头像抓取不得覆盖它。
+	if feedID > 0 && s.feeds != nil {
+		if feed, err := s.feeds.GetByID(ctx, feedID); err == nil && feed.IconPath != nil {
+			if hash := s.RemoteIconHash(*feed.IconPath); hash != "" {
+				return *feed.IconPath, nil
+			}
+		}
+	}
 	feedImageURL = strings.TrimSpace(feedImageURL)
 	// 插件头像优先于 RSS 自带 image：插件（如 GitHub 头像）为这条订阅提供了图标 URL 就用它，
 	// 后续复用现有的 hash 命名与下载流程，不另写下载逻辑。
@@ -556,6 +569,11 @@ func (s *iconService) EnsureIconForFeed(ctx context.Context, feedID int64, iconP
 		return nil // File exists
 	}
 
+	// 同步源远端图标只能由同步源重新下发，不能按 favicon 兜底重下。
+	if isRemoteIconPath(iconPath) {
+		return nil
+	}
+
 	// Check if this is a hash-based filename (16 hex chars + image extension)
 	// Hash-based icons (e.g., user avatars) cannot be recovered without the original URL
 	if isHashFilename(iconPath) {
@@ -699,6 +717,10 @@ func (s *iconService) BackfillIcons(ctx context.Context) error {
 	// 先于通用过期循环执行，被 provider 认领的订阅后面直接跳过，避免头像又被换回 favicon。
 	providerSynced := make(map[int64]bool)
 	for _, feed := range allFeeds {
+		if feed.IconPath != nil && isRemoteIconPath(*feed.IconPath) {
+			providerSynced[feed.ID] = true // 同步源远端图标优先，保持不动
+			continue
+		}
 		iconURL := s.providerIconURL(ctx, feed.ID)
 		if iconURL == "" {
 			continue // 没有插件认领，保持原有回填逻辑
@@ -732,10 +754,13 @@ func (s *iconService) BackfillIcons(ctx context.Context) error {
 	var feedsNeedRefetch []int64
 	for _, feed := range allFeeds {
 		if providerSynced[feed.ID] {
-			continue // 已由插件头像接管，通用过期/聚合逻辑不再处理
+			continue // 已由插件头像/同步源远端图标接管，通用过期/聚合逻辑不再处理
 		}
 		if feed.IconPath == nil || *feed.IconPath == "" {
 			continue
+		}
+		if isRemoteIconPath(*feed.IconPath) {
+			continue // 同步源远端图标不由通用过期逻辑重抓
 		}
 
 		// 28-1：图标文件名是聚合实例域名（rsshub.xxx.png）但这条订阅明明有真实站点 ⇒ 那是实例自己的 logo 冒充的。

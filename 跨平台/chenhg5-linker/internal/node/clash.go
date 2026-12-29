@@ -227,13 +227,24 @@ func FromClash(p ClashProxy) (*Node, error) {
 	case "http":
 		n.Type = TypeHTTP
 		n.Username, n.Password = p.str("username"), p.str("password")
+	case "mieru":
+		if !MieruBuilt {
+			return nil, errNoMieru(fmt.Sprintf("clash proxy %q", n.Name))
+		}
+		clashMieru(n, p)
 	case "naive":
 		return nil, fmt.Errorf("clash proxy %q: naive is not supported yet", n.Name)
 	default:
 		return nil, fmt.Errorf("clash proxy %q: unsupported type %q", n.Name, typ)
 	}
 
-	switch network := p.str("network"); network {
+	network := p.str("network")
+	if n.Type == TypeMieru {
+		// mieru carries itself over TCP or UDP (its transport): a stray
+		// network is not one of its options.
+		network = ""
+	}
+	switch network {
 	case "", "tcp":
 	case "ws":
 		ws := p.sub("ws-opts")

@@ -85,6 +85,11 @@ describe("ProxyRulesSection", () => {
     expect(header.closest("section")).toBe(list.closest("section"));
     // 标题是合并后的「代理规则」，域名规则是卡内子区块
     expect(screen.getByText("proxy.rules_group_title")).toBeTruthy();
-    expect(screen.getByText("proxy.rules_title")).toBeTruthy();
+    const domainTitle = screen.getByText("proxy.rules_title");
+    expect(domainTitle).toBeTruthy();
+    // 域名代理规则子区块保留原来的 Globe 图标（lucide 类名 lucide-globe）
+    expect(
+      domainTitle.closest(".flex")?.querySelector(".lucide-globe"),
+    ).toBeTruthy();
   });
 });

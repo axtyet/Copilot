@@ -1,0 +1,10 @@
+Cyanide Tools port (JS tweak runners, installer, cleaner, daemon manager,
+plist editor, system info, enhancements)
+
+Feature logic and UI adapted from Cyanide by kolbicz
+(https://github.com/kolbicz/Cyanide), licensed under GNU AGPL-3.0.
+JavaScript tweak engine design/docs adapted from Cyanide's engine contributed
+by @MinePlayer16. Daemon catalog follows Nugget (leminlimez/Nugget) as credited
+in Cyanide. Only feature logic and UI were ported; no Cyanide exploit, kernel
+read/write, offsets, SPTM/AMFI handling, or device compatibility gates.
+See PORT_NOTES.md at the repository root for details.

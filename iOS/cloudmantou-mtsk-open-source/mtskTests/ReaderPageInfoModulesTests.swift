@@ -129,8 +129,8 @@ final class ReaderPageInfoModulesTests: XCTestCase {
         XCTAssertEqual(mirrored.trailing, [.bookTitle])
     }
 
-    func testResolverSuppressesChapterTitleForChapterHeadingOnlyWithoutBookTitle() {
-        // 章首页显示章首大标题且整栏没有书名模块 -> 页眉章节标题隐藏，避免与正文大标题重复
+    func testResolverSuppressesHeaderChapterTitleForChapterHeadingRegardlessOfBookTitle() {
+        // 章首页显示章首大标题 -> 页眉任意一侧的章节标题均隐藏，避免与正文大标题重复
         let hidden = ReaderPageInfoModuleResolver.visibleKinds(
             leading: [.chapterTitle], trailing: [.chapterTitle], isChapterFirstPage: true,
             hasBatteryLevel: true, hasBookPage: true, suppressesChapterTitleForHeading: true
@@ -138,20 +138,21 @@ final class ReaderPageInfoModulesTests: XCTestCase {
         XCTAssertEqual(hidden.leading, [])
         XCTAssertEqual(hidden.trailing, [])
 
-        // 同栏有书名模块时按「书名替换同侧章节标题」处理，另一侧章节标题保留
-        let kept = ReaderPageInfoModuleResolver.visibleKinds(
-            leading: [.bookTitle, .chapterTitle], trailing: [.chapterTitle], isChapterFirstPage: true,
+        // 页眉左章节标题 + 右书名：章首页隐藏左侧章节标题，右侧书名照常显示
+        let splitHeader = ReaderPageInfoModuleResolver.visibleKinds(
+            leading: [.chapterTitle], trailing: [.bookTitle], isChapterFirstPage: true,
             hasBatteryLevel: true, hasBookPage: true, suppressesChapterTitleForHeading: true
         )
-        XCTAssertEqual(kept.leading, [.bookTitle])
-        XCTAssertEqual(kept.trailing, [.chapterTitle])
+        XCTAssertEqual(splitHeader.leading, [])
+        XCTAssertEqual(splitHeader.trailing, [.bookTitle])
 
         // 非章首页不抑制
         let otherPage = ReaderPageInfoModuleResolver.visibleKinds(
-            leading: [.chapterTitle], trailing: [], isChapterFirstPage: false,
+            leading: [.chapterTitle], trailing: [.bookTitle], isChapterFirstPage: false,
             hasBatteryLevel: true, hasBookPage: true, suppressesChapterTitleForHeading: true
         )
         XCTAssertEqual(otherPage.leading, [.chapterTitle])
+        XCTAssertEqual(otherPage.trailing, [.bookTitle])
     }
 
     // MARK: - 单一状态源：pageInfoBars → 旧版开关
@@ -427,7 +428,7 @@ final class ReaderPageInfoModulesTests: XCTestCase {
                 footerTrailing: [.chapterPage, .bookProgress]
             )
         )
-        // 首页：同栏有书名 → 只显示书名；其他页：显示章节标题
+        // 首页：同侧同时含书名与章节标题 → 只显示书名；其他页：显示章节标题
         let first = ReaderPageInfoModuleResolver.visibleKinds(
             leading: ReaderPageInfoBars().headerLeading, trailing: [], isChapterFirstPage: true,
             hasBatteryLevel: true, hasBookPage: false
@@ -438,5 +439,108 @@ final class ReaderPageInfoModulesTests: XCTestCase {
             hasBatteryLevel: true, hasBookPage: false
         )
         XCTAssertEqual(other.leading, [.chapterTitle])
+    }
+
+    func testStandaloneBookTitlePersistsAcrossAllPagesWhenNotPairedOnSameSide() {
+        // 典型页脚组合：左侧章节标题、右侧单独放书名 -> 无论章首页还是翻页后均常驻显示
+        for isFirstPage in [true, false] {
+            let visible = ReaderPageInfoModuleResolver.visibleKinds(
+                leading: [.chapterTitle], trailing: [.bookTitle],
+                isChapterFirstPage: isFirstPage,
+                hasBatteryLevel: true, hasBookPage: true
+            )
+            XCTAssertEqual(visible.leading, [.chapterTitle])
+            XCTAssertEqual(visible.trailing, [.bookTitle])
+        }
+    }
+
+    @MainActor
+    func testPagingFooterChapterTitleAndStandaloneBookTitleStayVisibleAcrossPages() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let visibility = ReaderPageInfoVisibility(
+            pageInfoBars: ReaderPageInfoBars(
+                headerLeading: [.chapterTitle],
+                headerTrailing: [],
+                footerLeading: [.chapterTitle],
+                footerTrailing: [.bookTitle]
+            )
+        )
+        let config = MTSKReaderTypesettingConfig(
+            viewportBounds: bounds,
+            topMargin: 0,
+            bottomMargin: 0,
+            pageInfoVisibility: visibility
+        )
+        let body = Array(repeating: "这是一段用来验证页脚在章首页和翻页后都正常显示的正文。", count: 40).joined(separator: "\n")
+        let output = MTSKReaderTypesettingPipeline.renderChapter(
+            text: body,
+            chapterTitle: "第一章 页脚验证",
+            chapterIndex: 0,
+            config: config
+        )
+        XCTAssertGreaterThanOrEqual(output.pageModels.count, 2)
+
+        let vc = MTSKReadPageViewController()
+        vc.loadViewIfNeeded()
+        vc.view.frame = bounds
+        vc.viewportLayout = output.viewportLayout
+        vc.bookTitle = "测试书名"
+        vc.pageInfoVisibility = visibility
+
+        func barTexts(_ bar: UIView) -> [String] {
+            bar.subviews.compactMap { ($0 as? UILabel)?.text }
+        }
+
+        // 章首页：页眉章节标题因章首大标题去重隐藏，但页脚的章节标题与书名都正常显示
+        vc.pageModel = output.pageModels[0]
+        vc.view.layoutIfNeeded()
+        XCTAssertTrue(vc.headerBarView.isHidden)
+        XCTAssertFalse(vc.footerBarView.isHidden)
+        XCTAssertEqual(barTexts(vc.footerBarView), ["第一章 页脚验证", "测试书名"])
+
+        // 翻到第 2 页：页眉恢复章节标题，页脚章节标题与书名仍常驻显示
+        vc.pageModel = output.pageModels[1]
+        vc.view.layoutIfNeeded()
+        XCTAssertFalse(vc.headerBarView.isHidden)
+        XCTAssertFalse(vc.footerBarView.isHidden)
+        XCTAssertEqual(barTexts(vc.footerBarView), ["第一章 页脚验证", "测试书名"])
+
+        // 页脚仅放章节标题（无书名）时，章首页也不得被正文大标题隐藏
+        vc.pageInfoVisibility = ReaderPageInfoVisibility(
+            pageInfoBars: ReaderPageInfoBars(
+                headerLeading: [.chapterTitle],
+                headerTrailing: [],
+                footerLeading: [.chapterTitle],
+                footerTrailing: []
+            )
+        )
+        vc.pageModel = output.pageModels[0]
+        vc.view.layoutIfNeeded()
+        XCTAssertTrue(vc.headerBarView.isHidden)
+        XCTAssertFalse(vc.footerBarView.isHidden)
+        XCTAssertEqual(barTexts(vc.footerBarView), ["第一章 页脚验证"])
+    }
+
+    @MainActor
+    func testLegacySwitchSetterPreservesCustomPageInfoBarsAcrossReload() throws {
+        let suiteName = "ReaderPageInfoModulesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = ReaderPreferencesStore(defaults: defaults, migrationSafeArea: .zero)
+        var session = store.makeLayoutEditSession(forceStandard: true)
+        session.draft.pageInfoBars = ReaderPageInfoBars(
+            headerLeading: [.bookTitle, .chapterTitle],
+            headerTrailing: [],
+            footerLeading: [.chapterTitle],
+            footerTrailing: [.bookTitle]
+        )
+        try store.commitLayoutEditSession(session)
+
+        // 拨动旧开关时必须同步更新 Key.pageInfoBars，重载后不能把自定义页脚冲回默认值
+        store.showTime = true
+        store.syncStandardPreferencesFromDefaults()
+        XCTAssertEqual(store.pageInfoVisibility.pageInfoBars.footerLeading, [.chapterTitle, .time])
+        XCTAssertEqual(store.pageInfoVisibility.pageInfoBars.footerTrailing, [.bookTitle])
     }
 }

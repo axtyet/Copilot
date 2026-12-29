@@ -405,6 +405,28 @@ func TestTwoLinesKeepTheirLength(t *testing.T) {
 	}
 }
 
+// Counting only what goes through lines changes every speed in the tray:
+// the menu bar, the menu's own line and the tooltip (Windows).
+func TestProxiedSpeedOnly(t *testing.T) {
+	for _, goos := range []string{"darwin", "windows", "linux"} {
+		i := in(status())
+		i.GOOS = goos
+		i.Traffic.ProxiedUpBPS, i.Traffic.ProxiedDownBPS = 3<<10, 1<<20
+		all := Build(i)
+		i.Proxied = true
+		m := Build(i)
+		if all.Title != "↓2.0M ↑ 80K" || m.Title != "↓1.0M ↑  3K" {
+			t.Errorf("%s: title %q, then %q", goos, all.Title, m.Title)
+		}
+		if !strings.Contains(m.Tooltip, "↓ 1.0 MB/s  ↑ 3 KB/s") {
+			t.Errorf("%s: tooltip %q", goos, m.Tooltip)
+		}
+		if sp, _ := m.Find(SpeedID); !strings.Contains(sp.Label, "↑ 3 KB/s") || !strings.Contains(sp.Label, "↓ 1.0 MB/s") {
+			t.Errorf("%s: menu line %q", goos, sp.Label)
+		}
+	}
+}
+
 // What the macOS menu bar shows for each style while traffic goes through
 // Linker, and that it is the faded icon while none does, whatever the style.
 func TestMenuBar(t *testing.T) {

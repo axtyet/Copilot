@@ -20,7 +20,7 @@ import { useCategoryState } from "@/hooks/useCategoryState";
 import { useUISettingKey } from "@/hooks/useUISettings";
 import { getViewMatchedFeeds } from "@/api";
 import type { FilterRule, ViewMatchedFeed } from "@/types/filters";
-import type { ContentType, Feed, Folder } from "@/types/api";
+import type { ContentType, Feed, FeedSyncSource, Folder } from "@/types/api";
 import { FeedItem } from "./FeedItem";
 import { feedItemStyles, sidebarItemIconStyles } from "./styles";
 
@@ -37,6 +37,9 @@ export interface ResolvedMatchedFeed {
   iconPath?: string;
   folderId?: string;
   contentType?: ContentType;
+  sourceType?: Feed["sourceType"];
+  /** 同步源标记（来自本地 Feed 元数据） */
+  syncSource?: FeedSyncSource;
   /** 该源命中的条目数（角标） */
   count: number;
 }
@@ -55,6 +58,8 @@ export function resolveMatchedFeeds(
       iconPath: feed?.iconPath,
       folderId: feed?.folderId,
       contentType: feed?.type,
+      sourceType: feed?.sourceType,
+      syncSource: feed?.syncSource,
       count: m.count,
     };
   });
@@ -240,6 +245,8 @@ export function SmartViewFolder({
                       folders={folders ?? []}
                       folderId={match.folderId}
                       contentType={match.contentType ?? contentType}
+                      sourceType={match.sourceType}
+                      syncSource={match.syncSource}
                     />
                   ))}
                 </ListBox>
@@ -260,6 +267,8 @@ export function SmartViewFolder({
                     folders={folders ?? []}
                     folderId={match.folderId}
                     contentType={match.contentType ?? contentType}
+                    sourceType={match.sourceType}
+                    syncSource={match.syncSource}
                   />
                 ))
               )}

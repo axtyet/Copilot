@@ -49,7 +49,38 @@ type importIdleResponse struct {
 }
 
 func writeServiceError(c echo.Context, err error) error {
+	// 同步源托管订阅变更错误：按 Code 映射 HTTP 状态，Message 原样透出，Code 前缀 sync_source_。
+	var syncErr *service.SyncSourceError
+	if errors.As(err, &syncErr) {
+		code := syncErr.Code
+		if code != "" {
+			code = "sync_source_" + code
+		}
+		return c.JSON(syncSourceErrorStatus(syncErr.Code), errorResponse{Error: syncErr.Message, Code: code})
+	}
+	// 改地址撞上另一个订阅：409 带上冲突目标（PUT 统一编辑与 PATCH 改地址共用）。
+	var urlConflict *service.FeedURLConflictError
+	if errors.As(err, &urlConflict) {
+		return c.JSON(http.StatusConflict, feedURLConflictResponse{
+			Error: "feed url already exists",
+			Conflict: &feedConflictDetail{
+				ID:    idToString(urlConflict.Feed.ID),
+				Title: urlConflict.Feed.Title,
+			},
+		})
+	}
 	switch {
+	// 同步源：未配置 → 400；插件停用/未授权/缺能力 → 409；插件源订阅只读保护 → 409。
+	// 文案直接透出中文原因（前端同步源区会把 msg 显示给用户）。
+	case errors.Is(err, service.ErrSyncSourceNotConfigured):
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: err.Error()})
+	case errors.Is(err, service.ErrSyncSourceDisabled),
+		errors.Is(err, service.ErrSyncSourceNotAuthorized),
+		errors.Is(err, service.ErrSyncSourceCapabilityMissing),
+		errors.Is(err, service.ErrPluginFeedManaged),
+		errors.Is(err, service.ErrFeedNotManaged),
+		errors.Is(err, service.ErrFeedManagedByOtherPlugin):
+		return c.JSON(http.StatusConflict, errorResponse{Error: err.Error()})
 	case errors.Is(err, service.ErrInvalid):
 		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid request"})
 	case errors.Is(err, service.ErrNotFound):
@@ -140,6 +171,10 @@ func writeServiceError(c echo.Context, err error) error {
 		return c.JSON(http.StatusBadRequest, errorResponse{Error: "plugin has not declared network hosts"})
 	case errors.Is(err, service.ErrPluginNetBlocked):
 		return c.JSON(http.StatusBadRequest, errorResponse{Error: "blocked target address"})
+	case errors.Is(err, service.ErrPluginNetHostQuota):
+		return c.JSON(http.StatusConflict, errorResponse{Error: "plugin net user hosts quota exceeded"})
+	case errors.Is(err, service.ErrPluginNetHostStoreUnavailable):
+		return c.JSON(http.StatusInternalServerError, errorResponse{Error: "plugin net user hosts store unavailable"})
 	case errors.Is(err, service.ErrPluginNetUnsupportedContentType):
 		return c.JSON(http.StatusBadRequest, errorResponse{Error: "unsupported content-type"})
 	case errors.Is(err, service.ErrPluginNetFetchFailed):
@@ -191,4 +226,18 @@ func writeServiceError(c echo.Context, err error) error {
 // Error returns a JSON error response with the given status and message
 func Error(c echo.Context, status int, message string) error {
 	return c.JSON(status, errorResponse{Error: message})
+}
+
+// syncSourceErrorStatus 把同步源错误码映射到 HTTP 状态；未知码兜底 502。
+func syncSourceErrorStatus(code string) int {
+	switch code {
+	case "invalid", "not_configured", "unsupported":
+		return http.StatusBadRequest
+	case "conflict", "unauthorized", "disabled":
+		return http.StatusConflict
+	case "not_found":
+		return http.StatusNotFound
+	default:
+		return http.StatusBadGateway
+	}
 }

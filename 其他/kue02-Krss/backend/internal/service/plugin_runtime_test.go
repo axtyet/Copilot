@@ -303,7 +303,7 @@ func (p *fakeProviderPlugin) Actions() []plugin.Action                   { retur
 func (p *fakeProviderPlugin) SettingsSections() []plugin.SettingsSection { return nil }
 func (p *fakeProviderPlugin) EntryProcessors() []plugin.EntryProcessor   { return nil }
 func (p *fakeProviderPlugin) FetchClassifiers() []plugin.FetchClassifier { return nil }
-func (p *fakeProviderPlugin) Providers() []plugin.ProviderDescriptor    { return p.providers }
+func (p *fakeProviderPlugin) Providers() []plugin.ProviderDescriptor     { return p.providers }
 
 func TestProviderService_SelectAndFallback(t *testing.T) {
 	reg := plugin.NewRegistry()
@@ -336,6 +336,31 @@ func TestProviderService_SelectAndFallback(t *testing.T) {
 	ref, err = svc.SelectedProvider(context.Background(), "readability")
 	require.NoError(t, err)
 	require.Nil(t, ref)
+}
+
+func TestProviderService_SoleProviderAutoSelectedAndIcon(t *testing.T) {
+	reg := plugin.NewRegistry()
+	require.NoError(t, reg.Register(&fakeProviderPlugin{
+		meta: plugin.Meta{ID: "miniflux", Name: "Miniflux 同步", Version: "0.1.1", Icon: "miniflux"},
+		providers: []plugin.ProviderDescriptor{
+			{Kind: "sync.source", ID: "default", Label: "Miniflux"},
+		},
+	}))
+	svc := service.NewProviderService(reg, newFakeSettingsRepo())
+
+	// 单 Provider 无需显式选择即生效，并带出插件图标与显示名。
+	ref, err := svc.SelectedProvider(context.Background(), "sync.source")
+	require.NoError(t, err)
+	require.NotNil(t, ref)
+	require.Equal(t, "miniflux", ref.PluginID)
+	require.Equal(t, "default", ref.ID)
+
+	list, err := svc.Providers(context.Background(), "sync.source")
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.True(t, list[0].Selected)
+	require.Equal(t, "miniflux", list[0].Icon)
+	require.Equal(t, "Miniflux", list[0].Label)
 }
 
 func TestProviderService_SelectUnknownRejected(t *testing.T) {

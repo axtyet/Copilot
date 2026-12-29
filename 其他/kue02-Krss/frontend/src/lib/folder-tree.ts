@@ -35,6 +35,23 @@ export function collectDescendantFolderIds(
 }
 
 /**
+ * 给定一个文件夹 id，返回落在「它自身 + 所有后代（子、孙…）文件夹」里的订阅。
+ *
+ * 批量设置订阅（FolderOverridesDialog）必须覆盖整棵文件夹子树：只按直接子级过滤
+ * 会漏掉嵌套子文件夹里的订阅。顺序保持 `feeds` 原始顺序，供确认层与提交列表稳定展示。
+ */
+export function collectFolderSubtreeFeeds(
+  folders: Folder[],
+  feeds: Feed[],
+  rootId: string,
+): Feed[] {
+  const folderIds = collectDescendantFolderIds(folders, rootId);
+  return feeds.filter(
+    (feed) => feed.folderId !== undefined && folderIds.has(feed.folderId),
+  );
+}
+
+/**
  * 选中某文件夹时，它自身 + 所有后代文件夹里订阅的未读合计。
  * `contentType` 传入时只统计该类型的订阅（与中栏按内容类型过滤一致）。
  */

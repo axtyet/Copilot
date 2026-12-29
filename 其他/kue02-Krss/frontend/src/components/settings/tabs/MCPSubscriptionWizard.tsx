@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Chip, Tabs, TextArea, ToggleButton, ToggleButtonGroup } from "@heroui/react";
 import { RefreshCw } from "lucide-react";
+import { Dialog, DialogTitle } from "@/components/ui/dialog";
 import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  FormDialogBody,
+  FormDialogContent,
+  FormDialogFooter,
+  FormDialogHeader,
+} from "@/components/ui/form-dialog";
 import { Select } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import {
@@ -527,16 +528,16 @@ export function MCPSubscriptionWizard({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl p-0">
-        <DialogHeader className="p-4">
+      <FormDialogContent className="max-w-2xl">
+        <FormDialogHeader>
           <DialogTitle>
             {isEditing
               ? t("ai_settings.mcp_edit_subscription")
               : t("ai_settings.mcp_new_subscription")}
           </DialogTitle>
-        </DialogHeader>
+        </FormDialogHeader>
 
-        <div className="max-h-[72vh] space-y-4 overflow-y-auto px-4 pb-4">
+        <FormDialogBody>
           {/* 步骤条：3 屏 */}
           <ol className="flex flex-wrap items-center gap-2">
             {screenTitles.map((label, index) => (
@@ -1083,9 +1084,9 @@ export function MCPSubscriptionWizard({
               )}
             </div>
           )}
-        </div>
+        </FormDialogBody>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border p-4">
+        <FormDialogFooter className="justify-between">
           <Button
             size="sm"
             variant="ghost"
@@ -1125,8 +1126,8 @@ export function MCPSubscriptionWizard({
               </Button>
             )}
           </div>
-        </div>
-      </DialogContent>
+        </FormDialogFooter>
+      </FormDialogContent>
     </Dialog>
   );
 }

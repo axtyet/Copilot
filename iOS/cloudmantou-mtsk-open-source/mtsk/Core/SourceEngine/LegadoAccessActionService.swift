@@ -528,6 +528,17 @@ struct LegadoAccessActionService {
         return absoluteURLIfPossible(text)
     }
 
+    /// 语音包 loginUi 动作（如选音色）通过 `source.put` 写入的源级变量快照。
+    /// 调用方（HTTPTTSProvider）据此把变量持久化回语音包凭据。
+    func legadoSourceVariables(for sourceKey: String) -> [String: String] {
+        javaScriptRuntime.legadoVariableSnapshot(sourceKey: sourceKey)
+    }
+
+    /// 把已持久化的源级变量灌回共享 runtime，供下一次 loginUi 动作读取（如当前选中的 preset/style）。
+    func replaceLegadoSourceVariables(_ values: [String: String], for sourceKey: String) {
+        javaScriptRuntime.replaceLegadoVariables(sourceKey: sourceKey, values: values)
+    }
+
     /// Only these known sources' explicit account submission enters the login
     /// submit/resume flow. Registration/settings buttons keep their
     /// source-defined actions and do not implicitly submit account fields.
@@ -930,6 +941,45 @@ struct LegadoAccessActionService {
         return """
         (function (sourceApi) {
         \(Self.resultMapHelpersPrelude)
+        return eval(\(try JSSourceEngine.jsonLiteral(program)));
+        }).call(this, source)
+        """
+    }
+
+    /// 把 loginUrl 的登录脚本与某个 loginUi 动作（如 `p1()`）拼成可直接交给
+    /// `evaluateLegadoJS` 的脚本，供 HTTPTTSProvider 在不持有共享 service 实例时
+    /// 执行预设音色动作。loginUrl 是 URL 或空时返回 nil。
+    static func loginActionEvaluationScript(
+        loginUrl: String?,
+        action: String,
+        isJsSource: Bool
+    ) throws -> String? {
+        let trimmedAction = action.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedAction.isEmpty,
+              let raw = loginUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        let lowered = raw.lowercased()
+        let body: String
+        if lowered.hasPrefix("@js:") {
+            body = String(raw.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if lowered.hasPrefix("<js>") {
+            guard let close = raw.range(of: "</js>", options: .caseInsensitive) else { return nil }
+            body = String(raw[raw.index(raw.startIndex, offsetBy: 4)..<close.lowerBound])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if lowered.hasPrefix("http://") || lowered.hasPrefix("https://") {
+            return nil
+        } else {
+            body = raw
+        }
+        guard !body.isEmpty else { return nil }
+        let script = body + "\n" + trimmedAction
+        guard isJsSource else {
+            return insertingResultMapHelpers(into: script)
+        }
+        let program = JSRuntime.legadoConstAdaptedScript(script)
+        return """
+        (function (sourceApi) {
+        \(resultMapHelpersPrelude)
         return eval(\(try JSSourceEngine.jsonLiteral(program)));
         }).call(this, source)
         """

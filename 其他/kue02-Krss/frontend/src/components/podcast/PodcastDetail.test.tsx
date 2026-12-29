@@ -20,6 +20,11 @@ const transcriptProps = vi.hoisted(() => ({
   calls: [] as Array<{ entryId: string; embedded?: boolean }>,
 }));
 
+const aiCalls = vi.hoisted(() => ({
+  translate: [] as Array<{ autoTranslate: boolean }>,
+  summary: [] as Array<{ autoSummary: boolean }>,
+}));
+
 const markReadMock = vi.hoisted(() => ({
   mutate: vi.fn(),
   readDecisionByView: undefined as
@@ -47,7 +52,7 @@ vi.mock("@/hooks/useEntryMeta", () => ({
 
 vi.mock("@/hooks/useAISettings", () => ({
   useAISettings: () => ({
-    data: { summaryLanguage: "zh-CN", autoTranslate: false, autoSummary: false },
+    data: { summaryLanguage: "zh-CN", autoTranslate: true, autoSummary: true },
   }),
 }));
 
@@ -63,24 +68,30 @@ vi.mock("@/hooks/useReadability", () => ({
 }));
 
 vi.mock("@/hooks/useAISummary", () => ({
-  useAISummary: () => ({
-    aiSummary: null,
-    isLoadingSummary: false,
-    summaryError: null,
-    handleToggleSummary: vi.fn(),
-  }),
+  useAISummary: (options: { autoSummary: boolean }) => {
+    aiCalls.summary.push({ autoSummary: options.autoSummary });
+    return {
+      aiSummary: null,
+      isLoadingSummary: false,
+      summaryError: null,
+      handleToggleSummary: vi.fn(),
+    };
+  },
 }));
 
 vi.mock("@/hooks/useAITranslation", () => ({
-  useAITranslation: () => ({
-    isTranslating: false,
-    hasTranslation: false,
-    translationDisabled: false,
-    displayTitle: null,
-    combinedTranslatedContent: null,
-    translationError: null,
-    handleToggleTranslation: vi.fn(),
-  }),
+  useAITranslation: (options: { autoTranslate: boolean }) => {
+    aiCalls.translate.push({ autoTranslate: options.autoTranslate });
+    return {
+      isTranslating: false,
+      hasTranslation: false,
+      translationDisabled: false,
+      displayTitle: null,
+      combinedTranslatedContent: null,
+      translationError: null,
+      handleToggleTranslation: vi.fn(),
+    };
+  },
 }));
 
 vi.mock("@/hooks/useUISettings", () => ({
@@ -95,7 +106,7 @@ vi.mock("@/lib/use-authed-image", () => ({
 }));
 
 vi.mock("@/lib/auto-translate", () => ({
-  resolveEntryAutoTranslate: () => false,
+  resolveEntryAutoTranslate: () => true,
 }));
 
 vi.mock("@/stores/podcast-player-store", () => ({
@@ -180,6 +191,8 @@ function makeEntry(overrides: Partial<Entry> = {}): Entry {
 describe("PodcastDetail 简介 / 字幕切换", () => {
   beforeEach(() => {
     transcriptProps.calls.length = 0;
+    aiCalls.translate.length = 0;
+    aiCalls.summary.length = 0;
     markReadMock.mutate.mockClear();
     markReadMock.readDecisionByView = undefined;
     state.entry = makeEntry();
@@ -316,5 +329,45 @@ describe("PodcastDetail 查看原文入口同源匹配", () => {
     expect(last?.url).toBe("https://example.com/ep1");
     expect(last?.frameSrc).toBeUndefined();
     expect(last?.pending).toBe(false);
+  });
+});
+
+describe("PodcastDetail 邻页（pageActive=false）门控", () => {
+  beforeEach(() => {
+    transcriptProps.calls.length = 0;
+    aiCalls.translate.length = 0;
+    aiCalls.summary.length = 0;
+    markReadMock.mutate.mockClear();
+    markReadMock.readDecisionByView = undefined;
+    state.entry = makeEntry({ read: false });
+    state.feeds = [{ ...feed, autoTranslate: true, autoSummary: true } as Feed];
+    matchState.match = undefined;
+    matchState.pending = false;
+    originalSiteProps.length = 0;
+  });
+
+  it("不触发 AI 自动翻译 / 摘要，也不自动标已读", () => {
+    render(
+      <PodcastDetail
+        entryId="ep1"
+        pageActive={false}
+        onBack={() => undefined}
+      />,
+    );
+    expect(aiCalls.translate.at(-1)?.autoTranslate).toBe(false);
+    expect(aiCalls.summary.at(-1)?.autoSummary).toBe(false);
+    expect(markReadMock.mutate).not.toHaveBeenCalled();
+  });
+
+  it("成为当前页后恢复自动翻译 / 摘要", () => {
+    render(
+      <PodcastDetail
+        entryId="ep1"
+        pageActive
+        onBack={() => undefined}
+      />,
+    );
+    expect(aiCalls.translate.at(-1)?.autoTranslate).toBe(true);
+    expect(aiCalls.summary.at(-1)?.autoSummary).toBe(true);
   });
 });

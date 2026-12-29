@@ -1079,8 +1079,16 @@ final class DownloadCenter {
             for episode in record.episodes {
                 if episode.status == .paused {
                     let candidateFolders = folders(for: record, episode: episode, directoryURL: directoryURL)
-                    let segPrefix = "ep-\(episode.number)-seg-"
-                    let initPrefix = "ep-\(episode.number)-init."
+                    let segPrefixes = [
+                        "ep-\(episode.number)-seg-",
+                        "ep-\(episode.number)-audio-seg-"
+                    ]
+                    let initPrefixes = [
+                        "ep-\(episode.number)-init.",
+                        "ep-\(episode.number)-init-",
+                        "ep-\(episode.number)-audio-init.",
+                        "ep-\(episode.number)-audio-init-"
+                    ]
                     var diskBytes: Int64 = 0
                     var diskSegments = 0
                     for folder in candidateFolders {
@@ -1093,8 +1101,8 @@ final class DownloadCenter {
                         var folderSegs = 0
                         for url in urls {
                             let name = url.lastPathComponent
-                            let isSeg = name.hasPrefix(segPrefix)
-                            let isInit = name.hasPrefix(initPrefix)
+                            let isSeg = segPrefixes.contains { name.hasPrefix($0) }
+                            let isInit = initPrefixes.contains { name.hasPrefix($0) }
                             guard isSeg || isInit else { continue }
                             let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
                             guard size > 0 else { continue }

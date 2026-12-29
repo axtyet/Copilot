@@ -173,7 +173,7 @@ func freeGroupName(r *profile.Resolved, base string) string {
 
 // renameGroup replaces group old with g, under g's new name, and points
 // what names old at it. Its saved choice (a select group's pick) moves too.
-func (s *Service) renameGroup(old string, g profile.Group, dry bool) (api.Change, error) {
+func (s *Service) renameGroup(old string, g profile.Group, dry bool) (ch api.Change, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.prof.Clone()
@@ -192,9 +192,20 @@ func (s *Service) renameGroup(old string, g profile.Group, dry bool) (api.Change
 	}
 	wasMain := mainGroupOf(p) == old
 	p.Groups[i] = g
-	renameGroupRefs(p, old, g.Name)
+	renamed := renameGroupRefs(p, old, g.Name)
+	if err := s.chainNamesFree(p); err != nil {
+		return api.Change{}, err // a chain named after the group would take a line's name
+	}
+	s.goneRenames = maps.Clone(renamed)
+	defer func() { s.goneRenames = nil }()
+	delete(renamed, old) // its own pick moves below
+	defer func() {
+		if len(renamed) > 0 && err == nil && ch.Applied {
+			s.renameSelections(renamed) // picks of chains renamed with it
+		}
+	}()
 	if wasMain && g.Type != profile.GroupSelect {
-		ch, err := s.applyMainAuto(p, i, "", dry)
+		ch, err = s.applyMainAuto(p, i, "", dry)
 		if err == nil && ch.Applied {
 			delete(s.st.Selected, old)
 			delete(s.wantSel, old)
@@ -203,7 +214,7 @@ func (s *Service) renameGroup(old string, g profile.Group, dry bool) (api.Change
 		return ch, err
 	}
 	sm := sum(api.SumGroupRenamed, "group %s renamed to %s", "name", old, "to", g.Name)
-	ch, err := s.applyConfig(p, dry, sm, sm.text)
+	ch, err = s.applyConfig(p, dry, sm, sm.text)
 	if err != nil || dry {
 		return ch, err
 	}
@@ -263,8 +274,10 @@ func notNode(p *profile.Profile, name string) error {
 // renameRefs covers for nodes (group members, rules, sub-rule tables,
 // listeners, the global policy, network policies' choices, chains), plus
 // the network policies' choices made for the group itself.
-func renameGroupRefs(p *profile.Profile, old, name string) {
-	renameRefs(p, map[string]string{old: name})
+// It returns what was renamed: old, and the chains named after it.
+func renameGroupRefs(p *profile.Profile, old, name string) map[string]string {
+	renamed := map[string]string{old: name}
+	renameRefs(p, renamed)
 	for i := range p.NetworkPolicies {
 		if m, ok := p.NetworkPolicies[i].Select[old]; ok {
 			delete(p.NetworkPolicies[i].Select, old)
@@ -274,6 +287,7 @@ func renameGroupRefs(p *profile.Profile, old, name string) {
 	for i := range p.Overrides {
 		renameOverrideGroup(&p.Overrides[i], old, name)
 	}
+	return renamed
 }
 
 // renameOverrideGroup points what override o says about group old at
@@ -396,15 +410,45 @@ func (s *Service) GroupConfig() api.GroupConfigList {
 	for _, sub := range s.prof.Subscriptions {
 		out.Subscriptions = append(out.Subscriptions, sub.Name)
 	}
+	s.layerFixup() // the subscriptions' groups as used now
+	out.SubscriptionGroups = slices.Clone(s.subGroups)
+	if len(s.subDetached) > 0 {
+		out.Detached = maps.Clone(s.subDetached)
+	}
 	return out
 }
 
 // RemoveGroup removes a policy group nothing refers to any more.
 func (s *Service) RemoveGroup(req api.GroupRemove) (api.Change, error) {
+	s.mu.Lock()
+	s.layerFixup() // which groups subscriptions bring now
+	sub, detached := s.subGroupOf(req.Name), s.subDetached[req.Name]
+	s.mu.Unlock()
 	return s.ChangeProfileWithBackup(sum(api.SumGroupRemoved, "group %s removed", "name", req.Name), req.DryRun, func(p *profile.Profile) error {
 		i := slices.IndexFunc(p.Groups, func(x profile.Group) bool { return x.Name == req.Name })
+		if i < 0 && sub != "" {
+			// A subscription's group: left out from now on. What names it
+			// would lose it, so it stays while anything of the person's does.
+			if refs := groupRefs(p, req.Name); len(refs) > 0 {
+				e := errorf(api.CodeInvalid, "change or remove these first", "group %q is still in use (%d reference(s))", req.Name, len(refs))
+				e.Details = refs
+				return reason(e, api.ReasonGroupInUse, "name", req.Name, "count", len(refs))
+			}
+			j := slices.IndexFunc(p.Subscriptions, func(x profile.Subscription) bool { return x.Name == sub })
+			if j < 0 {
+				return errorf(api.CodeNotFound, "", "no subscription %q", sub)
+			}
+			p.Subscriptions[j].SkipGroups = append(slices.Clone(p.Subscriptions[j].SkipGroups), req.Name)
+			return nil
+		}
 		if i < 0 {
 			return reason(errorf(api.CodeNotFound, "`linker group list` shows groups", "no group %q", req.Name), api.ReasonGroupNotFound, "name", req.Name)
+		}
+		if detached != "" {
+			// The person's copy of a subscription's group: what named it
+			// names the subscription's again.
+			p.Groups = slices.Delete(p.Groups, i, i+1)
+			return nil
 		}
 		if refs := groupRefs(p, req.Name); len(refs) > 0 {
 			e := errorf(api.CodeInvalid, "change or remove these first", "group %q is still in use (%d reference(s))", req.Name, len(refs))
@@ -430,6 +474,7 @@ func groupRefs(p *profile.Profile, g string) []string {
 			refs = append(refs, fmt.Sprintf("via: %s goes via it", k))
 		}
 	}
+	refs = append(refs, chainRefs(p, g)...)
 	for _, line := range p.Rules {
 		r, err := profile.ParseRule(line)
 		if err == nil && r.Policy == g {

@@ -233,8 +233,8 @@ type metaResponse struct {
 	CapabilityKeys []string `json:"capabilityKeys,omitempty"`
 	// Providers 插件声明的 Provider（P4-4）；宿主按 kind 选择生效。
 	Providers []plugin.ProviderDescriptor `json:"providers,omitempty"`
-	// TaskHandlers 异步任务处理器清单（P4-3）；宿主 worker 按 ID 后台调用。
-	TaskHandlers []idOnly `json:"taskHandlers,omitempty"`
+	// TaskHandlers 异步任务处理器清单（P4-3；§2.6 起条目可带 schedule）；宿主 worker 按 ID 后台调用。
+	TaskHandlers []plugin.TaskHandlerMeta `json:"taskHandlers,omitempty"`
 	// PipelineStages 流水线阶段清单（P4-5）：阶段名列表。
 	PipelineStages []stageOnly `json:"pipelineStages,omitempty"`
 	// I18n 插件自带字典（K0 · F1）；manifest 里有则以 manifest 为准（宿主信任边界在磁盘）。
@@ -290,7 +290,11 @@ func (s *server) meta(w http.ResponseWriter, _ *http.Request) {
 	if tp, ok := s.plugin.(plugin.TaskProvider); ok {
 		for _, h := range tp.TaskHandlers() {
 			if h != nil && h.HandlerID() != "" {
-				out.TaskHandlers = append(out.TaskHandlers, idOnly{ID: h.HandlerID()})
+				item := plugin.TaskHandlerMeta{ID: h.HandlerID()}
+				if scheduled, ok := h.(plugin.ScheduledTaskHandler); ok {
+					item.Schedule = scheduled.TaskSchedule()
+				}
+				out.TaskHandlers = append(out.TaskHandlers, item)
 			}
 		}
 	}

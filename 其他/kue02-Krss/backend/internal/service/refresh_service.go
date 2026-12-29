@@ -293,6 +293,12 @@ func (s *refreshService) processParsedFeed(ctx context.Context, feed model.Feed,
 // 之后的一切一行没改。
 func (s *refreshService) saveAndPostProcess(ctx context.Context, feed model.Feed, items []*gofeed.Item, siteURL string, imageURL string) {
 	newCount, updatedCount, newEntries := s.saveEntries(ctx, feed.ID, items)
+	s.postProcessSaved(ctx, feed, newCount, updatedCount, newEntries, siteURL, imageURL)
+}
+
+// postProcessSaved 入库后的统一后处理（刷新结果、规则、质量打分、阅读判定、siteURL 回填、图标入队）。
+// 同步源（sync.source）入库复用同一份后处理，保证两条入库链路行为一致。
+func (s *refreshService) postProcessSaved(ctx context.Context, feed model.Feed, newCount, updatedCount int, newEntries []model.Entry, siteURL string, imageURL string) {
 	s.recordFeedResult(RefreshFeedResult{
 		FeedID:   feed.ID,
 		Title:    feed.Title,
@@ -431,6 +437,12 @@ func (s *refreshService) runIngestPipeline(ctx context.Context, feedID int64, en
 	return entry
 }
 
+// prepareSyncEntry 同步源条目走与 RSS 同一套构造 + 入库前流水线（enrich / classify）。
+func (s *refreshService) prepareSyncEntry(ctx context.Context, feedID int64, item *gofeed.Item) model.Entry {
+	entry := itemToEntry(feedID, item, hasDynamicTime([]*gofeed.Item{item}))
+	return s.runIngestPipeline(ctx, feedID, entry)
+}
+
 // entryContentEqual 刷新口径下的「内容一样」：入库会重写的五项全等就算没变。
 func entryContentEqual(oldEntry, newEntry model.Entry) bool {
 	return strPtrEq(oldEntry.Title, newEntry.Title) &&
@@ -505,6 +517,9 @@ type RefreshService interface {
 	WithReadingDecisionScorer(scorer ReadingDecisionScorer) RefreshService
 	// WithPipeline 装上流水线编排器（P4-5）。
 	WithPipeline(runner *PipelineRunner) RefreshService
+	// WithSyncSource 装上同步源服务（sync.source）：全局刷新结束 / 刷新插件源订阅时触发同步，
+	// 插件源订阅不再走 RSS 抓取。
+	WithSyncSource(sync SyncSourceRunner) RefreshService
 }
 
 // RefreshFeedResult 单个订阅在一次刷新里的结果（用户 11-8：刷新完要能告诉用户「哪个订阅更新了多少条」）。
@@ -538,9 +553,9 @@ type refreshService struct {
 	// pipeline P4-5：入库前流水线编排器（entry.enrich / entry.classify）。可选依赖 —— nil = 不跑。
 	pipeline *PipelineRunner
 	// qualityScorer 阶段二：入库后对新条目异步质量打分。可选依赖 —— nil = 不自动打分。
-	qualityScorer   QualityAutoScorer
+	qualityScorer QualityAutoScorer
 	// decisionScorer 阅读判定层 v1：入库后对新条目异步阅读判定。可选依赖 —— nil = 不判定。
-	decisionScorer ReadingDecisionScorer
+	decisionScorer  ReadingDecisionScorer
 	mu              sync.Mutex
 	isRefreshing    bool
 	lastRefreshedAt *time.Time
@@ -554,6 +569,8 @@ type refreshService struct {
 	fetchCfg fetchRuntimeConfig
 	// lastTrigger 最近一轮刷新的来源（manual / auto）
 	lastTrigger string
+	// syncSource 同步源服务（sync.source）。可选依赖 —— nil = 无同步源，插件源订阅刷新直接记 0/0。
+	syncSource SyncSourceRunner
 }
 
 // NewRefreshService 建刷新服务。mcp 是可选依赖（变参）：16 批加进来的 MCP 取数分叉用，
@@ -599,6 +616,12 @@ func (s *refreshService) WithQualityAutoScorer(scorer QualityAutoScorer) Refresh
 // builder 形状同 WithQualityAutoScorer：既有调用点零改动，nil = 不判定。
 func (s *refreshService) WithReadingDecisionScorer(scorer ReadingDecisionScorer) RefreshService {
 	s.decisionScorer = scorer
+	return s
+}
+
+// WithSyncSource 装上同步源服务（builder 形状同 WithPlugins，nil = 无同步源）。
+func (s *refreshService) WithSyncSource(sync SyncSourceRunner) RefreshService {
+	s.syncSource = sync
 	return s
 }
 
@@ -666,17 +689,26 @@ func (s *refreshService) refreshAll(ctx context.Context, force bool, auto bool) 
 	}
 
 	cfg := s.loadFetchRuntime(ctx)
+	rssFeeds, pluginFeeds := partitionFeedsBySource(feeds)
 	logger.Info("refresh started", "module", "service", "action", "refresh", "resource", "feed", "result", "ok", "count", len(feeds),
 		"concurrency", cfg.Concurrency, "per_host_concurrency", cfg.PerHostConcurrency, "timeout_ms", cfg.Timeout.Milliseconds())
-	s.resetRefreshProgress(len(feeds))
+	total := len(rssFeeds)
+	if len(pluginFeeds) > 0 {
+		total += len(pluginFeeds)
+	}
+	s.resetRefreshProgress(total)
 	s.resetRefreshResults()
 	// 22-4：只有定时刷新走退避跳过 —— 手动是用户明确要看最新的，一个都不许跳。
 	if auto {
-		feeds = s.applyRefreshBackoff(feeds)
+		rssFeeds = s.applyRefreshBackoff(rssFeeds)
 		// 迁移 41：再按各源「上次抓取时间 + 有效间隔」做到期门（未到期直接跳过）。
-		feeds = s.applyIntervalGate(ctx, feeds, cfg)
+		rssFeeds = s.applyIntervalGate(ctx, rssFeeds, cfg)
 	}
-	s.refreshFeedsWithRateLimit(ctx, feeds, force)
+	s.refreshFeedsWithRateLimit(ctx, rssFeeds, force)
+	// 同步源托管的订阅不走 RSS：整轮结束跑一轮同步，并把结果记进本轮刷新结果。
+	if len(pluginFeeds) > 0 {
+		s.syncPluginFeeds(ctx, pluginFeeds, true)
+	}
 	logger.Info("refresh completed", "module", "service", "action", "refresh", "resource", "feed", "result", "ok", "count", len(feeds))
 
 	now := time.Now()
@@ -787,9 +819,17 @@ func (s *refreshService) refreshFeeds(ctx context.Context, feedIDs []int64, forc
 	// 按范围刷新同样「每轮重读设置」：只在全量刷新里读会让「改完下一轮生效」在
 	// 单源/分类刷新上不成立（那份快照可能来自上一轮全量，设置改了半天还没生效）。
 	cfg := s.loadFetchRuntime(ctx)
-	s.resetRefreshProgress(len(feeds))
+	rssFeeds, pluginFeeds := partitionFeedsBySource(feeds)
+	total := len(rssFeeds)
+	if len(pluginFeeds) > 0 {
+		total += len(pluginFeeds)
+	}
+	s.resetRefreshProgress(total)
 	s.resetRefreshResults()
-	s.refreshFeedsWithRateLimit(ctx, feeds, force)
+	s.refreshFeedsWithRateLimit(ctx, rssFeeds, force)
+	if len(pluginFeeds) > 0 {
+		s.syncPluginFeeds(ctx, pluginFeeds, true)
+	}
 	logger.Info("refresh completed", "module", "service", "action", "refresh", "resource", "feed", "result", "ok", "scope", "partial", "count", len(feeds),
 		"concurrency", cfg.Concurrency, "per_host_concurrency", cfg.PerHostConcurrency, "timeout_ms", cfg.Timeout.Milliseconds(), "force", force)
 	return nil
@@ -970,6 +1010,11 @@ func (s *refreshService) refreshFeedsWithRateLimit(ctx context.Context, feeds []
 	var wg sync.WaitGroup
 	for _, feed := range feeds {
 		feed := feed
+		// 同步源托管的订阅不走 RSS 抓取（调用方已分流；这里再兜一层防直接误调）。
+		if feed.IsPluginSource() {
+			s.recordRefreshedFeed()
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -1032,7 +1077,55 @@ func (s *refreshService) refreshFeedsWithRateLimit(ctx context.Context, feeds []
 	wg.Wait()
 }
 
+// partitionFeedsBySource 把同步源插件托管的订阅从 RSS 刷新清单里分出来。
+func partitionFeedsBySource(feeds []model.Feed) (rssFeeds, pluginFeeds []model.Feed) {
+	rssFeeds = make([]model.Feed, 0, len(feeds))
+	pluginFeeds = make([]model.Feed, 0)
+	for _, feed := range feeds {
+		if feed.IsPluginSource() {
+			pluginFeeds = append(pluginFeeds, feed)
+		} else {
+			rssFeeds = append(rssFeeds, feed)
+		}
+	}
+	return rssFeeds, pluginFeeds
+}
+
+// syncPluginFeeds 插件源订阅的刷新入口：触发一轮同步源同步，并把每个订阅记进本轮刷新结果。
+// 不报 RSS 抓取错误（同步失败体现在同步源状态的 lastError 上）；advanceProgress=false 用于单 feed 直接刷新。
+func (s *refreshService) syncPluginFeeds(ctx context.Context, feeds []model.Feed, advanceProgress bool) {
+	var summary SyncRunSummary
+	if s.syncSource != nil {
+		got, err := s.syncSource.SyncIfConfigured(ctx)
+		if err != nil {
+			logger.Warn("sync source sync failed", "module", "service", "action", "sync", "resource", "plugin_sync", "result", "failed", "error", err)
+		} else {
+			summary = got
+		}
+	}
+	for _, feed := range feeds {
+		newCount := summary.New[feed.ID]
+		updatedCount := summary.Updated[feed.ID]
+		s.recordFeedResult(RefreshFeedResult{
+			FeedID:   feed.ID,
+			Title:    feed.Title,
+			IconPath: iconPathOf(feed),
+			New:      newCount,
+			Updated:  updatedCount,
+		})
+		if advanceProgress {
+			s.recordRefreshedFeed()
+			s.recordFeedFetched(ctx, feed.ID, true, newCount > 0 || updatedCount > 0)
+		}
+	}
+}
+
 func (s *refreshService) refreshFeedInternal(ctx context.Context, feed model.Feed, force bool) error {
+	// 同步源托管的订阅：不走 RSS 抓取，交给同步源服务统一拉取。
+	if feed.IsPluginSource() {
+		s.syncPluginFeeds(ctx, []model.Feed{feed}, false)
+		return nil
+	}
 	// 16 批的抓取分叉点：按 feeds.source_type 分流。
 	// MCP 分支没有条件请求（etag/last-modified 与 force 都不适用），取数与 RSS 完全无关。
 	if feed.IsMCP() {

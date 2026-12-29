@@ -227,7 +227,8 @@ struct ReaderAppearanceManager: View {
                     initialTab: .font,
                     onImportedFont: { importedName in
                         fontName = importedName
-                    }
+                    },
+                    presentsAsSheet: true
                 )
             }
         }

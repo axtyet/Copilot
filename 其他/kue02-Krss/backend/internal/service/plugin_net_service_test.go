@@ -292,7 +292,8 @@ func TestPluginNet_Fetch_InvalidScheme(t *testing.T) {
 func TestPluginNet_Fetch_InvalidMethod(t *testing.T) {
 	r := newNetRegistry(t, "comments", []string{plugin.PermissionNetwork}, true)
 	svc := service.NewPluginNetService(r)
-	_, err := svc.Fetch(context.Background(), "comments", service.PluginNetRequest{URL: "https://api.bilibili.com/x", Method: "DELETE"})
+	// TRACE / CONNECT 不在允许方法集；GET/POST/PUT/PATCH/DELETE/HEAD 已放开（见方法放行测试）。
+	_, err := svc.Fetch(context.Background(), "comments", service.PluginNetRequest{URL: "https://api.bilibili.com/x", Method: "TRACE"})
 	require.ErrorIs(t, err, service.ErrInvalid)
 }
 

@@ -42,6 +42,10 @@ printf '%s\n%s\n' \
 	"ss://$(printf 'aes-128-gcm:android-test' | base64 | tr -d '\n')@203.0.113.20:8388#SG%20Singapore%2001" \
 	"ss://$(printf 'aes-128-gcm:android-test' | base64 | tr -d '\n')@203.0.113.21:8388#KR%20Seoul%2002" |
 	base64 | tr -d '\n' > "$T/www/sub"
+# A stand-in for GitHub's releases: Android 9.1.0 is out, 9.2.0 is only a tag.
+mkdir -p "$T/www/gh/git/matching-refs/tags" "$T/www/gh/releases/tags"
+echo '[{"ref":"refs/tags/android-v9.1.0"},{"ref":"refs/tags/android-v9.2.0"}]' > "$T/www/gh/git/matching-refs/tags/android-v"
+echo '{"tag_name":"android-v9.1.0"}' > "$T/www/gh/releases/tags/android-v9.1.0"
 (cd "$T/www" && exec python3 -m http.server 18080 --bind 127.0.0.1 > "$T/http.log" 2>&1) &
 HTTP_PID=$!
 # A stand-in model service for the AI assistant (OpenAI-compatible).
@@ -250,8 +254,24 @@ if python3 "$HERE/ui.py" tap Lines && sleep 2 && python3 "$HERE/ui.py" tap "Test
 			bad "Lines: no Cards view in the menu"
 			adb shell input keyevent KEYCODE_BACK; sleep 1
 		fi
-		# The locate button shows the line in use.
-		python3 "$HERE/ui.py" tap "Show the current line: SS" && ok "Lines: locate the current line" || bad "Lines: no locate button"
+		# The + has every way to add lines.
+		if python3 "$HERE/ui.py" tap Add && sleep 1 && python3 "$HERE/ui.py" has "Scan QR code"; then
+			shot 2-lines-add
+			python3 "$HERE/ui.py" tap "Add a subscription" && wait_has "Add and update" 5 && ok "Lines: + opens Add subscription" || bad "Lines: + does not open Add subscription"
+			adb shell input keyevent KEYCODE_BACK
+		else
+			bad "Lines: no + to add lines"
+			adb shell input keyevent KEYCODE_BACK
+		fi
+		sleep 2
+		# The menu also shows the line in use.
+		python3 "$HERE/ui.py" tap Filters && sleep 1
+		if python3 "$HERE/ui.py" tap "Show the current line: SS"; then
+			ok "Lines: locate the current line"
+		else
+			bad "Lines: the Filters menu has no way to the current line"
+			adb shell input keyevent KEYCODE_BACK
+		fi
 		sleep 2
 	else
 		bad "Lines: Filters menu"
@@ -307,6 +327,26 @@ if python3 "$HERE/ui.py" tap Lines && sleep 2 && python3 "$HERE/ui.py" tap "Test
 	}
 	if open_requests; then
 		shot 6-requests
+		# By app: the shell's requests are one row; it opens the shell's own.
+		if python3 "$HERE/ui.py" tap "By app" && wait_has "com.android.shell" 5 || python3 "$HERE/ui.py" has Shell; then
+			ok "Requests: By app lists the shell"
+			shot 6-requests-by-app
+			adb shell cmd uimode night yes; sleep 3
+			shot 6-requests-by-app-dark
+			adb shell cmd uimode night no; sleep 3
+			if python3 "$HERE/ui.py" tap com.android.shell Shell && sleep 3 && wait_has "203.0.113.5:18080" && python3 "$HERE/ui.py" has "Show all"; then
+				ok "Requests: one app's requests"
+				shot 6-requests-one-app
+				python3 "$HERE/ui.py" tap "Show all"; sleep 2
+				python3 "$HERE/ui.py" has "Per app: open connections, speed now, and the data of the requests shown" && ok "Requests: Show all returns to By app" || bad "Requests: Show all"
+			else
+				bad "Requests: one app's requests"
+			fi
+		else
+			bad "Requests: By app"
+			shot 6-requests-by-app
+		fi
+		python3 "$HERE/ui.py" tap Connections; sleep 2
 		# The emulator's own background traffic fills the list: find ours
 		# with search, as a person would.
 		# The search icon and the field's placeholder share one label
@@ -1060,6 +1100,51 @@ if start_with "$T/p3.yaml"; then
 	fi
 else
 	bad "connect (per-app picker)"
+fi
+
+# A newer version of the app: a row at the top of Settings, and in About the
+# check and its switch. The app looks at the stand-in above. Last here, as
+# other runs must not see that row.
+step "update check"
+night_shot() { night yes; shot "$1"; night no; }
+# Scrolls Settings down to the check and its switch in About. A theme change
+# recreates the screen and moves it, so this runs again after each one.
+update_rows() {
+	n=0
+	until python3 "$HERE/ui.py" has "Check for new versions automatically"; do
+		n=$((n + 1)); [ $n -gt 25 ] && return 1
+		adb shell input swipe 540 1600 540 1200 300; sleep 1
+	done
+}
+adb shell am force-stop $PKG; sleep 3
+adb exec-in "run-as $PKG sh -c 'cat > files/update-feed'" <<FEED
+9.0.0 http://10.0.2.2:18080/gh/releases/latest
+FEED
+timeout 30 adb shell am start -W -n $PKG/.MainActivity > /dev/null
+if wait_has Settings 20 && python3 "$HERE/ui.py" tap Settings && wait_has "New version v9.1.0" 20; then
+	ok "update: Settings offers the newer version"
+	shot 21-update
+	night_shot 21-update-dark
+	update_rows || bad "about: no switch for the update check"
+	python3 "$HERE/ui.py" has "Linker v$(adb shell dumpsys package $PKG | sed -n 's/.*versionName=//p' | head -n 1 | tr -d '\r')" && ok "about: the app's own version" || bad "about: the app's own version is missing"
+	shot 21-update-about
+	night yes; update_rows; shot 21-update-about-dark; night no
+	update_rows
+	asked=$(grep -c matching-refs "$T/http.log")
+	python3 "$HERE/ui.py" tap "Check for updates" || bad "about: Check for updates is not on the screen"
+	sleep 4
+	[ "$(grep -c matching-refs "$T/http.log")" -gt "$asked" ] && ok "update: Check for updates asks again" || bad "update: Check for updates does not ask"
+	# Off: opening the app again asks nothing by itself.
+	python3 "$HERE/ui.py" tap "Check for new versions automatically" || bad "about: the update check's switch is not on the screen"
+	sleep 2
+	asked=$(grep -c matching-refs "$T/http.log")
+	adb shell am force-stop $PKG; sleep 3
+	timeout 30 adb shell am start -W -n $PKG/.MainActivity > /dev/null
+	wait_has Settings 20 && python3 "$HERE/ui.py" tap Settings && sleep 6
+	[ "$(grep -c matching-refs "$T/http.log")" -eq "$asked" ] && ok "update: switched off, it does not ask" || bad "update: switched off, it still asks"
+else
+	bad "update: Settings does not offer the newer version"
+	shot 21-update
 fi
 
 adb shell am force-stop $PKG

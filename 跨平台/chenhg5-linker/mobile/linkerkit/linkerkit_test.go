@@ -245,6 +245,69 @@ func TestManagerDrivesTunnel(t *testing.T) {
 	}
 }
 
+// What is chosen while Linker is off holds when the VPN is started without
+// the app: by the widget, the tile or the system (connect on demand,
+// Always-on VPN).
+func TestChangesWhileOffReachTheSavedConfig(t *testing.T) {
+	dir, err := os.MkdirTemp("", "lk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	swapTUN(t, freePort(t))
+	host := &fakeHost{t: t, dir: dir}
+	m, err := NewManager(dir, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close(); _ = host.StopVPN() })
+	saved := func() string {
+		b, err := os.ReadFile(filepath.Join(dir, ConfigFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	prof := call(t, m, "GET", "/v1/profile", nil)
+	call(t, m, "PUT", "/v1/profile", map[string]any{"yaml": testProfile, "revision": prof["revision"]})
+	call(t, m, "POST", "/v1/core/start", map[string]any{})
+	call(t, m, "POST", "/v1/core/stop", map[string]any{})
+	if strings.Contains(saved(), `"default": "REJECT"`) || strings.Contains(saved(), "added.test") {
+		t.Fatalf("already there before the change:\n%s", saved())
+	}
+
+	call(t, m, "POST", "/v1/groups/select", map[string]any{"group": "Proxy", "member": "REJECT"})
+	if !strings.Contains(saved(), `"default": "REJECT"`) {
+		t.Errorf("a line chosen while off is not in the saved config:\n%s", saved())
+	}
+	call(t, m, "POST", "/v1/rules/add", map[string]any{"rule": "DOMAIN-SUFFIX,added.test,DIRECT", "position": 0})
+	if !strings.Contains(saved(), "added.test") || !strings.Contains(saved(), `"default": "REJECT"`) {
+		t.Errorf("a rule added while off is not in the saved config, or the line got lost:\n%s", saved())
+	}
+	if host.starts != 1 {
+		t.Errorf("a change while off started the VPN (%d starts)", host.starts)
+	}
+
+	// The system starts the tunnel, without the app: it uses the choice.
+	if err := host.StartVPN(); err != nil {
+		t.Fatal(err)
+	}
+	st := call(t, m, "GET", "/v1/status", nil)
+	groups, _ := st["groups"].([]any)
+	found := false
+	for _, g := range groups {
+		if g, _ := g.(map[string]any); g["name"] == "Proxy" {
+			found = true
+			if g["selected"] != "REJECT" {
+				t.Errorf("the tunnel uses %v, not the line chosen while off", g["selected"])
+			}
+		}
+	}
+	if st["running"] != true || !found {
+		t.Errorf("status after the system started the tunnel: %v", st)
+	}
+}
+
 func TestWithSelected(t *testing.T) {
 	in := []byte(`{"outbounds":[{"type":"selector","tag":"Proxy","outbounds":["A","B"],"default":"A"},{"type":"direct","tag":"B"}]}`)
 	out, err := withSelected(in, "Proxy", "B")

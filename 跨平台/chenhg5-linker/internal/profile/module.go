@@ -59,6 +59,21 @@ var SkipReasons = map[string]string{
 	"host_value":   "invalid value",
 	"host_mapping": "unsupported mapping for {key}",
 	"dns_server":   "unsupported DNS server for {key}",
+	// A subscription's rules and groups (SubscriptionRouting).
+	"invalid_group":         "a group without a name, or a second group of one name",
+	"group_removed":         "group {key} was removed; restore it in the subscription's settings",
+	"group_name_taken":      "you have a group or line named {key}: its rules use yours",
+	"relay":                 "relay group {key} is not taken; set a chain with via instead",
+	"group_provider":        "group {key} also takes lines from the config's own providers, which are not used",
+	"group_empty":           "group {key} has no lines left",
+	"group_type":            "group type {key} is used as select",
+	"rule_provider":         "rule list {key} is not taken: only http lists with an address, not mrs",
+	"rule_set_taken":        "you have a rule list named {key} with another address",
+	"rule_set_taken_sub":    "another subscription brings a rule list named {key} with another address",
+	"rule_provider_address": "rule list {key} is not taken: its address is not a public http or https one",
+	"too_many_rule_sets":    "rules naming more than {key} rule lists are not taken",
+	"sub_rule":              "sub-rules are not taken",
+	"too_many":              "only the first {key} rules are taken",
 }
 
 // skip makes a ModuleSkip with its English reason.

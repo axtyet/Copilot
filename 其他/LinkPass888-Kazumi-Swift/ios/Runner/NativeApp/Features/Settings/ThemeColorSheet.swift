@@ -28,6 +28,7 @@ struct ThemeColorSheet: View {
                 }
                 .padding(20)
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
             .navigationTitle("配色方案")
             .navigationBarTitleDisplayMode(.inline)

@@ -11,6 +11,7 @@
 #import <objc/message.h>
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <Security/Security.h>
 #import <fcntl.h>
 #import <unistd.h>
 #import <dlfcn.h>
@@ -1232,6 +1233,211 @@ static void GnoixWorkerAppendStatus(NSString *statusPath, NSString *stage) {
 
 extern void litehook_rebind_symbol(const void *targetHeader, void *replacee, void *replacement, bool (*exceptionFilter)(const void *header));
 
+// MARK: - 客态 Keychain 命名空间隔离（同步安装 + 宿主防误删 + 返回值剥离后缀）
+static NSString *gGnoixKCContainerUUID = nil;
+static OSStatus (*gOrigSecItemAdd)(CFDictionaryRef, CFTypeRef *) = NULL;
+static OSStatus (*gOrigSecItemCopyMatching)(CFDictionaryRef, CFTypeRef *) = NULL;
+static OSStatus (*gOrigSecItemUpdate)(CFDictionaryRef, CFDictionaryRef) = NULL;
+static OSStatus (*gOrigSecItemDelete)(CFDictionaryRef) = NULL;
+
+// litehook exceptionFilter 语义（见 litehook.c）：返回 true = 允许对该镜像 rebind，false = 跳过。
+// 宿主/LC 自身镜像必须返回 false 跳过（避免宿主自己的 Keychain 被命名空间化）；
+// 客态 App 主镜像及其 Frameworks/Tweaks 返回 true 才会命中 SecItem* 钩子。
+static bool GnoixKCExceptionFilter(const void *header) {
+    if (!header) return false;
+    Dl_info info;
+    if (dladdr(header, &info) && info.dli_fname) {
+        if (strstr(info.dli_fname, "LiveContainerShared") != NULL ||
+            strstr(info.dli_fname, "LiveProcess") != NULL ||
+            strstr(info.dli_fname, "/Gnoix.app/") != NULL) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static NSString *GnoixKCSuffix(void) {
+    return [NSString stringWithFormat:@".gnoix.%@", gGnoixKCContainerUUID ?: @""];
+}
+
+static NSArray *GnoixKCStringAttrKeys(void) {
+    return @[
+        (__bridge id)kSecAttrService,
+        (__bridge id)kSecAttrAccount,
+        (__bridge id)kSecAttrLabel,
+        (__bridge id)kSecAttrServer
+    ];
+}
+
+static BOOL GnoixKCIsNonPasswordClass(NSDictionary *dict) {
+    id cls = dict[(__bridge id)kSecClass];
+    if (!cls) return NO;
+    return [cls isEqual:(__bridge id)kSecClassKey] ||
+           [cls isEqual:(__bridge id)kSecClassCertificate] ||
+           [cls isEqual:(__bridge id)kSecClassIdentity];
+}
+
+static NSMutableDictionary *GnoixKCNamespaceDict(NSDictionary *inDict, BOOL injectAlis, BOOL *didNamespaceOut) {
+    NSMutableDictionary *d = inDict ? [inDict mutableCopy] : [NSMutableDictionary dictionary];
+    BOOL didNamespace = NO;
+    if (gGnoixKCContainerUUID.length == 0) {
+        if (didNamespaceOut) *didNamespaceOut = NO;
+        return d;
+    }
+    NSString *suffix = GnoixKCSuffix();
+    for (id key in GnoixKCStringAttrKeys()) {
+        id v = d[key];
+        if ([v isKindOfClass:[NSString class]]) {
+            didNamespace = YES;
+            if (![(NSString *)v hasSuffix:suffix]) {
+                d[key] = [(NSString *)v stringByAppendingString:suffix];
+            }
+        }
+    }
+    id tagKey = (__bridge id)kSecAttrApplicationTag;
+    id tagVal = d[tagKey];
+    if ([tagVal isKindOfClass:[NSString class]]) {
+        didNamespace = YES;
+        if (![(NSString *)tagVal hasSuffix:suffix]) {
+            d[tagKey] = [(NSString *)tagVal stringByAppendingString:suffix];
+        }
+    } else if ([tagVal isKindOfClass:[NSData class]]) {
+        didNamespace = YES;
+        NSData *suffixData = [suffix dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *dataVal = (NSData *)tagVal;
+        BOOL hasSuffix = (suffixData.length > 0 && dataVal.length >= suffixData.length &&
+                          memcmp((const uint8_t *)dataVal.bytes + (dataVal.length - suffixData.length),
+                                 suffixData.bytes, suffixData.length) == 0);
+        if (!hasSuffix && suffixData.length > 0) {
+            NSMutableData *combined = [dataVal mutableCopy];
+            [combined appendData:suffixData];
+            d[tagKey] = combined;
+        }
+    }
+    if (injectAlis && !GnoixKCIsNonPasswordClass(d) && d[(__bridge id)kSecValuePersistentRef] == nil && d[@"alis"] == nil) {
+        d[@"alis"] = gGnoixKCContainerUUID;
+    }
+    if (didNamespaceOut) *didNamespaceOut = didNamespace;
+    return d;
+}
+
+static id GnoixKCStripResultObject(id obj) {
+    if (!obj || gGnoixKCContainerUUID.length == 0) return obj;
+    NSString *suffix = GnoixKCSuffix();
+    if ([obj isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *d = [(NSDictionary *)obj mutableCopy];
+        for (id key in GnoixKCStringAttrKeys()) {
+            id v = d[key];
+            if ([v isKindOfClass:[NSString class]] && [(NSString *)v hasSuffix:suffix]) {
+                NSString *s = (NSString *)v;
+                d[key] = [s substringToIndex:s.length - suffix.length];
+            }
+        }
+        id tagKey = (__bridge id)kSecAttrApplicationTag;
+        id tagVal = d[tagKey];
+        if ([tagVal isKindOfClass:[NSString class]] && [(NSString *)tagVal hasSuffix:suffix]) {
+            NSString *s = (NSString *)tagVal;
+            d[tagKey] = [s substringToIndex:s.length - suffix.length];
+        } else if ([tagVal isKindOfClass:[NSData class]]) {
+            NSData *suffixData = [suffix dataUsingEncoding:NSUTF8StringEncoding];
+            NSData *dataVal = (NSData *)tagVal;
+            if (suffixData.length > 0 && dataVal.length >= suffixData.length &&
+                memcmp((const uint8_t *)dataVal.bytes + (dataVal.length - suffixData.length),
+                       suffixData.bytes, suffixData.length) == 0) {
+                d[tagKey] = [dataVal subdataWithRange:NSMakeRange(0, dataVal.length - suffixData.length)];
+            }
+        }
+        return d;
+    }
+    if ([obj isKindOfClass:[NSArray class]]) {
+        NSMutableArray *arr = [NSMutableArray arrayWithCapacity:[(NSArray *)obj count]];
+        for (id item in (NSArray *)obj) {
+            id cleaned = GnoixKCStripResultObject(item);
+            if (cleaned) [arr addObject:cleaned];
+        }
+        return arr;
+    }
+    return obj;
+}
+
+static OSStatus GnoixHookSecItemAdd(CFDictionaryRef attrs, CFTypeRef *result) {
+    NSMutableDictionary *mapped = GnoixKCNamespaceDict((__bridge NSDictionary *)attrs, YES, NULL);
+    return gOrigSecItemAdd((__bridge CFDictionaryRef)mapped, result);
+}
+
+static OSStatus GnoixHookSecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
+    BOOL didNS = NO;
+    // 有属性键时靠后缀命名空间匹配（避免旧条目匹配不到或 kSecClassKey 报 errSecParam）；
+    // 无任何属性键的通配查询对密码类补 alis 限定本容器。
+    NSMutableDictionary *mapped = GnoixKCNamespaceDict((__bridge NSDictionary *)query, NO, &didNS);
+    if (!didNS && mapped[(__bridge id)kSecValuePersistentRef] == nil &&
+        mapped[@"alis"] == nil && !GnoixKCIsNonPasswordClass(mapped)) {
+        mapped[@"alis"] = gGnoixKCContainerUUID;
+    }
+    OSStatus status = gOrigSecItemCopyMatching((__bridge CFDictionaryRef)mapped, result);
+    if (status == errSecSuccess && result && *result) {
+        id obj = CFBridgingRelease(*result);
+        id cleaned = GnoixKCStripResultObject(obj);
+        *result = (__bridge_retained CFTypeRef)cleaned;
+    }
+    return status;
+}
+
+static OSStatus GnoixHookSecItemUpdate(CFDictionaryRef query, CFDictionaryRef attrsToUpdate) {
+    BOOL didNS = NO;
+    NSMutableDictionary *mappedQuery = GnoixKCNamespaceDict((__bridge NSDictionary *)query, NO, &didNS);
+    if (!didNS && mappedQuery[(__bridge id)kSecValuePersistentRef] == nil &&
+        mappedQuery[@"alis"] == nil && !GnoixKCIsNonPasswordClass(mappedQuery)) {
+        mappedQuery[@"alis"] = gGnoixKCContainerUUID;
+    }
+    NSMutableDictionary *mappedAttrs = GnoixKCNamespaceDict((__bridge NSDictionary *)attrsToUpdate, NO, NULL);
+    return gOrigSecItemUpdate((__bridge CFDictionaryRef)mappedQuery, (__bridge CFDictionaryRef)mappedAttrs);
+}
+
+static OSStatus GnoixHookSecItemDelete(CFDictionaryRef query) {
+    BOOL didNS = NO;
+    NSMutableDictionary *mapped = GnoixKCNamespaceDict((__bridge NSDictionary *)query, NO, &didNS);
+    if (!didNS && mapped[(__bridge id)kSecValuePersistentRef] == nil && mapped[@"alis"] == nil) {
+        // 拦截针对 Key / Certificate / Identity 的无条件通配删除，防止误清宿主或其它容器
+        if (GnoixKCIsNonPasswordClass(mapped)) {
+            GnoixGuestBootLog(@"🛡️ [Keychain] 已拦截无条件通配删除（非密码类）");
+            return errSecItemNotFound;
+        }
+        mapped[@"alis"] = gGnoixKCContainerUUID;
+    }
+    return gOrigSecItemDelete((__bridge CFDictionaryRef)mapped);
+}
+
+static BOOL GnoixInstallKeychainIsolation(GnoixLitehookRebindSymbolFn rebind, NSString *containerUUID) {
+    static BOOL sInstalled = NO;
+    if (sInstalled) return YES;
+    if (!rebind || ![containerUUID isKindOfClass:[NSString class]] || containerUUID.length == 0) {
+        GnoixGuestBootLog(@"⚠️ [Keychain] containerUUID 为空，跳过命名空间隔离安装（客态 Keychain 将不隔离）");
+        return NO;
+    }
+    void *sec = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_NOW);
+    if (!sec) {
+        GnoixGuestBootLog(@"⚠️ [Keychain] dlopen Security.framework 失败，跳过命名空间隔离");
+        return NO;
+    }
+    gOrigSecItemAdd = (OSStatus (*)(CFDictionaryRef, CFTypeRef *))dlsym(sec, "SecItemAdd");
+    gOrigSecItemCopyMatching = (OSStatus (*)(CFDictionaryRef, CFTypeRef *))dlsym(sec, "SecItemCopyMatching");
+    gOrigSecItemUpdate = (OSStatus (*)(CFDictionaryRef, CFDictionaryRef))dlsym(sec, "SecItemUpdate");
+    gOrigSecItemDelete = (OSStatus (*)(CFDictionaryRef))dlsym(sec, "SecItemDelete");
+    if (!gOrigSecItemAdd || !gOrigSecItemCopyMatching || !gOrigSecItemUpdate || !gOrigSecItemDelete) {
+        GnoixGuestBootLog(@"⚠️ [Keychain] dlsym SecItem* 符号不全，跳过命名空间隔离");
+        return NO;
+    }
+    gGnoixKCContainerUUID = [containerUUID copy];
+    rebind(NULL, (void *)gOrigSecItemAdd, (void *)GnoixHookSecItemAdd, GnoixKCExceptionFilter);
+    rebind(NULL, (void *)gOrigSecItemCopyMatching, (void *)GnoixHookSecItemCopyMatching, GnoixKCExceptionFilter);
+    rebind(NULL, (void *)gOrigSecItemUpdate, (void *)GnoixHookSecItemUpdate, GnoixKCExceptionFilter);
+    rebind(NULL, (void *)gOrigSecItemDelete, (void *)GnoixHookSecItemDelete, GnoixKCExceptionFilter);
+    sInstalled = YES;
+    GnoixGuestBootLog(@"🔐 [Keychain] 命名空间隔离已同步安装 container=%@", gGnoixKCContainerUUID);
+    return YES;
+}
+
 int LiveProcessMain(int argc, char *argv[]) {
     BOOL syncGuardOK = gnoix_guest_install_dispatch_sync_guard((GnoixLitehookRebindSymbolFn)litehook_rebind_symbol);
     NSString *extBuild = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
@@ -1482,7 +1688,8 @@ int LiveProcessMain(int argc, char *argv[]) {
     if (appInfo[@"selected"])              [lcUserDefaults setObject:appInfo[@"selected"] forKey:@"selected"];
     if (appInfo[@"selectedContainer"])     [lcUserDefaults setObject:appInfo[@"selectedContainer"] forKey:@"selectedContainer"];
     if (appInfo[@"LCCertificateData"])     [lcUserDefaults setObject:appInfo[@"LCCertificateData"] forKey:@"LCCertificateData"];
-    if (appInfo[@"LCCertificatePassword"]) [lcUserDefaults setObject:appInfo[@"LCCertificatePassword"] forKey:@"LCCertificatePassword"];
+    // 密码绝不落盘至 plist，仅通过内存快照注入 LCSharedUtils.certificatePassword hook，顺手清理历史残留
+    [lcUserDefaults removeObjectForKey:@"LCCertificatePassword"];
     if (appInfo[@"LCIgnoreJITOnLaunch"])   [lcUserDefaults setObject:appInfo[@"LCIgnoreJITOnLaunch"] forKey:@"LCIgnoreJITOnLaunch"];
     [lcUserDefaults synchronize];
 
@@ -1494,7 +1701,7 @@ int LiveProcessMain(int argc, char *argv[]) {
         }));
     }
     NSData *lpSnapshotCertData = appInfo[@"LCCertificateData"] ?: [gLPHostDefaults dataForKey:@"LCCertificateData"];
-    NSString *lpRawCertPass = appInfo[@"LCCertificatePassword"] ?: [gLPHostDefaults stringForKey:@"LCCertificatePassword"];
+    NSString *lpRawCertPass = appInfo[@"LCCertificatePassword"];
     NSString *lpSnapshotCertPassword = (lpSnapshotCertData.length > 0)
         ? [(lpRawCertPass ?: @"") copy]
         : (lpRawCertPass.length > 0 ? [lpRawCertPass copy] : nil);
@@ -1571,6 +1778,12 @@ int LiveProcessMain(int argc, char *argv[]) {
             GnoixGuestBootLog(@"⚠️ [多任务JIT] 等待宿主 JIT 挂载超时 (60s)，继续启动客态应用");
         }
     }
+
+    // 5.8 同步安装 Keychain 命名空间隔离（必须在进入 LiveContainerMain 前完成，杜绝启动竞态与串号）
+    NSString *kcContainerUUID = ([appInfo[@"selectedContainer"] isKindOfClass:[NSString class]] && [appInfo[@"selectedContainer"] length] > 0)
+        ? appInfo[@"selectedContainer"]
+        : ([appInfo[@"LCDataUUID"] isKindOfClass:[NSString class]] ? appInfo[@"LCDataUUID"] : nil);
+    GnoixInstallKeychainIsolation((GnoixLitehookRebindSymbolFn)litehook_rebind_symbol, kcContainerUUID);
 
     // 6. 100% 移交官方 LiveContainerMain 执行
     GnoixGuestBootLog(@"移交 LiveContainerMain (selected=%@)", appInfo[@"selected"]);

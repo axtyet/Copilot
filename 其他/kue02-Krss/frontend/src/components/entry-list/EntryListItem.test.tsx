@@ -6,7 +6,14 @@ import { extractContentMedia } from "@/lib/extract-content-media";
 import { getEntryImages } from "@/lib/extract-images";
 import { stripHtml } from "@/lib/html-utils";
 import { useFilterEditorStore } from "@/stores/filter-editor-store";
+import { useEntryBriefStore } from "@/stores/entry-brief-store";
 import type { Entry, Feed } from "@/types/api";
+
+// 组件测试只关心代理 URL 的拼装与列表渲染；鉴权/并发调度在 use-authed-image 单测里覆盖，
+// 这里把 hook 收成 identity，避免 jsdom 里 `new Image()` 不触发 onload 导致 src 为空。
+vi.mock("@/lib/use-authed-image", () => ({
+  useAuthedImageUrl: (src?: string) => src,
+}));
 
 // 部分 mock：保留真实实现，只把 extractContentMedia 换成可断言的 spy。
 // 用来验证「article 视图不再无条件解析正文 HTML」（社交视图仍会调用）。
@@ -621,6 +628,113 @@ describe("EntryListItem", () => {
       expect(badge?.getAttribute("class")).toContain("size-3.5");
       expect(badge?.getAttribute("aria-hidden")).toBe("true");
     });
+
+    it("推荐流（avatarAside）：20px 订阅图标左列 + 统一顶行，与其它卡同外壳；原生社媒视图保持原样", () => {
+      const socialFeed: Feed = { ...feed, type: "social", iconPath: "icon.png" };
+      const recEntry: Entry = {
+        ...socialEntry,
+        content: "<p>推荐流正文</p>",
+        reasons: [{ type: "interest", label: "符合画像", impact: "positive" }],
+      };
+      const { container, unmount } = render(
+        <EntryListItem
+          entry={recEntry}
+          feed={socialFeed}
+          isSelected={false}
+          onClick={vi.fn()}
+          social
+          avatarAside
+          showContentTypeBadge
+          feedUnreadCount={4}
+          onSelectFeedFromEntry={vi.fn()}
+        />,
+      );
+      const root = container.querySelector<HTMLElement>("[data-entry-card]")!;
+      const avatarCol = root.querySelector("[data-entry-avatar-col]");
+      const contentCol = root.querySelector("[data-entry-content-col]");
+      expect(avatarCol).not.toBeNull();
+      expect(contentCol).not.toBeNull();
+      // 外壳与其它推荐卡同套：flex-row 头像左列 + 桌面圆角 10px（不再是社媒居中的 clamp 宽度）
+      expect(root.className).toContain("flex-row");
+      expect(root.className).toContain("sm:rounded-[10px]");
+      expect(root.className).not.toContain("max-w-[clamp");
+      // 20px 订阅图标（不再是 32px 圆头像）
+      const img = avatarCol!.querySelector("img")!;
+      expect(img.getAttribute("width")).toBe("20");
+      expect(img.className).toContain("size-5");
+      expect(img.className).not.toContain("rounded-full");
+      expect(avatarCol!.textContent ?? "").toBe("");
+      // 统一顶行：订阅名 → 类型徽标 → 理由 → 反馈 → 时间（贴右）
+      const sourceRow = contentCol!.querySelector("[data-entry-source-row]")!;
+      const name = sourceRow.querySelector(".marquee")!;
+      const badge = sourceRow.querySelector('[data-content-type-badge="social"]')!;
+      const chips = sourceRow.querySelector('[data-testid="entry-reason-chips"]')!;
+      const feedback = sourceRow.querySelector('[data-testid="entry-feedback-actions"]')!;
+      const time = sourceRow.querySelector("[data-entry-time]")!;
+      expect(name).not.toBeNull();
+      expect(time).not.toBeNull();
+      // 顶行两组：左组（订阅名 + 标签图标 + 理由 chips）/ 右组（只有反馈 + 时间，桌面与移动端一致贴右、时间最右）
+      const main = sourceRow.querySelector("[data-entry-source-main]")!;
+      const meta = sourceRow.querySelector("[data-entry-source-meta]")!;
+      expect(meta.className).toContain("ml-auto");
+      // 桌面端不再用 sm:contents 把右组打散，反馈+时间作为一组始终留在右边
+      expect(meta.className).not.toContain("sm:contents");
+      expect(main.contains(name)).toBe(true);
+      expect(main.contains(badge)).toBe(true);
+      expect(main.contains(chips)).toBe(true);
+      expect(main.contains(feedback)).toBe(false);
+      expect(meta.contains(badge)).toBe(false);
+      expect(meta.contains(feedback)).toBe(true);
+      expect(meta.contains(time)).toBe(true);
+      expect(name.compareDocumentPosition(badge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(badge.compareDocumentPosition(chips) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(feedback.compareDocumentPosition(time) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      // 桌面端与移动端同构：不再用 sm:order-* 拼桌面顺序，反馈在右组、时间左边，时间不再单独 sm:ml-auto
+      expect(main.className).not.toContain("sm:contents");
+      expect(main.className).toContain("flex-wrap");
+      expect(feedback.className).not.toMatch(/sm:order-/);
+      expect(time.className).not.toContain("sm:ml-auto");
+      // 移动端标签只留图标：文字 hidden sm:inline，aria-label / title 补文字
+      expect(badge.getAttribute("aria-label")).toBe("content_type.social");
+      expect(badge.getAttribute("title")).toBe("content_type.social");
+      expect(badge.querySelector("span")!.className).toContain("hidden");
+      // 内容区不重复标签 / 理由 / 反馈；正文照常渲染
+      expect(contentCol!.querySelectorAll('[data-content-type-badge="social"]')).toHaveLength(1);
+      expect(contentCol!.querySelectorAll('[data-testid="entry-reason-chips"]')).toHaveLength(1);
+      expect(contentCol!.querySelectorAll('[data-testid="entry-feedback-actions"]')).toHaveLength(1);
+      expect(contentCol!.textContent).toContain("推荐流正文");
+      // 右上角浮动操作条不再出现（避免遮挡顶行时间 / 反馈），操作图标内联到底部元信息行
+      expect(contentCol!.querySelector(".absolute.right-2.top-2")).toBeNull();
+      expect(contentCol!.querySelector('[title="entry.open_original"]')).not.toBeNull();
+      // 未读绝对圆点不再出现在卡片左侧（未读收敛到 20px 图标上的 UnreadIndicator）
+      expect(root.querySelector('[data-unread-marker="dot-abs"]')).toBeNull();
+      unmount();
+
+      // 原生社媒视图（不传 avatarAside）：仍是 32px 圆头像 + 作者行，无头像左列数据属性
+      const native = render(
+        <EntryListItem
+          entry={socialEntry}
+          feed={socialFeed}
+          isSelected={false}
+          onClick={vi.fn()}
+          social
+        />,
+      );
+      expect(native.container.querySelector("[data-entry-avatar-col]")).toBeNull();
+      expect(native.container.querySelector("[data-entry-content-col]")).toBeNull();
+      const nativeImg = native.container.querySelector<HTMLImageElement>(
+        "[data-entry-card] img",
+      )!;
+      expect(nativeImg.getAttribute("width")).toBe("32");
+      expect(nativeImg.className).toContain("size-8");
+      expect(nativeImg.className).toContain("rounded-full");
+      // 原生社媒卡没有统一顶行的 data-entry-source-row
+      expect(native.container.querySelector("[data-entry-source-row]")).toBeNull();
+      // 原生社媒卡的悬停操作条仍是右上角浮动条
+      expect(
+        native.container.querySelector(".absolute.right-2.top-2"),
+      ).not.toBeNull();
+    });
   });
 
   describe("已读 / 未读的标题样式 + 星标徽标", () => {
@@ -845,6 +959,7 @@ describe("EntryListItem", () => {
       expect(block).not.toContain(".entry-content");
       expect(block).not.toContain("[data-entry-list]");
     });
+
   });
 
   describe("条目菜单里的订阅组（卡 B）", () => {
@@ -992,6 +1107,329 @@ describe("EntryListItem", () => {
 
       fireEvent.click(screen.getByText("Entry title"));
       expect(onClick).toHaveBeenCalledWith("entry-1");
+    });
+
+  });
+
+  describe("avatarAside（推荐视图文章卡：头像左列、内容右列）", () => {
+    const asideFeed: Feed = { ...feed, iconPath: "icon.png" };
+
+    it("头像独立成左列，源名/标题/摘要/缩略图都在右侧内容列", () => {
+      const { container } = render(
+        <EntryListItem
+          entry={{
+            ...entry,
+            thumbnailUrl: "https://example.com/cover.png",
+            reasons: [
+              { type: "interest", label: "符合画像", impact: "positive" },
+            ],
+          }}
+          feed={asideFeed}
+          isSelected={false}
+          onClick={vi.fn()}
+          avatarAside
+        />,
+      );
+
+      const avatarCol = container.querySelector("[data-entry-avatar-col]");
+      const contentCol = container.querySelector("[data-entry-content-col]");
+      expect(avatarCol).not.toBeNull();
+      expect(contentCol).not.toBeNull();
+      // 两列是兄弟节点，头像左列下方不压内容
+      expect(avatarCol!.parentElement).toBe(contentCol!.parentElement);
+
+      const avatarImg = avatarCol!.querySelector("img");
+      expect(avatarImg).not.toBeNull();
+      expect(contentCol!.contains(avatarImg)).toBe(false);
+
+      // 来源行在内容列内，且不再包含头像
+      const sourceRow = contentCol!.querySelector("[data-entry-source-row]");
+      expect(sourceRow).not.toBeNull();
+      expect(sourceRow!.querySelector("img")).toBeNull();
+      expect(sourceRow!.textContent).toContain(asideFeed.title);
+
+      // 标题、摘要、缩略图都在内容列
+      expect(contentCol!.querySelector("[data-entry-thumb]")).not.toBeNull();
+      expect(contentCol!.textContent).toContain("Entry title");
+      expect(contentCol!.textContent).toContain("Entry summary");
+    });
+
+    it("大图档位：缩略图仍在右侧内容列内", async () => {
+      const { setUISetting } = await import("@/hooks/useUISettings");
+      setUISetting("cardImageSize", "large");
+      try {
+        const { container } = render(
+          <EntryListItem
+            entry={{ ...entry, thumbnailUrl: "https://example.com/cover.png" }}
+            feed={asideFeed}
+            isSelected={false}
+            onClick={vi.fn()}
+            avatarAside
+          />,
+        );
+        const contentCol = container.querySelector("[data-entry-content-col]");
+        const thumb = contentCol!.querySelector("[data-entry-thumb]");
+        expect(thumb).not.toBeNull();
+        expect(thumb!.className).toContain("w-full");
+      } finally {
+        setUISetting("cardImageSize", "small");
+      }
+    });
+
+    it("cardImageSize=none：不渲染缩略图，根节点下仍只有头像列与内容列", async () => {
+      const { setUISetting, getUISettings } = await import(
+        "@/hooks/useUISettings"
+      );
+      const prev = getUISettings().cardImageSize;
+      setUISetting("cardImageSize", "none");
+      try {
+        const { container } = render(
+          <EntryListItem
+            entry={{ ...entry, thumbnailUrl: "https://example.com/cover.png" }}
+            feed={asideFeed}
+            isSelected={false}
+            onClick={vi.fn()}
+            avatarAside
+          />,
+        );
+        expect(container.querySelector("[data-entry-thumb]")).toBeNull();
+
+        const root = container.querySelector("[data-entry-card]")!;
+        const cols = [...root.children].filter(
+          (el) =>
+            el.hasAttribute("data-entry-avatar-col") ||
+            el.hasAttribute("data-entry-content-col"),
+        );
+        // 根节点下只有头像列、内容列两列
+        expect(cols).toHaveLength(2);
+        expect(
+          cols.some((el) => el.hasAttribute("data-entry-avatar-col")),
+        ).toBe(true);
+        expect(
+          cols.some((el) => el.hasAttribute("data-entry-content-col")),
+        ).toBe(true);
+
+        // 头像列内没有任何内容文字
+        const avatarCol = root.querySelector("[data-entry-avatar-col]");
+        expect((avatarCol!.textContent ?? "").trim()).toBe("");
+      } finally {
+        setUISetting("cardImageSize", prev);
+      }
+    });
+
+    it("未读标记（badge / dot 档）挂在头像列内，不进内容列", async () => {
+      const { setUISetting, getUISettings } = await import(
+        "@/hooks/useUISettings"
+      );
+      const prev = getUISettings().unreadStyle;
+      try {
+        for (const style of ["badge", "dot"] as const) {
+          setUISetting("unreadStyle", style);
+          const { container, unmount } = render(
+            <EntryListItem
+              entry={entry}
+              feed={asideFeed}
+              isSelected={false}
+              onClick={vi.fn()}
+              avatarAside
+            />,
+          );
+          const avatarCol = container.querySelector("[data-entry-avatar-col]");
+          const contentCol = container.querySelector(
+            "[data-entry-content-col]",
+          );
+          const marker = avatarCol!.querySelector("[data-unread-marker]");
+          expect(marker).not.toBeNull();
+          expect(contentCol!.contains(marker)).toBe(false);
+          unmount();
+        }
+      } finally {
+        setUISetting("unreadStyle", prev);
+      }
+    });
+
+    it("星标 / 静音徽标 / 类型徽标 / 理由 chips 都归属内容列", () => {
+      const { container } = render(
+        <EntryListItem
+          entry={{
+            ...entry,
+            starred: true,
+            muted: true,
+            reasons: [
+              { type: "interest", label: "符合画像", impact: "positive" },
+            ],
+          }}
+          feed={asideFeed}
+          isSelected={false}
+          onClick={vi.fn()}
+          avatarAside
+          showContentTypeBadge
+        />
+      );
+      const avatarCol = container.querySelector("[data-entry-avatar-col]");
+      const contentCol = container.querySelector("[data-entry-content-col]");
+      for (const selector of [
+        "[data-entry-starred-badge]",
+        '[data-entry-rule-badge="muted"]',
+        '[data-content-type-badge="article"]',
+        '[data-testid="entry-reason-chips"]',
+      ]) {
+        const el = contentCol!.querySelector(selector);
+        expect(el).not.toBeNull();
+        expect(avatarCol!.contains(el)).toBe(false);
+      }
+      // 一句话摘要（若已就绪 / 待生成）同样只在内容列
+      const brief = container.querySelector(
+        "[data-entry-brief], [data-entry-brief-pending]",
+      );
+      if (brief) {
+        expect(contentCol!.contains(brief)).toBe(true);
+        expect(avatarCol!.contains(brief)).toBe(false);
+      }
+    });
+
+    it("统一顶行：订阅名 → 类型徽标 → 理由 → 反馈 → 时间（贴右）；内容区不重复标签 / 理由 / 反馈", () => {
+      const { container } = render(
+        <EntryListItem
+          entry={{
+            ...entry,
+            reasons: [
+              { type: "interest", label: "符合画像", impact: "positive" },
+            ],
+          }}
+          feed={asideFeed}
+          isSelected={false}
+          onClick={vi.fn()}
+          avatarAside
+          showContentTypeBadge
+        />,
+      );
+      const contentCol = container.querySelector("[data-entry-content-col]")!;
+      const sourceRow = contentCol.querySelector("[data-entry-source-row]")!;
+      const name = sourceRow.querySelector(".marquee");
+      const badge = sourceRow.querySelector('[data-content-type-badge="article"]');
+      const chips = sourceRow.querySelector('[data-testid="entry-reason-chips"]');
+      const feedback = sourceRow.querySelector('[data-testid="entry-feedback-actions"]');
+      const time = sourceRow.querySelector("[data-entry-time]");
+      expect(name).not.toBeNull();
+      expect(badge).not.toBeNull();
+      expect(chips).not.toBeNull();
+      expect(feedback).not.toBeNull();
+      expect(time).not.toBeNull();
+      // 顶行两组：左组（订阅名 + 标签图标 + 理由 chips，放不下在左侧区域内折行）/ 右组（只有反馈 + 时间，桌面与移动端一致贴右）
+      const main = sourceRow.querySelector("[data-entry-source-main]")!;
+      const meta = sourceRow.querySelector("[data-entry-source-meta]")!;
+      expect(main.className).toContain("flex-wrap");
+      expect(main.className).not.toContain("sm:contents");
+      expect(meta.className).toContain("ml-auto");
+      expect(meta.className).not.toContain("sm:contents");
+      expect(main.contains(name!)).toBe(true);
+      expect(main.contains(badge!)).toBe(true);
+      expect(main.contains(chips!)).toBe(true);
+      expect(main.contains(feedback!)).toBe(false);
+      expect(meta.contains(badge!)).toBe(false);
+      expect(meta.contains(feedback!)).toBe(true);
+      expect(meta.contains(time!)).toBe(true);
+      expect(name!.compareDocumentPosition(badge!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(badge!.compareDocumentPosition(chips!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(feedback!.compareDocumentPosition(time!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      // 桌面端同构：不再用 sm:order-* 把反馈排回左侧，反馈在右组、时间左边，时间不再单独 sm:ml-auto
+      expect(feedback!.className).not.toMatch(/sm:order-/);
+      expect(time!.className).not.toContain("sm:ml-auto");
+      expect(time!.className).toContain("shrink-0");
+      // 移动端标签只留图标：文字 hidden sm:inline，aria-label / title 补文字
+      expect(badge!.getAttribute("aria-label")).toBe("content_type.article");
+      expect(badge!.getAttribute("title")).toBe("content_type.article");
+      expect(badge!.querySelector("span")!.className).toContain("hidden");
+      // 顶行反馈用紧凑档（size-5，20px 行高不撑开）
+      expect(
+        sourceRow.querySelector<HTMLButtonElement>(
+          '[data-testid="entry-interested-button"]',
+        )!.className,
+      ).toContain("size-5");
+      // 内容区不重复：整张卡里徽标 / 理由 / 反馈各只有顶行那一份
+      expect(contentCol.querySelectorAll('[data-content-type-badge="article"]')).toHaveLength(1);
+      expect(contentCol.querySelectorAll('[data-testid="entry-reason-chips"]')).toHaveLength(1);
+      expect(contentCol.querySelectorAll('[data-testid="entry-feedback-actions"]')).toHaveLength(1);
+    });
+
+    it("一句话摘要在推荐流里放在订阅名那一行下面（标题之前）；原生文章卡仍在标题下面", () => {
+      useEntryBriefStore.setState({
+        language: "zh-CN",
+        featureEnabled: true,
+        items: { [entry.id]: { brief: "放在订阅名下面的一句话", status: "ready" } },
+        pending: {},
+      });
+      try {
+        const { container, unmount } = render(
+          <EntryListItem
+            entry={entry}
+            feed={asideFeed}
+            isSelected={false}
+            onClick={vi.fn()}
+            avatarAside
+          />,
+        );
+        const contentCol = container.querySelector("[data-entry-content-col]")!;
+        const sourceRow = contentCol.querySelector("[data-entry-source-row]")!;
+        const brief = contentCol.querySelector("[data-entry-brief]")!;
+        const title = screen.getByText("Entry title");
+        expect(brief).not.toBeNull();
+        expect(brief.textContent).toContain("放在订阅名下面的一句话");
+        expect(
+          sourceRow.compareDocumentPosition(brief) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+        expect(
+          brief.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+        // 只在订阅名下面出现一份，标题下面不再重复
+        expect(contentCol.querySelectorAll("[data-entry-brief]")).toHaveLength(1);
+        unmount();
+
+        // 原生文章视图（不传 avatarAside）：维持原样，一句话摘要仍在标题下面
+        const native = render(
+          <EntryListItem
+            entry={entry}
+            feed={feed}
+            isSelected={false}
+            onClick={vi.fn()}
+          />,
+        );
+        const nativeBrief = native.container.querySelector("[data-entry-brief]")!;
+        const nativeSourceRow = native.container.querySelector("[data-entry-source-row]")!;
+        const nativeTitle = screen.getByText("Entry title");
+        expect(nativeBrief).not.toBeNull();
+        expect(
+          nativeSourceRow.compareDocumentPosition(nativeBrief) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+        expect(
+          nativeTitle.compareDocumentPosition(nativeBrief) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+        native.unmount();
+      } finally {
+        useEntryBriefStore.setState({
+          featureEnabled: false,
+          items: {},
+          pending: {},
+        });
+      }
+    });
+
+    it("未传 avatarAside：保持原有扁平布局，头像仍在来源行内", () => {
+      const { container } = render(
+        <EntryListItem
+          entry={entry}
+          feed={feed}
+          isSelected={false}
+          onClick={vi.fn()}
+        />,
+      );
+      expect(container.querySelector("[data-entry-avatar-col]")).toBeNull();
+      expect(container.querySelector("[data-entry-content-col]")).toBeNull();
+      const sourceRow = container.querySelector("[data-entry-source-row]");
+      expect(sourceRow).not.toBeNull();
+      // 旧布局：订阅图标（无图标时为 FeedIcon 占位）是来源行第一个子节点
+      expect(sourceRow!.firstElementChild).not.toBeNull();
     });
   });
 });

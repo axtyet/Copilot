@@ -156,6 +156,10 @@ struct SpeechListeningSetupView: View {
     @State private var count = 2
     @State private var voice = ""
     @State private var voices: [TTSVoice] = []
+    /// loginUi 预设音色下拉选中后执行 action 的串行任务（避免连续点选时旧动作覆盖新选择）。
+    @State private var pendingVoiceSelection: Task<Void, Error>?
+    /// 最近一次点选的令牌：被后续选择取代的旧任务不再回写 UI / 错误提示。
+    @State private var voiceSelectionToken = UUID()
     @State private var catalogReady = false
     @State private var draft: SpeechBookCastDraft?
     @State private var analysis: Task<Void, Never>?
@@ -239,6 +243,9 @@ struct SpeechListeningSetupView: View {
                 }
             }
             .task(id: "\(profileID)-\(reload)") { await loadVoices() }
+            .onChangeCompat(of: voice) { newVoice in
+                handleLoginUIVoiceSelection(newVoice)
+            }
             .onChange(of: mode) { _ in
                 cancelAnalysis()
                 audition.stop()
@@ -1054,13 +1061,86 @@ struct SpeechListeningSetupView: View {
             }
             try Task.checkCancellation()
             guard self.profileID == profile.id else { return }
+            if profile.kind == .httpTTS {
+                let httpProvider = HTTPTTSProvider(profile: profile)
+                if !httpProvider.loginUIVoiceOptions.isEmpty {
+                    // 下拉选中项以已落盘的 preset 为准（如登录页选了"说书人 · 温柔"→ 勾在"说书人"）。
+                    voice = httpProvider.selectedLoginUIVoiceID(preferring: last ?? profile.voice) ?? ""
+                }
+            }
             voices = list
             catalogReady = true
         } catch { if !Task.isCancelled { message = error.localizedDescription } }
     }
 
+    /// loginUi 预设音色下拉选中：执行对应 action（如 p2()）并把源级变量落盘，
+    /// 同步更新语音包的 voice 标签（缓存键随音色变化）。无 loginUi 按钮的包不触发。
+    @MainActor
+    private func handleLoginUIVoiceSelection(_ newVoice: String) {
+        guard mode == .single, let profile, profile.kind == .httpTTS else { return }
+        let provider = HTTPTTSProvider(profile: profile)
+        let options = provider.loginUIVoiceOptions
+        guard let option = options.first(where: { $0.id == newVoice }) else { return }
+        let persisted = provider.selectedLoginUIVoiceID()
+        guard LoginUIVoiceSelectionCoordinator.shouldEnqueue(
+            target: option.id,
+            persisted: persisted,
+            hasInFlight: pendingVoiceSelection != nil
+        ) else { return }
+        let profileID = profile.id
+        let token = UUID()
+        voiceSelectionToken = token
+        let task = Task { @MainActor in
+            let label = try await provider.selectLoginUIVoiceSerialized(option.id) ?? option.name
+            guard voiceSelectionToken == token else { return }
+            pendingVoiceSelection = nil
+            if let current = profiles.profiles.first(where: { $0.id == profileID }), current.voice != label {
+                var updated = current
+                updated.voice = label
+                profiles.updateVoicePackProfile(updated)
+            }
+        }
+        pendingVoiceSelection = task
+        Task { @MainActor in
+            do {
+                try await task.value
+            } catch {
+                guard voiceSelectionToken == token else { return }
+                pendingVoiceSelection = nil
+                // 切换失败：恢复显示为已持久化的旧音色并提示错误，不静默成功。
+                if let persisted = provider.selectedLoginUIVoiceID(), persisted != voice {
+                    voice = persisted
+                }
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    @MainActor
+    private func finishPlay(_ selectedInput: TTSProviderProfile, resolvedVoice: String?) {
+        var selected = selectedInput
+        do {
+            if mode == .single {
+                selected.voice = resolvedVoice ?? voice
+                try SpeechRoleStore.shared.selectSingleVoice(selected, for: request.bookID)
+            } else if let draft {
+                try draft.confirm(in: .shared)
+            } else {
+                try SpeechRoleStore.shared.selectCastProfile(selected, for: request.bookID)
+            }
+            profiles.selectProfile(selected)
+            if rememberForNewBooks {
+                let defaults = SpeechListeningQuickStart.Defaults(mode: mode, profileID: selected.id, voice: selected.voice)
+                if let data = try? JSONEncoder().encode(defaults) {
+                    UserDefaults.standard.set(data, forKey: SpeechListeningQuickStart.defaultsKey)
+                }
+            }
+            onStart()
+        } catch { message = error.localizedDescription }
+    }
+
     @MainActor private func perform(_ action: Action) {
-        guard var selected = profile else { return }
+        guard let selected = profile else { return }
         if mode == .multiple, !SpeechAccessPolicy.allowsMultiRole() {
             paywallFeature = .multiRoleListening
             return
@@ -1092,24 +1172,30 @@ struct SpeechListeningSetupView: View {
             return
         }
         if action == .play {
-            do {
-                if mode == .single {
-                    selected.voice = voice
-                    try SpeechRoleStore.shared.selectSingleVoice(selected, for: request.bookID)
-                } else if let draft {
-                    try draft.confirm(in: .shared)
-                } else {
-                    try SpeechRoleStore.shared.selectCastProfile(selected, for: request.bookID)
-                }
-                profiles.selectProfile(selected)
-                if rememberForNewBooks {
-                    let defaults = SpeechListeningQuickStart.Defaults(mode: mode, profileID: selected.id, voice: selected.voice)
-                    if let data = try? JSONEncoder().encode(defaults) {
-                        UserDefaults.standard.set(data, forKey: SpeechListeningQuickStart.defaultsKey)
+            if mode == .single, selected.kind == .httpTTS {
+                let provider = HTTPTTSProvider(profile: selected)
+                if !provider.loginUIVoiceOptions.isEmpty {
+                    let pending = pendingVoiceSelection
+                    let targetVoice = voice
+                    Task { @MainActor in
+                        do {
+                            try await pending?.value
+                            let provider = HTTPTTSProvider(profile: selected)
+                            let optionID = provider.selectedLoginUIVoiceID(preferring: targetVoice) ?? targetVoice
+                            if !optionID.isEmpty, provider.selectedLoginUIVoiceID() != optionID {
+                                try await provider.selectLoginUIVoiceSerialized(optionID)
+                            }
+                            let label = provider.currentLoginUIVoiceLabel() ?? (optionID.isEmpty ? nil : optionID)
+                            finishPlay(selected, resolvedVoice: label)
+                        } catch {
+                            // 音色切换失败：只提示错误，不用旧音色自动开始播放。
+                            message = error.localizedDescription
+                        }
                     }
+                    return
                 }
-                onStart()
-            } catch { message = error.localizedDescription }
+            }
+            finishPlay(selected, resolvedVoice: nil)
             return
         }
         var settings = SpeechRoleAISettings.load()

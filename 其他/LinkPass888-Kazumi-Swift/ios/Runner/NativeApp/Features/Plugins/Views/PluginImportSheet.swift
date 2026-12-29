@@ -45,22 +45,38 @@ struct PluginImportSheet: View {
                             }
                         } label: {
                             Label("从剪贴板粘贴", systemImage: "doc.on.clipboard")
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .foregroundStyle(KazumiPalette.accent(for: colorScheme))
+                                .background(
+                                    KazumiPalette.accent(for: colorScheme).opacity(0.14),
+                                    in: Capsule()
+                                )
                         }
+                        .buttonStyle(.plain)
+
                         Button {
                             text = ""
                             summary = nil
                         } label: {
                             Label("清空", systemImage: "xmark.circle")
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .foregroundStyle(clearButtonForeground)
+                                .background(clearButtonBackground, in: Capsule())
                         }
+                        .buttonStyle(.plain)
                         .disabled(text.isEmpty)
                     }
-                    .buttonStyle(.bordered)
 
                     if let summary { preview(summary) }
                 }
                 .padding(20)
             }
-            .background(KazumiPalette.heroBackground(for: colorScheme).ignoresSafeArea())
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
             .navigationTitle("导入规则")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -121,6 +137,16 @@ struct PluginImportSheet: View {
             }
         }
         .font(.footnote)
+    }
+
+    private var clearButtonForeground: Color {
+        text.isEmpty
+            ? KazumiPalette.secondaryText(for: colorScheme).opacity(0.75)
+            : KazumiPalette.secondaryText(for: colorScheme)
+    }
+
+    private var clearButtonBackground: Color {
+        Color.primary.opacity(text.isEmpty ? 0.10 : 0.12)
     }
 
     private func analyze() {

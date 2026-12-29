@@ -114,10 +114,12 @@ A sing-box JSON config, as the official sing-box apps take as a subscription, or
 | `hysteria` | `hysteria://` | `hysteria` | Hysteria v1 over UDP (`faketcp` is not supported); `password` is the auth string, `obfs_password` the obfs key, `up_mbps`/`down_mbps` are required |
 | `tuic` | `tuic://` | `tuic` | TUIC v5 (`uuid` + `password`); `zero_rtt`, `heartbeat`; TUIC v4 (token) is not supported |
 | `anytls` | `anytls://` | `anytls` | idle-session settings |
+| `mieru` | `mierus://`, `mieru://` | `mieru` | TCP or UDP transport, port ranges, multiplexing, handshake mode, traffic pattern, MTU (below) |
 | `wireguard` | `wireguard://`, `wg://` (v2rayN) | `wireguard` | several peers, `reserved` (e.g. Cloudflare WARP); AmneziaWG 1.0, 2.0 and 3.x (`amnezia`, below; Clash `amnezia-wg-option`); a wg-quick or AmneziaWG `.conf` file too (below) |
 | `ssh` | `ssh://user:pass@host:port` | `ssh` | password or private key, `host_key` pinning |
 | `snell` | — | `snell` | versions 4, 5 and 6; v5 connects with the v4 protocol (v5 servers accept it); `obfs: http`/`tls` with `obfs_host` (v4/v5) |
 | `socks`, `http` | `socks5://`, `http(s)://` | `socks5`, `http` | |
+| any of `socks`, `http`, `ssh`, `shadowsocks` over a DNS tunnel | `slipnet://` (SlipNet) | — | `dnstt` block, below |
 
 Naive (`naive+https://`) is reported as not supported yet: the core needs an extra native library for it.
 
@@ -250,13 +252,65 @@ AmneziaWG 3.x adds `header_protection_key` (a secret, masked and exported as a p
 
 An AmneziaWG line runs on Linker's own network stack, as WireGuard does, on every platform. It exports as Clash `amnezia-wg-option` (1.0 to 2.0 settings; 3.x settings have no Clash form). It has no share link and no sing-box export, since the official sing-box has no AmneziaWG.
 
+**DNS tunnel (DNSTT)**: a line whose connections travel in DNS queries and answers, for networks where nothing but DNS gets through (mobile "whitelist" shutdowns). The tunnel is [dnstt](https://www.bamsoftware.com/software/dnstt/) (David Fifield, public domain): the client sends its data in the names it asks for under a domain delegated to the tunnel's server, and the server answers in TXT records. It is slow (a few Mbit/s at best, often less) and easy to recognise, so use it when nothing else connects.
+
+The tunnel's server (`dnstt-server`) forwards every connection to one address, a SOCKS5, HTTP, SSH or Shadowsocks server. In Linker that is a line of one of those types with a `dnstt` block: the line runs over the tunnel, and its `server` and `port` are that address as the tunnel's server sees it (often `127.0.0.1`). They are never dialed from your device, and a name there is never looked up. The line's own authentication (a SOCKS5 password, an SSH key) works as usual, and an SSH or Shadowsocks line encrypts its traffic end to end inside the tunnel, which also encrypts it (Noise).
+
+```yaml
+  - name: RU tunnel
+    type: ssh
+    server: 127.0.0.1
+    port: 22
+    username: user
+    password: "..."
+    dnstt:
+      domain: t.example.com        # delegated (NS) to the tunnel's server
+      public_key: 0123...cdef      # the server's key, 64 hex digits (server.pub)
+      resolver: system             # default; or 1.1.1.1, udp://, tcp://, tls://, https://
+```
+
+`resolver` is the DNS server the queries go to. `system`, the default, is the network's own resolver: in a shutdown it is often the only one that answers. In enhanced mode on a computer, that is the resolver the network hands out (DHCP), since the system's points back at Linker; on phones it is the system's. A public resolver over UDP, TCP, TLS (DoT) or HTTPS (DoH) may be faster where it is reachable. A resolver given by name is looked up with the direct DNS server. The queries always go from your device to that resolver: never through a proxy, a `via` chain or the tunnel. A line over a DNS tunnel cannot go through another line (`via`): it refuses connections. A resolver that answers HTTP 429 (too many requests) makes the line pause for 10 seconds; other failures, briefly and longer each time.
+
+DNS tunnels are in builds with the `with_dnstt` tag (every build `make` produces). Without it, `slipnet://` links are refused at import, and DNSTT lines already in a profile refuse connections. A tunnel opens on the line's first connection and closes after two minutes without one, so an unused line sends no queries. In enhanced mode on macOS and Linux it needs an updated Linker Helper; until then the line refuses connections. On iPhone and iPad the tunnel buffers less (128 KiB per connection), to stay within the system's memory limit for VPNs.
+
+**SlipNet** (Android and desktop) shares DNSTT profiles as `slipnet://` links, which Linker imports: a `dnstt` profile becomes a SOCKS5 line over the tunnel, a `dnstt_ssh` profile an SSH line (its SSH host, port, user and password). The resolver is the profile's DoH URL, or the first of its resolvers over UDP, TCP or TLS; SlipNet's own settings (local port, congestion control and so on) are left out. Other SlipNet profile types (NoizDNS, VayDNS, plain SSH or SOCKS, VLESS) and encrypted profiles (`slipnet-enc://`) are not imported. A line over a DNS tunnel has no share link or export (no other client Linker writes for reads it), and backups without credentials leave out its `public_key`.
+
+**Mieru** (`mieru`, by enfein; common in Russia) runs on Linker's own outbound, built on mieru's client library, on every platform. A line takes mieru's username and password and the server's port, over TCP (the default) or UDP:
+
+```yaml
+proxies:
+  - name: Mieru
+    type: mieru
+    server: m.example.com
+    port: 8964
+    ports: ["2000-2010"]             # optional: more ports or ranges, as mieru's port_range
+    username: alice
+    password: "..."
+    mieru:
+      transport: TCP                 # TCP (default) or UDP
+      multiplexing: MULTIPLEXING_LOW # MULTIPLEXING_OFF, _LOW, _MIDDLE, _HIGH
+      handshake_mode: HANDSHAKE_NO_WAIT   # optional; HANDSHAKE_STANDARD is the default
+      traffic_pattern: "CAcaBAgBEAI="     # optional: mieru's base64 traffic pattern
+      mtu: 1400                      # UDP only, 1280-1500
+```
+
+- Share links: mieru's own. `mierus://user:pass@host?profile=Name&port=8964&protocol=TCP&port=2000-2010&protocol=TCP&multiplexing=...&handshake-mode=...&traffic-pattern=...&mtu=...` is one profile with one server; ports over TCP and over UDP in one link (mieru's own example has both) give a line for each transport, named `<profile> TCP` and `<profile> UDP`, and where one link is expected, the TCP line. Linker writes this form (`profile` is the line's name), which mieru (`mieru apply config`) and mihomo-based apps read. `mieru://<base64>` is a whole mieru client configuration (`mieru export config`): importing it gives a line for each profile, server and transport; given where one link is expected, its first line. A configuration that keeps only the password's hash cannot connect and is refused.
+- Clash / mihomo: `type: mieru` with `port` or `port-range`, `transport`, `username`, `password`, `multiplexing`, `handshake-mode` and `traffic-pattern`. Linker writes `port-range` alone when a range covers the port, as mihomo takes one or the other.
+- sing-box JSON: Linker's own `linker-mieru` outbound, and the `mieru` outbound of sing-box forks (`server_ports`, `transport`, `username`, `password`, `multiplexing`).
+- A traffic pattern changes only how your own traffic looks; it is not a key, and a client without the server's pattern still connects.
+- All ports of a line use one transport: a server that listens on TCP and UDP gives two lines. mieru has no other transport: a Clash proxy's `network` (ws, grpc ...) is ignored, and a line with one is refused.
+- The server is an IP address or a domain name; an internationalized name (`сервер.рф`) goes to mieru in its punycode form. Anything else (`1.2.3.4.5`, an address with a zone such as `fe80::1%en0`) is refused, and a line that has one in a profile refuses connections with a warning rather than stopping the others.
+- On iPhone and iPad a line over mieru's UDP transport refuses connections, with a warning: mieru remembers each UDP packet it receives for up to six minutes to refuse replays, and at a steady 15-20 Mbit/s that alone outgrows the Packet Tunnel's memory limit. Use the server's TCP port there. On computers and Android, after a long fast UDP download that memory (up to about 50 MB) is given back within six minutes.
+- In enhanced mode on macOS and Linux a mieru line needs an updated Linker Helper; until then it refuses connections, with a warning.
+- Mieru is built in through the `with_mieru` build tag (in `TAGS`, `IOS_TAGS` and `ANDROID_TAGS`), in its own files, so a build can leave it out. Without the tag nothing of mieru is linked: its links and Clash or sing-box mieru lines are refused at import, such lines already in a profile refuse connections, and the Helper does not offer it.
+
 ## Sharing and exporting nodes
 
 A node's share link (`linker node share --name <node>`, the share button on the Policies page, MCP `share_node`) is written the way the importer reads it, so importing the link gives the same node. Whole exports (`linker node export`, the Export button, MCP `export_nodes`) come as Clash YAML, sing-box outbounds (plus `endpoints` for WireGuard) or a base64 list of share links.
 
 - **Secrets** (passwords, UUIDs, private and pre-shared keys) are placeholders such as `YOUR_PASSWORD` unless asked for (`--secrets`; in the app, "Include secrets" and a second confirmation). The result keeps its shape and still imports, ready to fill in. Files written with secrets get mode 0600. QR codes appear only with secrets, since a link with placeholders cannot be used.
 - **Subscription nodes** are marked (a comment in Clash, a note in the app and the CLI): better to give the other person the subscription itself. Subscription URLs are never exported.
-- **What a format cannot hold** is reported: Snell has no share-link format (export it as Clash); Clash has no Trojan without TLS; a WireGuard link holds one peer; AmneziaWG has no share link or sing-box form, and its 3.x settings have no Clash form; custom WebSocket headers, early data, VMess padding options, TUIC heartbeat and AnyTLS idle settings have no link form and are left out with a note.
+- **What a format cannot hold** is reported: Snell has no share-link format (export it as Clash); Clash has no Trojan without TLS; a WireGuard link holds one peer; AmneziaWG has no share link or sing-box form, and its 3.x settings have no Clash form; a line over a DNS tunnel has no export at all; custom WebSocket headers, early data, VMess padding options, TUIC heartbeat and AnyTLS idle settings have no link form; a mieru link holds one transport and are left out with a note.
 
 ## DNS
 
@@ -592,6 +646,26 @@ lines_from: subscription:airport
 
 Switch it on the Lines page (Subscription), in the menu bar or tray menu, or with `linker sub use --name airport` (`manual` for the lines added by hand, `all` for every line). When the main group's line is not one of the source's, it moves to the source's fastest line (the first when none was tested). Removing that subscription goes back to every line; importing a Clash or Surge configuration keeps the current choice. It is part of the profile, so backups carry it.
 
+### Rules and groups from a subscription
+
+Some providers serve a whole Clash or mihomo configuration: lines, and also policy groups, rules and rule lists. By default Linker takes only the lines. With `rules_and_groups` on, it also uses the rest, and each update brings the provider's changes:
+
+```yaml
+subscriptions:
+  - {name: airport, url: "https://…", rules_and_groups: true}
+```
+
+Turn it on in the subscription's settings in the app (**Also use its rules and policy groups**), or with `linker sub add --rules-and-groups` or `linker sub set --name airport --rules-and-groups`. `--no-rules-and-groups` turns it off. It is off by default. Importing a Clash configuration file once (**Import a Clash config file**) is unchanged.
+
+- **Where it goes.** The provider's rules, groups and rule lists are not written into your profile. They are kept with the subscription's cached lines and laid over the profile like a module. The Modules page lists them as one entry, "Rules and policy groups from subscription airport". You can switch it off or move it among your modules, which apply before your own rules. It is not edited or removed there: it goes when the subscription stops bringing them. The provider's `MATCH` is not taken, so your final rule stays.
+- **Groups.** The provider's groups appear on the Policy groups page marked "from airport", with members renamed as your renames, filters and flags make them. Lines your filters leave out are left out of the groups, and a group left without lines is skipped. What you choose in a group is kept across updates by name. `relay` groups and members from the config's own `proxy-providers` (`use`) are skipped. Other unknown types work as `select`.
+- **Your edits win.** Editing one of these groups saves your own copy in the profile. Updates no longer change it ("detached from airport"). **Re-attach**, or removing your copy, goes back to the subscription's group. Removing one of the subscription's groups leaves it out from then on (`skip_groups`). Bring removed groups back in the subscription's settings or with `linker sub set --restore-groups`.
+- **Names.** A group with the name of one of yours, or of a line, is skipped: yours is used, and its rules go to it, and so do the subscription's groups that list it. When two subscriptions both have a group with the same name, the one added later gets its subscription's name after its own, `Auto (airport)`, and its rules and members follow. Switching the other subscription's rules and groups off, or moving modules, does not change that name, so choices, rules, edits and removals made under it stay, and a rule naming `Auto` never moves to another subscription's group.
+- **Group settings** are kept within reason: a test interval of at least a minute, a tolerance of at most 65535 ms, a timeout of at most a minute.
+- **When the core refuses them.** The provider's config is checked like your profile. If the core still refuses what it brings, that subscription's rules and groups are left out, the rest of Linker keeps working, and the module says why; the next update or change tries them again.
+- **Rule lists.** The config's `rule-providers` that its taken rules use, with a public http(s) `url`, are downloaded like your other rule lists: same size limit, updated at most hourly, at most 64 per subscription. Lists in mrs format, without an address, or at an address on this computer or its networks are skipped, and so are the rules that use them. They are downloaded directly, and only from public addresses: a name that resolves to this computer or its networks, or a redirect to one, fails the download (the list's rules match nothing until it works). In enhanced mode, where names resolve to Linker's own placeholder addresses, Linker asks its direct DNS server for the real address and checks that. Only when it cannot (with a Linker Helper too old to answer) does the download go through Linker's proxy. Your own rule lists may be on your network. A list of yours, or of a subscription earlier in the module list, with the same name and address is shared. With another address, the subscription's is skipped.
+- **What is skipped, and why**, is listed on the module's entry, as for modules: `linker module list`, or `GET /v1/modules`.
+
 ## Overrides
 
 `overrides` keeps your own changes apart from what subscriptions and imported configurations bring, so they survive subscription updates and a Clash or Surge import (design: [design-subscription-overrides.md](design-subscription-overrides.md)). Each override has a `name`, a `scope` (`all`, or `subscription:<name>`), `enabled` (on unless `false`) and any of:
@@ -656,6 +730,26 @@ via:
 ```
 
 The value must be a node or group, not `DIRECT` or `REJECT` (remove the entry to connect directly). Loops are refused, including ones through groups: `A` via `G` where `G` contains `A`. Set it on the Policies page (the "Via" menu next to each node, which offers only choices without loops) or with `linker node via --name "US Home" --via "HK 01"` (empty `--via` removes it).
+
+### Chained lines
+
+A chained line is a line made of two: traffic goes to the **entry** first and leaves the internet through the **exit**, so the exit's server sees the entry's address, not yours (a home line reached through a fast relay, say). Unlike `via`, the exit itself is left as it is: the chain is a new line beside it, which groups, rules, Home and selections use like any other line.
+
+```yaml
+chains:
+  - {entry: HK 01, exit: US Home}                 # a line named "HK 01 → US Home"
+  - {name: US via Relay, entry: Relay, exit: US Home}   # entry: a line, a group or another chain
+groups:
+  - {name: Proxy, type: select, proxies: ["HK 01 → US Home", US via Relay, HK 01]}
+```
+
+- `entry` is a line, a group or another chain (not DIRECT or REJECT); `exit` is a line (not a group, a chain, DIRECT or REJECT), and not the entry. A WireGuard line cannot be the exit: the copy would be a second peer with the same key, and the two would take the server's address from each other (it can be the entry, or use `via`). Such a chain is refused when written; when a subscription turns its exit into a WireGuard line, the chain is unavailable (the Policies page says why) and the profile still loads. Without `name` the line is named `<entry> → <exit>`, and that name follows the hops when they are renamed.
+- Linker builds it as a copy of the exit that connects through the entry (the exit's own `via`, if any, does not apply to the copy). Loops are refused, also through groups: a chain whose entry is a group that lists the chain. A loop through a line that is gone now is refused when written, since it would be back with the line; one that is already in the profile still loads, with a warning.
+- A chain cannot be given, or renamed to, the name of a line or group there is now. A subscription line that later comes with a chain's name is shown as `<subscription>/<name>`, as with any collision, and an override's added node with it is left out with a warning: the chain keeps its name. A name already used by a line, group or another chain is refused, and so is an entry or exit that does not exist when you add or change a chain.
+- When a subscription drops a line a chain uses, the profile still loads: the chain is **unavailable** (`linker chain list` and the Policies page say which member is gone), and what names it treats it as a gone line (a group leaves it out; a rule uses the main group meanwhile). It works again once the line is back. A chain that enters through an unavailable chain is unavailable too.
+- Renaming a line or group a chain uses (by hand, or by a subscription's `rename`) moves the chain with it; a line or group a chain uses cannot be removed until the chain is changed. Removing a chain takes it out of the groups that list it; it is refused while rules (sub-rule tables too), listeners, the global policy, `via` or other chains still name it. An unavailable chain can still be renamed or changed. `linker node list --source chain` lists only chains.
+- Groups that gather lines (`include_all`, `country`) leave chains out: a chain is not another server. For the same reason a chain is not shared, exported or counted as a duplicate line.
+- Set them on the Policies page (the **Chained lines** card: New chain, edit, remove) or with `linker chain add --entry HK --exit "US Home" [--name N]`, `linker chain set --name N --entry JP` (`--rename` renames, `-` goes back to `<entry> → <exit>`), `linker chain remove --name N` and `linker chain list`, all with `--dry-run`. Agents use `list_chains`, `set_chain` and `remove_chain`. The phone apps show chains made on a computer as lines, labelled Chain.
 
 `use` pulls in every node of the listed subscriptions; `filter` keeps only names matching a regular expression.
 

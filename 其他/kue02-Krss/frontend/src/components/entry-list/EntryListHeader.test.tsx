@@ -347,16 +347,47 @@ describe("EntryListHeader 移动端顶栏与 Web 图标统一", () => {
 });
 
 describe("EntryListHeader 桌面「查看选项」复合按钮", () => {
-  it("通知视图：传了 onToggleNotificationLayout 时渲染触发按钮，旧循环圆钮不再出现", () => {
+  const ALL_VIEWS = [
+    "recommended",
+    "article",
+    "picture",
+    "notification",
+    "social",
+    "video",
+    "podcast",
+  ] as const;
+
+  it.each(ALL_VIEWS)("%s 视图（非收藏）标题旁渲染触发按钮", (view) => {
+    render(<EntryListHeader {...baseProps} entryView={view} />);
+    expect(screen.getByTestId("entry-view-options-trigger")).toBeTruthy();
+  });
+
+  it("文章视图：带布局档位状态时触发按钮照常渲染，旧循环圆钮不再出现", () => {
     render(
       <EntryListHeader
         {...baseProps}
+        entryView="article"
+        articleLayout="list"
+        articleLayoutOrder={["list", "inoreader"]}
+        onToggleArticleLayout={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("entry-view-options-trigger")).toBeTruthy();
+    expect(
+      screen.queryByLabelText("appearance_view.article_layout_inoreader"),
+    ).toBeNull();
+  });
+
+  it("通知视图：传了通知档位状态时渲染触发按钮，旧循环圆钮不再出现", () => {
+    render(
+      <EntryListHeader
+        {...baseProps}
+        entryView="notification"
         notificationLayout="timeline"
         notificationLayoutOrder={["timeline", "cards"]}
         onToggleNotificationLayout={vi.fn()}
       />,
     );
-
     expect(screen.getByTestId("entry-view-options-trigger")).toBeTruthy();
     // 旧的单档循环圆钮（按下一档文案做 aria-label）已并入面板
     expect(
@@ -367,23 +398,35 @@ describe("EntryListHeader 桌面「查看选项」复合按钮", () => {
     ).toBeNull();
   });
 
-  it("视频视图：传了 onToggleVideoLayout 时渲染触发按钮", () => {
+  it("视频视图：传了视频档位状态时渲染触发按钮", () => {
     render(
       <EntryListHeader
         {...baseProps}
+        entryView="video"
         videoLayout="grid"
         onToggleVideoLayout={vi.fn()}
       />,
     );
-
     expect(screen.getByTestId("entry-view-options-trigger")).toBeTruthy();
     expect(
       screen.queryByLabelText("appearance_view.video_layout_list"),
     ).toBeNull();
   });
 
-  it("不传任何布局切换回调时不渲染查看选项触发按钮", () => {
+  it("不传 entryView 时不渲染触发按钮（复用方零变化）", () => {
     render(<EntryListHeader {...baseProps} />);
+    expect(screen.queryByTestId("entry-view-options-trigger")).toBeNull();
+  });
+
+  it("收藏（星标）视图：即使传了 entryView 也不渲染触发按钮", () => {
+    render(
+      <EntryListHeader
+        {...baseProps}
+        entryView="article"
+        starredActive
+        onToggleStarred={vi.fn()}
+      />,
+    );
     expect(screen.queryByTestId("entry-view-options-trigger")).toBeNull();
   });
 });

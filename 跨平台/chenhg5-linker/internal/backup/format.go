@@ -124,6 +124,9 @@ func publicNode(n node.Node) node.Node {
 		n.TLS.Reality.PublicKey = ""
 		n.TLS.Reality.ShortID = ""
 	}
+	if n.DNSTT != nil {
+		n.DNSTT.PublicKey = ""
+	}
 	if n.Transport != nil {
 		n.Transport.Headers = nil
 		n.Transport.Path = ""
@@ -187,6 +190,9 @@ func nodeSecrets(dst *node.Node, src node.Node) {
 	if dst.TLS != nil && dst.TLS.Reality != nil && src.TLS != nil && src.TLS.Reality != nil {
 		dst.TLS.Reality.PublicKey = src.TLS.Reality.PublicKey
 		dst.TLS.Reality.ShortID = src.TLS.Reality.ShortID
+	}
+	if dst.DNSTT != nil && src.DNSTT != nil {
+		dst.DNSTT.PublicKey = src.DNSTT.PublicKey
 	}
 	if dst.Transport != nil && src.Transport != nil {
 		dst.Transport.Headers = maps.Clone(src.Transport.Headers)

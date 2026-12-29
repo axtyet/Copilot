@@ -183,7 +183,11 @@ struct VoicePackManagerView: View {
     private func applyActionPresentation<Content: View>(to content: Content) -> some View {
         content
             .sheet(item: $loginSheetProfile) { target in
-                VoicePackLoginSheet(profile: target, service: container.legadoAccessActionService)
+                VoicePackLoginSheet(
+                    profile: target,
+                    service: container.legadoAccessActionService,
+                    store: store
+                )
             }
             .sheet(item: $consentPromptProfile, onDismiss: {
                 let action = pendingAfterConsentAction
@@ -397,7 +401,11 @@ struct VoicePackManagerView: View {
                 .accessibilityLabel("语音包操作 \(pack.name)")
             }
 
-            if let config = pack.voicePackConfig, config.supportsVoiceSelection {
+            if pack.kind == .httpTTS,
+               let loginOptions = pack.voicePackConfig?.httpRule?.loginUIVoiceOptions,
+               !loginOptions.isEmpty {
+                loginUIVoicePicker(for: pack, options: loginOptions)
+            } else if let config = pack.voicePackConfig, config.supportsVoiceSelection {
                 Picker("音色", selection: Binding(
                     get: { pack.voice.isEmpty ? (config.availableVoices.first?.id ?? "") : pack.voice },
                     set: { newVoice in
@@ -416,6 +424,20 @@ struct VoicePackManagerView: View {
                 Text("当前规则音色固定，不支持切换音色")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            // 含 loginUi / 登录脚本的语音包（如 MiMo）：登录与选音色入口常驻在卡片上，
+            // 保存 Key 后也能随时重新打开选音色，不必再去「…」菜单里找。
+            if pack.kind == .httpTTS, let httpRule = pack.voicePackConfig?.httpRule,
+               (!httpRule.parseLoginUIFields().isEmpty || !(httpRule.loginUrl ?? "").isEmpty) {
+                Button {
+                    withConsent(pack) { loginSheetProfile = $0 }
+                } label: {
+                    Label("账号 / 选择音色", systemImage: "person.badge.key")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
 
             if let status = testStatusByID[pack.id] {
@@ -535,6 +557,40 @@ struct VoicePackManagerView: View {
             types.append(tar)
         }
         return types
+    }
+
+    @ViewBuilder
+    private func loginUIVoicePicker(for pack: TTSProviderProfile, options: [LegadoLoginUIVoiceOption]) -> some View {
+        Picker("音色", selection: Binding(
+            get: {
+                let current = store.profiles.first(where: { $0.id == pack.id }) ?? pack
+                return HTTPTTSProvider(profile: current).selectedLoginUIVoiceID() ?? options.first?.id ?? ""
+            },
+            set: { newVoice in
+                selectLoginUIVoice(newVoice, for: pack)
+            }
+        )) {
+            ForEach(options) { option in
+                Text(option.name).tag(option.id)
+            }
+        }
+        .pickerStyle(.menu)
+        .font(.caption)
+    }
+
+    private func selectLoginUIVoice(_ voiceID: String, for pack: TTSProviderProfile) {
+        Task { @MainActor in
+            do {
+                let provider = HTTPTTSProvider(profile: pack)
+                let label = try await provider.selectLoginUIVoiceSerialized(voiceID) ?? voiceID
+                var updated = store.profiles.first(where: { $0.id == pack.id }) ?? pack
+                guard updated.voice != label else { return }
+                updated.voice = label
+                store.updateVoicePackProfile(updated)
+            } catch {
+                statusBanner = error.localizedDescription
+            }
+        }
     }
 
     private func withConsent(_ pack: TTSProviderProfile, perform: @escaping (TTSProviderProfile) -> Void) {

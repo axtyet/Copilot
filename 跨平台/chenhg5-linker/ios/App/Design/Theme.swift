@@ -39,6 +39,10 @@ enum Palette {
     static let panel = Color(light: RGB(255, 255, 255), dark: RGB(22, 22, 24))
     /// A recessed surface: the segmented control's track, idle chips (--sidebar).
     static let inset = Color(light: RGB(239, 239, 241), dark: RGB(15, 15, 17))
+    /// The chosen option of a segmented control, above its track. In dark
+    /// mode the panel would be darker than the track (fg at 6% on a panel),
+    /// so the choice looked pressed in and was hard to tell.
+    static let raised = Color(light: RGB(255, 255, 255), dark: RGB(62, 62, 68))
     /// Hairlines and card borders (--line).
     static let line = Color(light: RGB(226, 226, 230), dark: RGB(40, 40, 44))
     /// Text (--fg).

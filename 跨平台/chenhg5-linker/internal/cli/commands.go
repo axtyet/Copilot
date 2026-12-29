@@ -451,8 +451,9 @@ func init() {
 		},
 		{
 			Noun: "skill", Verb: "install", Local: true, DryRun: true,
-			Summary: "install the Linker skill for Claude Code and Codex (~/.claude/skills, ~/.codex/skills)",
-			Flags:   []FlagSpec{{Name: "agent", Kind: KindStrings, Usage: "claude, codex or all (default: all agents found on this computer)", Enum: []string{"claude", "codex", "all"}}},
+			Summary: "install the Linker skill for Claude Code, Codex and agents that read ~/.agents/skills (~/.claude/skills, ~/.codex/skills, ~/.agents/skills)",
+			Flags: []FlagSpec{{Name: "agent", Kind: KindStrings, Enum: []string{"claude", "codex", "universal", "all"},
+				Usage: "claude, codex, universal (~/.agents/skills, read by several agents) or all (default: Claude Code and Codex found on this computer, plus universal when ~/.agents/skills exists)"}},
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				home, err := os.UserHomeDir()
 				if err != nil {
@@ -596,7 +597,7 @@ func init() {
 		{
 			Noun: "node", Verb: "list", Summary: "list nodes (secrets masked unless --secrets); --source, --q and --limit narrow a long list, and total counts the matches",
 			Flags: []FlagSpec{
-				{Name: "source", Kind: KindString, Usage: "only lines from here: manual (added by hand) or a subscription name"},
+				{Name: "source", Kind: KindString, Usage: "only lines from here: manual (added by hand), chain (chained lines) or a subscription name"},
 				{Name: "q", Kind: KindString, Usage: "only lines whose name contains this (any case)"},
 				{Name: "limit", Kind: KindInt, Usage: "at most this many lines (0: all); truncated says some were left out"},
 				{Name: "secrets", Kind: KindBool, Usage: "include passwords and UUIDs"},
@@ -864,6 +865,7 @@ func init() {
 				{Name: "menu-bar-speed", Kind: KindOnOff, Usage: "speed next to the menu-bar icon (only when the Linker app runs)"},
 				{Name: "menu-bar-style", Kind: KindString, Usage: "macOS: what the menu bar shows: icon, icon-speed (the default) or speed (without the icon; the icon comes back, dimmed, while nothing goes through Linker) (only when the Linker app runs)", Enum: api.MenuBarStyles},
 				{Name: "menu-bar-speed-lines", Kind: KindString, Usage: "macOS: the menu bar speed on 2 lines (the default: upload above download, about half as wide) or 1 (only when the Linker app runs)", Enum: []string{"1", "2"}},
+				{Name: "menu-bar-speed-traffic", Kind: KindString, Usage: "what the speed in the menu bar or tray counts: all (the default) or proxied (only traffic through lines, not direct) (only when the Linker app runs)", Enum: api.MenuBarTraffics},
 				{Name: "launch-silently", Kind: KindOnOff, Usage: "opened at login, start in the tray (menu bar) without the window (only when the Linker app runs)"},
 				{Name: "lightweight-window", Kind: KindOnOff, Usage: "closing the window frees it, leaving the tray and the core; opening it builds it again (only when the Linker app runs)"},
 				{Name: "hide-dock-icon", Kind: KindOnOff, Usage: "macOS: closing the window also hides the Dock icon, leaving the menu bar icon; showing the window brings it back (only when the Linker app runs)"},
@@ -986,6 +988,9 @@ func init() {
 				}
 				if v := e.Str("menu-bar-style"); v != "" {
 					req.MenuBarStyle = &v
+				}
+				if v := e.Str("menu-bar-speed-traffic"); v != "" {
+					req.MenuBarSpeedTraffic = &v
 				}
 				if v := e.Str("menu-bar-speed-lines"); v != "" {
 					n, _ := strconv.Atoi(v) // an Enum: 1 or 2
@@ -1378,6 +1383,78 @@ func init() {
 			Example: "linker node via --name \"US Home\" --via HK",
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				return do[api.Change](ctx, e, http.MethodPost, "/v1/nodes/via", api.Via{Name: e.Str("name"), Via: e.Str("via"), DryRun: dry(e)})
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "chain", Verb: "list",
+			Summary: "list chained lines (entry → exit): lines of their own that groups, rules and selections use; an unavailable one says which member is gone",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.ChainList](ctx, e, http.MethodGet, "/v1/chains", nil)
+			},
+			Human: humanChains,
+		},
+		{
+			Noun: "chain", Verb: "add", DryRun: true,
+			Summary: "add a chained line: traffic goes to --entry first and leaves through --exit, so the exit's server sees the entry's address, not yours. It is a line named \"<entry> → <exit>\" (or --name) for groups, rules and selections",
+			Flags: []FlagSpec{
+				{Name: "entry", Kind: KindString, Required: true, Usage: "first hop: a line, a group or another chain"},
+				{Name: "exit", Kind: KindString, Required: true, Usage: "last hop: a line (not a group or chain)"},
+				{Name: "name", Kind: KindString, Usage: "the line's name; default \"<entry> → <exit>\""},
+			},
+			Example: "linker chain add --entry HK --exit \"US Home\" --name \"US via HK\"",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/chains/set", api.ChainSet{Name: e.Str("name"), Entry: e.Str("entry"), Exit: e.Str("exit"), DryRun: dry(e)})
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "chain", Verb: "set", DryRun: true,
+			Summary: "change a chained line's entry, exit or name; groups, rules and selections follow a new name",
+			Flags: []FlagSpec{
+				{Name: "name", Kind: KindString, Required: true, Usage: "the chain's line name (`linker chain list`)"},
+				{Name: "entry", Kind: KindString, Usage: "new first hop: a line, a group or another chain (default: unchanged)"},
+				{Name: "exit", Kind: KindString, Usage: "new last hop: a line (default: unchanged)"},
+				{Name: "rename", Kind: KindString, Usage: "new name; \"-\" goes back to \"<entry> → <exit>\""},
+			},
+			Example: "linker chain set --name \"US via HK\" --entry JP",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				var list api.ChainList
+				if err := call(ctx, e, http.MethodGet, "/v1/chains", nil, &list); err != nil {
+					return nil, err
+				}
+				i := slices.IndexFunc(list.Chains, func(c api.Chain) bool { return c.Name == e.Str("name") })
+				if i < 0 {
+					return nil, &api.Error{Code: api.CodeNotFound, Message: fmt.Sprintf("no chain %q", e.Str("name")), Suggestion: "`linker chain list` shows chains"}
+				}
+				c := list.Chains[i]
+				req := api.ChainSet{Old: c.Name, Entry: c.Entry, Exit: c.Exit, DryRun: dry(e)}
+				if c.Named {
+					req.Name = c.Name
+				}
+				if v := e.Str("entry"); v != "" {
+					req.Entry = v
+				}
+				if v := e.Str("exit"); v != "" {
+					req.Exit = v
+				}
+				switch v := e.Str("rename"); v {
+				case "":
+				case "-":
+					req.Name = ""
+				default:
+					req.Name = v
+				}
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/chains/set", req)
+			},
+			Human: humanChange,
+		},
+		{
+			Noun: "chain", Verb: "remove", DryRun: true,
+			Summary: "remove a chained line; groups that list it lose it, and it is refused, listing them, while rules, listeners, the global policy, via or other chains still use it",
+			Flags:   []FlagSpec{{Name: "name", Kind: KindString, Required: true, Usage: "the chain's line name"}},
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/chains/remove", api.ChainRemove{Name: e.Str("name"), DryRun: dry(e)})
 			},
 			Human: humanChange,
 		},
@@ -1844,6 +1921,14 @@ func init() {
 				return do[api.UsageSeries](ctx, e, http.MethodGet, "/v1/stats/series?"+q.Encode(), nil)
 			},
 			Human: humanUsageSeries,
+		},
+		{
+			Noun: "stats", Verb: "clear-sites", DryRun: true,
+			Summary: "forget which sites used data, on every day, and save at once; the totals and the data by line stay (only Linker for iPhone keeps sites)",
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.Change](ctx, e, http.MethodPost, "/v1/stats/sites/clear", api.ClearSites{DryRun: dry(e)})
+			},
+			Human: humanChange,
 		},
 		{
 			Noun: "stats", Verb: "show", Summary: "data used per day and month, by app and by line (kept 90 days in stats.json)",
@@ -2357,6 +2442,13 @@ func init() {
 							line += " (last time automatically: " + why + ")"
 						}
 					}
+					if s.RulesAndGroups {
+						if s.Routing {
+							line += fmt.Sprintf(" · with its rules and groups (%d rules, %d groups)", s.RoutingRules, s.RoutingGroups)
+						} else {
+							line += " · rules and groups wanted, none in its last download"
+						}
+					}
 					if s.LastError != "" {
 						line += fmt.Sprintf(" · failing (%d in a row): %s", s.Failures, s.LastError)
 					}
@@ -2370,12 +2462,28 @@ func init() {
 			Flags: append(subEditFlags(),
 				FlagSpec{Name: "new-name", Kind: KindString, Usage: "rename the subscription; groups, the current subscription and overrides that use it follow (--dry-run lists them)"},
 				FlagSpec{Name: "user-agent", Kind: KindString, Usage: `User-Agent sent when downloading it, for providers that answer only some clients ("" for Linker's own)`},
-				FlagSpec{Name: "update-via", Kind: KindString, Usage: updateViaUsage}),
-			Example: `linker sub set --name airport --exclude "剩余|到期" --rename "^【.*?】=>" --flag; linker sub set --name airport --user-agent "clash-verge/v2.0.0"; linker sub set --name airport --update-via system-proxy`,
+				FlagSpec{Name: "update-via", Kind: KindString, Usage: updateViaUsage},
+				FlagSpec{Name: "rules-and-groups", Kind: KindBool, Usage: rulesAndGroupsUsage},
+				FlagSpec{Name: "no-rules-and-groups", Kind: KindBool, Usage: "stop using its rules and policy groups (its lines stay)"},
+				FlagSpec{Name: "restore-groups", Kind: KindBool, Usage: "bring back the policy groups of it that were removed"}),
+			Example: `linker sub set --name airport --exclude "剩余|到期" --rename "^【.*?】=>" --flag; linker sub set --name airport --user-agent "clash-verge/v2.0.0"; linker sub set --name airport --update-via system-proxy; linker sub set --name airport --rules-and-groups`,
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				req, err := subEdit(e)
 				if err != nil {
 					return nil, err
+				}
+				switch {
+				case e.Bool("rules-and-groups") && e.Bool("no-rules-and-groups"):
+					return nil, &api.Error{Code: api.CodeBadRequest, Message: "--rules-and-groups and --no-rules-and-groups contradict each other"}
+				case e.Bool("rules-and-groups"):
+					t := true
+					req.RulesAndGroups = &t
+				case e.Bool("no-rules-and-groups"):
+					f := false
+					req.RulesAndGroups = &f
+				}
+				if e.Bool("restore-groups") {
+					req.SkipGroups = &[]string{}
 				}
 				req.DryRun = dry(e)
 				return do[api.Change](ctx, e, http.MethodPost, "/v1/subscriptions/set", req)
@@ -2428,6 +2536,7 @@ func init() {
 				{Name: "group", Kind: KindString, Usage: "add its nodes to this group (created as select)"},
 				{Name: "user-agent", Kind: KindString, Usage: "User-Agent sent when downloading it, for providers that answer only some clients (default: Linker's own, which asks for Clash YAML)"},
 				{Name: "update-via", Kind: KindString, Usage: updateViaUsage},
+				{Name: "rules-and-groups", Kind: KindBool, Usage: rulesAndGroupsUsage},
 				{Name: "no-update", Kind: KindBool, Usage: "do not fetch now"},
 			},
 			Example: `printf '%s\n' "$SUB_URL" | linker sub add --name airport --url - --group Proxy`,
@@ -2437,8 +2546,9 @@ func init() {
 					return nil, err
 				}
 				req := api.SubscriptionAdd{
-					Subscription: profile.Subscription{Name: e.Str("name"), URL: u, Filter: e.Str("filter"), Interval: e.Str("interval"), UserAgent: e.Str("user-agent"), UpdateVia: e.Str("update-via")},
-					Group:        e.Str("group"), Update: !e.Bool("no-update"), DryRun: dry(e),
+					Subscription: profile.Subscription{Name: e.Str("name"), URL: u, Filter: e.Str("filter"), Interval: e.Str("interval"), UserAgent: e.Str("user-agent"), UpdateVia: e.Str("update-via"),
+						RulesAndGroups: e.Bool("rules-and-groups")},
+					Group: e.Str("group"), Update: !e.Bool("no-update"), DryRun: dry(e),
 				}
 				return do[api.Change](ctx, e, http.MethodPost, "/v1/subscriptions/add", req)
 			},
@@ -3362,6 +3472,8 @@ func nodeSource(v string) string {
 	switch {
 	case v == "" || v == "all":
 		return ""
+	case v == "chain":
+		return "chain" // chained lines; a subscription named chain is subscription:chain
 	case v == "manual" || v == "profile" || strings.HasPrefix(v, "subscription:"):
 		if v == "manual" {
 			return "profile"
@@ -3721,6 +3833,20 @@ func humanSubRules(w io.Writer, v any) {
 	}
 }
 
+func humanChains(w io.Writer, v any) {
+	l := v.(api.ChainList)
+	if len(l.Chains) == 0 {
+		fmt.Fprintln(w, "no chained lines")
+	}
+	for _, c := range l.Chains {
+		state := ""
+		if c.Missing != "" {
+			state = fmt.Sprintf("  unavailable: %q is gone", c.Missing)
+		}
+		fmt.Fprintf(w, "%-28s %s → %s%s\n", c.Name, c.Entry, c.Exit, state)
+	}
+}
+
 func humanListeners(w io.Writer, v any) {
 	l := v.(api.ListenerList)
 	if len(l.Listeners) == 0 {
@@ -3780,6 +3906,9 @@ var updateViaNotes = map[string]string{
 	"pac":        "the system proxy is a PAC file, which Linker does not read",
 	"unreadable": "the system proxy setting could not be read",
 }
+
+// rulesAndGroupsUsage is the --rules-and-groups flag of sub add and sub set.
+const rulesAndGroupsUsage = "when it serves a whole Clash/mihomo config, also use its rules, policy groups and rule lists, kept up to date with each update, as a module before your own rules (`linker module list`); your own groups and rules are never changed"
 
 // updateViaUsage is the --update-via flag of sub add and sub set.
 const updateViaUsage = "how it updates: automatic (directly, then through Linker while it runs; the default) or system-proxy (through this computer's proxy setting when it is another program's, else automatically)"

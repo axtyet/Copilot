@@ -6,7 +6,7 @@ import { Button } from "@heroui/react";
 import { useFeeds } from "@/hooks/useFeeds";
 import { deleteFeeds, refreshAllFeeds, ApiError } from "@/api";
 import { cn } from "@/lib/utils";
-import { apiUrl } from "@/lib/server-url";
+import { preflightEditFeed } from "@/lib/sync-source-metadata";
 import {
   formatDate,
   formatDateTime,
@@ -15,6 +15,7 @@ import {
 } from "@/lib/table-utils";
 import { EditFeedDialog } from "./EditFeedDialog";
 import type { Feed } from "@/types/api";
+import { FeedIconWithSyncSourceBadge } from "@/components/feed/FeedIconWithSyncSourceBadge";
 
 type SortField = "title" | "createdAt" | "updatedAt";
 type SortDirection = "asc" | "desc";
@@ -36,6 +37,16 @@ export function FeedsSettings() {
   /** 按名称 / URL 搜索订阅源（与自定义筛选叠加，不区分大小写） */
   const [searchQuery, setSearchQuery] = useState("");
   const [editingFeed, setEditingFeed] = useState<Feed | null>(null);
+
+  // 弹层显示对象取 feeds 查询里的最新版本：预检 / 晚到 refetch 后缓存更新，prop 跟着刷新
+  const editingFeedLatest = editingFeed
+    ? feeds.find((item) => item.id === editingFeed.id) ?? editingFeed
+    : null;
+
+  const handleOpenEdit = (feed: Feed) => {
+    // 插件托管订阅先跑轻量元数据同步（最多等 1.5s，超时/失败静默继续）；本地 RSS 不发请求
+    void preflightEditFeed(feed, queryClient).then(() => setEditingFeed(feed));
+  };
 
   const sortedFeeds = useMemo(() => {
     return [...feeds].sort((a, b) => {
@@ -97,25 +108,27 @@ export function FeedsSettings() {
     });
   }, [overrideFilter, searchQuery, sortedFeeds]);
 
-  const visibleSelectedIds = visibleFeeds.filter((feed) =>
+  // 托管订阅（同步源插件拉入）与本地订阅一样可勾选 / 单删 / 批量删除；远端失败时保留本地并回显错误。
+  const selectableVisibleFeeds = visibleFeeds;
+  const visibleSelectedIds = selectableVisibleFeeds.filter((feed) =>
     selectedIds.has(feed.id),
   );
   const isAllSelected =
-    visibleFeeds.length > 0 &&
-    visibleSelectedIds.length === visibleFeeds.length;
+    selectableVisibleFeeds.length > 0 &&
+    visibleSelectedIds.length === selectableVisibleFeeds.length;
   const isPartialSelected =
     visibleSelectedIds.length > 0 &&
-    visibleSelectedIds.length < visibleFeeds.length;
+    visibleSelectedIds.length < selectableVisibleFeeds.length;
 
   const handleSelectAll = () => {
     if (isAllSelected) {
-      // 只取消当前可见项，被筛选 / 搜索隐藏的已选项保持不变
+      // 只取消当前可见且可勾选项，被筛选 / 搜索隐藏的已选项保持不变
       const next = new Set(selectedIds);
-      visibleFeeds.forEach((feed) => next.delete(feed.id));
+      selectableVisibleFeeds.forEach((feed) => next.delete(feed.id));
       setSelectedIds(next);
     } else {
       const next = new Set(selectedIds);
-      visibleFeeds.forEach((feed) => next.add(feed.id));
+      selectableVisibleFeeds.forEach((feed) => next.add(feed.id));
       setSelectedIds(next);
     }
   };
@@ -150,7 +163,8 @@ export function FeedsSettings() {
   };
 
   const handleDeleteSelected = async () => {
-    // 只删除当前可见且已勾选的项，避免误删被筛选 / 搜索隐藏的订阅
+    // 只删除当前可见且已勾选的项，避免误删被筛选 / 搜索隐藏的订阅；
+    // 远端失败的条目保留本地，错误原文回显。
     const idsToDelete = visibleSelectedIds.map((feed) => feed.id);
     if (idsToDelete.length === 0) return;
 
@@ -162,8 +176,12 @@ export function FeedsSettings() {
       await refetch();
       queryClient.invalidateQueries({ queryKey: ["folders"] });
       queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
-    } catch {
-      setError(t("feeds.delete_failed"));
+    } catch (err) {
+      setError(
+        err instanceof ApiError && err.message
+          ? err.message
+          : t("feeds.delete_failed"),
+      );
     } finally {
       setIsDeleting(false);
     }
@@ -371,6 +389,7 @@ export function FeedsSettings() {
                         <button
                           type="button"
                           onClick={() => handleSelect(feed.id)}
+                          aria-label={t("feeds.sync_source_badge")}
                           className={cn(
                             "flex size-4 items-center justify-center rounded border transition-colors",
                             isSelected
@@ -397,29 +416,13 @@ export function FeedsSettings() {
                       </td>
                       <td className="max-w-[200px] px-3 py-2">
                         <div className="flex items-center gap-2">
-                          {feed.iconPath ? (
-                            <img
-                              src={apiUrl(`/icons/${feed.iconPath}`)}
-                              alt=""
-                              className="size-4 shrink-0 rounded-[var(--ui-icon-radius,4px)] object-contain"
-                            />
-                          ) : (
-                            <div className="flex size-4 shrink-0 items-center justify-center rounded bg-secondary text-muted-foreground">
-                              <svg
-                                className="size-3"
-                                fill="none"
-                                stroke="currentColor"
-                                viewBox="0 0 24 24"
-                              >
-                                <path
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                  strokeWidth={1.5}
-                                  d="M6 5c7.18 0 13 5.82 13 13M6 11a7 7 0 017 7m-6 0a1 1 0 11-2 0 1 1 0 012 0z"
-                                />
-                              </svg>
-                            </div>
-                          )}
+                          <FeedIconWithSyncSourceBadge
+                            iconPath={feed.iconPath}
+                            syncSource={feed.syncSource}
+                            className="size-4 shrink-0 items-center justify-center rounded bg-secondary"
+                            imageClassName="size-4 rounded-[var(--ui-icon-radius,4px)] object-contain"
+                            placeholderClassName="size-3 text-muted-foreground"
+                          />
                           <span
                             className="truncate font-medium"
                             title={feed.title}
@@ -437,7 +440,7 @@ export function FeedsSettings() {
                       <td className="px-3 py-2">
                         <button
                           type="button"
-                          onClick={() => setEditingFeed(feed)}
+                          onClick={() => handleOpenEdit(feed)}
                           className={cn(
                             "flex size-7 items-center justify-center rounded transition-colors",
                             "text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -469,8 +472,8 @@ export function FeedsSettings() {
       )}
 
       <EditFeedDialog
-        feed={editingFeed}
-        open={editingFeed !== null}
+        feed={editingFeedLatest}
+        open={editingFeedLatest !== null}
         onOpenChange={(open) => !open && setEditingFeed(null)}
       />
     </div>

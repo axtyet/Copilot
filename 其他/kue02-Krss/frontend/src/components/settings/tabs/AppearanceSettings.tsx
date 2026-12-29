@@ -443,6 +443,7 @@ export function AppearanceSettings() {
   const mobileSidebarShowViews = useUISettingKey("mobileSidebarShowViews");
   const mobileEntryMenuPlacement = useUISettingKey("mobileEntryMenuPlacement");
   const mobileSwipeActionStyle = useUISettingKey("mobileSwipeActionStyle");
+  const mobileEntrySwipeMode = useUISettingKey("mobileEntrySwipeMode");
   const uiScale = useUISettingKey("uiScale");
   const uiFontFamily = (useUISettingKey("uiFontFamily") as string) ?? "";
   const uiFontFamilyCjk = useUISettingKey("uiFontFamilyCjk") as
@@ -512,6 +513,9 @@ export function AppearanceSettings() {
   const videoColumns = useUISettingKey("videoColumns");
   /* 视频视图布局形态：网格（多列缩略图墙） / 横向列表（每行一个） */
   const videoLayout = useUISettingKey("videoLayout");
+  /* 推荐视图播客 / 视频卡片头部排布：默认 false = 头像左列 + 顶行在封面/缩略图上方 */
+  const recommendMediaInlineHeader =
+    useUISettingKey("recommendMediaInlineHeader") === true;
   const { setArticlePaneFrame } = useUISettingActions();
   const hoverImageSize = useUISettingKey("hoverImageSize");
   const hoverMultiImageSetting = useUISettingKey(
@@ -1130,7 +1134,7 @@ export function AppearanceSettings() {
             </span>
           </span>
           <span className="shrink-0 rounded-md bg-secondary/60 px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
-            {t("appearance_view.details_count", { count: 3 })}
+            {t("appearance_view.details_count", { count: 4 })}
           </span>
         </button>
         {mobileStylesOpen && (
@@ -1200,6 +1204,33 @@ export function AppearanceSettings() {
                 {
                   value: "circle",
                   label: t("appearance_mobile.swipe_action_circle"),
+                },
+              ]}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("appearance_mobile.swipe_mode")}
+            hint={t("appearance_mobile.swipe_mode_hint")}
+          >
+            <SegmentedControl
+              className="shrink-0 max-sm:h-12 max-sm:p-0.5 max-sm:[&>button]:h-11 max-sm:[&>button]:px-4"
+              value={
+                mobileEntrySwipeMode === "vertical" ? "vertical" : "horizontal"
+              }
+              onValueChange={(value) =>
+                setUISetting(
+                  "mobileEntrySwipeMode",
+                  value === "vertical" ? "vertical" : "horizontal",
+                )
+              }
+              options={[
+                {
+                  value: "horizontal",
+                  label: t("appearance_mobile.swipe_mode_horizontal"),
+                },
+                {
+                  value: "vertical",
+                  label: t("appearance_mobile.swipe_mode_vertical"),
                 },
               ]}
             />
@@ -1561,6 +1592,38 @@ export function AppearanceSettings() {
                       value: layout,
                       label: t(`appearance_view.video_layout_${layout}`),
                     }))}
+                  />
+                </SettingRow>
+              )}
+
+              {activeView === "recommended" && (
+                <SettingRow
+                  label={t("appearance_view.recommend_media_layout")}
+                  hint={t("appearance_view.recommend_media_layout_hint")}
+                >
+                  <SegmentedControl
+                    className="shrink-0"
+                    value={recommendMediaInlineHeader ? "right" : "default"}
+                    onValueChange={(value) =>
+                      setUISetting(
+                        "recommendMediaInlineHeader",
+                        value === "right",
+                      )
+                    }
+                    options={[
+                      {
+                        value: "default",
+                        label: t(
+                          "appearance_view.recommend_media_layout_default",
+                        ),
+                      },
+                      {
+                        value: "right",
+                        label: t(
+                          "appearance_view.recommend_media_layout_right",
+                        ),
+                      },
+                    ]}
                   />
                 </SettingRow>
               )}

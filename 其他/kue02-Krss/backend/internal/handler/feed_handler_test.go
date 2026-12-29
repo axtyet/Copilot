@@ -134,6 +134,46 @@ func TestFeedHandler_List_Success(t *testing.T) {
 	require.Equal(t, "Feed 1", resp[0].Title)
 }
 
+type fakeFeedSyncSourceResolver struct {
+	infos map[int64]service.FeedSyncSourceInfo
+}
+
+func (f fakeFeedSyncSourceResolver) FeedSyncSources(_ context.Context, _ []int64) map[int64]service.FeedSyncSourceInfo {
+	return f.infos
+}
+
+func TestFeedHandler_List_IncludesSyncSourceForPluginFeeds(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService).WithFeedSyncSourceResolver(fakeFeedSyncSourceResolver{
+		infos: map[int64]service.FeedSyncSourceInfo{
+			2: {PluginID: "miniflux", Label: "Miniflux", Icon: "miniflux"},
+		},
+	})
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/feeds", nil)
+	c, rec := newTestContext(e, req)
+	feeds := []model.Feed{
+		{ID: 1, Title: "RSS", URL: "https://example.com/1", SourceType: model.FeedSourceRSS},
+		{ID: 2, Title: "Managed", URL: "https://example.com/2", SourceType: model.FeedSourcePlugin},
+	}
+	mockService.EXPECT().List(gomock.Any(), gomock.Any()).Return(feeds, nil)
+
+	require.NoError(t, h.List(c))
+	var resp []handler.FeedResponse
+	assertJSONResponse(t, rec, http.StatusOK, &resp)
+	require.Len(t, resp, 2)
+	require.Nil(t, resp[0].SyncSource)
+	require.NotNil(t, resp[1].SyncSource)
+	require.Equal(t, "miniflux", resp[1].SyncSource.PluginID)
+	require.Equal(t, "Miniflux", resp[1].SyncSource.Label)
+	require.Equal(t, "miniflux", resp[1].SyncSource.Icon)
+}
+
 func TestFeedHandler_Update_Success(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -159,7 +199,7 @@ func TestFeedHandler_Update_Success(t *testing.T) {
 	}
 
 	mockService.EXPECT().
-		Update(gomock.Any(), int64(123), "Updated Title", gomock.Any(), gomock.Any(), gomock.Any()).
+		UpdateFeed(gomock.Any(), gomock.Any()).
 		Return(updatedFeed, nil)
 
 	err := h.Update(c)
@@ -191,7 +231,7 @@ func TestFeedHandler_Update_EmptyTitleRestoresDefault(t *testing.T) {
 	setPathParams(c, map[string]string{"id": "123"})
 
 	mockService.EXPECT().
-		Update(gomock.Any(), int64(123), "   ", (*int64)(nil), gomock.Any(), gomock.Any()).
+		UpdateFeed(gomock.Any(), gomock.Any()).
 		Return(model.Feed{ID: 123, Title: "少数派", Type: "article"}, nil)
 
 	err := h.Update(c)
@@ -394,9 +434,9 @@ func TestFeedHandler_Update_WithSortOrder(t *testing.T) {
 
 	var gotSort *int64
 	mockService.EXPECT().
-		Update(gomock.Any(), int64(123), "New Title", gomock.Any(), gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ int64, _ string, _ *int64, _ *string, sortOrder *int64) (model.Feed, error) {
-			gotSort = sortOrder
+		UpdateFeed(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, in service.FeedUpdateInput) (model.Feed, error) {
+			gotSort = in.SortOrder
 			return model.Feed{ID: 123, Title: "New Title", SortOrder: 7}, nil
 		})
 
@@ -409,4 +449,107 @@ func TestFeedHandler_Update_WithSortOrder(t *testing.T) {
 	assertJSONResponse(t, rec, http.StatusOK, &resp)
 	require.Equal(t, "New Title", resp.Title)
 	require.Equal(t, 7, resp.SortOrder)
+}
+
+func TestFeedHandler_GetStats_Success(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/feeds/123/stats", nil)
+	c, rec := newTestContext(e, req)
+	setPathParams(c, map[string]string{"id": "123"})
+
+	latest := "2026-12-28T08:00:00Z"
+	mockService.EXPECT().
+		GetStats(gomock.Any(), int64(123)).
+		Return(service.FeedStats{
+			LatestEntryAt: &latest,
+			EntriesPerDay: 12.4,
+			WeeklyCounts:  [4]int{12, 16, 20, 24},
+		}, nil)
+
+	require.NoError(t, h.GetStats(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		LatestEntryAt *string `json:"latestEntryAt"`
+		EntriesPerDay float64 `json:"entriesPerDay"`
+		WeeklyCounts  []int   `json:"weeklyCounts"`
+	}
+	parseJSONResponse(t, rec, &resp)
+	require.NotNil(t, resp.LatestEntryAt)
+	require.Equal(t, "2026-12-28T08:00:00Z", *resp.LatestEntryAt)
+	require.Equal(t, 12.4, resp.EntriesPerDay)
+	require.Equal(t, []int{12, 16, 20, 24}, resp.WeeklyCounts)
+}
+
+func TestFeedHandler_GetStats_NullLatest(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/feeds/7/stats", nil)
+	c, rec := newTestContext(e, req)
+	setPathParams(c, map[string]string{"id": "7"})
+
+	mockService.EXPECT().
+		GetStats(gomock.Any(), int64(7)).
+		Return(service.FeedStats{EntriesPerDay: 0, WeeklyCounts: [4]int{}}, nil)
+
+	require.NoError(t, h.GetStats(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var raw map[string]interface{}
+	parseJSONResponse(t, rec, &raw)
+	require.Contains(t, raw, "latestEntryAt")
+	require.Nil(t, raw["latestEntryAt"])
+	require.Equal(t, float64(0), raw["entriesPerDay"])
+	require.Equal(t, []interface{}{float64(0), float64(0), float64(0), float64(0)}, raw["weeklyCounts"])
+}
+
+func TestFeedHandler_GetStats_NotFound(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/feeds/404/stats", nil)
+	c, rec := newTestContext(e, req)
+	setPathParams(c, map[string]string{"id": "404"})
+
+	mockService.EXPECT().
+		GetStats(gomock.Any(), int64(404)).
+		Return(service.FeedStats{}, service.ErrNotFound)
+
+	require.NoError(t, h.GetStats(c))
+	require.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestFeedHandler_GetStats_InvalidID(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockFeedService(ctrl)
+	mockRefreshService := mock.NewMockRefreshService(ctrl)
+	h := handler.NewFeedHandlerHelper(mockService, mockRefreshService)
+
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/feeds/abc/stats", nil)
+	c, rec := newTestContext(e, req)
+	setPathParams(c, map[string]string{"id": "abc"})
+
+	require.NoError(t, h.GetStats(c))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
 }

@@ -28,46 +28,44 @@ struct BookshelfGroupManagerView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            AppTopBar(title: String(localized: "书架分组")) {
-                AppBackButton(title: String(localized: "返回")) { dismiss() }
-                    .accessibilityLabel("返回")
-                    .accessibilityIdentifier("bookshelf.groups.back.button")
+        List {
+            Section {
+                shelfRow(
+                    title: String(localized: "默认书架(\(defaultShelfCount)本)"),
+                    selection: .primary
+                )
+            } footer: {
+                Text("长按书籍可「移动到分组」；删除分组不会删除书籍，组内书籍会回到默认书架。")
             }
+            .inkListRowSurface()
 
-            List {
-                Section {
-                    shelfRow(
-                        title: String(localized: "默认书架(\(defaultShelfCount)本)"),
-                        selection: .primary
-                    )
-                } footer: {
-                    Text("长按书籍可「移动到分组」；删除分组不会删除书籍，组内书籍会回到默认书架。")
+            Section {
+                ForEach(customGroups) { group in
+                    customGroupRow(group)
                 }
-                .inkListRowSurface()
 
-                Section {
-                    ForEach(customGroups) { group in
-                        customGroupRow(group)
-                    }
-
-                    inlineAddRow
-                } header: {
-                    Text("自定义分组")
-                } footer: {
-                    if let inlineErrorMessage {
-                        Text(verbatim: inlineErrorMessage)
-                            .foregroundStyle(.red)
-                            .accessibilityIdentifier("bookshelf.groups.inlineAdd.error")
-                    } else {
-                        Text("左滑或长按分组可删除或重命名，在列表中输入名称即可新建。")
-                    }
+                inlineAddRow
+            } header: {
+                Text("自定义分组")
+            } footer: {
+                if let inlineErrorMessage {
+                    Text(verbatim: inlineErrorMessage)
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("bookshelf.groups.inlineAdd.error")
+                } else {
+                    Text("左滑或长按分组可删除或重命名，在列表中输入名称即可新建。")
                 }
-                .inkListRowSurface()
             }
-            .modifier(BookshelfGroupScrollDismissKeyboardModifier())
-            .appSettingsSurface()
+            .inkListRowSurface()
         }
+        .listStyle(.insetGrouped)
+        .modifier(BookshelfGroupScrollDismissKeyboardModifier())
+        .appSettingsSurface()
+        .tint(XiangseStyle.accent)
+        .navigationTitle(String(localized: "书架分组"))
+        .navigationBarTitleDisplayMode(.inline)
+        .hidesNavigationBarCompat(false)
+        .immersiveNavigationBarCompat()
         .sheet(item: $editingGroup) { group in
             BookshelfGroupNameEditor(
                 title: String(localized: "编辑分组"),
@@ -89,8 +87,6 @@ struct BookshelfGroupManagerView: View {
         } message: {
             Text(verbatim: actionErrorMessage ?? "")
         }
-        .appCanvasBackgroundCompat(InkPaper.groupedCanvas)
-        .hidesNavigationBarCompat()
     }
 
     private func customGroupRow(_ group: BookshelfCustomGroup) -> some View {

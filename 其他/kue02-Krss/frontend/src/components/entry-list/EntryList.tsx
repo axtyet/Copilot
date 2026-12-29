@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { ReactNode, RefObject } from "react";
 import { useTranslation } from "react-i18next";
+import { useRegisterMobileEntryList } from "@/components/mobile/mobile-entry-neighbors";
 import {
   useEntriesInfinite,
   useEntryCount,
@@ -436,6 +437,8 @@ export function EntryList({
 
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
     useEntriesInfinite(entriesListParams);
+  // 移动端切上下篇严格跟随当前主列表：折叠查询（foldedOnly）不注册，只注册这一份。
+  useRegisterMobileEntryList(entriesListParams);
   // 推荐视图元信息（已判定 / 候选总数 / 画像是否为空等）；普通视图没有这个字段。
   const recommendation = data?.pages[0]?.recommendation;
   useRecommendationAuto(recommendation, isRecommendedFeed && isActive);
@@ -665,6 +668,9 @@ export function EntryList({
   const recommendVideoLayout = normalizeVideoLayout(
     useUISettingKey("videoLayout"),
   );
+  /** 推荐视图播客/视频卡片头部排布（外观 → 视图 → 推荐）：默认 false = 不放在图片右侧 */
+  const recommendMediaInlineHeader =
+    useUISettingKey("recommendMediaInlineHeader") === true;
   /**
    * 进视口预载恒开（设置项已移除），并发固定为 5（见 useEntryPrefetch）：
    * 订阅配了阅读模式 / 摘要 / 翻译的条目一出现在列表视口内就后台跑，
@@ -2172,6 +2178,7 @@ export function EntryList({
           pictureMultiStack={recommendPictureMultiStack}
           pictureGallery={recommendPictureGallery}
           videoLayout={recommendVideoLayout}
+          mediaInlineHeader={recommendMediaInlineHeader}
           autoTranslate={autoTranslate}
           targetLanguage={targetLanguage}
           fetchReadable={fetchReadableEnabled}
@@ -2312,6 +2319,7 @@ export function EntryList({
           onToggleSidebar={onToggleSidebar}
           sidebarVisible={sidebarVisible}
           onSearchClick={onSearchClick}
+          entryView={contentType}
         />
 
         <AlertDialog>

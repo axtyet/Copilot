@@ -15,9 +15,15 @@ export const entryFeedbackHoverClass =
 const buttonClass =
   "flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 hover:bg-item-hover hover:text-foreground active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40";
 
+/** 推荐流统一顶行（20px 行高）用的紧凑档：按钮 20px、图标 14px，与订阅图标 / 时间同一行不撑高 */
+const compactButtonClass =
+  "flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 hover:bg-item-hover hover:text-foreground active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40";
+
 interface EntryFeedbackButtonsProps {
   entry: Entry;
   className?: string;
+  /** "sm"：紧凑档（20px 按钮 / 14px 图标），推荐流统一顶行用；默认 "md" 保持各视图原样 */
+  size?: "md" | "sm";
   /** 乐观更新回调：给本地状态列表（如搜索结果）就地同步；失败时回滚为原状态。 */
   onOptimisticUpdate?: (id: string, patch: Partial<Entry>) => void;
 }
@@ -25,8 +31,12 @@ interface EntryFeedbackButtonsProps {
 export function EntryFeedbackButtons({
   entry,
   className,
+  size = "md",
   onOptimisticUpdate,
 }: EntryFeedbackButtonsProps) {
+  const compact = size === "sm";
+  const btnClass = compact ? compactButtonClass : buttonClass;
+  const iconClass = compact ? "size-3.5" : "size-4";
   const { t } = useTranslation();
   const setInterested = useSetInterested();
   const setNotInterested = useSetNotInterested();
@@ -69,12 +79,12 @@ export function EntryFeedbackButtons({
           );
         }}
         className={cn(
-          buttonClass,
+          btnClass,
           entry.interested && "text-emerald-600 dark:text-emerald-400",
         )}
       >
         <ThumbsUp
-          className={cn("size-4", entry.interested && "fill-current")}
+          className={cn(iconClass, entry.interested && "fill-current")}
         />
       </button>
       <button
@@ -115,12 +125,12 @@ export function EntryFeedbackButtons({
           );
         }}
         className={cn(
-          buttonClass,
+          btnClass,
           entry.notInterested && "text-destructive",
         )}
       >
         <ThumbsDown
-          className={cn("size-4", entry.notInterested && "fill-current")}
+          className={cn(iconClass, entry.notInterested && "fill-current")}
         />
       </button>
     </span>

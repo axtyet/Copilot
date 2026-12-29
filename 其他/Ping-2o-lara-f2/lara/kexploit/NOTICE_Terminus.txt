@@ -1,0 +1,25 @@
+Terminus-derived code and template resources
+=============================================
+
+Source project: Terminus (Revealer-team/Terminus, https://github.com/Revealer-team/Terminus),
+upstream commit e7814d9e1846b153881402d0c6b0c071b9c1f096, and the earlier
+Terminus snapshot credited by Cyanide-terminus (0d8a8480d589a60210fd8b4d599d2b688916bd49).
+
+Copyright: 0xjohnny and Terminus contributors (including ecc521, forcequitOS,
+htrowii, weezerOSINT, Zword, Alfie CG, opa334, wh1te4ever, Siguza as applicable).
+
+License: GNU General Public License v3.0 (GPL-3.0). See LICENSE_Terminus_GPL-3.0.txt
+and the repository LICENSE. lara-f2 is distributed under GNU AGPL-3.0.
+
+Files adapted/derived from Terminus in this repository:
+- lara/kexploit/libkrw.m (ANE transport, F2 templates, carrier/read/write primitives)
+- lara/kexploit/TaskRop/RemoteCall.m (Terminus-style exception-reply session)
+- lara/kexploit/terminus_templates/*.hwx (verbatim Terminus template resources)
+- lara/kexploit/offsets_profile.m / .h (sealed template/carrier/read_relay/bulk/
+  remote_call profile parsing and structural invariant validation, modeled on
+  Terminus sources/kaslr/kernel_layout.c and sources/krw/target.m)
+
+Modifications: adapted to lara-f2's signed remote profile model, wide-VA/MTE tag
+handling, data-only post-exploit layer, and RemoteCall synthetic worker lifecycle.
+The Terminus templates are bundled unmodified and verified by size/SHA-256 from the
+signed profile.

@@ -651,16 +651,16 @@ func (r *Registry) AllContributions() map[Surface][]Contribution {
 // sanitizeContributions 清掉插件写错的界面项：未知 surface / 没 action（富面板改为校验 page）/
 // 没 id / 同 surface 内 id 重复。
 // 富面板（声明了 Page）：surface 只能是富面板挂点（entry.detail.footer /
-// settings.section）且插件声明了 ui:custom，否则丢弃 —— 防止把 iframe
+// settings.section / feed.edit）且插件声明了 ui:custom，否则丢弃 —— 防止把 iframe
 // 面板塞进按钮 / 右键菜单。Page 还必须是安全的相对路径（不许绝对路径、不许 ../ 穿越、
 // 不许带协议）。没声明 Page 的旧贡献行为不变。
 // permissions / customAllowed 由调用方在锁内从插件 Meta 取出传入。
 // 丢弃一律留一条 warn（插件作者的错要能在日志里查到，不能静默少一个按钮）。
-// isPanelSurface 允许带 Page 的挂点：详情页脚、设置分区（沙箱 HTML 面板）。
+// isPanelSurface 允许带 Page 的挂点：详情页脚、设置分区、订阅编辑弹窗（沙箱 HTML 面板）。
 // view.toolbar 是 app 级动作挂点，前端只渲染 action、不承载 iframe，故不在此列。
 func isPanelSurface(surface Surface) bool {
 	switch surface {
-	case SurfaceEntryDetailFooter, SurfaceSettingsSection:
+	case SurfaceEntryDetailFooter, SurfaceSettingsSection, SurfaceFeedEdit:
 		return true
 	default:
 		return false
@@ -704,6 +704,10 @@ func sanitizeContributions(pluginID string, items []Contribution, permissions []
 			reason = "unsupported surface"
 		case strings.TrimSpace(item.ID) == "":
 			reason = "empty id"
+		// feed.edit 是订阅编辑弹窗的富面板挂点：只接受带 Page 的沙箱面板贡献；
+		// 不带 Page 的动作类贡献在此丢弃并留 warn —— 不能静默保留成前端不渲染的死项。
+		case item.Surface == SurfaceFeedEdit && !isPanel:
+			reason = "feed.edit contribution requires page"
 		case isPanel && !isPanelSurface(item.Surface):
 			reason = "page on non-panel surface"
 		case isPanel && !safePanelPage(item.Page):

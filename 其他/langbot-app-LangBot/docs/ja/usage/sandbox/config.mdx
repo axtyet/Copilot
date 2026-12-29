@@ -1,0 +1,307 @@
+---
+title: "サンドボックス設定"
+description: "LangBot Box Runtime を設定し、Docker・nsjail・E2B・OpenSandbox、または明示的に有効化する非隔離 Host バックエンドを選択。"
+---
+
+Box の設定は LangBot メインプロセスが管理し、Box Runtime が実際の実行を担当します。通常のデプロイでは、バックエンド、ワークスペースディレクトリ、セキュリティプロファイルだけを決めれば十分です。Docker、nsjail、E2B、OpenSandbox はサンドボックス環境を提供し、Host バックエンドは Box Runtime のホスト上でコマンドを直接実行します。
+
+<Note>
+このページの `box.*` 設定はすべて `data/config.yaml` に記述します。ファイルの場所と読み込みの仕組みは[システム環境設定](../../deploy/settings)を参照してください。
+</Note>
+
+Core、SDK、Plugin Runtime、Box Runtime、LocalAgent を同時に更新してください。Docker で組み込みファイルツールを使うにはイメージに Python 3 が必要です。Host と Docker は標準入力でファイルデータを受け取ります。コマンド専用のバックエンドでは Python 3 が必要で、エンコード後のコマンド全体の上限は 120 KiB です。大きなファイルには添付ファイルのインポートと明示的なエクスポートを使ってください。
+
+## 推奨設定
+
+```yaml
+box:
+  enabled: true
+  backend: 'local'        # Docker / Nsjail から利用可能なものを自動選択
+  file_transfer_mode: 'network'
+  local:
+    profile: 'default'
+  docker:
+    cpu_limit_enabled: true
+```
+
+- `enabled`：サンドボックスのマスタースイッチ。`false` にすると、サンドボックス組み込みツール、サンドボックス下書きの公開、stdio MCP のホスティングなど Box 依存の機能はすべて無効になります。
+- `backend`：下記「バックエンドの選択」を参照。
+- `local.profile`：セキュリティプロファイル。ネットワーク、マウント、リソース制限を制御。
+- `docker.cpu_limit_enabled`：Docker サンドボックスコンテナに CPU 制限を付けるかどうか。`false` にすると `docker run --cpus` を省略し、メモリと PID 制限は維持します。
+
+<Note>
+Skill の管理、有効化、読み取り専用リソースは Core が提供し、Box は不要です。スクリプトとサンドボックス下書きの公開には Box が必要です。Core と Box は常に認証済みネットワーク RPC でファイルを転送し、Skill や作業ディレクトリを共有しません。保存と更新手順は[Skills](../skills/readme)を参照してください。
+</Note>
+
+## セッション容量
+
+新規のセルフホスト環境では `box.allow_workspace_capacity_expansion` は既定で `false` です。ノードの同時セッション数は `box.limits.max_sessions` で制限され、ワークスペース側の上限が低い場合はそちらが適用されます。キーのない既存設定では、ワークスペース側の設定で Runtime の上限を引き上げる従来の動作を維持します。固定する場合はノードの容量を確認し、キーを `false` に設定して Core と Box を再起動してください。状態の照会で上限が増えることはありません。空き枠がゼロでも互換性のある実行中のセッションを再利用できます。
+
+## 実行環境の確認
+
+**設定 → モデルとサービス → 実行環境** を開きます。**再確認** を押すと検出結果が更新されます。Box の有効化や設定の保存は行われません。
+
+- **Box は無効です**。セルフホストの場合、インスタンス管理者が `data/config.yaml` の `box.enabled` を `true` に設定し、LangBot を再起動すると有効になります。
+- **実行環境が検出されませんでした**。Box は有効です。Box Runtime が起動し、LangBot に接続されていることを確認してから再確認してください。
+- **環境は表示されるものの、すべて利用できない場合**。E2B の API キーの未設定やプラットフォームの制限など、各カードに表示される理由を確認してください。
+- **環境の確認に失敗しました**。もう一度お試しください。リクエストに失敗した場合、Box が有効かどうかは判断できません。
+
+## バックエンドの選択
+
+Box は**ローカルコンテナ**、**クラウドサンドボックス**、または **Box Runtime ホスト上のプロセス**として動作させられます。`box.backend` で使用する方式を指定します：
+
+| `backend` | 実行場所 | 動作 |
+|-----------|---------|------|
+| `local`（既定） | ローカルコンテナ | Docker / Nsjail から利用可能なものを自動選択（Docker 優先） |
+| `docker` | ローカルコンテナ | Docker を強制使用。Docker daemon が必要 |
+| `nsjail` | ローカルコンテナ | Nsjail を強制使用（Linux のみ）。カスタムイメージ非対応 |
+| `opensandbox` | セルフホスト | 一時セッション、リモートスナップショット、単一ホストの Docker ボリュームに対応 |
+| `e2b` | クラウド | [E2B](https://e2b.dev) クラウドサンドボックスを使用。API キーが必要 |
+| `host` | Box Runtime ホスト | Box Runtime ユーザーの権限でローカルプロセスを直接起動。POSIX と `sh` が必要 |
+
+`local` は「自動選択」のショートハンドであり、`docker` / `nsjail` と並列の 4 つ目のバックエンドではありません。試行対象は Docker と Nsjail だけで、**`host` が自動選択されることはありません**。ローカル系バックエンドは `box.local.*` のワークスペース設定を使い、クラウドバックエンドは `box.e2b.*` を使います。
+
+<Warning>
+`host` は**サンドボックスではありません**。コマンドは Box Runtime ユーザーのホスト権限を持ち、ファイルシステム、プロセス、ネットワーク、namespace、cgroup、rootfs、イメージの隔離はありません。読み取り専用マウントやハードディスククォータも保証されません。単一ユーザーかつ信頼できる入力を扱うローカル開発にのみ使用し、公開サービス、共有ホスト、信頼できないコードには使用しないでください。
+</Warning>
+
+<Note>
+`backend` は強制値です。`docker` を指定して Docker が使えない場合、Nsjail や E2B に**自動でフォールバックしません**。自動 fan-out するのは `local` だけです。
+
+環境変数 `BOX__BACKEND` で `box.backend` を上書きできます（`config.yaml` より優先）。
+</Note>
+
+## セキュリティプロファイル
+
+`box.local.profile` は Docker / Nsjail ローカルサンドボックスバックエンドのネットワーク、マウント、リソース制限を制御します：
+
+| Profile | ネットワーク | マウント | リソース | 推奨シーン |
+|---------|---------|---------|---------|----------|
+| `default` | オン | 読み書き | 既定制限 | 既定の選択、API アクセスや依存関係のダウンロード |
+| `offline` | オフ | 読み書き | 既定制限 | ネットワーク不要のタスク、従来の default 設定を維持 |
+| `offline_readonly` | オフ | 読み取り専用 | より厳格 | 信頼できないファイルの読み込み |
+| `network_basic` | 基本ネットワーク | 読み書き | 既定制限 | API アクセス、依存関係インストール |
+| `network_extended` | フルネットワーク | 読み書き | 緩和 | 開発、デバッグ、複雑なタスク |
+
+`network_basic` は互換性のために維持され、設定は `default` と同じです。
+
+最小権限を優先：ネットワークが不要なら `offline` または `offline_readonly` を使用します。
+
+<Note>
+Host バックエンドはこれらの隔離ポリシーを適用しません。profile、CPU / メモリ / PID 制限、読み取り専用 rootfs、ネットワーク無効化を設定しても、ホストプロセスにサンドボックス境界は作られません。
+</Note>
+
+## ローカルワークスペース設定（box.local.*）
+
+Box は常にネットワーク専用ワークスペースモードで動作します。Box Runtime がワークスペースストレージを独自に管理し、Core はローカルディレクトリを共有せず、ユーザーによるホストマウントもサポートしません。隔離とリソース設定は、選択したサンドボックスバックエンドが実施できる場合にのみ有効です：
+
+| 設定項目 | 既定値 | 説明 |
+|---------|--------|------|
+| `local.profile` | `default` | Docker / Nsjail のセキュリティプロファイル。Host には対応する隔離なし |
+| `local.image` | 空 | Docker バックエンドのカスタムイメージ。空 = プロファイル既定を使用 |
+| `local.workspace_quota_mb` | `null` | ワークスペースのディスククォータ（MB）。`null` = プロファイル既定。Host ではハードクォータを保証しない |
+
+## Host バックエンド（信頼できるローカル開発）
+
+Host は依存関係が最も少ないローカルオプションで、Docker や Nsjail は不要です。必ず明示的に選択します：
+
+```yaml
+box:
+  enabled: true
+  backend: 'host'
+```
+
+WebUI、Agent ツール、呼び出し方法は変わりません。セッションスコープ、`exec/read/write/edit/glob/grep`、Skills、stdio MCP は既存の Box API をそのまま使います。違いは実行層だけです：
+
+- `/workspace`、`workdir`、Skill のマウントパスは Box Runtime ホスト上の実パスに変換されます。
+- 子プロセスは最小限のパス、ロケール、端末環境と、リクエストで明示的に渡された変数だけを継承します。LangBot / Box の制御シークレットは自動継承されません。これは意図しない漏えいを減らしますが、ファイルシステム隔離を提供するものではありません。
+- `exec` と管理対象プロセスは個別のプロセスグループで起動します。タイムアウト、キャンセル、プロセス停止、セッション削除、Runtime 終了時には対応するプロセスツリーを終了します。
+- アイドルクリーンアップ、管理対象プロセスによる維持、`persistent` のルールは他のバックエンドと同じです。
+- ステータスレスポンスには `unsafe_direct_execution: true` が含まれ、サンドボックス隔離がないことを運用側で識別できます。
+
+<Note>
+Host は **Box Runtime が動作する環境**を指します。LangBot がローカル stdio Box Runtime を管理する場合は現在のマシンです。Box Runtime 自体がコンテナ内で動作している場合、コマンドはそのコンテナ内で直接実行され、物理ホストへ自動的に抜けることはありません。
+</Note>
+
+Host MVP は `sh` を備えた POSIX システム（Linux / macOS）をサポートします。Windows では WSL を使用してください。Windows ネイティブのプロセスバックエンドはまだサポートされていません。
+
+外部 WebSocket Box Runtime で Host を使う場合、LangBot と Box Runtime の両方に同じ強力なランダム値の `LANGBOT_BOX_CONTROL_TOKEN` を設定してください。ローカル管理の stdio Runtime では追加のトークン設定は不要です。管理サンドボックス admission を有効にした Cloud 環境では、隔離能力と必須バックエンドの検証が継続され、Host がこれらを迂回することはありません。
+
+## Docker バックエンド設定（box.docker.*）
+
+| 設定項目 | 既定値 | 説明 |
+|---------|--------|------|
+| `docker.cpu_limit_enabled` | `true` | Docker バックエンドのみ有効。`false` の場合、サンドボックスコンテナは `--cpus` なしで起動しますが、`--memory` と `--pids-limit` は引き続き適用されます。 |
+
+## OpenSandbox
+
+[公式ガイド](https://open-sandbox.ai/getting-started/)に従い、API キー認証を有効にした OpenSandbox サービスを用意します。Bash と Python 3 を含む信頼できる Linux イメージを使います。初期化は root、ユーザーコマンドは UID 65534 で実行します。
+
+**Box Runtime** の Python 環境で追加パッケージをインストールし、以下の環境変数を設定します。キーだけを書いたファイルをサービス実行ユーザーのみが読めるようにします。Core がローカルの Box を起動する場合は Core 起動前に設定してください。
+
+```bash
+uv sync --extra opensandbox
+export LANGBOT_OPENSANDBOX_URL=http://127.0.0.1:8080
+export LANGBOT_OPENSANDBOX_API_KEY_FILE=/run/secrets/opensandbox-key
+export LANGBOT_OPENSANDBOX_IMAGE=python:3.12-slim-trixie
+```
+
+ソースからの起動には `uv run --extra opensandbox main.py` を使います。独立した Box は `sdk/` で `uv run --extra opensandbox lbp box` を実行し、Core に `box.runtime.endpoint` を設定します。強いランダム値を `LANGBOT_BOX_CONTROL_TOKEN` として両プロセスに設定し、ホスト間の通信を暗号化してアクセスを制限してください。
+
+- **同一ホスト**。Core は Box にだけ接続します。サービスと実行ポートはループバックに制限できます。コンテナ内のループバックはそのコンテナ自身です。
+- **別ホスト**。Box からサービスと返された実行エンドポイントの両方に接続する必要があります。一覧の取得だけで実行可否は分かりません。ワークスペースの接続テストで一時サンドボックスの作成、実行、削除を確認します。更新と保存では作成しません。
+
+以下を Core の `data/config.yaml` にマージします。一時セッションだけを使う場合は `workspace_storage` と `agent_workspaces` を省略します。アシスタントのみ永続化する場合は `agent_workspaces` を省略します。永続化する場合は次の保存方式も選んでください。
+
+```yaml
+box:
+  backend: opensandbox
+  opensandbox:
+    allow_writable_rootfs: true
+  local:
+    profile: default
+  workspace_storage:
+    provider: opensandbox
+  agent_workspaces:
+    enabled: true
+    max_directories: 32
+    retention_days: 30
+```
+
+`allow_writable_rootfs` は OpenSandbox にだけ適用されます。既存の `network_extended` も使用できます。読み取り専用のルートやワークスペースを要求すると拒否されます。容量はコマンドの実行前後に確認し、プロセス数はサーバー側で制限します。実行中のセッションはプロバイダー間で移行できません。
+
+### Cloud のマネージドセッション
+
+セルフホストの OpenSandbox にプラットフォーム料金は発生しません。管理者がマネージド OpenSandbox を有効にすると、ワークスペースにリソース構成、単価、最低課金時間、必要な最低残高が表示されます。料金は現在のワークスペース所有者の残高から差し引かれ、一時停止中の時間は含まれません。独自の E2B 認証情報を使っていたワークスペースでは、設定でプラットフォームのサンドボックスを選択して保存する必要があります。確認するまで有料セッションは開始されず、以前の認証情報は保持されます。マネージドセッションでは運営者指定のイメージと書き込み可能な一時ワークスペースを使用し、ネットワークを無効にします。vCPU は整数のみで、起動時に実際の CPU とメモリの割り当てを確認します。セルフホストの永続ボリューム、スナップショット、ワークスペース別の接続設定は独立しています。
+
+クライアントを含む Box コンテナは `docker build --target langbot-extra --build-arg LANGBOT_EXTRA=opensandbox .` でビルドできます。Cloud 運営者は互換性のある Space、Core、Box の各バージョンと専用アカウント、利用許可の検証も設定してください。クライアントをインストールするだけでは課金は有効になりません。
+
+`box.backend: opensandbox` では、stdio MCP はデフォルトで無効です。以前の設定に `mcp.stdio.enabled: true` が残っている場合は `false` に変更するか、`MCP__STDIO__ENABLED=false` を設定してください。インスタンスで明示的に有効にしても、OpenSandbox は stdio プロセスを管理できません。HTTP と SSE の MCP および Core とローカル Box 間の stdio 通信には影響しません。
+
+### 永続化と復元
+
+Box のデータディレクトリ、インスタンス ID、サービス側のデータを保持してください。Box はワークスペースと個人チャットの所有者を基にリソースを割り当て、リセットと期限切れの際に所有権を確認して削除します。
+
+- **リモートスナップショット**。Box に `LANGBOT_OPENSANDBOX_STORAGE=snapshot` を設定します。Docker 版 OpenSandbox 1.3.1 で確認済みで、Box に Docker 権限は不要です。終了時に一時停止してスナップショットを確認し、次回 API で復元します。Docker では `/tmp` を含む書き込み可能なファイルシステム全体が残り、メモリと外部ボリュームは含まれません。秘密情報を保存しないでください。既定ではコンテナを解放します。`LANGBOT_OPENSANDBOX_PAUSE_SECONDS=60` なら 60 秒間は一時停止中のコンテナの再開を優先します。一時停止中もメモリを消費し得ます。キャンセルやタイムアウトのコマンドは再開しません。保存確認前にコンテナが消失した場合は手動で確認してください。
+- **Docker 名前付きボリューム**。Box とサービスが同じ Docker デーモンを使う場合は代わりに `LANGBOT_OPENSANDBOX_DOCKER_VOLUMES=1` を設定します。`/workspace` だけを保持します。信頼済みの Box に Docker CLI と管理権限が必要です。ユーザーのサンドボックスには Docker ソケットを渡さないでください。二つの方式は同時に有効化できず、既存データは自動移行されません。
+
+プロジェクトと仮想環境は `/workspace` に置きます。例として `python3 -m venv /workspace/.venv` を使用できます。サービス、イメージ、ネットワーク設定の変更前にファイルをエクスポートしてください。CubeSandbox のスナップショットは直接取り込めません。
+
+### ネットワークとワークスペース設定
+
+外向き通信を制限する場合はサーバーで [dns+nft](https://open-sandbox.ai/guides/network-security) を設定して検証します。DNS フィルタのみでは IP への直接接続を防げません。確認後に Box へ `LANGBOT_OPENSANDBOX_EGRESS_MODE=dns+nft`、Core へ `box.local.profile: offline` を設定します。Box は既定拒否を要求し、適用されたポリシーを確認します。ネットワークインターフェイスは残ります。
+
+管理者は Box で `LANGBOT_OPENSANDBOX_WORKSPACES_FILE` にワークスペース UUID 別の JSON ファイルを指定できます。未指定の場合は既定の設定です。各サービスで外向き通信の制限を確認し、未対応の場合は `egress_mode` を省略してください。変更後は Box を再起動します。キーは `box.local.env` や Runner に渡さないでください。
+
+```json
+{
+  "WORKSPACE_UUID": {
+    "url": "https://sandbox.example.com",
+    "api_key_file": "/run/secrets/workspace-key",
+    "image": "python:3.12-slim-trixie",
+    "egress_mode": "dns+nft"
+  }
+}
+```
+
+`box_provider` ログに各処理の所要時間と結果が記録されます。`LANGBOT_OPENSANDBOX_METRICS=1` で起動後に CPU とメモリを非同期でサンプリングします。診断用の値です。
+
+## クラウドバックエンド設定（box.e2b.*）
+
+`backend: 'e2b'` を指定したうえで設定します：
+
+| 設定項目 | 既定値 | 説明 |
+|---------|--------|------|
+| `e2b.api_key` | 空 | E2B API キー。環境変数 `E2B_API_KEY` でも設定可 |
+| `e2b.api_url` | 空 | セルフホスト E2B のエンドポイント。環境変数 `E2B_API_URL` でも設定可 |
+| `e2b.sandbox_url` | 空 | サンドボックスプロキシの URL。環境変数 `E2B_SANDBOX_URL` でも設定可 |
+| `e2b.template` | 空 | 既定の E2B テンプレート ID |
+
+読み取り専用のテンプレート確認では、E2B のビルド状態または CubeSandbox が返すテンプレートの状態から利用可否を判定します。サンドボックスは作成しません。
+
+Cloud の設定で「モデルとサービス → 実行環境」を開きます。**OpenSandbox** を選んで保存すると、プラットフォームの有料サンドボックスに切り替わります。**E2B** を選んで自分の API キーを保存した場合は E2B のアカウントに課金され、LangBot のクレジットは消費しません。どちらにもワークスペースのセッション数制限が適用されます。
+
+運営者は `box.admission.workspace_backends: [e2b]` で独自アカウントを有効にします。両方のエンドポイントで HTTPS のポート 443 を使用し、`workspace_e2b_allowed_hosts`（既定値は `api.e2b.app` と `*.e2b.app`）に一致する必要があります。他の接続先には運営者の承認が必要です。接続先を変更するときはキーを再入力してください。
+
+### コマンド制限時間
+
+「設定 → モデルとサービス → 実行環境」で「ワークスペースの上限」を開きます。「コマンド制限時間（秒）」が編集可能な場合は、1 から表示された上限までの整数を入力できます。空欄にして保存すると既定値に戻ります。例えば 45 秒に設定すると、180 秒を指定したコマンドは最大 45 秒、8 秒を指定したコマンドは最大 8 秒実行できます。
+
+Cloud のポリシー `box.admission.max_timeout_sec` の既定値は 120 秒です。セキュリティプロファイルや管理者の `box.workspace_limit_caps.timeout_sec` により、上限がさらに短くなる場合があります。コマンドがタイムアウトすると、セッションのアイドル時間に関係なくサンドボックスがリセットされます。E2B はゼロ以外の終了コードも実行結果に保持するため、コマンドの失敗とタイムアウト、接続エラーを区別できます。
+
+### 公式サンドボックスの料金
+
+起動前にワークスペース所有者の Space クレジット残高を確認します。最低残高に満たない場合や残高を確認できない場合は、新規に起動できません。すでに紐付けられたセッションからは引き続き結果をエクスポートできます。
+
+通常の公式サンドボックスは、既定で 300 秒間使用されないと Box が回収します。無関係なチャットメッセージでこの時間は延長されません。プロバイダー側の回収期限には余裕を持たせています。一時停止中は課金されません。元のサンドボックスが消失した場合、新しい実行では空のサンドボックスを取得できます。元の環境に紐付いた実行が自動で切り替わったり、コマンドが再実行されたりすることはありません。必要なファイルは回収前にエクスポートしてください。
+
+起動時に CPU とメモリの割り当てを確認できなかった場合、その起動に対するサンドボックス利用料は発生しません。
+
+Space は CPU とメモリの利用料を稼働秒数に応じて所有者の残高から差し引きます。実行環境の画面でリソース構成、概算料金、最低課金時間を確認できます。既定のメモリは 1 vCPU あたり 2 GiB です。マネージド E2B の最低課金時間は最初の計測区間に適用されます。マネージド OpenSandbox では同じサンドボックスの累計稼働時間に一度だけ適用されます。一時停止中は無料で、再開後は差額のみを精算します。最低課金時間が 10 秒の場合、1 秒稼働して一時停止し、再開後に 9 秒稼働すると、合計 10 秒分の料金になります。一時停止中の計算環境は既定で最長 120 秒間保持されます。この時間は `box.limits.opensandbox_pause_ttl_sec`（0–3600）で個別に設定でき、稼働中サンドボックスの 300 秒のアイドル回収には制限されません。空き容量が少ない場合は早めに回収されることがあります。再割り当て後は新たに最低課金時間が適用されます。独自 E2B とセルフホストのオープンソース版では、Space のサンドボックス料金は発生しません。
+
+管理ファイルプールでは、ファイルは最終利用から 1 時間保持されます（`box.limits.managed_workspace_ttl_sec`）。各ボリュームの上限は 4 GiB、予約容量の既定値はワークスペースで 40 GiB、ノードで 64 GiB です（`workspace_disk_quota_mb`、`node_disk_quota_mb`）。上限に達すると、安全に解放できる未使用のボリュームを最終利用の古い順に回収します。ワークスペースの上限に達した場合、回収対象はそのワークスペースに限られます。対象がない場合や回収に失敗した場合、または上限の引き下げ後も予約量が上限を超える場合は、新規割り当てを拒否します。ストレージは課金されません。ネットワーク切替後もファイルは残り、リセットで削除されるのはアシスタントのボリュームだけです。
+
+## ネットワーク専用転送とアップグレード
+
+Core と Box 間のファイル転送（添付ファイル、明示的エクスポート、Skill パッケージと草稿）はすべて認証済みネットワーク RPC で行われます。Core/Box の共有ディレクトリ、任意の `host_path` マウント、MCP stdio の `host_path`、および `local_mounts` はサポートされなくなりました。
+
+- **旧設定キーの互換処理**：設定ファイルや環境変数に残った `file_transfer_mode`、`workspace_mode`、`local_mounts`、`local.{host_root,default_workspace,allowed_mount_roots,skills_root}` は警告を出して無視され、起動を妨げません。
+- **旧共有ワークスペースのデータ**：`<host_root>/default/tenants/` 配下のファイルは削除されません。Box Runtime は起動時に空でない旧ディレクトリを検出するとパスを警告出力します。必要なファイルは手動でバックアップまたは再アップロードしてください。
+- **個別設定の旧フィールド**：MCP の `box.host_path` や Runner の `mounts` は該当項目のみ明示的にエラーとなり、他機能には影響しません。これらの設定を削除し、`npx`/`uvx` 等のパッケージベースコマンドまたはリモート HTTP/SSE MCP サーバーをご利用ください。
+
+## Docker Compose デプロイ
+
+Docker Compose では、サンドボックス設定は `langbot` サービス側に記述します。LangBot は起動時に INIT RPC で設定を `langbot_box` に転送します。`langbot` 自身に Box ボリュームをマウントする必要はなく、`langbot_box` のみ自身の `LANGBOT_BOX_DATA_DIR` と `docker.sock` をマウントします。
+
+```yaml
+services:
+  langbot_box:
+    image: rockchin/langbot:latest
+    container_name: langbot_box
+    profiles: ["box", "all"]
+    volumes:
+      - ${LANGBOT_BOX_ROOT:-${PWD}/data/box}:${LANGBOT_BOX_ROOT:-${PWD}/data/box}
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - LANGBOT_BOX_DATA_DIR=${LANGBOT_BOX_ROOT:-${PWD}/data/box}/runtime
+    command: ["uv", "run", "--no-sync", "-m", "langbot_plugin.cli.__init__", "box"]
+
+  langbot:
+    image: rockchin/langbot:latest
+    volumes:
+      - ./data:/app/data
+    environment:
+      - SKILLS__ROOT=${LANGBOT_SKILLS_ROOT:-/app/data/skills}
+      - BOX__DOCKER__CPU_LIMIT_ENABLED=${LANGBOT_BOX_DOCKER_CPU_LIMIT_ENABLED:-true}
+```
+
+<Warning>
+`langbot_box` は Docker daemon にアクセスします。`docker.sock` のマウントは信頼できる環境でのみ行い、`LANGBOT_BOX_DATA_DIR` のパスをホストと `langbot_box` コンテナ内で一致させてください。
+</Warning>
+
+外部の Box Runtime（リモートホストなど）に接続する場合は `box.runtime.endpoint` で URL を指定します：
+
+```yaml
+box:
+  runtime:
+    endpoint: 'ws://192.168.1.10:5410'
+```
+
+## 環境変数
+
+| 環境変数 | 対応する設定 |
+|----------|----------|
+| `BOX__ENABLED` | `box.enabled` |
+| `BOX__BACKEND` | `box.backend` |
+| `BOX__LOCAL__PROFILE` | `box.local.profile` |
+| `BOX__LOCAL__IMAGE` | `box.local.image` |
+| `BOX__LOCAL__WORKSPACE_QUOTA_MB` | `box.local.workspace_quota_mb` |
+| `BOX__DOCKER__CPU_LIMIT_ENABLED` | `box.docker.cpu_limit_enabled` |
+| `BOX__E2B__API_KEY` | `box.e2b.api_key` |
+| `BOX__E2B__API_URL` | `box.e2b.api_url` |
+| `BOX__E2B__SANDBOX_URL` | `box.e2b.sandbox_url` |
+| `BOX__E2B__TEMPLATE` | `box.e2b.template` |
+
+<Note>
+`langbot_box` サービス側には `BOX__*` を設定しないでください。Box Runtime はこれらを直接読みません——設定は LangBot から INIT RPC 経由で渡されます。`langbot_box` 自身が参照するのは `LANGBOT_BOX_DATA_DIR`、`LANGBOT_BOX_INSTANCE_ID`、`LANGBOT_BOX_CONTROL_TOKEN` です。
+</Note>

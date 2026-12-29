@@ -1,10 +1,10 @@
-import { useRef, useState } from "react";
-import { Loader2, Rss } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { Archive, Loader2, Rss } from "lucide-react";
 import { api, LinkerError, type ImportResult, type ProfileImportResult, type Status } from "../api";
-import { useApp } from "../state";
+import { goTo, useApp } from "../state";
 import { useT } from "../i18n";
 import { skipText } from "../skip";
-import { Modal, useToast } from "./ui";
+import { Checkbox, Modal, useToast } from "./ui";
 import { ProfileImportPreview, takenByDefault } from "./ProfileImportPreview";
 import { isAutoGroup, mainGroup } from "../simple";
 
@@ -13,6 +13,18 @@ import { isAutoGroup, mainGroup } from "../simple";
 export function subscriptionURL(text: string): string | undefined {
   const s = text.trim();
   return /^https?:\/\/\S+$/i.test(s) && !/^https?:\/\/[^/@\s]+:[^/@\s]+@/i.test(s) ? s : undefined;
+}
+
+// A Linker backup, encrypted or not, chosen or pasted where lines are
+// imported: it is restored on its own page.
+export function isLinkerBackup(text: string): boolean {
+  if (!text.includes("linker-backup")) return false;
+  try {
+    const format = JSON.parse(text.replace(/^\uFEFF/, ""))?.format;
+    return format === "linker-backup" || format === "linker-backup-encrypted";
+  } catch {
+    return false;
+  }
 }
 
 // A short name for a subscription from its address: the host without www.
@@ -45,7 +57,24 @@ export function ImportDialog({ onClose, onDone, onSubscribe }: { onClose: () => 
   const configuration = format !== "nodes";
   const [override, setOverride] = useState<string[]>([]);
   const [keep, setKeep] = useState<boolean>(); // the person's own rules; undefined: as the daemon decides
-  const changeText = (value:string) => {setText(value);setPreview(undefined);setCounts(undefined);setOverride([]);setKeep(undefined);};
+  // A chosen backup's content is not shown: it can hold credentials.
+  const [backupFile, setBackupFile] = useState(false);
+  const isBackup = useMemo(() => backupFile || isLinkerBackup(text), [backupFile, text]);
+  const chooseFile = async (f: File) => {
+    // An encrypted backup may be bigger than anything else that is read here.
+    if (f.size > 16 * 1024 * 1024 + 4096) return toast.fail(t("backup.tooLarge"));
+    try {
+      const value = await f.text();
+      if (isLinkerBackup(value)) {
+        changeText("");
+        setBackupFile(true);
+      } else if (f.size > 8 * 1024 * 1024) toast.fail(t("backup.tooLarge"));
+      else changeText(value);
+    } catch {
+      toast.fail(t("backup.readFailed"));
+    }
+  };
+  const changeText = (value:string) => {setBackupFile(false);setText(value);setPreview(undefined);setCounts(undefined);setOverride([]);setKeep(undefined);};
   const [busy, setBusy] = useState(false);
   const sub = subscriptionURL(text);
   const run = async (dry: boolean) => {
@@ -79,10 +108,10 @@ export function ImportDialog({ onClose, onDone, onSubscribe }: { onClose: () => 
       onClose={onClose}
       footer={
         <>
-          <button className="btn-ghost" disabled={!text.trim() || busy} onClick={() => run(true)}>
+          <button className="btn-ghost" disabled={!text.trim() || busy || isBackup} onClick={() => run(true)}>
             {t("imp.preview")}
           </button>
-          <button className="btn-primary" disabled={!text.trim() || busy || (configuration && !preview) || (!configuration && !!preview && !preview.imported.length && !!preview.skipped?.length)} onClick={() => run(false)}>
+          <button className="btn-primary" disabled={!text.trim() || busy || isBackup || (configuration && !preview) || (!configuration && !!preview && !preview.imported.length && !!preview.skipped?.length)} onClick={() => run(false)}>
             {busy && <Loader2 size={13} className="animate-spin" />} {t("imp.import")}
           </button>
         </>
@@ -93,7 +122,7 @@ export function ImportDialog({ onClose, onDone, onSubscribe }: { onClose: () => 
       {/* No accept filter: what is in the file decides (links, base64, Clash,
           Surge, sing-box JSON), and macOS greys out every file a filter leaves
           out, a subscription a browser saved without an extension among them. */}
-      <input ref={file} type="file" className="hidden" aria-label={t("imp.file")} onChange={async e => {const selected=e.target.files?.[0];if(selected){if(selected.size>8*1024*1024){toast.fail(t("backup.tooLarge"));}else{try{changeText(await selected.text());}catch{toast.fail(t("backup.readFailed"));}}}e.target.value="";}}/>
+      <input ref={file} type="file" className="hidden" aria-label={t("imp.file")} onChange={async e => {const selected=e.target.files?.[0];if(selected)await chooseFile(selected);e.target.value="";}}/>
       {configuration && <p className="mb-2 text-[12px] text-warn" role="status">{t("imp.replace",{format})}</p>}
       <textarea
         autoFocus
@@ -105,6 +134,24 @@ export function ImportDialog({ onClose, onDone, onSubscribe }: { onClose: () => 
           changeText(e.target.value);
         }}
       />
+      {isBackup && (
+        <div className="mt-3 flex items-start gap-2.5 rounded-lg bg-accent/[0.08] p-3 text-[12px]" role="status" data-linker-backup>
+          <Archive size={14} className="mt-0.5 shrink-0 text-accent2" />
+          <div className="min-w-0 flex-1">
+            <div className="font-medium">{t("reason.import.linker_backup")}</div>
+            <div className="mt-0.5 text-muted">{t("backup.fromImport", { page: t("backup.title"), button: t("backup.import") })}</div>
+          </div>
+          <button
+            className="btn-primary h-7 shrink-0 px-2.5 text-[12px]"
+            onClick={() => {
+              onClose();
+              goTo("backups");
+            }}
+          >
+            {t("backup.open")}
+          </button>
+        </div>
+      )}
       {sub && (
         <div className="mt-3 flex items-start gap-2.5 rounded-lg bg-accent/[0.08] p-3 text-[12px]" role="status">
           <Rss size={14} className="mt-0.5 shrink-0 text-accent2" />
@@ -157,12 +204,14 @@ export function AddSubscriptionDialog({ onClose, onDone, initialURL = "" }: { on
   // Optional, folded: for a provider that answers only some clients.
   const [ua, setUA] = useState("");
   const [via, setVia] = useState("");
+  // Off by default: the provider's rules and groups too (a Clash config).
+  const [rg, setRG] = useState(false);
   const [more, setMore] = useState(false);
   const submit = async () => {
     setBusy(true);
     try {
       const n = name.trim() || fallback;
-      const ch = await api.addSubscription({ name: n, url: url.trim(), group, interval: "12h", user_agent: ua.trim() || undefined, update_via: via || undefined });
+      const ch = await api.addSubscription({ name: n, url: url.trim(), group, interval: "12h", user_agent: ua.trim() || undefined, update_via: via || undefined, rules_and_groups: rg || undefined });
       await refresh();
       toast.ok(ch.selected ? t("sub.addedSelected", { name: n, line: lineName(status, ch.selected.member, t("home.auto")) }) : t("sub.addedToast", { name: n }));
       onDone();
@@ -210,6 +259,13 @@ export function AddSubscriptionDialog({ onClose, onDone, initialURL = "" }: { on
               <option value="system_proxy">{t("subEdit.viaSystem")}</option>
             </select>
             <span className="mt-1 block text-[11px] text-muted">{t("subEdit.viaNote")}</span>
+          </label>
+          <label className="mt-3 flex items-start gap-2">
+            <Checkbox className="mt-0.5" checked={rg} data-sub-add-rg onChange={(e) => setRG(e.target.checked)} />
+            <span>
+              <span className="block">{t("subEdit.rgSwitch")}</span>
+              <span className="mt-0.5 block text-[11px] text-muted">{t("subEdit.rgNote")}</span>
+            </span>
           </label>
         </details>
       </div>

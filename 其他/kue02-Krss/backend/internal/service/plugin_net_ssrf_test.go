@@ -143,7 +143,7 @@ func TestPluginNet_RedirectToDeclaredButUngrantedHost(t *testing.T) {
 	svc := service.NewPluginNetService(r,
 		service.WithPluginNetAllowPrivate(true),
 		service.WithPluginNetTimeout(2*time.Second),
-		service.WithPluginNetAuthorizer(func(_ context.Context, _ string, host string) error {
+		service.WithPluginNetAuthorizer(func(_ context.Context, _ string, host, _ string) error {
 			if host == "declared.example" {
 				return service.ErrPluginHostNotGranted
 			}

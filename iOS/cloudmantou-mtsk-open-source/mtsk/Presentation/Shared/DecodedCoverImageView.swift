@@ -307,10 +307,14 @@ struct DecodedCoverImageView<Placeholder: View>: View {
         guard let coverDependencies else { return }
         if let raw = validRawURL,
            RemoteCoverPipeline.dataFromDataURL(raw) == nil,
-           let cachedPath = await coverDependencies.coverStore.cachedPath(forRemoteURL: CoverRequestReference.strippedURL(raw)),
-           let cached = await decodedImage(contentsOfFile: cachedPath) {
-            commit(cached, loadID: currentID)
-            return
+           let cachedPath = await coverDependencies.coverStore.cachedPath(forRemoteURL: CoverRequestReference.strippedURL(raw)) {
+            if let cached = await decodedImage(contentsOfFile: cachedPath) {
+                commit(cached, loadID: currentID)
+                return
+            }
+            // 缓存文件解码失败（坏图/占位图）：删坏文件 + 负缓存，
+            // 不让同一坏文件每次出现都反复解码；下方管线在负缓存期直接落空。
+            await coverDependencies.coverStore.discardUndecodableCover(atPath: cachedPath)
         }
 
         guard let rawURL = validRawURL,
@@ -340,6 +344,8 @@ struct DecodedCoverImageView<Placeholder: View>: View {
         case .cachedFile(let cachedPath, let cacheSalt):
             if let image = await decodedImage(contentsOfFile: cachedPath, cacheSalt: cacheSalt) {
                 commit(image, loadID: currentID)
+            } else if !Task.isCancelled {
+                await coverDependencies.coverStore.discardUndecodableCover(atPath: cachedPath)
             }
         }
     }

@@ -196,6 +196,25 @@ describe("createPluginBridge", () => {
     expect(targetOrigin).toBe("*");
   });
 
+  it("①-1b host:init 带当前订阅上下文 feed；未传时不出现 feed 字段", () => {
+    const withFeed = setup({
+      feed: { id: "f1", title: "B站", url: "https://b", type: "rss" },
+    });
+    withFeed.bridge.sendInit();
+    const [withMessage] = withFeed.frame.postMessage.mock.calls[0]!;
+    expect(withMessage.payload.feed).toEqual({
+      id: "f1",
+      title: "B站",
+      url: "https://b",
+      type: "rss",
+    });
+
+    const without = setup();
+    without.bridge.sendInit();
+    const [plainMessage] = without.frame.postMessage.mock.calls[0]!;
+    expect(plainMessage.payload).not.toHaveProperty("feed");
+  });
+
   it("①-2 主题别名：暗色 accent 取 accent-ink，缺失的 card 退回 surface", () => {
     document.documentElement.style.setProperty("--accent", "#000000");
     document.documentElement.style.setProperty("--accent-foreground", "#ffffff");

@@ -358,7 +358,7 @@ struct DiscoverCollections<TrailingActions: View>: View {
                     .accessibilityIdentifier("dengxia.discover.hero.\(index)")
                     .frame(width: pageWidth)
                     .background(GeometryReader { proxy in
-                        Color.clear.preference(key: CollectionHeroOffsetKey.self,
+                        Color.clear.preference(key: HorizontalPageOffsetKey.self,
                                                value: [index: proxy.frame(in: .named("dengxia.hero")).minX])
                     })
                 }
@@ -366,9 +366,9 @@ struct DiscoverCollections<TrailingActions: View>: View {
             .padding(.vertical, heroVerticalPadding)
         }
         .coordinateSpace(name: "dengxia.hero")
-        .modifier(CollectionPagingIfAvailable())
+        .modifier(HorizontalPagingIfAvailable())
         .reservesHomeSwipe()
-        .onPreferenceChange(CollectionHeroOffsetKey.self) { offsets in
+        .onPreferenceChange(HorizontalPageOffsetKey.self) { offsets in
             if let nearest = offsets.min(by: { abs($0.value) < abs($1.value) })?.key, nearest != heroPage {
                 heroPage = nearest
             }
@@ -603,24 +603,6 @@ struct DiscoverCollections<TrailingActions: View>: View {
         var parts = [item.author, item.status, item.category].compactMap { $0?.nonEmptySingleLine }
         if includeWordCount, let words = item.wordCount?.nonEmptySingleLine { parts.append(words) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-}
-
-private struct CollectionHeroOffsetKey: PreferenceKey {
-    static var defaultValue: [Int: CGFloat] = [:]
-    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
-        value.merge(nextValue()) { $1 }
-    }
-}
-
-/// iOS 17 起按页吸附；更早的系统自由滑动。
-private struct CollectionPagingIfAvailable: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 17.0, *) {
-            content.scrollTargetBehavior(.paging)
-        } else {
-            content
-        }
     }
 }
 

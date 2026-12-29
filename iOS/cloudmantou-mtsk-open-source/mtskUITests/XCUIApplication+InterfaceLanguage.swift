@@ -5,7 +5,7 @@ extension XCUIApplication {
     @MainActor
     func dockItem(_ identifier: String) -> XCUIElement {
         let names = ["home.dock.bookshelf": "书架", "home.dock.discover": "发现",
-                     "home.dock.stats": "统计", "home.dock.settings": "设置",
+                     "home.dock.recommend": "推荐", "home.dock.stats": "统计", "home.dock.settings": "设置",
                      "home.dock.search": "搜索", "home.dock.add": "添加书籍"]
         return tabBars.firstMatch.buttons
             .matching(NSPredicate(format: "identifier == %@ OR label == %@", identifier, names[identifier] ?? identifier))

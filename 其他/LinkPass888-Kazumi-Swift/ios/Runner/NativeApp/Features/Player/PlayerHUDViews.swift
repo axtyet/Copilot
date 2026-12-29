@@ -221,19 +221,6 @@ struct PlayerToastBubble: View {
     }
 }
 
-struct PlayerHUDToastBubble: View {
-    var message: String
-
-    var body: some View {
-        Text(message)
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .playerGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-}
-
 struct PlayerTopToastView: View {
     var surface: PlayerSurfaceModel
 

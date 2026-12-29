@@ -12,6 +12,7 @@ import SharedAssets
 import SwiftUI
 
 struct HomeView: View {
+    private var posterEnvironment = PosterGridEnvironment()
     private let usesPersistedPlatformSelection: Bool
 
     @Environment(AppFavoriteModel.self) private var favoriteModel
@@ -131,6 +132,7 @@ private extension HomeView {
 
     func homeScrollView(containerSize: CGSize, safeAreaInsets: EdgeInsets) -> some View {
         let containerWidth = containerSize.width
+        let posterMetrics = posterEnvironment.metrics(in: containerWidth)
         let featuredCardWidth = featuredRoomCardWidth(for: containerWidth)
         let compactCardWidth = compactRoomCardWidth(for: containerWidth)
         // Use the selection/catalog, not the number of completed requests, so
@@ -138,7 +140,7 @@ private extension HomeView {
         let showsSingleSource = viewModel.selectedPluginId != nil || viewModel.platformOptions.count == 1
         let gridColumnCount = showsSingleSource ? homeGridColumnCount(for: containerWidth) : nil
         let pluginCardWidth = gridColumnCount.map { columns in
-            (containerWidth - AppConstants.Spacing.xl * 2
+            (containerWidth - posterMetrics.horizontalPadding * 2
                 - AppConstants.Spacing.md * CGFloat(columns - 1)) / CGFloat(columns)
         } ?? featuredCardWidth
         let hasConfiguredHomeSources = !pluginAvailability.installedPluginIds.isEmpty
@@ -185,6 +187,7 @@ private extension HomeView {
                         cardWidth: pluginCardWidth,
                         safeAreaInsets: safeAreaInsets,
                         gridColumnCount: gridColumnCount,
+                        posterMetrics: posterMetrics,
                         namespace: roomTransitionNamespace,
                         onSelect: { room, rooms, sourceID in
                             openRoom(room, rooms: rooms, mode: .direct, transitionSourceID: sourceID)
@@ -199,6 +202,7 @@ private extension HomeView {
                         cardWidth: pluginCardWidth,
                         safeAreaInsets: safeAreaInsets,
                         gridColumnCount: gridColumnCount,
+                        posterMetrics: posterMetrics,
                         namespace: roomTransitionNamespace,
                         onSelect: { room, rooms, sourceID in
                             openRoom(room, rooms: rooms, mode: .direct, transitionSourceID: sourceID)
@@ -210,7 +214,12 @@ private extension HomeView {
                     HomeRoomSectionsLoading(
                         featuredCardWidth: featuredCardWidth,
                         compactCardWidth: compactCardWidth,
-                        safeAreaInsets: safeAreaInsets
+                        safeAreaInsets: safeAreaInsets,
+                        posterMetrics: posterMetrics,
+                        showsSingleSource: showsSingleSource,
+                        posterSources: viewModel.platformOptions.filter {
+                            viewModel.selectedPluginId == nil || $0.pluginId == viewModel.selectedPluginId
+                        }.prefix(2).map { PlatformHostBehavior.isOnDemand($0.liveType) }
                     )
                     .modifier(HomeAfterFavoritesPadding(whenEmpty: -44))
                 }
@@ -223,6 +232,7 @@ private extension HomeView {
                     )
                 }
             }
+            .environment(\.homePageMargin, posterMetrics.horizontalPadding)
             .frame(width: containerWidth)
             .padding(.leading, safeAreaInsets.leading)
             .padding(.trailing, safeAreaInsets.trailing)
@@ -261,7 +271,8 @@ private extension HomeView {
     }
 
     func featuredRoomCardWidth(for containerWidth: CGFloat) -> CGFloat {
-        min(max((containerWidth - 52) / 1.72, 164), 300)
+        let available = containerWidth - 2 * PosterGridMetrics.pageMargin(for: containerWidth)
+        return min(max((available - AppConstants.Spacing.md) / 1.72, 164), 300)
     }
 
     func homeGridColumnCount(for containerWidth: CGFloat) -> Int {
@@ -270,7 +281,8 @@ private extension HomeView {
     }
 
     func compactRoomCardWidth(for containerWidth: CGFloat) -> CGFloat {
-        min(max((containerWidth - 56) / 2.05, 156), 240)
+        let available = containerWidth - 2 * PosterGridMetrics.pageMargin(for: containerWidth)
+        return min(max((available - AppConstants.Spacing.lg) / 2.05, 156), 240)
     }
 
     @ViewBuilder

@@ -62,6 +62,10 @@ type moduleMeta struct {
 	// (to tell people about each version once).
 	Next     bool   `json:"next,omitempty"`
 	NextHash string `json:"next_hash,omitempty"`
+	// Sub: the module is this subscription's rules and groups
+	// (rules_and_groups); its content follows the subscription's updates
+	// and there is no file (subrouting.go).
+	Sub string `json:"subscription,omitempty"`
 }
 
 // moduleFile is what modules/<name>.json and .next.json hold.
@@ -82,6 +86,8 @@ type modPreview struct {
 type modView struct {
 	lines   []string
 	leftOut []string
+	// skipped: a subscription's parts not taken, as of this build.
+	skipped []profile.ModuleSkip
 }
 
 func (s *Service) moduleDir() string { return filepath.Join(s.home, "modules") }
@@ -148,7 +154,19 @@ func (s *Service) findModule(name string) (int, error) {
 func (s *Service) moduleLayers(p *profile.Profile) []layer {
 	view := map[string]modView{}
 	var out []layer
+	sr := s.newSubRouter(p)
 	for _, m := range s.st.Modules {
+		if m.Sub != "" {
+			if !m.Enabled || s.subOut[m.Name] != "" {
+				continue
+			}
+			l, v, ok := sr.layer(m)
+			if ok {
+				view[m.Name] = v
+				out = append(out, l)
+			}
+			continue
+		}
 		mod := s.module(m.Name)
 		if !m.Enabled || mod == nil {
 			continue
@@ -158,6 +176,7 @@ func (s *Service) moduleLayers(p *profile.Profile) []layer {
 		out = append(out, l)
 	}
 	s.modView = view
+	s.subSets, s.subGroups, s.subDetached = sr.sets, sr.groups, sr.detached
 	return out
 }
 
@@ -778,6 +797,9 @@ func (s *Service) applyModuleUpdate(req api.ModuleApply) (api.Change, error) {
 func (s *Service) CheckModule(ctx context.Context, req api.ModuleRef) (api.ModulePreview, error) {
 	s.mu.Lock()
 	i, err := s.findModule(req.Name)
+	if err == nil && s.st.Modules[i].Sub != "" {
+		err = subModuleErr(s.st.Modules[i], "is updated with its subscription: `linker sub update`")
+	}
 	if err != nil {
 		s.mu.Unlock()
 		return api.ModulePreview{}, err
@@ -903,6 +925,9 @@ func (s *Service) RemoveModule(req api.ModuleRef) (api.Change, error) {
 	if err != nil {
 		return api.Change{}, err
 	}
+	if m := s.st.Modules[i]; m.Sub != "" {
+		return api.Change{}, subModuleErr(m, "goes when the subscription stops bringing its rules and groups: `linker sub set --name "+m.Sub+" --no-rules-and-groups`")
+	}
 	sm := sum(api.SumModuleRemoved, "module %s removed", "name", req.Name)
 	ch, err := s.changeModules(sm, req.DryRun, func() { s.st.Modules = slices.Delete(s.st.Modules, i, i+1) })
 	if err != nil || req.DryRun {
@@ -965,6 +990,10 @@ func (s *Service) Modules(secrets bool) api.ModuleList {
 	s.layerFixup() // the rules as used now
 	out := api.ModuleList{Modules: []api.ModuleInfo{}}
 	for _, m := range s.st.Modules {
+		if m.Sub != "" {
+			out.Modules = append(out.Modules, s.subModuleInfo(m))
+			continue
+		}
 		mod := s.module(m.Name)
 		info := api.ModuleInfo{Name: m.Name, Description: m.Description, Source: moduleSourceText, Remote: m.URL != "", Interval: m.Interval,
 			Enabled: m.Enabled, Via: m.Via, Rules: []string{}, Skipped: m.Skipped, Added: m.Added, Updated: m.Updated, Checked: m.Checked,

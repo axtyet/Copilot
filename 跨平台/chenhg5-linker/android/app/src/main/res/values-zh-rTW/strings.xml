@@ -41,9 +41,8 @@
     <string name="onb_pick_other">換一條線路</string>
     <string name="widget_description">是否已連線、目前線路，以及一個開關。</string>
     <string name="rules_search">搜尋規則</string>
-    <string name="read_only_here">這裡只能檢視，請在電腦上的 Linker 中修改。</string>
-    <string name="module_on">開</string>
-    <string name="module_off">關</string>
+    <string name="rules_hint">從上往下比對，先符合的生效。點一條規則可以編輯、移動或刪除。</string>
+    <string name="mod_on_computer">新增和刪除模組請在電腦上的 Linker 裡操作。</string>
     <string name="shortcut_mode_rule">規則模式</string>
     <string name="shortcut_mode_global">全域模式</string>
     <string name="shortcut_mode_direct">直連模式</string>
@@ -54,4 +53,6 @@
     <string name="scan_open_settings">開啟設定</string>
     <string name="scan_no_camera">這支手機沒有可用的相機。</string>
     <string name="scan_not_linker">這個 QR Code 裡沒有訂閱網址或線路。</string>
+    <!-- Requests: routing a site while its app is routed on its own. -->
+    <string name="req_app_first">這個應用程式在「應用程式」頁有自己的設定，會優先生效；臨時的選擇比兩者都優先。</string>
 </resources>

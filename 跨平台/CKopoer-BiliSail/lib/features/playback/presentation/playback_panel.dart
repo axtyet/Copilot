@@ -5,7 +5,6 @@ import '../../../shared/ui/recommendation_playback_scope.dart';
 import '../../../domain/recommendation_playback_context.dart';
 import '../../../domain/playback_network.dart';
 
-import 'package:bili_danmaku/bili_danmaku.dart';
 import 'package:bili_player/bili_player.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -54,6 +53,7 @@ import '../domain/playback_repository.dart';
 import '../domain/content_playback.dart';
 import 'player_settings_dialog.dart';
 import 'player_danmaku_dialog.dart';
+import 'player_danmaku_overlay.dart';
 import 'player_more_dialog.dart';
 import 'mobile_player_controls.dart';
 import '../application/player_screenshot.dart';
@@ -1254,13 +1254,25 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
         child: child,
         builder: (context, controller, local) => controller == null || !_active
             ? local!
-            : CastingPlayerView(
-                controller: controller,
-                seekSeconds: widget.settings.shortcuts.seekSeconds,
-                pageCommands: _pageCommands,
-                fullScreen: fullScreen,
-                onDevices: () => unawaited(_openCasting(context)),
-                onFullScreen: fullScreen ? _exitFullScreen : _enterFullScreen,
+            : ValueListenableBuilder(
+                valueListenable: _navigation,
+                builder: (context, navigation, _) => CastingPlayerView(
+                  controller: controller,
+                  seekSeconds: widget.settings.shortcuts.seekSeconds,
+                  pageCommands: _pageCommands,
+                  fullScreen: fullScreen,
+                  onDevices: () => unawaited(_openCasting(context)),
+                  onFullScreen: fullScreen ? _exitFullScreen : _enterFullScreen,
+                  windowNavigation:
+                      navigation != null && navigation.replacesWindowButtons
+                      ? PlaybackNavigationButtons(
+                          onBack: fullScreen
+                              ? _exitFullScreen
+                              : () => _navigateFromPlayer(navigation.onBack),
+                          onHome: () => _navigateFromPlayer(navigation.onHome),
+                        )
+                      : null,
+                ),
               ),
       );
 
@@ -1400,12 +1412,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
                             widget.danmakuComposerBuilder == null
                             ? null
                             : (context) => _buildDanmakuComposer(context),
-                        danmakuOverlayBuilder:
-                            widget.danmakuOverlayBuilder == null
-                            ? null
-                            : (context) =>
-                                  widget.danmakuOverlayBuilder?.call(context) ??
-                                  const SizedBox.shrink(),
+                        danmakuOverlayBuilder: _externalDanmakuBuilder,
                         pageCommands: _pageCommands,
                         navigation: _navigation,
                         onNavigate: _navigateFromPlayer,
@@ -1708,6 +1715,8 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
               window: widget.window,
               controlsVisible: _controlsVisible,
               settings: _settings,
+              onToggleComments: () => widget.onToggleComments(),
+              danmakuOverlayBuilder: _externalDanmakuBuilder,
               systemPip: _systemPip,
               onRestore: () => unawaited(_exitMiniPlayer()),
               onClose: () {
@@ -1985,6 +1994,14 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     ),
   );
 
+  // Overlay entries can outlive the widget configuration that opened them.
+  WidgetBuilder? get _externalDanmakuBuilder =>
+      widget.danmakuOverlayBuilder == null
+      ? null
+      : (context) =>
+            widget.danmakuOverlayBuilder?.call(context) ??
+            const SizedBox.shrink();
+
   Widget _buildDanmakuComposer(BuildContext context) {
     final generation = _session.sourceGeneration;
     final epoch = _session.sessionEpoch();
@@ -2014,6 +2031,31 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   void _navigateFromPlayer(VoidCallback action) {
     _shortcuts.cancel();
     _dismissMiniPlayer();
+    final navigation = _navigation.value;
+    if (_fullScreen &&
+        navigation != null &&
+        navigation.replacesWindowButtons &&
+        action == navigation.onHome) {
+      // Activating another AppKit tab during the native fullscreen transition
+      // can change which window receives the exit. Wait for its owner first.
+      if (_fullScreenRequest == null) return;
+      final window = widget.window;
+      final generation = _session.sourceGeneration;
+      _dismissFullScreen();
+      unawaited(
+        _windowState.commands.then((_) {
+          if (mounted &&
+              _active &&
+              widget.window == window &&
+              _fullScreenRequest == null &&
+              _session.sourceGeneration == generation &&
+              _navigation.value?.replacesWindowButtons == true) {
+            action();
+          }
+        }),
+      );
+      return;
+    }
     _dismissFullScreen();
     action();
   }
@@ -2882,35 +2924,6 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
     return _cachedControlsLayout = _ControlsLayout(inputs);
   }
 
-  Widget _buildDanmakuOverlay(AppSettings settings) {
-    final session = widget.session;
-    final overlay = Opacity(
-      opacity: settings.danmakuOpacity,
-      child: switch (widget.danmakuOverlayBuilder) {
-        final builder? => Builder(builder: builder),
-        null when session.isLive => const SizedBox.shrink(),
-        null => DanmakuOverlay(
-          controller: session.danmaku,
-          // Control fades must not move bottom comments or remove active lanes.
-          bottomInset: 48,
-        ),
-      },
-    );
-    final output = switch (session.engine) {
-      VideoOutputSource source => source.videoOutput,
-      _ => null,
-    };
-    if (output case VideoFrameReadiness readiness) {
-      return ValueListenableBuilder<bool>(
-        valueListenable: readiness.frameReady,
-        child: overlay,
-        builder: (context, ready, child) =>
-            ready ? child ?? const SizedBox.shrink() : const SizedBox.shrink(),
-      );
-    }
-    return overlay;
-  }
-
   Widget _buildPlayer(BuildContext context) {
     final session = widget.session;
     final featured = FeaturedPagingScope.maybeOf(context);
@@ -3120,6 +3133,18 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                         hasOverlayToggle: overlayToggle != null,
                       );
                       final smallWindow = layout.compact && !widget.fullScreen;
+                      Widget restorePicture() => ValueListenableBuilder(
+                        valueListenable: widget.picture,
+                        builder: (context, value, _) =>
+                            value == PlayerPictureController.identity
+                            ? const SizedBox.shrink()
+                            : FilledButton.tonal(
+                                key: const ValueKey('player-restore-picture'),
+                                onPressed: widget.picture.reset,
+                                child: const Text('还原画面'),
+                              ),
+                      );
+
                       Widget header([
                         _HeaderConstraints? space,
                       ]) => _PlaybackViewers(
@@ -3196,16 +3221,13 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                 ),
                               ),
                             ?featuredPicture?.preview,
-                            if (widget.active &&
-                                settings.danmakuEnabled &&
-                                !session.isResolving &&
-                                session.media != null &&
-                                session.error == null &&
-                                snapshot.phase != PlaybackPhase.idle &&
-                                snapshot.phase != PlaybackPhase.opening &&
-                                snapshot.phase != PlaybackPhase.failed &&
-                                snapshot.phase != PlaybackPhase.disposed)
-                              _buildDanmakuOverlay(settings),
+                            if (widget.active)
+                              PlayerDanmakuOverlay(
+                                session: session,
+                                settings: settings,
+                                phase: snapshot.phase,
+                                overlayBuilder: widget.danmakuOverlayBuilder,
+                              ),
                             Positioned.fill(
                               child: RepaintBoundary(
                                 child: PlayerPictureControls(
@@ -3375,28 +3397,13 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                 ),
                               ),
                             ),
-                            Positioned(
-                              bottom: smallWindow ? 56 : 96,
-                              left: 0,
-                              right: 0,
-                              child: ValueListenableBuilder(
-                                valueListenable: widget.picture,
-                                builder: (context, value, _) =>
-                                    controls &&
-                                        value !=
-                                            PlayerPictureController.identity
-                                    ? Center(
-                                        child: FilledButton.tonal(
-                                          key: const ValueKey(
-                                            'player-restore-picture',
-                                          ),
-                                          onPressed: widget.picture.reset,
-                                          child: const Text('还原画面'),
-                                        ),
-                                      )
-                                    : const SizedBox.shrink(),
+                            if (controls && featured == null)
+                              Positioned(
+                                bottom: smallWindow ? 56 : 96,
+                                left: 0,
+                                right: 0,
+                                child: Center(child: restorePicture()),
                               ),
-                            ),
                             if (rateFeedback != null && !rateInHeader)
                               Positioned(
                                 left: insets.left + 16,
@@ -4010,6 +4017,12 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                         child: videoOverlay,
                                       ),
                                     ),
+                                  // Paint and hit-test above the featured cards.
+                                  if (controls && featured != null)
+                                    LayoutId(
+                                      id: _BottomPlayerSlot.restorePicture,
+                                      child: restorePicture(),
+                                    ),
                                 ],
                               ),
                             ),
@@ -4060,6 +4073,7 @@ enum _BottomPlayerSlot {
   subtitleMessage,
   sponsor,
   featuredOverlay,
+  restorePicture,
 }
 
 // Progress, subtitle layout and control fades change independently of video.
@@ -4144,6 +4158,19 @@ class _BottomPlayerLayout extends MultiChildLayoutDelegate {
         featuredOverlayConstraints(size, controlsHeight),
       );
       positionChild(_BottomPlayerSlot.featuredOverlay, Offset.zero);
+    }
+    if (hasChild(_BottomPlayerSlot.restorePicture)) {
+      final button = layoutChild(
+        _BottomPlayerSlot.restorePicture,
+        BoxConstraints.loose(size),
+      );
+      positionChild(
+        _BottomPlayerSlot.restorePicture,
+        Offset(
+          (size.width - button.width) / 2,
+          math.max(0, size.height - controlsHeight - 8 - button.height),
+        ),
+      );
     }
     // The setting measures from the player edge. Lift only when needed to
     // clear the actual bar, including wrapped time and the expanded editor.

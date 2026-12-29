@@ -32,9 +32,13 @@ struct VideoPlayerView: View {
     @State private var portraitInsetMemory = WindowPortraitInsetMemory()
     /// 当前容器是否横屏：探针回调在 GeometryReader 之外，用它避免把横屏样本写进竖屏记忆。
     @State private var isLandscapeContainer = false
-    /// 承载窗口的顶部安全区。初值取窗口口径兜底，之后由 `WindowSafeAreaObserver`
+    /// 承载窗口的顶部安全区。初值取窗口口径兜底，窗口因隐藏状态栏报 0 时再补回本屏幕的
+    /// 物理刘海高度（`ScreenCutoutTopInsetCache`），之后由 `WindowSafeAreaObserver`
     /// 在旋转 / 外接屏 / 分屏 / iPad 多窗口重排时回写。
-    @State private var windowTopInset: CGFloat = ReaderViewportLayout.currentWindowSafeAreaInsets().top
+    @State private var windowTopInset: CGFloat = max(
+        ReaderViewportLayout.currentWindowSafeAreaInsets().top,
+        ScreenCutoutTopInsetCache.keyScreenCutoutTop()
+    )
 
     private enum HUD: Equatable {
         case seek(target: TimeInterval, delta: TimeInterval)
@@ -862,6 +866,9 @@ enum VideoPlayerLayoutMode: Equatable {
 /// - 还没有本窗口的有效采样（没挂窗 / 尺寸为 0，探针根本不上报）→ 不动记忆；
 /// - 旋转过渡的临时 0（值刚变、还没稳定）→ 不动记忆，旋转回来仍按记住值留白；
 /// - 已稳定的本窗口真实 0（外接屏 / 分屏确实没有刘海）→ 采用，记忆归 0。
+///
+/// 隐藏状态栏导致的假 0（刘海还在、窗口 top 却报 0）不在这里处理：
+/// 探针采样前已由 `ScreenCutoutTopInsetCache` 补回物理刘海高度，传进来的 0 都是真 0。
 ///
 /// 换窗口（外接屏、iPad 多窗口重排）整体作废旧窗口记忆，旧窗口的 59 不会带到真实 top=0 的新窗口。
 struct WindowPortraitInsetMemory: Equatable {

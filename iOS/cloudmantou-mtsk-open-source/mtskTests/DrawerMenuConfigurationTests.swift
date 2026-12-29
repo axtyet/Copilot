@@ -21,13 +21,13 @@ final class DrawerMenuConfigurationTests: XCTestCase {
             "defaultShelf", "customShelf.tech", "customShelf.novel", "manageGroups", "shelfCustomization"
         ])
         XCTAssertEqual(config.sections[1].entries.map(\.id), [
-            "readingStats", "readingHistory", "siteManager", "themeManager",
+            "recommend", "readingStats", "readingHistory", "siteManager", "themeManager",
             "rssSubscriptions", "cloudBackup", "cacheManagement", "lanReading", "wifiTransfer"
         ])
         XCTAssertEqual(config.sections[2].entries.map(\.id), ["settings", "about"])
 
         XCTAssertEqual(config.sections[1].entries.filter(\.isEnabled).map(\.id), [
-            "readingStats", "readingHistory", "siteManager", "themeManager",
+            "recommend", "readingStats", "readingHistory", "siteManager", "themeManager",
             "rssSubscriptions", "cloudBackup", "lanReading"
         ])
         XCTAssertTrue(config.isEnabled(DrawerMenuEntryID.lanReading))
@@ -66,7 +66,7 @@ final class DrawerMenuConfigurationTests: XCTestCase {
         let migrated = DrawerMenuConfiguration.decoded(from: legacyJSON)
         let tools = migrated.sections.first(where: { $0.section == .tools })?.entries ?? []
         XCTAssertEqual(tools.map(\.id), [
-            "readingStats", "readingHistory", "siteManager", "themeManager",
+            "recommend", "readingStats", "readingHistory", "siteManager", "themeManager",
             "rssSubscriptions", "cloudBackup", "cacheManagement", "lanReading", "wifiTransfer"
         ])
         XCTAssertTrue(migrated.isEnabled(DrawerMenuEntryID.readingStats))
@@ -97,7 +97,7 @@ final class DrawerMenuConfigurationTests: XCTestCase {
         rows = config.flatRows
 
         XCTAssertEqual(config.sections.first(where: { $0.section == .tools })?.entries.map(\.id), [
-            "readingStats", "readingHistory", "siteManager",
+            "recommend", "readingStats", "readingHistory", "siteManager",
             "rssSubscriptions", "cloudBackup", "cacheManagement", "lanReading", "wifiTransfer"
         ])
         XCTAssertEqual(config.sections.first(where: { $0.section == .more })?.entries.map(\.id), [
@@ -113,7 +113,7 @@ final class DrawerMenuConfigurationTests: XCTestCase {
             toOffset: cloudIndex
         ))
         XCTAssertEqual(config.sections.first(where: { $0.section == .tools })?.entries.map(\.id), [
-            "readingStats", "readingHistory", "siteManager", "rssSubscriptions",
+            "recommend", "readingStats", "readingHistory", "siteManager", "rssSubscriptions",
             "settings", "cloudBackup", "cacheManagement", "lanReading", "wifiTransfer"
         ])
         XCTAssertEqual(config.sections.first(where: { $0.section == .more })?.entries.map(\.id), [

@@ -54,7 +54,9 @@ final class LANOnlineReading {
             let entry = snapshot.entry
             let index = max(entry.locator?.chapterIndex ?? 0, 0)
             let phase = entry.locator?.progressPercent ?? entry.offset
-            let stored = try? await cache.fetchBookshelfCatalogSummary(bookID: entry.bookID)
+            let stored = snapshot.hasJoinedCatalogSummary
+                ? snapshot.catalogSummary
+                : (try? await cache.fetchBookshelfCatalogSummary(bookID: entry.bookID))
             let total = max(snapshot.totalChapterNum, stored?.chapterCount ?? 0)
             let whole = total > 0 ? (Double(min(index, total - 1)) + min(max(phase, 0), 1)) / Double(total) : phase
             guard !entry.bookTitle.isEmpty, !ReadingDataHealth.sourceID(from: entry.bookID).isEmpty else { continue }
@@ -114,7 +116,7 @@ final class LANOnlineReading {
         } else if allowNetwork {
             let (model, _) = try await fetchContent.execute(sourceID: sourceID, chapterURL: chapter.url,
                 chapterTitle: chapter.title, bookContext: ["bookUrl": opened.summary.bookID],
-                validateReadability: true, prepareDisplayRichText: false)
+                cachePolicy: .text, prepareDisplayRichText: false)
             guard model.nextPageUrl == nil else { throw LANReadingError.unavailable }
             raw = model.readerDisplayableText
         } else {

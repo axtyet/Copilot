@@ -83,6 +83,7 @@ func Run(ctx context.Context, p plugin.Plugin, opts Options) Report {
 	c.checkI18n(areas, opts.I18n)
 	c.checkCapabilities(ctx, p, meta)
 	c.checkNetwork(meta, opts.Hosts)
+	c.checkTasks(p)
 	return c.report
 }
 
@@ -332,6 +333,32 @@ func (c *checker) checkCapabilities(ctx context.Context, p plugin.Plugin, meta p
 		}
 		if !declared[word] {
 			c.fail("登记了能力 %q，但 Meta.Permissions 没声明它", key)
+		}
+	}
+}
+
+// checkTasks 校验周期任务声明：实现 ScheduledTaskHandler 且返回非空 schedule 时，
+// 间隔必须 >= MinTaskIntervalSeconds，否则宿主不予调度。
+func (c *checker) checkTasks(p plugin.Plugin) {
+	tp, ok := p.(plugin.TaskProvider)
+	if !ok {
+		return
+	}
+	for _, h := range tp.TaskHandlers() {
+		if h == nil || h.HandlerID() == "" {
+			continue
+		}
+		scheduled, ok := h.(plugin.ScheduledTaskHandler)
+		if !ok {
+			continue
+		}
+		c.check()
+		sched := scheduled.TaskSchedule()
+		if sched == nil {
+			continue
+		}
+		if !sched.Valid() {
+			c.fail("任务处理器 %q 的周期间隔 %d 秒非法：必须 >= %d 秒", h.HandlerID(), sched.IntervalSeconds, plugin.MinTaskIntervalSeconds)
 		}
 	}
 }

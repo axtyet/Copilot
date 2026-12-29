@@ -148,7 +148,8 @@ struct LibraryScreen: View {
         .onChange(of: isSearching) { _, value in
             searchFocused = value
         }
-        .overlay(alignment: .bottom) { toastView }
+        .overlay(alignment: .top) { toastView }
+        .animation(.easeOut(duration: 0.2), value: toastMessage)
     }
 
     // MARK: - 控制条
@@ -693,10 +694,11 @@ struct LibraryScreen: View {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(.ultraThinMaterial)
                 )
-                .padding(.bottom, 16)
-                .transition(.opacity)
+                .padding(.top, 6)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(100)
                 .task(id: message) {
-                    try? await Task.sleep(for: .seconds(2))
+                    try? await Task.sleep(for: .seconds(2.5))
                     guard !Task.isCancelled else { return }
                     toastMessage = nil
                 }

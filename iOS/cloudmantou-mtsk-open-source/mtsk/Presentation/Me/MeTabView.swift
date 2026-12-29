@@ -316,10 +316,7 @@ struct MeTabView: View {
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.forward")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
+                MeDisclosureChevron()
             }
             .contentShape(Rectangle())
         }
@@ -418,6 +415,15 @@ private struct MeTabChromeModifier: ViewModifier {
 }
 
 /// 设置页路由行：走根路由推入时用按钮 + 披露箭头，其余沿用页面内 NavigationLink。
+private struct MeDisclosureChevron: View {
+    var body: some View {
+        Image(systemName: "chevron.forward")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.tertiary)
+            .accessibilityHidden(true)
+    }
+}
+
 private struct MeRouteRow<Label: View, Destination: View>: View {
     let usesRootRoute: Bool; var identifier: String? = nil; let action: () -> Void
     @ViewBuilder let label: () -> Label; @ViewBuilder let destination: () -> Destination
@@ -425,14 +431,12 @@ private struct MeRouteRow<Label: View, Destination: View>: View {
     var body: some View {
         if usesRootRoute {
             Button(action: action) {
-                HStack(spacing: 6) {
+                HStack(spacing: AppSpacing.compact) {
                     label()
                         .foregroundStyle(.primary)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    MeDisclosureChevron()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(AppRowHighlightButtonStyle())
@@ -729,6 +733,8 @@ private struct ReaderSettingsPage: View {
                 .pickerStyle(.menu)
                 Button("字体管理") { appearanceManagerMode = .fonts }
                     .accessibilityIdentifier("reader.settings.manageFonts")
+                Button("自定义背景与 XMS 主题") { appearanceManagerMode = .backgrounds }
+                    .accessibilityIdentifier("reader.settings.manageBackgrounds")
                 Button {
                     openTypographyEditor()
                 } label: {
@@ -744,9 +750,7 @@ private struct ReaderSettingsPage: View {
                         Text(activePresetSummary)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
+                        MeDisclosureChevron()
                     }
                 }
                 .accessibilityIdentifier("reader.settings.typographyEditor")
@@ -973,12 +977,7 @@ private struct ComicReaderSettingsPage: View {
     var body: some View {
         Form {
             Section {
-                Picker("阅读时侧滑返回方式", selection: $popGestureType) {
-                    ForEach(ReaderPopGestureMode.allCases) { mode in
-                        Text(mode.title).tag(mode.rawValue)
-                    }
-                }
-                .pickerStyle(.menu)
+                ComicPopGesturePickerRow(selection: $popGestureType)
             }
 
             Section("进度信息") {

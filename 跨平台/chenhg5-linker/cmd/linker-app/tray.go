@@ -124,6 +124,7 @@ func (t *tray) model() traymenu.Model {
 	st := t.svc.Status()
 	in := traymenu.Input{Status: st, Delays: t.svc.Delays().Delays, GOOS: runtime.GOOS, Lang: appLang(), Name: appName()}
 	in.Style, in.Lines = t.svc.MenuBar()
+	in.Proxied = t.svc.MenuBarTraffic() == api.MenuBarTrafficProxied
 	if st.Running {
 		in.Traffic = t.svc.Traffic()
 	}

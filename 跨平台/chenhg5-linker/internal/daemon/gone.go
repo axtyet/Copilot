@@ -85,6 +85,30 @@ func (s *Service) newlyGone(r *profile.Resolved) error {
 	if cur, err := s.resolve(s.prof); err == nil {
 		for _, g := range cur.Gone {
 			had[g.GoneKey()] = true
+			// What the change renames (an unavailable chain, a group an
+			// unavailable chain enters by) is the same reference still.
+			if len(s.goneRenames) > 0 && g.Where == "cycle" {
+				loop := slices.Clone(g.Loop)
+				for i, n := range loop {
+					if to, ok := s.goneRenames[n]; ok {
+						loop[i] = to
+					}
+				}
+				loop = profile.CanonicalCycle(loop)
+				had[profile.GoneRef{Where: "cycle", Name: profile.CycleText(loop)}.GoneKey()] = true
+			} else if len(s.goneRenames) > 0 {
+				g2 := g
+				if n, ok := s.goneRenames[g.Name]; ok {
+					g2.Name = n
+				}
+				if n, ok := s.goneRenames[g.Policy]; ok {
+					g2.Policy = n
+					if g.Line != "" {
+						g2.Line = replacePolicy(g.Line, g.Policy, n)
+					}
+				}
+				had[g2.GoneKey()] = true
+			}
 		}
 	}
 	var errs []error

@@ -161,6 +161,33 @@ func TestRegistry_Contributions_PanelSurfaces(t *testing.T) {
 	require.Empty(t, surfaces[plugin.SurfaceEntryContextMenu], "按钮类 surface 带 Page 仍丢")
 }
 
+// TestRegistry_Contributions_FeedEditSurface feed.edit 是订阅编辑弹窗的富面板挂点：
+// 只接受带 Page（且安全相对路径、声明 ui:custom）的贡献；不带 Page 的动作类贡献丢弃并留 warn。
+func TestRegistry_Contributions_FeedEditSurface(t *testing.T) {
+	r := plugin.NewRegistry()
+	require.NoError(t, r.Register(panelPlugin{id: "feed-edit-demo", items: []plugin.Contribution{
+		{ID: "panel", Surface: plugin.SurfaceFeedEdit, Page: "feed.html", Label: "编辑面板"},
+		// 以下都该被丢：
+		{ID: "action", Surface: plugin.SurfaceFeedEdit, Action: "open", Label: "不带 Page 的动作"},
+		{ID: "traversal", Surface: plugin.SurfaceFeedEdit, Page: "../secret.html", Label: "穿越"},
+		{ID: "absolute", Surface: plugin.SurfaceFeedEdit, Page: "/etc/passwd", Label: "绝对路径"},
+		{ID: "scheme", Surface: plugin.SurfaceFeedEdit, Page: "https://evil.example/x.html", Label: "带协议"},
+		{ID: "encoded", Surface: plugin.SurfaceFeedEdit, Page: "%2e%2e/escape.html", Label: "编码穿越"},
+	}}))
+	// 没声明 ui:custom：带 Page 也丢。
+	require.NoError(t, r.Register(contributionPlugin{id: "feed-edit-no-custom", items: []plugin.Contribution{
+		{ID: "no-custom", Surface: plugin.SurfaceFeedEdit, Page: "x.html", Label: "没权限"},
+	}}))
+
+	surfaces := r.AllContributions()
+	kept := surfaces[plugin.SurfaceFeedEdit]
+	require.Len(t, kept, 1, "只有带安全 Page 且声明 ui:custom 的一条保留")
+	require.Equal(t, "panel", kept[0].ID)
+	require.Equal(t, "feed.html", kept[0].Page)
+	require.NotEmpty(t, kept[0].Plugin, "归属插件必须由宿主注入")
+	require.Equal(t, plugin.PermissionUICustom, kept[0].Permissions[0])
+}
+
 // TestRegistry_Contributions_PanelNeedsUICustom 带 Page 但没声明 ui:custom 一律丢。
 func TestRegistry_Contributions_PanelNeedsUICustom(t *testing.T) {
 	r := plugin.NewRegistry()

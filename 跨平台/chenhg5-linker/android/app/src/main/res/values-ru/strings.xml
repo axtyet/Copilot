@@ -44,9 +44,8 @@
     <string name="onb_pick_other">Выбрать другой сервер</string>
     <string name="widget_description">Состояние, текущий сервер и выключатель.</string>
     <string name="rules_search">Поиск правил</string>
-    <string name="read_only_here">Здесь только просмотр. Изменить можно в Linker на компьютере.</string>
-    <string name="module_on">Вкл.</string>
-    <string name="module_off">Выкл.</string>
+    <string name="rules_hint">Проверяются сверху вниз, срабатывает первое подходящее. Нажмите на правило, чтобы изменить, переместить или удалить его.</string>
+    <string name="mod_on_computer">Добавлять и удалять модули можно в Linker на компьютере.</string>
     <string name="shortcut_mode_rule">Режим «Правила»</string>
     <string name="shortcut_mode_global">Режим «Глобально»</string>
     <string name="shortcut_mode_direct">Режим «Напрямую»</string>
@@ -57,4 +56,6 @@
     <string name="scan_open_settings">Открыть настройки</string>
     <string name="scan_no_camera">На этом телефоне нет камеры, доступной Linker.</string>
     <string name="scan_not_linker">В этом QR-коде нет ни адреса подписки, ни сервера.</string>
+    <!-- Requests: routing a site while its app is routed on its own. -->
+    <string name="req_app_first">У этого приложения есть свой выбор (страница «Приложения»), и он важнее. Временный выбор важнее обоих.</string>
 </resources>

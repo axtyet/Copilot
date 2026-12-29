@@ -467,14 +467,18 @@ func TestPluginHost_ManifestDeclaresUI(t *testing.T) {
 	raw, err := os.ReadFile(pluginsrvBinary(t))
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "demo-ext"), raw, 0o755))
-	manifest := `{"id":"demo-ext","name":"Demo 外部插件","version":"1.0.0","transport":"http","entrypoint":"./demo-ext","autostart":true,
-	  "permissions":["entries:read","data"],
+	manifest := `{"id":"demo-ext","name":"Demo 外部插件","version":"1.0.0","icon":"miniflux","transport":"http","entrypoint":"./demo-ext","autostart":true,
+	  "permissions":["entries:read","data","sync.source"],
 	  "contributions":[{"id":"log-entry","surface":"entry.contextmenu","action":"log","label":"记一条日志","selection":"single"}],
 	  "views":[{"id":"demo","label":"演示","kind":"declarative","layout":"list"}]}`
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugin.json"), []byte(manifest), 0o644))
 
 	require.NoError(t, host.Ensure(ctx))
 	require.False(t, reg.Enabled("demo-ext"), "新发现默认停用")
+	shellMeta, ok := reg.Meta("demo-ext")
+	require.True(t, ok)
+	require.Equal(t, "miniflux", shellMeta.Icon, "停用壳也要保留 manifest 图标供前端展示")
+	require.Contains(t, shellMeta.Permissions, "sync.source", "停用壳也要保留 manifest 权限供前端识别同步源插件")
 	// 启用后才拉起真身、才带上 manifest 声明的贡献 / 视图 / 权限。
 	svc := service.NewPluginService(reg, repo, newSettingsStub(), service.WithPluginHost(host))
 	_, err = svc.SetEnabled(ctx, "demo-ext", true)
@@ -492,7 +496,8 @@ func TestPluginHost_ManifestDeclaresUI(t *testing.T) {
 
 	meta, ok := reg.Meta("demo-ext")
 	require.True(t, ok)
-	require.Equal(t, []string{"entries:read", "data"}, meta.Permissions, "权限也要从 manifest 带出来")
+	require.Equal(t, []string{"entries:read", "data", "sync.source"}, meta.Permissions, "权限也要从 manifest 带出来")
+	require.Equal(t, "miniflux", meta.Icon, "启用后的真身也要带 manifest 图标")
 }
 
 // 插件运行时安全：外部插件子进程只拿到最小环境变量白名单，宿主敏感变量不外泄。

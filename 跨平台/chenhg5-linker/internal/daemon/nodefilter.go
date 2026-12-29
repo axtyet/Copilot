@@ -24,7 +24,7 @@ func (s *Service) filterNodes(list api.NodeList, v url.Values) (api.NodeList, er
 		}
 		limit = n
 	}
-	if source != "" && source != "profile" {
+	if source != "" && source != "profile" && source != profile.LinesFromChain {
 		name, ok := strings.CutPrefix(source, "subscription:")
 		s.mu.Lock()
 		known := ok && slices.ContainsFunc(s.prof.Subscriptions, func(sub profile.Subscription) bool { return sub.Name == name })
@@ -34,7 +34,7 @@ func (s *Service) filterNodes(list api.NodeList, v url.Values) (api.NodeList, er
 		}
 		s.mu.Unlock()
 		if !known {
-			return api.NodeList{}, errorf(api.CodeNotFound, "sources: "+strings.Join(append([]string{"profile"}, names...), ", "), "no source %q", source)
+			return api.NodeList{}, errorf(api.CodeNotFound, "sources: "+strings.Join(append([]string{"profile", profile.LinesFromChain}, names...), ", "), "no source %q", source)
 		}
 	}
 	out := api.NodeList{Nodes: []api.NodeInfo{}}

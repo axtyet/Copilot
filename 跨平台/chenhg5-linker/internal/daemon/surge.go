@@ -13,6 +13,9 @@ import (
 // keeps the settings of this computer (profile.ImportLocal) unless
 // req.Override names them.
 func (s *Service) ImportSurge(req api.SurgeImport) (api.SurgeImportResult, error) {
+	if err := notBackup(req.Conf); err != nil {
+		return api.SurgeImportResult{}, err
+	}
 	if err := profile.CheckLocalKeys(req.Override); err != nil {
 		return api.SurgeImportResult{}, errorf(api.CodeBadRequest, "override takes "+strings.Join(profile.LocalKeys, ", "), "%v", err)
 	}

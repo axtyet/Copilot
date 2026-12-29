@@ -87,6 +87,7 @@ struct SearchFilterSheet: View {
                     .padding(.bottom, 16)
                 }
                 .scrollIndicators(.hidden)
+                .scrollEdgeEffectStyle(.soft, for: .top)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     bottomBar
                 }
@@ -760,6 +761,7 @@ private struct DateRangePickerSheet: View {
                 DatePicker("开始", selection: $start, displayedComponents: .date)
                 DatePicker("结束", selection: $end, in: start..., displayedComponents: .date)
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("自定义日期")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

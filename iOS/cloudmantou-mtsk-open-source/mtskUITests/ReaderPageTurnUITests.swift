@@ -29,6 +29,31 @@ final class ReaderPageTurnUITests: XCTestCase {
 
     private var expectedPolicy = ""
 
+    func testReaderBackgroundManagerOffersXMSExport() throws {
+        app.launchEnvironment["MTSK_UI_XMS_FIXTURE"] = "1"
+        _ = try openReader(mode: 0, reduced: false)
+        let canvas = try XCTUnwrap(canvases.first(where: { $0.isHittable }))
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let settings = app.buttons["设置"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        let theme = app.buttons["更多主题"].firstMatch
+        XCTAssertTrue(theme.waitForExistence(timeout: 5))
+        theme.tap()
+        let manager = app.buttons["reader.appearance.manageBackgrounds"].firstMatch
+        XCTAssertTrue(manager.waitForExistence(timeout: 5))
+        manager.tap()
+        XCTAssertTrue(app.buttons["reader.appearance.importTheme"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["reader.appearance.importBackground"].exists)
+        app.buttons["reader.appearance.done"].tap()
+        XCTAssertTrue(manager.waitForExistence(timeout: 5))
+        manager.tap()
+        let customTheme = app.buttons["reader.appearance.theme.-1"].firstMatch
+        XCTAssertTrue(customTheme.waitForExistence(timeout: 5))
+        customTheme.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["导出 XMS 主题"].waitForExistence(timeout: 5))
+    }
+
     private func openReader(mode: Int, reduced: Bool, follows: Bool = true,
                             tapAnimation: Bool = true, longChapters: Bool = true, paragraphs: Bool = false) throws -> Page {
         try enterReader(mode: mode, reduced: reduced, follows: follows, tapAnimation: tapAnimation,
@@ -167,7 +192,7 @@ final class ReaderPageTurnUITests: XCTestCase {
                     last = value
                     let parts = value.split(separator: "|")
                     if parts.count == 4, let slice = Int(parts[1]), let current = Int(parts[2]),
-                       current > offset, !requireSave || parts[3] == "saved" {
+                       current > offset, parts[3] != "active", !requireSave || parts[3] == "saved" {
                         return (String(parts[0]), slice, current)
                     }
                 }

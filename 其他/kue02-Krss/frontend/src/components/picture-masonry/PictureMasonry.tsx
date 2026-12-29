@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useRegisterMobileEntryList } from "@/components/mobile/mobile-entry-neighbors";
 import { ImageOff } from "lucide-react";
 import { VirtuosoMasonry } from "@virtuoso.dev/masonry";
 import {
@@ -301,13 +302,15 @@ export function PictureMasonry({
   const { onRefresh, isRefreshing, refreshTotal, refreshCompleted } =
     useViewRefresh(selection, contentType);
   const { data: unreadCounts } = useUnreadCounts();
+  const entriesListParams = {
+    ...params,
+    unreadOnly: starred ? false : unreadOnly,
+    hasThumbnail: true,
+    ...(starred ? { includeMuted: true } : {}),
+  };
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
-    useEntriesInfinite({
-      ...params,
-      unreadOnly: starred ? false : unreadOnly,
-      hasThumbnail: true,
-      ...(starred ? { includeMuted: true } : {}),
-    });
+    useEntriesInfinite(entriesListParams);
+  useRegisterMobileEntryList(entriesListParams);
   // 星标态未读数：按当前星标列表口径取（全局全部星标不带范围），不能拿订阅未读之和。
   const { data: starredUnreadCountData } = useEntryCount(
     starred
@@ -746,6 +749,7 @@ export function PictureMasonry({
           onTogglePictureLayout={handleTogglePictureLayout}
           pictureLayoutOrder={pictureLayoutOrder}
           onSearchClick={onSearchClick}
+          entryView={contentType}
         />
       </MobileDocumentHeader>
 

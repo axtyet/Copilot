@@ -240,8 +240,8 @@ type metaResponse struct {
 	CapabilityKeys []string `json:"capabilityKeys,omitempty"`
 	// Providers 插件声明的 Provider（P4-4）。
 	Providers []ProviderDescriptor `json:"providers,omitempty"`
-	// TaskHandlers 异步任务处理器清单（P4-3）。
-	TaskHandlers []idOnly `json:"taskHandlers,omitempty"`
+	// TaskHandlers 异步任务处理器清单（P4-3；§2.6 起条目可带 schedule）。
+	TaskHandlers []TaskHandlerMeta `json:"taskHandlers,omitempty"`
 	// PipelineStages 流水线阶段清单（P4-5）。
 	PipelineStages []remoteStage `json:"pipelineStages,omitempty"`
 	// I18n 插件自报的字典（K0 · F1）；宿主 manifest 里有则以 manifest 为准。
@@ -428,6 +428,8 @@ type remotePlugin struct {
 	manifestSections []SettingsSection
 	// manifestSettings 是 plugin.json 声明的 settings.schema；宿主信任边界以磁盘为准。
 	manifestSettings *SettingsSchema
+	// manifestSync 是 plugin.json 声明的 sync 能力段（订阅变更/额外字段/文件夹约束/新增路由）。
+	manifestSync *SyncCapabilities
 	// caps 是插件自报（/meta.capabilities）的可选扩展点集合，决定适配器是否发对应 RPC。
 	caps map[string]bool
 	// capabilityKeys 是插件主动登记的能力 key（/meta.capabilityKeys，K0 · F3）。
@@ -438,6 +440,8 @@ type remotePlugin struct {
 	manifestI18n  map[string]map[string]string
 	// manifestTitle 是 manifest 里可选的卡片标题文本引用（审查 P2-10），同样以磁盘为准。
 	manifestTitle json.RawMessage
+	// manifestIcon 是 manifest 里声明的插件图标名（宿主信任边界，以磁盘为准）。
+	manifestIcon string
 }
 
 // APIVersion 外部适配器自报的协议版本（供宿主注册时校验；不属于 plugin.Plugin 主契约）。
@@ -446,6 +450,11 @@ func (p *remotePlugin) APIVersion() int { return p.apiVersion }
 // WithManifest 把 manifest 里声明的界面贡献 / 视图 / 权限 / 出网策略 / 站点凭证挂到适配器上。
 // 没有这一步，外部插件写了 plugin.json 也不会出现在右键菜单、视图切换器里，
 // 权限裁剪也会把它的 entries:full 当成没申请（56-31），站点凭证也对不上。
+func (p *remotePlugin) WithSyncManifest(sync *SyncCapabilities) *remotePlugin {
+	p.manifestSync = sync
+	return p
+}
+
 func (p *remotePlugin) WithManifest(contributions []Contribution, views []View, permissions []string, network *NetworkConfig, credentialSites []string, sections []SettingsSection, settings *SettingsSchema) *remotePlugin {
 	p.manifestContributions = contributions
 	p.manifestViews = views
@@ -473,11 +482,22 @@ func (p *remotePlugin) WithTitle(title json.RawMessage) *remotePlugin {
 	return p
 }
 
+// WithIcon 把 manifest 里声明的图标名挂到适配器上。
+func (p *remotePlugin) WithIcon(icon string) *remotePlugin {
+	p.manifestIcon = icon
+	return p
+}
+
 // CapabilityKeys 实现 CapabilityDispatcher：插件进程登记了哪些能力 key。
 func (p *remotePlugin) CapabilityKeys() []string { return p.capabilityKeys }
 
 // DispatchCapability 实现 CapabilityDispatcher：按 key 转给插件进程的 /capabilities/<key>。
 func (p *remotePlugin) DispatchCapability(ctx context.Context, req CapabilityRequest) (CapabilityResult, error) {
+	// 同步源（sync.source）的 pull/push 可能一次跑很久（插件内部还要经宿主代抓上游、
+	// 翻页、限速），与动作直调同一档 5 分钟长预算；其它能力保持 15s 快预算。
+	if req.Key == CapabilityKeySyncSource {
+		return p.client.capabilityWith(ctx, p.client.longBudgetClient(), req.Key, req)
+	}
 	return p.client.capability(ctx, req.Key, req)
 }
 
@@ -499,12 +519,14 @@ func (p *remotePlugin) Meta() Meta {
 		Name:            p.meta.Name,
 		Description:     p.meta.Description,
 		Version:         p.meta.Version,
+		Icon:            p.manifestIcon,
 		Builtin:         false,
 		Transport:       TransportHTTP,
 		Permissions:     p.manifestPermissions,
 		Network:         p.manifestNetwork,
 		CredentialSites: p.manifestCredentialSites,
 		Settings:        settings,
+		Sync:            p.manifestSync,
 		I18n:            i18n,
 		Title:           p.manifestTitle,
 	}
@@ -708,6 +730,15 @@ func AttachManifest(p Plugin, contributions []Contribution, views []View, permis
 
 // AttachAreaManifest 给外部插件适配器挂上 manifest 里的统一形状贡献与插件字典（K0 · F1）。
 // 非外部插件原样返回，不影响。
+// AttachSyncManifest 把 manifest 的 sync 段挂到外部插件适配器上（宿主信任边界以磁盘为准）。
+// 非外部插件原样返回。
+func AttachSyncManifest(p Plugin, sync *SyncCapabilities) Plugin {
+	if remote, ok := p.(*remotePlugin); ok {
+		return remote.WithSyncManifest(sync)
+	}
+	return p
+}
+
 func AttachAreaManifest(p Plugin, areas []AreaContribution, i18n map[string]map[string]string) Plugin {
 	if remote, ok := p.(*remotePlugin); ok {
 		return remote.WithAreaManifest(areas, i18n)
@@ -720,6 +751,15 @@ func AttachAreaManifest(p Plugin, areas []AreaContribution, i18n map[string]map[
 func AttachTitle(p Plugin, title json.RawMessage) Plugin {
 	if remote, ok := p.(*remotePlugin); ok {
 		return remote.WithTitle(title)
+	}
+	return p
+}
+
+// AttachIcon 给外部插件适配器挂上 manifest 里声明的图标名。
+// 非外部插件原样返回，不影响。
+func AttachIcon(p Plugin, icon string) Plugin {
+	if remote, ok := p.(*remotePlugin); ok {
+		return remote.WithIcon(icon)
 	}
 	return p
 }
@@ -772,14 +812,27 @@ func (c *RemoteClient) decorate(ctx context.Context, req DecorateRequest) ([]Dec
 	return out.Decorations, nil
 }
 
+// longBudgetClient 长预算 client（5 分钟），供动作直调与 sync.source 能力派发复用。
+func (c *RemoteClient) longBudgetClient() *http.Client {
+	if c.httpInvoke != nil {
+		return c.httpInvoke
+	}
+	return c.http
+}
+
 // capability 按 key 调一次插件进程登记的能力（K0 · F3）。
 // 插件进程没登记这个 key ⇒ 404 ⇒ ErrCapabilityUnknown（与内置轨的语义一致）。
 func (c *RemoteClient) capability(ctx context.Context, key string, req CapabilityRequest) (CapabilityResult, error) {
+	return c.capabilityWith(ctx, c.http, key, req)
+}
+
+// capabilityWith 与 capability 同形，只是显式指定用哪个 http.Client（快/长预算）。
+func (c *RemoteClient) capabilityWith(ctx context.Context, client *http.Client, key string, req CapabilityRequest) (CapabilityResult, error) {
 	var out struct {
 		CapabilityResult
 		Error string `json:"error"`
 	}
-	if err := c.do(ctx, http.MethodPost, CapabilityPath(key), req, &out); err != nil {
+	if err := c.doWith(ctx, client, http.MethodPost, CapabilityPath(key), req, &out); err != nil {
 		if isNotFound(err) {
 			return CapabilityResult{}, fmt.Errorf("%w: %s", ErrCapabilityUnknown, key)
 		}

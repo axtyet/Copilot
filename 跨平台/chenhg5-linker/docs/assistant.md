@@ -21,6 +21,7 @@ linker assistant set-key --provider anthropic --key-file key.txt --dry-run   # c
 linker assistant set --model claude-opus-5-5 --effort high
 linker assistant set --provider openai --base-url http://127.0.0.1:11434/v1 --model qwen3:14b
 linker assistant set --model "qwen3-32b, qwen-plus"   # several: the next is used when the service has no model by the earlier name
+linker assistant set --openai-api responses --reasoning-effort low   # OpenAI's Responses API, with a reasoning effort
 linker assistant show
 ```
 
@@ -29,6 +30,8 @@ The model is its id exactly as the service lists it (Alibaba Bailian, for instan
 The key is kept in the system keychain (macOS), with Windows data protection, or in an encrypted file elsewhere. Changing the address of an OpenAI-compatible service forgets its key, so a new address never receives the key given for the old one. Linker never shows it again, never logs it and never puts it in backups or diagnostics. `linker assistant remove-key --provider anthropic` forgets it.
 
 Thinking models on an OpenAI-compatible service work with tools: the reasoning a service streams (`reasoning_content`, as DeepSeek and Kimi send it) is kept with each answer and sent back unchanged to that service on the next calls, as DeepSeek requires. It is never shown, logged or counted as the answer, and goes only to the address it came from. It makes a saved chat larger, within the usual limits. A chat started with an earlier Linker has answers saved without it, so DeepSeek's thinking mode refuses its next message (HTTP 400): start a new chat. OpenRouter's `reasoning_details` are not sent back yet.
+
+Newer OpenAI models take tools only through OpenAI's Responses API (`/v1/responses`): their Chat Completions calls with tools are refused with HTTP 400 "function tools conflict with the default reasoning_effort ... check /v1/responses". The request format (**Request format** in the app, `--openai-api`) is **Automatic** by default: Linker asks Chat Completions, and when the service answers with that error it asks the Responses API instead, and remembers it for that model at that address (`linker assistant show` lists them). Other services keep Chat Completions: only that answer moves a model. **Responses API** and **Chat Completions** fix the format. On the Responses API Linker keeps nothing on the service (`store: false`) and sends the whole chat each time; a reasoning model's reasoning comes back encrypted and is sent back unchanged, only to the address it came from. **Reasoning effort** (`--reasoning-effort`: none, minimal, low, medium, high, xhigh) is sent with each call (`reasoning_effort`, or `reasoning.effort` on the Responses API); **Service default** sends none. A service that does not know the field may refuse it.
 
 Calls to the model service go through Linker's own proxy while Linker is on, so your rules decide the route; a service on your own computer or network is called directly.
 

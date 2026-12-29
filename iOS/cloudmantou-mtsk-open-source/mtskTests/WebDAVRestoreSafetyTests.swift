@@ -528,6 +528,179 @@ final class WebDAVRestoreSafetyTests: XCTestCase {
         XCTAssertNil(notifiedScope)
     }
 
+    @MainActor
+    func testRestoreFindsRecordsBeyondTenThousandForFullAndHistoryBackups() async throws {
+        let bookID = "src::https://example.com/old-local"
+        let localDate = Date(timeIntervalSince1970: 100)
+        let remoteDate = Date(timeIntervalSince1970: 200)
+        let categories: [BackupContentCategory?] = [nil, .readingHistory]
+        for category in categories {
+            let remoteData = try encodeBackup(category: category, entries: [
+                makeEntry(bookID: bookID, title: "远端", updatedAt: remoteDate, isInBookshelf: category == nil)
+            ])
+            let fixture = try await makeFixture(operations: MeViewModel.WebDAVOperations(
+                upload: { _, _, _ in WebDAVBackupUploadResult(finalURL: Self.fileA.url, statusCode: 201) },
+                listBackups: { _ in [Self.fileA] },
+                delete: { _, _ in },
+                download: { _, _ in remoteData }
+            ))
+            defer { fixture.cleanup() }
+            try await insertBackupProgressFixtures(
+                in: fixture.container.database, count: 10_000, updatedAt: Date(timeIntervalSince1970: 1_000)
+            )
+            for strategy in BackupRestoreMergeStrategy.allCases {
+                try await fixture.container.progressRepository.saveReplacingNewer(
+                    makeEntry(bookID: bookID, title: "本地", updatedAt: localDate, isInBookshelf: category == nil)
+                )
+                await fixture.viewModel.previewWebDAVBackup(Self.fileA, configuration: Self.configA)
+                let preview = try XCTUnwrap(fixture.viewModel.webDAVRestoreSession?.preview)
+                XCTAssertEqual(preview.onlyRemoteCount, 0)
+                XCTAssertEqual(preview.remoteNewerCount, 1)
+                let detail = try XCTUnwrap(preview.conflictDetails.first)
+                XCTAssertEqual(detail.recordID, bookID)
+                XCTAssertEqual(detail.localUpdatedAt, localDate)
+                XCTAssertEqual(detail.recordKind, category == nil ? .bookshelf : .readingHistory)
+                fixture.viewModel.updateWebDAVRestoreStrategy(strategy)
+                let restored = await fixture.viewModel.confirmWebDAVRestore(configuration: Self.configA, verifyRemoteUnchanged: false)
+                XCTAssertTrue(restored)
+                let persisted = try await fixture.container.progressRepository.fetch(bookID: bookID)
+                XCTAssertEqual(persisted?.bookTitle, strategy == .localWins ? "本地" : "远端", strategy.rawValue)
+                let message = try XCTUnwrap(fixture.viewModel.actionMessage)
+                let restoredCount = strategy == .localWins ? 0 : 1
+                let expectedCount = category == nil ? "、\(restoredCount) 条书架记录" : "：\(restoredCount) 条记录"
+                XCTAssertTrue(message.contains(expectedCount), message)
+                XCTAssertEqual(message.contains("跳过"), strategy == .localWins, message)
+            }
+
+            // 确认时应按预览之后更新的本地进度决定是否写入。
+            await fixture.viewModel.previewWebDAVBackup(Self.fileA, configuration: Self.configA)
+            fixture.viewModel.updateWebDAVRestoreStrategy(.keepNewer)
+            let laterDate = Date(timeIntervalSince1970: 300)
+            try await fixture.container.progressRepository.saveReplacingNewer(
+                makeEntry(bookID: bookID, title: "预览后更新", updatedAt: laterDate, isInBookshelf: category == nil)
+            )
+            let kept = await fixture.viewModel.confirmWebDAVRestore(configuration: Self.configA, verifyRemoteUnchanged: false)
+            XCTAssertTrue(kept)
+            let current = try await fixture.container.progressRepository.fetch(bookID: bookID)
+            XCTAssertEqual(current?.bookTitle, "预览后更新")
+            XCTAssertTrue(fixture.viewModel.actionMessage?.contains("跳过") == true)
+
+            // 单条选择用云端时，应覆盖全局本地优先及时间判断。
+            await fixture.viewModel.previewWebDAVBackup(Self.fileA, configuration: Self.configA)
+            let detail = try XCTUnwrap(fixture.viewModel.webDAVRestoreSession?.preview.conflictDetails.first)
+            fixture.viewModel.updateWebDAVRestoreStrategy(.localWins)
+            fixture.viewModel.setWebDAVRestoreDecision(recordKey: detail.id, decision: .useRemote)
+            let overwritten = await fixture.viewModel.confirmWebDAVRestore(configuration: Self.configA, verifyRemoteUnchanged: false)
+            XCTAssertTrue(overwritten)
+            let remote = try await fixture.container.progressRepository.fetch(bookID: bookID)
+            XCTAssertEqual(remote?.bookTitle, "远端")
+            XCTAssertEqual(remote?.updatedAt, remoteDate)
+        }
+    }
+
+    @MainActor
+    func testEqualTimestampAndPerRecordOverridesAcrossPreviewBatches() async throws {
+        let date = Date(timeIntervalSince1970: 1_760_000_000)
+        let ids = (1...501).map { "backup-fixture-\($0)" }
+        let entries = ids.map {
+            makeEntry(bookID: $0, title: "云端", updatedAt: date.addingTimeInterval(1), isInBookshelf: true)
+        } + [makeEntry(bookID: "equal", title: "相同时间", updatedAt: date, isInBookshelf: true)]
+        let remoteData = try encodeBackup(category: .bookshelf, entries: entries)
+        let fixture = try await makeFixture(operations: MeViewModel.WebDAVOperations(
+            upload: { _, _, _ in throw URLError(.unsupportedURL) },
+            listBackups: { _ in [Self.fileA] },
+            delete: { _, _ in },
+            download: { _, _ in remoteData }
+        ))
+        defer { fixture.cleanup() }
+        let repository = fixture.container.progressRepository
+        let model = fixture.viewModel
+        try await insertBackupProgressFixtures(
+            in: fixture.container.database, count: ids.count, inBookshelf: true, updatedAt: date
+        )
+        try await repository.saveReplacingNewer(
+            makeEntry(bookID: "equal", title: "本地", updatedAt: date, isInBookshelf: true)
+        )
+        await model.previewWebDAVBackup(Self.fileA, configuration: Self.configA, initialStrategy: .keepNewer)
+        let preview = try XCTUnwrap(model.webDAVRestoreSession?.preview)
+        XCTAssertEqual(preview.remoteNewerCount, ids.count)
+        XCTAssertEqual(preview.sameOrOlderRemoteCount, 1)
+        XCTAssertEqual(preview.onlyRemoteCount, 0)
+        for detail in preview.conflictDetails {
+            model.setWebDAVRestoreDecision(recordKey: detail.id, decision: .skip)
+        }
+        let merged = await model.confirmWebDAVRestore(configuration: Self.configA, verifyRemoteUnchanged: false)
+        XCTAssertTrue(merged)
+        let equal = try await repository.fetch(bookID: "equal")
+        XCTAssertEqual(equal?.bookTitle, "相同时间")
+        XCTAssertTrue(model.actionMessage?.contains("：1 项") == true)
+
+        await model.previewWebDAVBackup(Self.fileA, configuration: Self.configA, initialStrategy: .remoteWins)
+        for (index, id) in ids.enumerated() {
+            let key = WebDAVRestoreConflictDetail.recordKey(kind: .bookshelf, recordID: id)
+            model.setWebDAVRestoreDecision(recordKey: key, decision: index.isMultiple(of: 2) ? .keepLocal : .skip)
+        }
+        let confirmed = await model.confirmWebDAVRestore(configuration: Self.configA, verifyRemoteUnchanged: false)
+        XCTAssertTrue(confirmed)
+        let local = try await repository.fetch(bookID: ids[500])
+        let skipped = try await repository.fetch(bookID: ids[499])
+        XCTAssertEqual(local?.bookTitle, "测试书")
+        XCTAssertEqual(skipped?.bookTitle, "测试书")
+        XCTAssertTrue(model.actionMessage?.contains("跳过 501 项") == true)
+    }
+
+    @MainActor
+    func testMixedRestoreDecisionsCountOnlyCommittedSQLiteRows() async throws {
+        let remoteDate = Date(timeIntervalSince1970: 1_750_000_000)
+        let ids = ["newerRemote", "newerLocal", "forceRemote", "keepLocal", "skip", "addedAfterPreview"]
+        let data = try encodeBackup(category: .bookshelf, entries: ids.map {
+            makeEntry(bookID: $0, title: "云端", updatedAt: remoteDate, isInBookshelf: true)
+        })
+        let fixture = try await makeFixture(operations: MeViewModel.WebDAVOperations(
+            upload: { _, _, _ in throw URLError(.unsupportedURL) },
+            listBackups: { _ in [Self.fileA] },
+            delete: { _, _ in },
+            download: { _, _ in data }
+        ))
+        defer { fixture.cleanup() }
+        let repository = fixture.container.progressRepository
+        let model = fixture.viewModel
+        for id in ids.dropLast() {
+            let localIsNewer = id == "newerLocal" || id == "forceRemote"
+            try await repository.saveReplacingNewer(makeEntry(
+                bookID: id, title: "本地", updatedAt: remoteDate.addingTimeInterval(localIsNewer ? 60 : -60),
+                isInBookshelf: true
+            ))
+        }
+        await model.previewWebDAVBackup(Self.fileA, configuration: Self.configA, initialStrategy: .keepNewer)
+        let preview = try XCTUnwrap(model.webDAVRestoreSession?.preview)
+        XCTAssertEqual(preview.onlyRemoteCount, 1)
+        let decisions: [String: WebDAVRestoreRecordDecision] = [
+            "forceRemote": .useRemote, "keepLocal": .keepLocal, "skip": .skip
+        ]
+        for (id, decision) in decisions {
+            let key = WebDAVRestoreConflictDetail.recordKey(kind: .bookshelf, recordID: id)
+            model.setWebDAVRestoreDecision(recordKey: key, decision: decision)
+        }
+        // 预览时仅云端存在的书在确认前已产生更新的本地进度。
+        try await repository.saveReplacingNewer(makeEntry(
+            bookID: "addedAfterPreview", title: "本地", updatedAt: remoteDate.addingTimeInterval(120),
+            isInBookshelf: true
+        ))
+        let confirmed = await model.confirmWebDAVRestore(configuration: Self.configA, verifyRemoteUnchanged: false)
+        XCTAssertTrue(confirmed)
+        let rows = try await repository.fetchBackupProgress(inBookshelf: true, maximumCount: ids.count)
+        let counts = try await repository.progressCounts()
+        XCTAssertEqual(counts.bookshelf, ids.count)
+        XCTAssertEqual(counts.history, 0)
+        XCTAssertEqual(Set(rows.filter { $0.bookTitle == "云端" }.map(\.bookID)), ["newerRemote", "forceRemote"])
+        XCTAssertEqual(Set(rows.filter { $0.bookTitle == "本地" }.map(\.bookID)),
+                       ["newerLocal", "keepLocal", "skip", "addedAfterPreview"])
+        let message = try XCTUnwrap(model.actionMessage)
+        XCTAssertTrue(message.contains("：2 项"), message)
+        XCTAssertTrue(message.contains("跳过 4 项"), message)
+    }
+
     // MARK: - Helpers
 
     private func makeEntry(

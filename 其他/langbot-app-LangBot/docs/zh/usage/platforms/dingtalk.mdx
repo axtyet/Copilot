@@ -1,0 +1,157 @@
+---
+title: "钉钉"
+description: "用 LangBot 搭建钉钉 AI 机器人，将 GPT、Claude、Dify 等接入钉钉群聊与会话。"
+icon: "/images/platforms/dingtalk.svg"
+---
+部署 LangBot 到钉钉。
+
+## 一键配置（推荐）
+
+LangBot 支持一键创建钉钉应用并自动填写凭证，无需手动复制粘贴。
+
+1. 打开 LangBot WebUI，进入**机器人 > 创建机器人**
+2. 填写机器人名称，平台/适配器选择 `钉钉`
+3. 在下方出现的**一键创建应用**区域，点击右侧的 **开始** 按钮
+
+![一键创建应用](/images/zh/deploy/bots/dingtalk/dingtalk_oneclick_qrcode.png)
+
+4. 使用钉钉扫描弹出的二维码，手机端会提示选择加入的组织
+
+![选择组织](/images/zh/deploy/bots/dingtalk/dingtalk_select_org.png)
+
+5. 选择组织后，可以**创建新的**机器人或**选择已有的**机器人
+
+![创建或选择机器人](/images/zh/deploy/bots/dingtalk/dingtalk_create_or_select.png)
+
+6. 授权成功后，手机端会显示「配置成功」，同时 LangBot WebUI 中的 Client ID 和 Client Secret 会**自动填入**
+
+![配置成功](/images/zh/deploy/bots/dingtalk/dingtalk_config_success.png)
+
+7. 点击**提交**，完成创建。当前版本会自动识别机器人身份。
+
+<Note>
+一键配置只填写应用凭据。开启「使用卡片回复」后，LangBot 使用内置卡片提供 Markdown、流式回复和按钮、表单等交互，不需要创建卡片模板。卡片功能需要在钉钉应用的权限管理中开通 `AICard.Instance.Write` 权限。
+</Note>
+
+## 卡片回复
+
+「使用卡片回复」默认开启，此时：
+
+- 普通回复用内置卡片流式输出。用户 @ 机器人后卡片立即出现，先显示“正在生成回复…”（文案跟随工作空间的消息语言），内容生成过程中在同一张卡片上更新。
+- 按钮、下拉选择、输入框等交互（例如 Dify 的人工输入节点、Agent 发起的确认）也用内置卡片，无需额外配置。
+- 关闭开关后使用纯文本回复。
+
+内置卡片底部带有「内容由 AI 生成」（同样跟随工作空间的消息语言）和 LangBot 标识。如果需要自己的卡片样式，可以为普通回复配置自建模板。
+
+## 使用自建卡片模板（可选）
+
+在「自建回复卡片模板ID」中填写钉钉卡片平台的模板 ID 后，普通回复改用该模板，样式和布局由模板决定。留空则使用内置卡片。按钮、表单等交互始终使用内置卡片，不受这一项影响。
+
+使用自建模板还需要在钉钉应用的权限管理中开通互动卡片实例写权限（`Card.Instance.Write`）。
+
+### 从示例模板开始
+
+1. 在 LangBot 的钉钉适配器配置中，点击 **下载回复卡片示例模板**，保存 `dingtalk_stream_card.json`。
+2. 打开[钉钉卡片平台](https://open-dev.dingtalk.com/fe/card)，确认组织与机器人应用一致，点击 **新建模板**。
+3. 填写模板名称，**卡片类型**选择「消息卡片」，**卡片模板场景**选择「AI 卡片」，**关联应用**选择当前机器人应用，**创建方式**选择「空白搭建」，点击 **创建空白模板**。
+
+![新建模板：消息卡片、AI 卡片、关联机器人应用、空白搭建](/images/zh/deploy/bots/dingtalk/create_ai_card_template.png)
+
+4. 进入卡片编辑器，在顶部点击 **更多 → 导入卡片模板**，选择下载的 `dingtalk_stream_card.json`，然后按需调整样式。
+
+![在卡片编辑器的更多菜单中导入卡片模板](/images/zh/deploy/bots/dingtalk/import_card_template.png)
+
+<Note>
+导入入口在卡片编辑器内，不在模板列表页。导入会替换当前模板内容，请使用新建的空白模板。
+</Note>
+
+5. **保存并发布**模板，再复制模板 ID。只保存草稿不能发送卡片；`param.templateUnpublished` 表示模板尚未发布。
+6. 返回 LangBot，将 ID 填入 **自建回复卡片模板ID** 并保存机器人配置。
+
+示例模板分开展示思考与正文：思考区在输出时展开，完成后默认折叠。是否保留思考仍由流水线设置控制。
+
+### 模板变量
+
+LangBot 每次更新卡片时写入以下变量，自己搭建模板时按需绑定即可。4.11.4 及更早版本发布的模板使用同一套变量，升级后不会自动沿用旧的模板配置，把原来的模板 ID 填到这一项即可继续使用。
+
+| 变量 | 内容 |
+| --- | --- |
+| `content` | 完整回复（Markdown）。保留思考时，思考内容用 `think` 标记分隔 |
+| `answer` | 正文 |
+| `reasoning` | 思考内容，已转为引用块 |
+| `hasReasoning` | 有思考内容时为 `true`，否则为空 |
+| `flowStatus` | `1` 等待中，`2` 回复中，`3` 已完成 |
+| `query` | 用户发送的文本；非文本消息为 `...` |
+
+<Note>
+模板无法使用时（ID 填错、模板未发布、缺少权限等），LangBot 会改用内置卡片完成这次回复，并在机器人日志中记录原因。
+</Note>
+
+
+---
+
+## 手动配置
+
+### 创建机器人
+
+进入 [钉钉开发者后台](https://open-dev.dingtalk.com/?spm=ding_open_doc.document.0.0.74f445e5MkawbT#/)，登录并且进入组织。登录成功后进入开放平台，是这样的：
+![钉钉开放平台](/images/zh/deploy/bots/dingtalk/dingtalk1.png)
+
+点击上方的 `应用开发`,然后点击右面蓝色的按钮 `创建应用`，填写机器人的基本信息，点击保存。
+
+进入机器人的后台，比如我们有机器人 langbot2 ,那么它的管理页面是这样的：
+![机器人页面](/images/zh/deploy/bots/dingtalk/dingtalk2.png)
+
+### 配置机器人
+
+点击 `添加应用能力`，`其他应用能力`，`机器人`中的 `配置`，点击配置并且填写信息之后，如下图：
+![机器人配置](/images/zh/deploy/bots/dingtalk/dingtalk3.png)
+
+点击页面下方的`发布`，发布成功之后，点击机器人页面中左侧最下方的`版本管理与发布`，如图：
+![版本管理与发布](/images/zh/deploy/bots/dingtalk/dingtalk4.png)
+
+如果是第一次创建机器人，那么右边是空的，需要点击`创建新版本`，在其中设置信息，然后设置`应用可见范围`，点击保存。
+
+点击`事件订阅`，将其中的推送方式改为`Stream模式推送`。
+
+如果需要卡片流式，则需要在权限管理中申请卡片权限，如图:
+![申请卡片权限前](/images/zh/deploy/bots/dingtalk/dingtalk6.png)
+
+![申请卡片权限后](/images/zh/deploy/bots/dingtalk/dingtalk7.png)
+
+自建卡片模板为可选项，配置方法见上方「使用自建卡片模板」。
+
+### 填写配置信息
+
+点击`凭证与基础信息`，记录`Client ID` 和 `Client Secret`。将这两项凭据填写到 LangBot 的适配器配置中。
+`markdown_card`（使用卡片回复）控制是否使用卡片：开启时用内置卡片提供 Markdown、流式回复和交互，关闭后使用纯文本。`reply_card_template_id`（自建回复卡片模板ID）可选，填写后普通回复使用你的模板。
+
+流式回复结束时，钉钉会单独发送附件。即使回复只有附件、没有正文，也会发送。
+将以上配置项 记录下来，填到 LangBot 机器人配置表单中。
+
+
+
+
+**启动 LangBot** 。
+
+### 添加机器人
+
+本文使用钉钉 windows 桌面版举例，点击上方的`搜索`，`功能`，然后输入刚才机器人创建的名称，如图：
+![robot_png](/images/zh/deploy/bots/dingtalk/dingtalk5.png)
+
+点击机器人即可和机器人聊天。
+
+如果想要添加到群里，那么点击钉钉群的`群管理`，`机器人`，`添加机器人`，然后搜索机器人名称就可以在群中使用。
+
+## 事件订阅
+
+在钉钉应用后台的「事件订阅」选择 Stream 模式，并勾选需要的事件。机器人收消息与事件订阅是两个入口，只开启机器人 Stream 收消息不会收到群变动事件。
+
+- `chat_add_member` → `group.member_joined`，多人变更逐人触发。
+- `chat_remove_member` / `chat_quit` → `group.member_left`，区分移除与主动退出。
+- `chat_update_title` / `chat_update_owner` → `group.info_updated`。
+- 普通卡片点击或提交 → `dingtalk.card_action`；可识别的点赞反馈仍使用 `feedback.received`，LangBot 管理的人工输入表单继续交给原交互流程，避免重复触发。
+- 群解散及其他已订阅事件使用 `platform.specific`，`action` 保留钉钉事件名，`data` 保留原始头部与事件数据。
+
+群事件受钉钉的应用权限和群类型范围限制，并非所有机器人所在群都支持。仅有 unionId、缺少可用用户 ID 的成员通知保留为平台专属事件，不把 unionId 当作可发送消息的用户 ID。消息编辑、撤回、表情反应、好友申请及机器人禁言等尚未确认有对应通用推送，不声明为支持。
+

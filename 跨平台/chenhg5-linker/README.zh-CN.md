@@ -40,7 +40,7 @@ Linker 让桌面操作和 Agent 自动化共用同一个代理引擎。你可以
 | **交给 Agent 操作** | 通过 CLI、本地 HTTP API、MCP 服务和可安装的 skill 操作同一引擎，支持结构化输出和修改预览。 |
 | **区分浏览器 Profile** | 可选的 Dia/Chromium 扩展把独立 Profile 固定到指定节点，在打开网站前检查连接。 |
 
-**支持协议：** VLESS（REALITY / Vision）、VMess、Shadowsocks（含 2022 与支持的插件）、Trojan、Hysteria2、TUIC、SOCKS5、HTTP(S)。支持 WebSocket、gRPC、HTTP/2、HTTPUpgrade 传输和 uTLS 指纹。配置方式与限制见[配置参考](docs/profile.md)。
+**支持协议：** VLESS（REALITY / Vision）、VMess、Shadowsocks（含 2022 与支持的插件）、Trojan、Hysteria2、TUIC、Mieru、SOCKS5、HTTP(S)。支持 WebSocket、gRPC、HTTP/2、HTTPUpgrade 传输和 uTLS 指纹。配置方式与限制见[配置参考](docs/profile.md)。
 
 ## 下载
 
@@ -58,7 +58,7 @@ Linker 让桌面操作和 Agent 自动化共用同一个代理引擎。你可以
 | **Linux · x64 / ARM64（Fedora）** | `Linker_<version>_linux_<arch>.rpm` | `sudo dnf install ./Linker_<version>_linux_<arch>.rpm`。包含 `linker` 命令行；更新通过新的安装包。Fedora 上的增强模式尚未验证。 |
 | **Linux · x64 / ARM64（任意发行版）** | `Linker_<version>_linux_<arch>.AppImage` | `chmod +x` 后运行，可自动更新。需要把 `linker` 放进 `PATH` 时请用命令行压缩包。 |
 | **OpenWrt 路由器 · arm64 / armv7 / x86-64** | `linker_<version>_openwrt_<arch>.ipk`（OpenWrt 24.10 及更早）或 `.apk`（25.12 及以后） | 在路由器上 `opkg install` 或 `apk add`，为整个局域网代理。见 [在 OpenWrt 上运行 Linker](docs/openwrt.md)（英文）。 |
-| **安卓 · 手机和平板（Android 8.0 及以上）** | `Linker_<version>_android_arm64-v8a.apk` | 在手机上下载后打开即可安装（系统询问时允许浏览器或文件管理器安装应用）。`_android_universal.apk` 所有设备都能装。Linker 以 VPN 方式运行；新版 APK 可直接覆盖安装，线路会保留。见 [Linker 安卓版](android/README.md)（英文）。 |
+| **安卓 · 手机和平板（Android 8.0 及以上）** | [`Linker_<version>_android_arm64-v8a.apk`](https://github.com/chenhg5/linker/releases?q=%22Linker+for+Android%22&expanded=true) | 在手机上下载后打开即可安装（系统询问时允许浏览器或文件管理器安装应用）。`_android_universal.apk` 还支持 Intel（x86_64）设备。Linker 以 VPN 方式运行；新版 APK 可直接覆盖安装，线路会保留。见 [Linker 安卓版](android/README.md)（英文）。 |
 | **iPhone 和 iPad** | TestFlight（测试版） | 暂未上架 App Store。在 [Telegram 群](https://t.me/+drzztMGCujJkYjY1)里申请 TestFlight 邀请。 |
 | **Linux 服务器（无桌面）· x64 / ARM64** | `linker_<version>_linux_<arch>.tar.gz` | `sudo ./linker-linux-<arch> server install`：安装为 systemd 服务，用浏览器管理。见 [在 Linux 服务器上运行 Linker](docs/linux-server.md)（英文）。 |
 | **命令行 · macOS / Windows / Linux** | `linker_<version>_<os>_<arch>` 压缩包 | 解压程序，将其所在目录加入 `PATH`。它不会随 App 更新；比 App 旧很多时，命令会在 stderr 提示。 |
@@ -163,6 +163,7 @@ stdout 不是终端时，CLI 输出 JSON；错误包含代码、说明、建议�
 | [术语对照](docs/terminology.md) | 界面用词的简体、繁体、英文、俄文与波斯文对照。 |
 | [浏览器扩展](browser-extension/README.md) | 安装、配置和验证启动器。 |
 | [架构设计](docs/research-architecture.md) | 设计与工程背景。 |
+| [版本与发布规则](docs/versioning.md)（英文） | 各条版本线、版本号的含义、兼容性承诺和发布清单。 |
 | [更新记录](CHANGELOG.md) | 发布内容与兼容性说明。 |
 
 <details>

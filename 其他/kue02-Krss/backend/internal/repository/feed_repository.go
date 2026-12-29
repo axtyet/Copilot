@@ -4,6 +4,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -41,6 +42,20 @@ type FeedRepository interface {
 	ClearAllIconPaths(ctx context.Context) (int64, error)
 	ClearAllConditionalGet(ctx context.Context) (int64, error)
 	UpdateSiteURL(ctx context.Context, id int64, siteURL string) error
+	// GetStats 统计某订阅的条目概况（编辑订阅弹窗顶部统计条）：
+	// 最新条目发布时间、近 28 天发布数、过去 4 周（旧→新）每 7 天发布数。
+	// 口径只看 published_at（未读/已读不计入）；now 由调用方传入，便于测试固定时间边界。
+	GetStats(ctx context.Context, feedID int64, now time.Time) (FeedStats, error)
+}
+
+// FeedStats 订阅统计的原始聚合结果（repository 层；服务层再换算日均）。
+type FeedStats struct {
+	// LatestEntryAt 最新一条有可解析 published_at 的条目时间；没有则为 nil。
+	LatestEntryAt *time.Time
+	// RecentCount 近 28 天窗口 [now-28d, now] 内的条目数。
+	RecentCount int
+	// WeeklyCounts 过去 4 周每周条数，索引 0 = 最旧一周 [now-28d, now-21d)，索引 3 = 最近一周 [now-7d, now]。
+	WeeklyCounts [4]int
 }
 
 type feedRepository struct {
@@ -60,8 +75,8 @@ func (r *feedRepository) Create(ctx context.Context, feed model.Feed) (model.Fee
 	// sort_order 取同文件夹最大值 +1，新订阅排到末尾（而不是恒为 0 挤到最前）。
 	_, err := r.db.ExecContext(
 		ctx,
-		`INSERT INTO feeds (id, folder_id, title, url, site_url, description, summary_prompt_reminder, type, etag, last_modified, error_message, created_at, updated_at, source_type, mcp_config, is_r18, sort_order)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(sort_order) + 1 FROM feeds WHERE folder_id IS ?), 0))`,
+		`INSERT INTO feeds (id, folder_id, title, url, site_url, description, summary_prompt_reminder, type, etag, last_modified, error_message, created_at, updated_at, source_type, mcp_config, sync_fields, is_r18, sort_order)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(sort_order) + 1 FROM feeds WHERE folder_id IS ?), 0))`,
 		feed.ID,
 		nullableInt64(feed.FolderID),
 		feed.Title,
@@ -77,6 +92,7 @@ func (r *feedRepository) Create(ctx context.Context, feed model.Feed) (model.Fee
 		formatTime(now),
 		feedSourceTypeOrDefault(feed),
 		nullableString(feed.MCPConfig),
+		encodeSyncFields(feed.SyncFields),
 		boolToInt(feed.IsR18),
 		nullableInt64(feed.FolderID),
 	)
@@ -94,7 +110,7 @@ func (r *feedRepository) Create(ctx context.Context, feed model.Feed) (model.Fee
 }
 
 func (r *feedRepository) GetByID(ctx context.Context, id int64) (model.Feed, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT id, folder_id, title, url, site_url, description, summary_prompt_reminder, icon_path, type, etag, last_modified, error_message, created_at, updated_at, auto_translate, auto_summary, reader_mode, proxy_mode, proxy_config, refresh_fail_count, refresh_last_fail_at, source_type, mcp_config, sort_order, last_fetched_at, no_change_streak, is_r18, quality_auto_score FROM feeds WHERE id = ?`, id)
+	row := r.db.QueryRowContext(ctx, `SELECT id, folder_id, title, url, site_url, description, summary_prompt_reminder, icon_path, type, etag, last_modified, error_message, created_at, updated_at, auto_translate, auto_summary, reader_mode, proxy_mode, proxy_config, refresh_fail_count, refresh_last_fail_at, source_type, mcp_config, sort_order, last_fetched_at, no_change_streak, is_r18, quality_auto_score, sync_fields FROM feeds WHERE id = ?`, id)
 	return scanFeed(row)
 }
 
@@ -107,7 +123,7 @@ func (r *feedRepository) GetByIDs(ctx context.Context, ids []int64) ([]model.Fee
 	for i, id := range ids {
 		args[i] = id
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT id, folder_id, title, url, site_url, description, summary_prompt_reminder, icon_path, type, etag, last_modified, error_message, created_at, updated_at, auto_translate, auto_summary, reader_mode, proxy_mode, proxy_config, refresh_fail_count, refresh_last_fail_at, source_type, mcp_config, sort_order, last_fetched_at, no_change_streak, is_r18, quality_auto_score FROM feeds WHERE id IN (`+placeholders+`)`, args...)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, folder_id, title, url, site_url, description, summary_prompt_reminder, icon_path, type, etag, last_modified, error_message, created_at, updated_at, auto_translate, auto_summary, reader_mode, proxy_mode, proxy_config, refresh_fail_count, refresh_last_fail_at, source_type, mcp_config, sort_order, last_fetched_at, no_change_streak, is_r18, quality_auto_score, sync_fields FROM feeds WHERE id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("get feeds by ids: %w", err)
 	}
@@ -128,7 +144,7 @@ func (r *feedRepository) GetByIDs(ctx context.Context, ids []int64) ([]model.Fee
 }
 
 func (r *feedRepository) FindByURL(ctx context.Context, url string) (*model.Feed, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT id, folder_id, title, url, site_url, description, summary_prompt_reminder, icon_path, type, etag, last_modified, error_message, created_at, updated_at, auto_translate, auto_summary, reader_mode, proxy_mode, proxy_config, refresh_fail_count, refresh_last_fail_at, source_type, mcp_config, sort_order, last_fetched_at, no_change_streak, is_r18, quality_auto_score FROM feeds WHERE url = ?`, url)
+	row := r.db.QueryRowContext(ctx, `SELECT id, folder_id, title, url, site_url, description, summary_prompt_reminder, icon_path, type, etag, last_modified, error_message, created_at, updated_at, auto_translate, auto_summary, reader_mode, proxy_mode, proxy_config, refresh_fail_count, refresh_last_fail_at, source_type, mcp_config, sort_order, last_fetched_at, no_change_streak, is_r18, quality_auto_score, sync_fields FROM feeds WHERE url = ?`, url)
 	feed, err := scanFeed(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -140,10 +156,10 @@ func (r *feedRepository) FindByURL(ctx context.Context, url string) (*model.Feed
 }
 
 func (r *feedRepository) List(ctx context.Context, folderID *int64) ([]model.Feed, error) {
-	query := `SELECT id, folder_id, title, url, site_url, description, summary_prompt_reminder, icon_path, type, etag, last_modified, error_message, created_at, updated_at, auto_translate, auto_summary, reader_mode, proxy_mode, proxy_config, refresh_fail_count, refresh_last_fail_at, source_type, mcp_config, sort_order, last_fetched_at, no_change_streak, is_r18, quality_auto_score FROM feeds ORDER BY sort_order, title`
+	query := `SELECT id, folder_id, title, url, site_url, description, summary_prompt_reminder, icon_path, type, etag, last_modified, error_message, created_at, updated_at, auto_translate, auto_summary, reader_mode, proxy_mode, proxy_config, refresh_fail_count, refresh_last_fail_at, source_type, mcp_config, sort_order, last_fetched_at, no_change_streak, is_r18, quality_auto_score, sync_fields FROM feeds ORDER BY sort_order, title`
 	args := []interface{}{}
 	if folderID != nil {
-		query = `SELECT id, folder_id, title, url, site_url, description, summary_prompt_reminder, icon_path, type, etag, last_modified, error_message, created_at, updated_at, auto_translate, auto_summary, reader_mode, proxy_mode, proxy_config, refresh_fail_count, refresh_last_fail_at, source_type, mcp_config, sort_order, last_fetched_at, no_change_streak, is_r18, quality_auto_score FROM feeds WHERE folder_id = ? ORDER BY sort_order, title`
+		query = `SELECT id, folder_id, title, url, site_url, description, summary_prompt_reminder, icon_path, type, etag, last_modified, error_message, created_at, updated_at, auto_translate, auto_summary, reader_mode, proxy_mode, proxy_config, refresh_fail_count, refresh_last_fail_at, source_type, mcp_config, sort_order, last_fetched_at, no_change_streak, is_r18, quality_auto_score, sync_fields FROM feeds WHERE folder_id = ? ORDER BY sort_order, title`
 		args = append(args, *folderID)
 	}
 	rows, err := r.db.QueryContext(ctx, query, args...)
@@ -168,7 +184,7 @@ func (r *feedRepository) List(ctx context.Context, folderID *int64) ([]model.Fee
 }
 
 func (r *feedRepository) ListWithoutIcon(ctx context.Context) ([]model.Feed, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, folder_id, title, url, site_url, description, summary_prompt_reminder, icon_path, type, etag, last_modified, error_message, created_at, updated_at, auto_translate, auto_summary, reader_mode, proxy_mode, proxy_config, refresh_fail_count, refresh_last_fail_at, source_type, mcp_config, sort_order, last_fetched_at, no_change_streak, is_r18, quality_auto_score FROM feeds WHERE icon_path IS NULL OR icon_path = ''`)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, folder_id, title, url, site_url, description, summary_prompt_reminder, icon_path, type, etag, last_modified, error_message, created_at, updated_at, auto_translate, auto_summary, reader_mode, proxy_mode, proxy_config, refresh_fail_count, refresh_last_fail_at, source_type, mcp_config, sort_order, last_fetched_at, no_change_streak, is_r18, quality_auto_score, sync_fields FROM feeds WHERE icon_path IS NULL OR icon_path = ''`)
 	if err != nil {
 		return nil, fmt.Errorf("list feeds without icon: %w", err)
 	}
@@ -197,7 +213,7 @@ func (r *feedRepository) Update(ctx context.Context, feed model.Feed) (model.Fee
 	}
 	_, err = r.db.ExecContext(
 		ctx,
-		`UPDATE feeds SET folder_id = ?, title = ?, url = ?, site_url = ?, description = ?, summary_prompt_reminder = ?, auto_translate = ?, auto_summary = ?, reader_mode = ?, proxy_mode = ?, proxy_config = ?, etag = ?, last_modified = ?, error_message = ?, source_type = COALESCE(NULLIF(?, ''), source_type), mcp_config = COALESCE(?, mcp_config), is_r18 = ?, quality_auto_score = ?, updated_at = ? WHERE id = ?`,
+		`UPDATE feeds SET folder_id = ?, title = ?, url = ?, site_url = ?, description = ?, summary_prompt_reminder = ?, auto_translate = ?, auto_summary = ?, reader_mode = ?, proxy_mode = ?, proxy_config = ?, etag = ?, last_modified = ?, error_message = ?, source_type = COALESCE(NULLIF(?, ''), source_type), mcp_config = COALESCE(?, mcp_config), sync_fields = COALESCE(?, sync_fields), is_r18 = ?, quality_auto_score = ?, updated_at = ? WHERE id = ?`,
 		nullableInt64(feed.FolderID),
 		feed.Title,
 		feed.URL,
@@ -214,6 +230,7 @@ func (r *feedRepository) Update(ctx context.Context, feed model.Feed) (model.Fee
 		nullableString(feed.ErrorMessage),
 		feedSourceType(feed),
 		nullableString(feed.MCPConfig),
+		encodeSyncFields(feed.SyncFields),
 		boolToInt(feed.IsR18),
 		nullableBool(feed.QualityAutoScore),
 		formatTime(now),
@@ -352,6 +369,83 @@ func (r *feedRepository) UpdateTypeByFolderID(ctx context.Context, folderID int6
 	return err
 }
 
+// GetStats 统计订阅条目（编辑订阅弹窗统计条）。
+// published_at 存的是 RFC3339 UTC 文本，SQLite 的 julianday() 能解析但会把小数秒截到毫秒；
+// 所以先按放宽 1 秒的 SQL 窗口捞候选（避免边界毫秒级误差），再用 Go 统一解析做精确窗口判定与分桶。
+// 未来时间（> now）与无法解析的 published_at 不计入统计。
+func (r *feedRepository) GetStats(ctx context.Context, feedID int64, now time.Time) (FeedStats, error) {
+	now = now.UTC()
+	windowStart := now.Add(-28 * 24 * time.Hour)
+	var stats FeedStats
+
+	// 最新条目：按 julianday 排序取最大；没有可解析时间返回 nil。
+	var latestRaw sql.NullString
+	err := r.db.QueryRowContext(
+		ctx,
+		`SELECT published_at FROM entries
+		 WHERE feed_id = ? AND published_at IS NOT NULL AND published_at != ''
+		   AND julianday(published_at) IS NOT NULL
+		 ORDER BY julianday(published_at) DESC, id DESC
+		 LIMIT 1`,
+		feedID,
+	).Scan(&latestRaw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return FeedStats{}, fmt.Errorf("query latest entry: %w", err)
+	}
+	if latestRaw.Valid {
+		if parsed, parseErr := parseTime(latestRaw.String); parseErr == nil {
+			ts := parsed.UTC()
+			stats.LatestEntryAt = &ts
+		}
+	}
+
+	// 近 28 天候选：SQL 侧先用放宽 1 秒的 julianday 下界过滤，避免全表扫描。
+	rows, err := r.db.QueryContext(
+		ctx,
+		`SELECT published_at FROM entries
+		 WHERE feed_id = ? AND published_at IS NOT NULL AND published_at != ''
+		   AND julianday(published_at) >= julianday(?)`,
+		feedID,
+		formatTime(windowStart.Add(-time.Second)),
+	)
+	if err != nil {
+		return FeedStats{}, fmt.Errorf("query feed stats entries: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var raw string
+		if scanErr := rows.Scan(&raw); scanErr != nil {
+			return FeedStats{}, fmt.Errorf("scan feed stats entry: %w", scanErr)
+		}
+		published, parseErr := parseTime(raw)
+		if parseErr != nil {
+			continue
+		}
+		ts := published.UTC()
+		if ts.After(now) || ts.Before(windowStart) {
+			continue
+		}
+		stats.RecentCount++
+		// 周桶：从最旧到最新。边界采用左闭右开，仅最后一桶包含 now（ts == now 归本周）；
+		// 这样恰好落在分界点的条目只算一次。
+		switch {
+		case ts.Before(now.Add(-21 * 24 * time.Hour)):
+			stats.WeeklyCounts[0]++
+		case ts.Before(now.Add(-14 * 24 * time.Hour)):
+			stats.WeeklyCounts[1]++
+		case ts.Before(now.Add(-7 * 24 * time.Hour)):
+			stats.WeeklyCounts[2]++
+		default:
+			stats.WeeklyCounts[3]++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return FeedStats{}, fmt.Errorf("iterate feed stats entries: %w", err)
+	}
+	return stats, nil
+}
+
 func (r *feedRepository) Delete(ctx context.Context, id int64) error {
 	if _, err := r.db.ExecContext(ctx, `DELETE FROM feeds WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete feed: %w", err)
@@ -437,6 +531,7 @@ func scanFeed(scanner interface {
 	var noChangeStreak int
 	var isR18 int
 	var qualityAutoScore sql.NullBool
+	var syncFields sql.NullString
 	if err := scanner.Scan(
 		&feed.ID,
 		&folderID,
@@ -466,6 +561,7 @@ func scanFeed(scanner interface {
 		&noChangeStreak,
 		&isR18,
 		&qualityAutoScore,
+		&syncFields,
 	); err != nil {
 		return model.Feed{}, err
 	}
@@ -534,6 +630,7 @@ func scanFeed(scanner interface {
 		value := qualityAutoScore.Bool
 		feed.QualityAutoScore = &value
 	}
+	feed.SyncFields = decodeSyncFields(syncFields)
 	var err error
 	feed.CreatedAt, err = parseTime(createdAt)
 	if err != nil {
@@ -544,4 +641,28 @@ func scanFeed(scanner interface {
 		return model.Feed{}, fmt.Errorf("parse feed updated_at: %w", err)
 	}
 	return feed, nil
+}
+
+// encodeSyncFields 把额外字段 map 序列化成 JSON 字符串落库；空 map / nil ⇒ NULL（读回 nil）。
+func encodeSyncFields(fields map[string]string) sql.NullString {
+	if len(fields) == 0 {
+		return sql.NullString{}
+	}
+	b, err := json.Marshal(fields)
+	if err != nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: string(b), Valid: true}
+}
+
+// decodeSyncFields 读回 sync_fields：空 / 坏 JSON 安全回落 nil，不抛错（坏数据不该让整个订阅列表 500）。
+func decodeSyncFields(raw sql.NullString) map[string]string {
+	if !raw.Valid || strings.TrimSpace(raw.String) == "" {
+		return nil
+	}
+	var fields map[string]string
+	if err := json.Unmarshal([]byte(raw.String), &fields); err != nil {
+		return nil
+	}
+	return fields
 }

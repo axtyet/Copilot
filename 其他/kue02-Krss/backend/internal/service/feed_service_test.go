@@ -477,10 +477,12 @@ func TestFeedService_Update_Delete_UpdateType_DeleteBatch(t *testing.T) {
 	err = svc.DeleteBatch(context.Background(), nil)
 	require.NoError(t, err)
 
+	mockFeeds.EXPECT().GetByIDs(gomock.Any(), []int64{1, 2}).Return([]model.Feed{{ID: 1}, {ID: 2}}, nil)
 	mockFeeds.EXPECT().DeleteBatch(gomock.Any(), []int64{1, 2}).Return(int64(1), nil)
 	err = svc.DeleteBatch(context.Background(), []int64{1, 2})
 	require.ErrorIs(t, err, service.ErrNotFound)
 
+	mockFeeds.EXPECT().GetByIDs(gomock.Any(), []int64{3}).Return([]model.Feed{{ID: 3}}, nil)
 	mockFeeds.EXPECT().DeleteBatch(gomock.Any(), []int64{3}).Return(int64(1), nil)
 	err = svc.DeleteBatch(context.Background(), []int64{3})
 	require.NoError(t, err)
@@ -495,6 +497,7 @@ func TestFeedService_DeleteBatch_RepositoryError(t *testing.T) {
 	mockEntries := mock.NewMockEntryRepository(ctrl)
 
 	dbErr := errors.New("delete batch failed")
+	mockFeeds.EXPECT().GetByIDs(gomock.Any(), []int64{1, 2}).Return([]model.Feed{{ID: 1}, {ID: 2}}, nil)
 	mockFeeds.EXPECT().DeleteBatch(gomock.Any(), []int64{1, 2}).Return(int64(0), dbErr)
 
 	svc := service.NewFeedService(mockFeeds, mockFolders, mockEntries, nil, nil, nil, nil, nil)
@@ -517,6 +520,7 @@ func TestFeedService_Delete_CleansOrphanPluginData(t *testing.T) {
 	require.NoError(t, svc.Delete(context.Background(), 4))
 	require.Equal(t, 1, cleaner.calls)
 
+	mockFeeds.EXPECT().GetByIDs(gomock.Any(), []int64{1, 2}).Return([]model.Feed{{ID: 1}, {ID: 2}}, nil)
 	mockFeeds.EXPECT().DeleteBatch(gomock.Any(), []int64{1, 2}).Return(int64(2), nil)
 	require.NoError(t, svc.DeleteBatch(context.Background(), []int64{1, 2}))
 	require.Equal(t, 2, cleaner.calls)

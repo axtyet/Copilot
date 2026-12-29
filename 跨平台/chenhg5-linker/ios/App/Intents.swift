@@ -37,9 +37,11 @@ struct TurnOffIntent: AppIntent {
     static var description = IntentDescription("Disconnects Linker.")
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        // Off on this Wi-Fi network only: off everywhere from now on.
+        let waiting = await OnDemand.waiting()
         let text = try await linker { client -> String in
             let on = try client.get("/v1/status", as: Status.self).running
-            if !on { return String(localized: "Linker is off") }
+            if !on, !waiting { return String(localized: "Linker is off") }
             return try client.post("/v1/core/stop", Empty()).text
         }
         return .result(dialog: IntentDialog(stringLiteral: text))

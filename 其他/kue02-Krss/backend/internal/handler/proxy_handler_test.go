@@ -6,11 +6,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"krss/backend/internal/handler"
 	"krss/backend/internal/service"
 	"krss/backend/internal/service/mock"
+	"krss/backend/pkg/network"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -329,4 +332,31 @@ func TestProxyHandler_ProxyImage_StreamingSVGSetsCSP(t *testing.T) {
 	require.NoError(t, h.ProxyImage(c))
 	require.Equal(t, http.StatusPartialContent, rec.Code)
 	require.Equal(t, "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; sandbox", rec.Header().Get("Content-Security-Policy"))
+}
+
+// 端到端：挂起图片上游经短超时收敛后，handler 回 504（ErrRequestTimeout 映射）。
+func TestProxyHandler_ProxyImage_TimeoutMapsTo504(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(2 * time.Second):
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("png"))
+	}))
+	defer server.Close()
+
+	svc := service.NewProxyService(network.NewClientFactoryForTest(&http.Client{}), nil).
+		WithProxyPolicy(service.ProxyPolicy{ImageFetchTimeout: 200 * time.Millisecond, ImageHeaderTimeout: 100 * time.Millisecond})
+	h := handler.NewProxyHandlerHelper(svc)
+
+	encoded := base64.URLEncoding.EncodeToString([]byte(server.URL + "/img.png"))
+	e := newTestEcho()
+	req := newJSONRequest(http.MethodGet, "/proxy/image/"+encoded, nil)
+	c, rec := newTestContext(e, req)
+	setPathParams(c, map[string]string{"encoded": encoded})
+
+	require.NoError(t, h.ProxyImage(c))
+	require.Equal(t, http.StatusGatewayTimeout, rec.Code)
 }

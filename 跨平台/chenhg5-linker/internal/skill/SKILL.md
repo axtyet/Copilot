@@ -30,6 +30,7 @@ a group): follow the suggestion. MCP tools report the same as an error result.
 | Which app is using the bandwidth now (live speed per app) | `linker request apps` | `list_request_apps` |
 | Data used per day/month, by app and line | `linker stats show --days 7` | `get_stats` |
 | Which app, line or device used the most, and when (today by hour, 7d/30d by day) | `linker stats series --by device --range today` | `get_usage_series` |
+| Forget which sites used data (only Linker for iPhone keeps them); ask the person first | `linker stats clear-sites --dry-run` | — |
 | Which rule and node a request uses, and why | `linker route explain --host api.openai.com [--process Cursor]` | `explain_route` |
 | Policy groups and members | `linker group list` | `list_groups` |
 | Nodes (secrets masked); narrow a long list | `linker node list --source airport --q JP --limit 20` | `list_nodes` (`source`, `q`, `limit`) |
@@ -134,7 +135,10 @@ passwords, UUIDs, tokens or subscription addresses, so it can be shared.
 `linker group set --name Balance --type load-balance --proxies hk-01,jp-01 --strategy consistent-hashing`
 / `set_group {name, type, proxies, strategy}`; send traffic to it with `route_site`, `route_app`
 or `add_rule`. A chain (node A connects through B): `linker node via --name A --via B` /
-`set_node_via`. `group remove` / `remove_group` is refused while something uses the group; the
+`set_node_via`. A chained line keeps A as it is and adds a line "B → A" beside it, for groups
+and rules: `linker chain add --entry B --exit A [--name N]` / `set_chain`; `linker chain list`,
+`linker chain set --name N --entry C`, `linker chain remove --name N` (`list_chains`,
+`set_chain` with `old`, `remove_chain`). `group remove` / `remove_group` is refused while something uses the group; the
 error's `details` say what. `set_group` replaces the whole group, so to change one setting read it
 first with `linker group config` / `group_config` and send it back changed. `linker group rename
 --name Old --to New` (`set_group` with `old_name`) renames a group, and the groups, rules,
@@ -183,6 +187,7 @@ A Clash Verge Rev override file (rules/proxies/proxy-groups sequence or Merge): 
 | Add, replace, rename or remove a policy group | `linker group set/rename/remove`, `linker group config` | `set_group` (`old_name` renames) / `remove_group`, `group_config` |
 | Give the main group an automatic "fastest line" group when it has none | `linker group add-auto` | `add_auto_group` |
 | Chain a node through another | `linker node via --name A --via B` | `set_node_via` |
+| A chained line beside its exit (entry → exit) | `linker chain add/set/remove/list` | `set_chain` / `remove_chain`, `list_chains` |
 | Display name for a node | `linker node nickname --name N --nickname "Home TW"` | `set_nickname` |
 | Import nodes (links, base64, Clash YAML) | `linker node import --text "vless://..."` | `import_nodes` |
 | Remove nodes | `linker node remove --name N` | `remove_nodes` |
@@ -192,7 +197,7 @@ A Clash Verge Rev override file (rules/proxies/proxy-groups sequence or Merge): 
 | Read the whole profile YAML (secrets hidden); validate an edited copy without saving | `linker profile get` / `profile check --file p.yaml` | `get_profile` / `check_profile` |
 | Replace the whole profile with an edited YAML (check it first; `--revision` from `profile get` refuses a stale edit) | `linker profile set --file p.yaml --revision R --dry-run` | — |
 | The sing-box config the profile compiles to (contains secrets: never print it) | `linker profile compile` | — |
-| Print or install this skill | `linker skill show` / `skill install` | — |
+| Print or install this skill (`--agent universal`: `~/.agents/skills`) | `linker skill show` / `skill install` | — |
 | Password of the LAN web UI on a router (a person chooses it; pipe it in, never on the command line) | `linker web password` | — |
 | One-time sign-in link for the LAN web UI (works once within 60 s, without the password; it is a credential: give it only to the person, never paste it anywhere else) | `linker web login-link` | — |
 | Install, upgrade or remove Linker as a systemd service on a Linux server without a desktop, managed from a browser (needs root; plan it first with `--dry-run`) | `linker server install --password-stdin` · `linker server uninstall` · `linker server status` | — |

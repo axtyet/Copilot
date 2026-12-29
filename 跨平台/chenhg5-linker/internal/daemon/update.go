@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net"
@@ -48,13 +49,31 @@ type updateState struct {
 	dlErr, dlErrCode string
 }
 
+// ownVersion is the version compared with the releases: Linker's, or the
+// Android app's own.
+func (s *Service) ownVersion() string {
+	if s.appVersion != "" {
+		return s.appVersion
+	}
+	return version.Version
+}
+
+// updateEvery is the least time between Linker's own checks: UpdateEvery,
+// and on a phone a day, unless the last one failed.
+func (s *Service) updateEvery(failed bool) time.Duration {
+	if s.mobile() && !failed {
+		return 24 * time.Hour
+	}
+	return UpdateEvery
+}
+
 func (s *Service) updatesDir() string { return filepath.Join(s.home, "updates") }
 
 // UpdateInfo reports what Linker knows about releases, checking GitHub
 // first when force is set or the last check is older than UpdateEvery.
 // With update reminders off (settings update_reminders) only force checks.
 func (s *Service) UpdateInfo(ctx context.Context, force bool) api.UpdateInfo {
-	info := api.UpdateInfo{Current: version.Version, Previous: s.previousView()}
+	info := api.UpdateInfo{Current: s.ownVersion(), Previous: s.previousView()}
 	reminders, dismissed := s.updateReminders()
 	info.Reminders, info.Dismissed = reminders, dismissed
 	if s.noUpdates != "" {
@@ -63,7 +82,7 @@ func (s *Service) UpdateInfo(ctx context.Context, force bool) api.UpdateInfo {
 	}
 	u := &s.update
 	u.mu.Lock()
-	due := force || (reminders && (u.checked.IsZero() || time.Since(u.checked) > UpdateEvery))
+	due := force || (reminders && (u.checked.IsZero() || time.Since(u.checked) > s.updateEvery(u.err != "")))
 	u.mu.Unlock()
 	if due {
 		s.checkUpdate(ctx, reminders)
@@ -73,7 +92,7 @@ func (s *Service) UpdateInfo(ctx context.Context, force bool) api.UpdateInfo {
 	info.CheckedAt, info.Error, info.ErrorKind = u.checked, u.err, u.errKind
 	if r := u.rel; r != nil {
 		info.Latest, info.Notes, info.URL, info.Published = r.Tag, r.Notes, r.URL, r.Published
-		info.Newer = update.Newer(version.Version, r.Tag)
+		info.Newer = update.Newer(s.ownVersion(), r.Tag)
 		if name := update.AssetName(r.Tag, runtime.GOOS, runtime.GOARCH); name != "" && r.Assets[name] != "" {
 			info.Asset = name
 			if u.downloaded != "" && filepath.Base(u.downloaded) == name {
@@ -147,7 +166,13 @@ func (s *Service) checkUpdate(ctx context.Context, announce bool) {
 		}
 		return body, err
 	}
-	rel, err := update.LatestFrom(cctx, get, s.updateAPI, s.updateSums)
+	var rel *update.Release
+	var err error
+	if s.platform == PlatformAndroid {
+		rel, err = update.LatestAndroid(cctx, get, s.updateAPI)
+	} else {
+		rel, err = update.LatestFrom(cctx, get, s.updateAPI, s.updateSums)
+	}
 	if check, ok := err.(*update.CheckError); ok {
 		withParse := func(address string, cause error) error {
 			if failed := partial[address]; len(failed) > 0 {
@@ -168,10 +193,14 @@ func (s *Service) checkUpdate(ctx context.Context, announce bool) {
 		return
 	}
 	u.okAt = u.checked
+	if rel == nil { // no Android release yet
+		u.rel, u.err, u.errKind = nil, "", ""
+		return
+	}
 	newly := u.rel == nil || u.rel.Tag != rel.Tag
 	u.rel, u.err, u.errKind = rel, "", ""
-	if newly && announce && update.Newer(version.Version, rel.Tag) {
-		s.eventCode("update", sum(api.EvUpdateAvailable, "Linker %s is out (this is %s)", "version", rel.Tag, "current", version.Version))
+	if newly && announce && update.Newer(s.ownVersion(), rel.Tag) {
+		s.eventCode("update", sum(api.EvUpdateAvailable, "Linker %s is out (this is %s)", "version", rel.Tag, "current", s.ownVersion()))
 	}
 }
 
@@ -226,6 +255,10 @@ func (s *Service) CheckUpdateOnShow() {
 // replaced is not used: the newer one is downloaded instead, and the older
 // downloads are removed.
 func (s *Service) DownloadUpdate(ctx context.Context) (api.UpdateInfo, error) {
+	if s.mobile() && s.noUpdates == "" {
+		info := s.UpdateInfo(ctx, false)
+		return info, errorf(api.CodeUnsupported, "download it from "+cmp.Or(info.URL, "the release page"), "Linker on a phone does not install updates itself")
+	}
 	u := &s.update
 	u.mu.Lock()
 	busy := u.downloading

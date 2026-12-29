@@ -143,7 +143,6 @@ final class ReaderAnnotationController: ObservableObject {
     @Published var activeSharePayload: ReaderQuoteSharePayload?
 
     private var loadedBookID: String?
-    private weak var storedDatabaseRef: AnyObject?
 
     func load(bookID: String, repository: any BookAnnotationRepositoryProtocol) async {
         loadedBookID = bookID

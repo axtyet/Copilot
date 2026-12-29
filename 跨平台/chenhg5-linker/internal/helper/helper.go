@@ -566,6 +566,13 @@ func (f *filtered) QueryDNS(ctx context.Context, name, qtype string) (*core.DNSR
 	return nil, errors.New("core cannot answer DNS queries")
 }
 
+func (f *filtered) LookupDirect(ctx context.Context, name string) ([]netip.Addr, error) {
+	if d, ok := f.Core.(core.DirectLookup); ok {
+		return d.LookupDirect(ctx, name)
+	}
+	return nil, errors.New("core cannot look names up directly")
+}
+
 func (f *filtered) DNSHealth() (core.DNSHealth, error) {
 	if d, ok := f.Core.(core.DNSHealthReporter); ok {
 		return d.DNSHealth()
@@ -583,6 +590,7 @@ var (
 	_ core.Stats             = (*filtered)(nil)
 	_ core.History           = (*filtered)(nil)
 	_ core.DNSResolver       = (*filtered)(nil)
+	_ core.DirectLookup      = (*filtered)(nil)
 	_ core.DNSHealthReporter = (*filtered)(nil)
 	_ core.LogSource         = (*filtered)(nil)
 	_ core.LogLeveler        = (*filtered)(nil)

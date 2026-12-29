@@ -28,6 +28,9 @@ final class NetworkPathGenerationMonitor: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.mantou.mtsk.network.pathMonitor", qos: .utility)
     private let monitor: NWPathMonitor?
     private var lastSignature: PathSignature?
+    /// 最近路径是否计费（热点等 NWPath.isExpensive）：不进签名相等判定，
+    /// 计费翻转不该触发传输层清池，只供预取等流量敏感决策读取。
+    private var lastIsExpensive = false
     private var generation: UInt64 = 0
     private var observers: [UUID: @Sendable (UInt64, Bool) -> Void] = [:]
 
@@ -37,7 +40,7 @@ final class NetworkPathGenerationMonitor: @unchecked Sendable {
             self.monitor = pathMonitor
             pathMonitor.pathUpdateHandler = { [weak self] path in
                 let signature = PathSignature.make(from: path)
-                self?.handlePathUpdate(signature)
+                self?.handlePathUpdate(signature, isExpensive: path.isExpensive)
             }
             pathMonitor.start(queue: queue)
         } else {
@@ -53,6 +56,14 @@ final class NetworkPathGenerationMonitor: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return generation
+    }
+
+    /// 最近一次路径签名与计费标记；监视器尚未上报时为 nil（调用方按未知保守处理）。
+    var currentPathInfo: (signature: PathSignature, isExpensive: Bool)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let lastSignature else { return nil }
+        return (lastSignature, lastIsExpensive)
     }
 
     @discardableResult
@@ -74,9 +85,10 @@ final class NetworkPathGenerationMonitor: @unchecked Sendable {
         handlePathUpdate(PathSignature(isSatisfied: isSatisfied, interfaceMask: interfaceMask))
     }
 
-    private func handlePathUpdate(_ signature: PathSignature) {
+    private func handlePathUpdate(_ signature: PathSignature, isExpensive: Bool = false) {
         let dispatch: (generation: UInt64, handlers: [@Sendable (UInt64, Bool) -> Void])?
         lock.lock()
+        lastIsExpensive = isExpensive
         if let previous = lastSignature {
             if previous == signature {
                 lock.unlock()

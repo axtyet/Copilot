@@ -320,6 +320,18 @@ final class XBSParagraphReviewTests: XCTestCase {
                         XBSParagraphChapter.Count(index: 2, count: 12)])
     }
 
+    func testCountTokensIgnoreMissingIndexesAndKeepOneCountPerParagraph() {
+        XCTAssertTrue(XBSParagraphChapter.entries(" ,=,:,=7,:3,  ").isEmpty)
+        let items = XBSParagraphChapter.entries("2,0:4,2=7,0:9,0,0:1,4:0")
+        XCTAssertEqual(items, [.init(index: 2, count: 7), .init(index: 0, count: 9)])
+    }
+
+    func testDuplicateJSONParagraphCountsAreSafeForReaderLookup() {
+        let items = XBSParagraphChapter.entries(#"[1,{"index":1,"count":2},{"para":1,"num":8},3,3]"#)
+        XCTAssertEqual(items, [.init(index: 1, count: 8), .init(index: 3, count: nil)])
+        XCTAssertEqual(XBSParagraphChapter.entries(#"{"01":3,"1":4}"#), [.init(index: 1, count: 4)])
+    }
+
     func testReaderParagraphMarkCarriesCounts() {
         let marks = ReaderParagraphMark.make(in: "甲\n乙\n丙", indexes: [0, 1, 2], counts: [0: 8, 2: 1200])
         XCTAssertEqual(marks.map(\.count), [8, nil, 1200])

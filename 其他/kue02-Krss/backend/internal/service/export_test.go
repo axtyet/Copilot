@@ -146,9 +146,13 @@ var ResolvePluginEntry = resolvePluginEntry
 // SandboxExecAvailable 导出 sandbox-exec 可用性探测（Darwin 沙箱测试用）。
 var SandboxExecAvailable = sandboxExecAvailable
 
-// WriteSandboxProfileForTest 生成插件沙箱 profile（测试 seam：直接给插件目录与数据目录）。
-func WriteSandboxProfileForTest(pluginDir, dataDir string) (string, error) {
+// WriteSandboxProfileForTest 生成插件沙箱 profile（测试 seam：直接给插件目录与数据目录；
+// 可选 apiBase 用于验证宿主回环 API 端口精确放行）。
+func WriteSandboxProfileForTest(pluginDir, dataDir string, apiBase ...string) (string, error) {
 	h := &PluginHost{dataDir: dataDir}
+	if len(apiBase) > 0 {
+		h.apiBase = apiBase[0]
+	}
 	return h.writeSandboxProfile(pluginDir)
 }
 

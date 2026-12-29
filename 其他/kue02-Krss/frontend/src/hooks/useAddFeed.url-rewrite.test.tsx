@@ -25,8 +25,14 @@ vi.mock("@/api", () => ({
   createFeed: vi.fn(),
   createFolder: vi.fn(),
   listFolders: vi.fn(),
-  listFeeds: vi.fn(),
+  listFeeds: vi.fn().mockResolvedValue([]),
   previewFeed: vi.fn(),
+  getSyncAddPolicy: vi.fn().mockResolvedValue({
+    active: false,
+    allowNestedFolders: true,
+    feedOperations: [],
+    feedFields: [],
+  }),
 }));
 
 vi.mock("@/plugins/api", () => ({

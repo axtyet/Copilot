@@ -169,6 +169,44 @@ actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
         return rows.map(Self.makeProgressEntry(from:))
     }
 
+    func progressCounts() async throws -> (bookshelf: Int, history: Int) {
+        let row = try await database.query("""
+            SELECT COUNT(*) AS total, COUNT(CASE WHEN in_bookshelf != 0 THEN 1 END) AS shelf
+            FROM reading_progress;
+            """).first
+        let bookshelf = Int(row?.integer("shelf") ?? 0)
+        return (bookshelf, Int(row?.integer("total") ?? 0) - bookshelf)
+    }
+
+    /// 只对待导出的分类检查容量，避免历史记录挤掉较早加入书架的书。
+    func fetchBackupProgress(inBookshelf: Bool, maximumCount: Int) async throws -> [ReadingProgressEntry] {
+        let predicate = inBookshelf ? "in_bookshelf != 0" : "in_bookshelf = 0"
+        return try await database.withTransaction { db in
+            let total = try db.query("SELECT COUNT(*) AS total FROM reading_progress WHERE \(predicate);")
+            guard let count = total.first?.integer("total"), count <= maximumCount else {
+                throw ReaderError.storageFailure(String(localized: "备份包含过多阅读记录（上限 \(maximumCount)）"))
+            }
+            let rows = try db.query("SELECT * FROM reading_progress WHERE \(predicate) ORDER BY updated_at DESC;")
+            return rows.map(Self.makeProgressEntry(from:))
+        }
+    }
+
+    func progressUpdateDates(bookIDs: [String]) async throws -> [String: Date] {
+        var dates: [String: Date] = [:]
+        for start in stride(from: 0, to: bookIDs.count, by: 500) {
+            let ids = bookIDs[start..<min(start + 500, bookIDs.count)]
+            let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+            let rows = try await database.query(
+                "SELECT id, updated_at FROM reading_progress WHERE id IN (\(placeholders));",
+                bindings: ids.map(SQLiteValue.text)
+            )
+            for row in rows {
+                dates[row.string("id")] = Date(timeIntervalSince1970: row.double("updated_at"))
+            }
+        }
+        return dates
+    }
+
     func fetchAllProgress(limit: Int) async throws -> [BookshelfProgressSnapshot] {
         try await fetchProgressSnapshots(bookshelfOnly: false, limit: limit)
     }
@@ -321,15 +359,43 @@ actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
         let stmt = makeProgressInsertStatement(from: entry)
         try await database.execute(stmt.sql, bindings: stmt.bindings)
         if shouldAssignActiveGroup, let groupID = activeGroupID {
-            try await database.execute(
-                """
-                INSERT INTO book_extra (book_id, group_id) VALUES (?, ?)
-                ON CONFLICT(book_id) DO UPDATE SET group_id = COALESCE(book_extra.group_id, excluded.group_id);
-                """,
-                bindings: [.text(entry.bookID), .text(groupID)]
-            )
+            let group = Self.assignMissingGroup(groupID, bookID: entry.bookID)
+            try await database.execute(group.sql, bindings: group.bindings)
         }
         await didSave?()
+    }
+
+    private static func assignMissingGroup(_ groupID: String, bookID: String) -> SQLiteStatement {
+        SQLiteStatement(
+            """
+            INSERT INTO book_extra (book_id, group_id) VALUES (?, ?)
+            ON CONFLICT(book_id) DO UPDATE SET group_id = COALESCE(book_extra.group_id, excluded.group_id);
+            """,
+            bindings: [.text(bookID), .text(groupID)]
+        )
+    }
+
+    /// 本地优先和保留较新都以确认写入时的记录为准，跳过时不改分组或附属资料。
+    func saveFromBackup(_ entry: ReadingProgressEntry, keepingExisting: Bool) async throws -> Bool {
+        let activeGroupID = entry.isInBookshelf ? BookshelfCustomGroups.activeCustomGroupID() : nil
+        let saved = try await database.withTransaction { db in
+            let existing = try db.query(
+                "SELECT updated_at, in_bookshelf FROM reading_progress WHERE id = ?;",
+                bindings: [.text(entry.bookID)]
+            ).first
+            if let existing, keepingExisting || existing.double("updated_at") > entry.updatedAt.timeIntervalSince1970 {
+                return false
+            }
+            let statement = makeProgressInsertStatement(from: entry, policy: .restore)
+            try db.execute(statement.sql, bindings: statement.bindings)
+            if let activeGroupID, (existing?.integer("in_bookshelf") ?? 0) == 0 {
+                let group = Self.assignMissingGroup(activeGroupID, bookID: entry.bookID)
+                try db.execute(group.sql, bindings: group.bindings)
+            }
+            return true
+        }
+        if saved { await didSave?() }
+        return saved
     }
 
     /// 版本条件写入（CAS）：在同一个 `BEGIN IMMEDIATE` 事务里读取当前记录、比较版本并条件提交，

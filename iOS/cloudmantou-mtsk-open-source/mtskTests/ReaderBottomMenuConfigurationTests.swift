@@ -115,17 +115,17 @@ final class ReaderBottomMenuConfigurationTests: XCTestCase {
         // 区内排序：把「换源」拖到「缓存」之前
         XCTAssertTrue(config.move(.sourceSwitch, before: .cache))
         XCTAssertEqual(config.enabledItems, [.catalog, .sourceSwitch, .cache, .settings])
-        XCTAssertEqual(config.hiddenItems, [.pageTurn, .more])
+        XCTAssertEqual(config.hiddenItems, [.pageTurn, .more, .refresh, .autoRead, .search])
 
         // 跨区拖动：把已显示的「缓存」拖到候选的「翻页」之前 → 隐藏
         XCTAssertTrue(config.move(.cache, before: .pageTurn))
         XCTAssertEqual(config.enabledItems, [.catalog, .sourceSwitch, .settings])
-        XCTAssertEqual(config.hiddenItems, [.cache, .pageTurn, .more])
+        XCTAssertEqual(config.hiddenItems, [.cache, .pageTurn, .more, .refresh, .autoRead, .search])
 
         // 跨区拖回：把候选的「更多」拖到已显示的「设置」之前 → 显示
         XCTAssertTrue(config.move(.more, before: .settings))
         XCTAssertEqual(config.enabledItems, [.catalog, .sourceSwitch, .more, .settings])
-        XCTAssertEqual(config.hiddenItems, [.cache, .pageTurn])
+        XCTAssertEqual(config.hiddenItems, [.cache, .pageTurn, .refresh, .autoRead, .search])
 
         // 拖到自身不发生变化
         let unchanged = config
@@ -146,7 +146,7 @@ final class ReaderBottomMenuConfigurationTests: XCTestCase {
         // 已显示项拖到候选区末尾 → 隐藏
         XCTAssertTrue(config.moveToEnd(.cache, enabled: false))
         XCTAssertEqual(config.enabledItems, [.settings, .sourceSwitch, .catalog, .more])
-        XCTAssertEqual(config.hiddenItems, [.pageTurn, .cache])
+        XCTAssertEqual(config.hiddenItems, [.pageTurn, .refresh, .autoRead, .search, .cache])
     }
 
     func testDragCannotHideLastEnabledBottomItem() {

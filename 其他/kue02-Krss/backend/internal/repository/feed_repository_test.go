@@ -368,3 +368,41 @@ func TestFeedRepository_IsR18(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, updated.IsR18)
 }
+
+func TestFeedRepository_SyncFieldsRoundTrip(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	repo := repository.NewFeedRepository(db)
+	ctx := context.Background()
+
+	created, err := repo.Create(ctx, model.Feed{
+		Title: "Managed",
+		URL:   "https://example.com/managed",
+		SyncFields: map[string]string{
+			"custom_field": "值",
+			"second":       "x",
+		},
+	})
+	require.NoError(t, err)
+
+	fetched, err := repo.GetByID(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"custom_field": "值", "second": "x"}, fetched.SyncFields)
+
+	// 更新覆盖额外字段。
+	fetched.SyncFields = map[string]string{"custom_field": "新值"}
+	updated, err := repo.Update(ctx, fetched)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"custom_field": "新值"}, updated.SyncFields)
+
+	reloaded, err := repo.GetByID(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"custom_field": "新值"}, reloaded.SyncFields)
+
+	// 未触碰 SyncFields 的更新保留既有字段（COALESCE 兜底，避免局部更新误清空）。
+	reloaded.SyncFields = nil
+	_, err = repo.Update(ctx, reloaded)
+	require.NoError(t, err)
+	reloaded, err = repo.GetByID(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"custom_field": "新值"}, reloaded.SyncFields)
+}

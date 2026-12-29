@@ -55,6 +55,7 @@ struct GroupView: View {
     @EnvironmentObject private var model: AppModel
     let name: String
     @State private var query = ""
+    @State private var searching = false
     /// "default" or "speed", as the Lines page's sort.
     @State private var sort = "default"
 
@@ -92,21 +93,14 @@ struct GroupView: View {
         }
         .linkerList()
         .sensoryFeedback(.selection, trigger: group?.selected)
-        .quietSearch(text: $query, prompt: Words.ui("pol.searchGroup", ["group": name]))
+        .quietSearch(text: $query, isOpen: $searching, prompt: Words.ui("pol.searchGroup", ["group": name]))
         .contentMargins(.bottom, tabBarClearance, for: .scrollContent)
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            // Two icons, so the title keeps its place in the middle: with a
+            // third, or the words "Test speed", iOS moves it aside.
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Menu {
-                    Picker(Words.ui("loc.sort"), selection: $sort) {
-                        Text(Words.ui("loc.sortDefault")).tag("default")
-                        Text(Words.ui("loc.sortSpeed")).tag("speed")
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    Label(Words.ui("loc.sort"), systemImage: "arrow.up.arrow.down")
-                }
                 let testing = model.isTesting([name])
                 Button {
                     _ = model.test(group: name)
@@ -114,10 +108,24 @@ struct GroupView: View {
                     if testing {
                         ProgressView().accessibilityLabel(Words.ui("loc.testing"))
                     } else {
-                        Text(Words.ui("pol.test"))
+                        Label(Words.ui("pol.test"), systemImage: "speedometer")
                     }
                 }
                 .disabled(testing || model.busy)
+                Menu {
+                    Button {
+                        searching = true
+                    } label: {
+                        Label(Words.ui("phone.search"), systemImage: "magnifyingglass")
+                    }
+                    Picker(Words.ui("loc.sort"), selection: $sort) {
+                        Text(Words.ui("loc.sortDefault")).tag("default")
+                        Text(Words.ui("loc.sortSpeed")).tag("speed")
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label(Words.ui("phone.filter"), systemImage: "line.3.horizontal.decrease")
+                }
             }
         }
         .onAppear { model.loadNodes() }

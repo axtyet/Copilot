@@ -1,0 +1,11 @@
+Fluidity animation-speed tweak port
+
+Feature logic and UI adapted from Fluidity by RomashkaTea
+(https://github.com/RomashkaTea/Fluidity), licensed under GNU GPL-3.0.
+Only the SpringBoard animation-settings tweak logic and UI were reimplemented
+on lara's existing RemoteCall primitives; no Fluidity exploit, kernel R/W,
+KASLR, worker I/O, offset tables, or RemoteCall internals are included.
+
+The full GPL-3.0 text is in LICENSE_Fluidity_GPL-3.0.txt.
+lara-f2 is distributed under GNU AGPL-3.0 (see the repository LICENSE);
+AGPL-3.0 and GPL-3.0 are compatible as described by AGPL-3.0 section 13.

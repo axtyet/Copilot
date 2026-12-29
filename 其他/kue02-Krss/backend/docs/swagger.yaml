@@ -712,6 +712,15 @@ definitions:
         type: string
       summaryPromptReminder:
         type: string
+      syncFields:
+        additionalProperties:
+          type: string
+        description: SyncFields 托管订阅额外字段 id → 原始文本值（宿主不解析内容）。
+        type: object
+      syncSource:
+        allOf:
+        - $ref: '#/definitions/krss_backend_internal_service.FeedSyncSourceInfo'
+        description: SyncSource 插件托管订阅的同步源展示信息（插件 id / 显示名 / 图标），供列表行图标角标使用。
       title:
         type: string
       type:
@@ -720,6 +729,24 @@ definitions:
         type: string
       url:
         type: string
+    type: object
+  internal_handler.feedStatsResponse:
+    properties:
+      entriesPerDay:
+        example: 12.4
+        type: number
+      latestEntryAt:
+        example: "2026-12-28T08:00:00Z"
+        type: string
+      weeklyCounts:
+        example:
+        - 12
+        - 16
+        - 20
+        - 24
+        items:
+          type: integer
+        type: array
     type: object
   internal_handler.fetchSettingsResponse:
     properties:
@@ -1152,6 +1179,15 @@ definitions:
         type: string
       folderId:
         type: string
+      mutedOnly:
+        type: boolean
+      starredOnly:
+        type: boolean
+      viewId:
+        description: |-
+          保存筛选视图 / 已静音 / 星标视图的「全部标为已读」必须与列表同口径，
+          否则星标视图会把整个内容类型都标已读（审查 P1-1 / P2-5）。
+        type: string
     type: object
   internal_handler.mcpFeedConfigReq:
     properties:
@@ -1479,6 +1515,8 @@ definitions:
         type: string
       enabled:
         type: boolean
+      icon:
+        type: string
       id:
         type: string
       lastError:
@@ -1486,6 +1524,12 @@ definitions:
         type: string
       name:
         type: string
+      permissions:
+        description: Permissions 声明式权限/能力词（manifest 为准）；前端据此识别 sync.source 等插件能力，不写死插件
+          id。
+        items:
+          type: string
+        type: array
       sections:
         items:
           $ref: '#/definitions/plugin.SettingsSection'
@@ -1498,6 +1542,10 @@ definitions:
           CatalogItem 虽嵌了 Meta 带 Settings，但这个手写投影必须显式带出，否则目录接口丢字段。
       source:
         type: string
+      sync:
+        allOf:
+        - $ref: '#/definitions/plugin.SyncCapabilities'
+        description: Sync 同步源通用订阅能力声明（manifest "sync" 段）：订阅写操作、额外字段、文件夹约束、新增路由。
       tier:
         description: Tier / Source 插件来源（builtin / official / thirdparty / community
           / local）
@@ -1635,6 +1683,11 @@ definitions:
         items:
           $ref: '#/definitions/krss_backend_internal_service.PluginNetAuditEntry'
         type: array
+    type: object
+  internal_handler.pluginNetHostsRequest:
+    properties:
+      origin:
+        type: string
     type: object
   internal_handler.pluginOriginalSiteMatchResponse:
     properties:
@@ -1912,6 +1965,38 @@ definitions:
         type: boolean
       summary:
         type: string
+    type: object
+  internal_handler.syncSourceConvertAllResponse:
+    properties:
+      converted:
+        type: integer
+      feedIds:
+        items:
+          type: string
+        type: array
+      pluginId:
+        type: string
+    type: object
+  internal_handler.syncSourceFeedsResponse:
+    properties:
+      lastFeedsSyncAt:
+        type: string
+      reason:
+        type: string
+      synced:
+        type: boolean
+    type: object
+  internal_handler.syncSourceManagedCountsResponse:
+    properties:
+      counts:
+        additionalProperties:
+          type: integer
+        type: object
+    type: object
+  internal_handler.syncSourceSyncResponse:
+    properties:
+      started:
+        type: boolean
     type: object
   internal_handler.transcriptCancelTranslationRequest:
     properties:
@@ -2192,8 +2277,16 @@ definitions:
         type: integer
       summaryPromptReminder:
         type: string
+      syncFields:
+        additionalProperties:
+          type: string
+        description: SyncFields 可选：托管订阅额外字段整体覆盖；nil = 不改，非 nil（含空 map）= 回传覆盖。
+        type: object
       title:
         description: Title 允许留空：空 = 「恢复默认名称」（52-3，服务端重抓取取名，不是 400）。
+        type: string
+      url:
+        description: URL 可选：只托管订阅允许改地址；nil = 不改。
         type: string
     type: object
   internal_handler.updateFeedURLRequest:
@@ -2475,6 +2568,15 @@ definitions:
       total:
         type: integer
       updatedAt:
+        type: string
+    type: object
+  krss_backend_internal_service.FeedSyncSourceInfo:
+    properties:
+      icon:
+        type: string
+      label:
+        type: string
+      pluginId:
         type: string
     type: object
   krss_backend_internal_service.ImportResult:
@@ -2933,6 +3035,20 @@ definitions:
         type: integer
       time:
         type: string
+      viaUserHost:
+        description: ViaUserHost 本次放行是否走「用户显式新增的主机」（受控私网）；审计据此区分声明主机与用户主机。
+        type: boolean
+    type: object
+  krss_backend_internal_service.PluginNetHostsResult:
+    properties:
+      declaredHosts:
+        items:
+          type: string
+        type: array
+      userHosts:
+        items:
+          type: string
+        type: array
     type: object
   krss_backend_internal_service.PluginNetRequest:
     properties:
@@ -3206,6 +3322,59 @@ definitions:
         type: object
       version:
         type: integer
+    type: object
+  krss_backend_internal_service.SyncSourceAddPolicy:
+    properties:
+      active:
+        type: boolean
+      allowNestedFolders:
+        type: boolean
+      feedFields:
+        items:
+          $ref: '#/definitions/plugin.SyncFeedField'
+        type: array
+      feedOperations:
+        items:
+          type: string
+        type: array
+      pluginId:
+        type: string
+      pluginName:
+        type: string
+      unavailableReason:
+        type: string
+    type: object
+  krss_backend_internal_service.SyncSourceStatus:
+    properties:
+      configured:
+        type: boolean
+      enabled:
+        type: boolean
+      label:
+        type: string
+      lastAttemptAt:
+        type: string
+      lastError:
+        type: string
+      lastFeedsError:
+        type: string
+      lastFeedsSyncAt:
+        description: LastFeedsSyncAt / LastFeedsError 轻量订阅元数据同步的独立状态（不覆盖上面整轮同步字段）。
+        type: string
+      lastSyncAt:
+        type: string
+      lastWarning:
+        type: string
+      pendingChanges:
+        type: integer
+      pluginId:
+        type: string
+      providerId:
+        type: string
+      reason:
+        type: string
+      syncing:
+        type: boolean
     type: object
   krss_backend_internal_service.TranscriptGenerationRequest:
     properties:
@@ -3546,6 +3715,7 @@ definitions:
     - sidebar
     - views
     - settings.section
+    - feed.edit
     type: string
     x-enum-varnames:
     - AreaSettingsAppearance
@@ -3557,6 +3727,7 @@ definitions:
     - AreaSidebar
     - AreaViews
     - AreaSettingsSection
+    - AreaFeedEdit
   plugin.AreaContribution:
     properties:
       action:
@@ -4270,6 +4441,7 @@ definitions:
     - app.command
     - view.toolbar
     - entry.detail.footer
+    - feed.edit
     type: string
     x-enum-varnames:
     - SurfaceEntryContextMenu
@@ -4282,6 +4454,69 @@ definitions:
     - SurfaceAppCommand
     - SurfaceViewToolbar
     - SurfaceEntryDetailFooter
+    - SurfaceFeedEdit
+  plugin.SyncCapabilities:
+    properties:
+      allowNestedFolders:
+        description: |-
+          AllowNestedFolders 是否允许把托管订阅放进嵌套文件夹（有父级的文件夹）。
+          nil / true = 允许（旧行为）；false = 拒绝并提示，新增订阅也受此约束。
+        type: boolean
+      feedFields:
+        description: FeedFields 插件额外订阅字段声明：宿主在订阅编辑弹层通用渲染，保存时原样回传插件。
+        items:
+          $ref: '#/definitions/plugin.SyncFeedField'
+        type: array
+      feedOperations:
+        description: |-
+          FeedOperations 支持的订阅变更操作：create / update / delete。
+          缺省 = 不支持任何写操作（旧插件只读行为不变）。
+        items:
+          type: string
+        type: array
+      metadataSync:
+        description: |-
+          MetadataSync 是否支持轻量订阅元数据同步（op=feeds）：只返回完整订阅清单（含 Fields），
+          不返回条目、不推进游标。缺省 false：旧插件不做轻量轮询/按需元数据刷新，自动回退跳过、不报错。
+        type: boolean
+      newFeed:
+        allOf:
+        - $ref: '#/definitions/plugin.SyncNewFeedPolicy'
+        description: NewFeed 新增订阅路由声明：开启后宿主把新增订阅先交给本插件创建（作为 plugin 托管订阅）。
+    type: object
+  plugin.SyncFeedField:
+    properties:
+      contexts:
+        description: Contexts 字段出现的位置：edit / create；缺省 = ["edit"]。
+        items:
+          type: string
+        type: array
+      default:
+        type: string
+      help:
+        type: string
+      id:
+        type: string
+      label:
+        type: string
+      options:
+        description: type=select 时的候选值
+        items:
+          $ref: '#/definitions/plugin.Option'
+        type: array
+      placeholder:
+        type: string
+      required:
+        type: boolean
+      type:
+        description: text | textarea | select | password
+        type: string
+    type: object
+  plugin.SyncNewFeedPolicy:
+    properties:
+      enabledSettingKey:
+        type: string
+    type: object
   plugin.Text:
     properties:
       key:
@@ -5877,6 +6112,96 @@ paths:
       summary: 某个插件最近的代抓审计记录
       tags:
       - plugins
+  /api/plugins/{id}/net/hosts:
+    delete:
+      description: origin 经 URL 编码在查询串里；不存在视为幂等成功。
+      parameters:
+      - description: 插件 id
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 要删除的完整 origin（URL 编码）
+        in: query
+        name: origin
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.PluginNetHostsResult'
+        "400":
+          description: origin 不合法
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 删除一条用户显式放行主机（受控私网）
+      tags:
+      - plugins
+    get:
+      description: declaredHosts 来自 manifest.network.hosts；userHosts 是用户在插件页显式新增的完整
+        origin。
+      parameters:
+      - description: 插件 id
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.PluginNetHostsResult'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 读取插件的网络放行主机（声明主机 + 用户显式主机）
+      tags:
+      - plugins
+    post:
+      consumes:
+      - application/json
+      description: 仅 http/https 完整 origin；非 http/https、带 userinfo/通配符/路径/查询串一律 400；每插件上限
+        50 条（409）。
+      parameters:
+      - description: 插件 id
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: '{origin}'
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.pluginNetHostsRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.PluginNetHostsResult'
+        "400":
+          description: origin 不合法 / 插件不存在 / 插件未声明 network 权限
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "409":
+          description: 用户主机已到上限
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 新增一条用户显式放行主机（受控私网）
+      tags:
+      - plugins
   /api/plugins/{id}/settings:
     get:
       produces:
@@ -6380,6 +6705,142 @@ paths:
       summary: Proxy external image
       tags:
       - proxy
+  /api/sync-source/add-policy:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.SyncSourceAddPolicy'
+        "409":
+          description: 多个同步源插件同时开启自动新增订阅
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 新增订阅路由策略（当前是否把新增订阅先交给同步源插件创建；active=false 即走本地 RSS/MCP）
+      tags:
+      - sync-source
+  /api/sync-source/feeds/{id}/convert-to-local:
+    post:
+      parameters:
+      - description: Feed ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.feedResponse'
+        "400":
+          description: 非法订阅 ID
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: 订阅不存在
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "409":
+          description: 订阅当前不由同步源托管
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 将一条同步源托管订阅转换为本地 RSS（宿主原生单条转换；仅本地事务，不访问/不取消远端订阅）
+      tags:
+      - sync-source
+  /api/sync-source/managed-counts:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.syncSourceManagedCountsResponse'
+      summary: '各同步源插件当前托管的订阅数量（如 {"sync-source-a": 68}）'
+      tags:
+      - sync-source
+  /api/sync-source/plugins/{pluginId}/convert-all-to-local:
+    post:
+      description: 成功后异步触发一次范围本地刷新（复用刷新服务的并发上限与同主机限流）。重复调用幂等：已转换后返回 converted=0。
+      parameters:
+      - description: 同步源插件 ID
+        in: path
+        name: pluginId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.syncSourceConvertAllResponse'
+        "400":
+          description: 非法插件 ID
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 把某个同步源插件托管的全部订阅一次事务转换为本地 RSS（宿主原生批量转换；仅本地事务，不访问/不取消远端订阅）
+      tags:
+      - sync-source
+  /api/sync-source/status:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.SyncSourceStatus'
+      summary: 同步源状态（当前选中插件、启用/授权、同步中、最近同步时间与错误、待回写变更数）
+      tags:
+      - sync-source
+  /api/sync-source/sync:
+    post:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.syncSourceSyncResponse'
+        "400":
+          description: 未配置同步源
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "409":
+          description: 同步源插件未启用 / 未授权 sync.source / 未注册 sync.source 能力
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 立即同步（异步触发一轮同步源拉取；已在跑时 started=false）
+      tags:
+      - sync-source
+  /api/sync-source/sync-feeds:
+    post:
+      description: |-
+        立即触发一次 op=feeds 轻量元数据同步并短等待完成（服务端上限约 8 秒）。已有整轮同步/转换/outbox 在跑、
+        刚同步过处于短 cooldown、或插件未声明 sync.metadataSync 时直接返回 synced=false 与 reason，不阻塞。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.syncSourceFeedsResponse'
+        "400":
+          description: 未配置同步源
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "409":
+          description: 同步源插件未启用 / 未获授权 sync.source / 未注册 sync.source 能力
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 按需轻量同步订阅元数据（只拉分类+订阅清单与规则字段；不拉条目、不推进游标、不推 outbox）
+      tags:
+      - sync-source
   /api/update/apply:
     post:
       consumes:
@@ -6788,7 +7249,9 @@ paths:
         name: folderId
         type: integer
       - description: Filter by content type (article, picture, video, notification,
-          social, podcast)
+          social, podcast, recommended). recommended + starredOnly=true returns plain
+          starred entries across all content types (used by the starred view opened
+          from recommended).
         in: query
         name: contentType
         type: string
@@ -7196,7 +7659,9 @@ paths:
         in: query
         name: viewId
         type: integer
-      - description: Content type
+      - description: Content type (article, picture, video, notification, social,
+          podcast, recommended); recommended + starredOnly=true counts plain starred
+          entries across all content types
         in: query
         name: contentType
         type: string
@@ -7247,8 +7712,10 @@ paths:
     post:
       consumes:
       - application/json
-      description: Mark all entries as read, optionally filtered by feed, folder,
-        or content type
+      description: Mark matching unread entries as read. Plain requests filter by
+        feed, folder or content type; starredOnly, mutedOnly or viewId mark only the
+        entries in that list scope (starred view includes muted starred entries; saved
+        filter views resolve through the same view conditions as the list).
       parameters:
       - description: Filter criteria
         in: body
@@ -7493,6 +7960,35 @@ paths:
           schema:
             $ref: '#/definitions/internal_handler.feedResponse'
       summary: Move a feed to a folder
+      tags:
+      - feeds
+  /feeds/{id}/stats:
+    get:
+      description: 'Entry stats for a feed: latest entry time, average entries per
+        day over the last 28 days, and weekly counts for the last 4 weeks (oldest
+        to newest).'
+      parameters:
+      - description: Feed ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.feedStatsResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: Get feed stats
       tags:
       - feeds
   /feeds/{id}/type:

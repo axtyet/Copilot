@@ -34,7 +34,7 @@ func setAssistant(ctx context.Context, e *Env) (any, error) {
 	if req.LANWeb, err = onOffFlag(e, "lan-web"); err != nil {
 		return nil, err
 	}
-	for name, dst := range map[string]**string{"provider": &req.Provider, "model": &req.Model, "base-url": &req.BaseURL, "effort": &req.Effort} {
+	for name, dst := range map[string]**string{"provider": &req.Provider, "model": &req.Model, "base-url": &req.BaseURL, "effort": &req.Effort, "openai-api": &req.OpenAIAPI, "reasoning-effort": &req.ReasoningEffort} {
 		if e.Has(name) {
 			v := e.Str(name)
 			*dst = &v
@@ -64,6 +64,16 @@ func humanAssistant(w io.Writer, v any) {
 		fmt.Fprintf(w, " at %s", a.BaseURL)
 	}
 	fmt.Fprintln(w)
+	if a.Provider == "openai" {
+		fmt.Fprintf(w, "request format: %s", a.OpenAIAPI)
+		if len(a.ResponsesModels) > 0 {
+			fmt.Fprintf(w, " (Responses API for %s)", strings.Join(a.ResponsesModels, ", "))
+		}
+		if a.ReasoningEffort != "" {
+			fmt.Fprintf(w, ", reasoning effort %s", a.ReasoningEffort)
+		}
+		fmt.Fprintln(w)
+	}
 	if a.Provider != "claude-code" {
 		fmt.Fprintf(w, "key: %s", setOrNot(a.KeySet))
 		if a.Store != "" {
@@ -209,12 +219,14 @@ func assistantCommands() []*Command {
 				{Name: "model", Kind: KindString, Usage: "the model's id (default for anthropic: claude-sonnet-5-5); several, separated by commas, are tried in order when the service has no model by the earlier name"},
 				{Name: "base-url", Kind: KindString, Usage: "openai only: the service's address, e.g. http://127.0.0.1:11434/v1 for Ollama"},
 				{Name: "effort", Kind: KindString, Enum: []string{"", "low", "medium", "high", "xhigh", "max"}, Usage: "anthropic only: how hard the model thinks (default medium)"},
+				{Name: "openai-api", Kind: KindString, Enum: []string{"auto", "chat_completions", "responses"}, Usage: "openai only: the request format; auto uses Chat Completions, and OpenAI's Responses API for a model the service sends there (remembered per model)"},
+				{Name: "reasoning-effort", Kind: KindString, Enum: []string{"default", "none", "minimal", "low", "medium", "high", "xhigh"}, Usage: "openai only: the reasoning effort sent with each call (default: the service's own)"},
 				{Name: "budget", Kind: KindString, Usage: "refuse new questions once this month's estimated cost reaches this many US dollars (0: no budget)"},
 				{Name: "enabled", Kind: KindOnOff, Usage: "the assistant is on"},
 				{Name: "lan-web", Kind: KindOnOff, Usage: "browsers signed in to the LAN web page may use it (off by default)"},
 			},
 			Example:  "linker assistant set --provider anthropic --model claude-sonnet-5-5",
-			Examples: []string{"linker assistant set --provider openai --base-url http://127.0.0.1:11434/v1 --model qwen3:14b", "linker assistant set --budget 5"},
+			Examples: []string{"linker assistant set --provider openai --base-url http://127.0.0.1:11434/v1 --model qwen3:14b", "linker assistant set --openai-api responses --reasoning-effort low", "linker assistant set --budget 5"},
 			Run:      setAssistant, Human: humanChange,
 		},
 		{

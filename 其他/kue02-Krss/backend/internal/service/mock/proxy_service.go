@@ -126,3 +126,17 @@ func (mr *MockProxyServiceMockRecorder) WithMediaCache(dir, maxBytes any) *gomoc
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithMediaCache", reflect.TypeOf((*MockProxyService)(nil).WithMediaCache), dir, maxBytes)
 }
+
+// WithProxyPolicy mocks base method.
+func (m *MockProxyService) WithProxyPolicy(policy service.ProxyPolicy) service.ProxyService {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithProxyPolicy", policy)
+	ret0, _ := ret[0].(service.ProxyService)
+	return ret0
+}
+
+// WithProxyPolicy indicates an expected call of WithProxyPolicy.
+func (mr *MockProxyServiceMockRecorder) WithProxyPolicy(policy any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithProxyPolicy", reflect.TypeOf((*MockProxyService)(nil).WithProxyPolicy), policy)
+}

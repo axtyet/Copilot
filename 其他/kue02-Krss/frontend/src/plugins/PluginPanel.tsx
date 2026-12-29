@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { SandboxFrame } from "./SandboxFrame";
+import type { PluginBridgeFeed } from "./bridge";
 import { useContributions } from "./useContributions";
 import { matchesPanel, normalizeMatch, toPanelSpec } from "./panelSpec";
 import type { PluginPanelEntry } from "./panelSpec";
@@ -28,17 +29,19 @@ export type { PluginPanelEntry } from "./panelSpec";
  * （连容器和占位都不出），这样停用评论插件后，视频详情页不会残留「评论」空壳。
  *
  * 后端已经做完安全校验：只有声明了 `ui:custom` 权限的插件、且 surface 是
- * `entry.detail.footer` 的贡献才会带上 `page`（见 registry.go 的 sanitizeContributions），
- * 所以这里可以放心把 page 塞进沙箱。
+ * `entry.detail.footer` / `settings.section` / `feed.edit` 的贡献才会带上 `page`
+ * （见 registry.go 的 sanitizeContributions），所以这里可以放心把 page 塞进沙箱。
  */
 export type PluginPanelProps = {
-  /** 面板挂点，目前只有 `entry.detail.footer` */
+  /** 面板挂点：`entry.detail.footer` / `settings.section` / `feed.edit` */
   surface: Surface;
   /** 当前条目：只给身份，插件正文自己按权限走 bridge 拿 */
   entry: PluginPanelEntry;
+  /** 当前订阅上下文（可选，`feed.edit` 弹窗面板用）：只给身份，未传时不进 host:init */
+  feed?: PluginBridgeFeed;
 };
 
-export function PluginPanel({ surface, entry }: PluginPanelProps) {
+export function PluginPanel({ surface, entry, feed }: PluginPanelProps) {
   const { i18n } = useTranslation();
   const panels = useContributions(surface)
     .map((contribution) => ({ contribution, spec: toPanelSpec(contribution) }))
@@ -67,6 +70,7 @@ export function PluginPanel({ surface, entry }: PluginPanelProps) {
               title={spec.title || "plugin panel"}
               permissions={contribution.permissions}
               entry={entry}
+              feed={feed}
               locale={i18n.language}
               className="h-full w-full"
             />

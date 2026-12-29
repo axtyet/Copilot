@@ -18,6 +18,11 @@ export interface MobileEntryPagerController {
    * “打开即已读”。不在 pager 内时缺省视为 true。
    */
   detailActive?: boolean;
+  /**
+   * 当前页是否启用左 15% 跟手返回区。仅文章视图正文页传 onBack 时为 true；
+   * 其他视图正文全宽都归滑动切篇区（页边预览同样不再让出左 15%）。
+   */
+  backZoneActive?: boolean;
 }
 
 export const MobileEntryPagerContext =

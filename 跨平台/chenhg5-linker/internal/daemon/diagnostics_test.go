@@ -17,6 +17,7 @@ import (
 
 	"github.com/chenhg5/linker/internal/api"
 	"github.com/chenhg5/linker/internal/core"
+	"github.com/chenhg5/linker/internal/node"
 	"github.com/chenhg5/linker/internal/profile"
 )
 
@@ -235,5 +236,19 @@ func TestDiagnosticsHelperLogs(t *testing.T) {
 	s.core = helperLogsCore{Core: s.core.(helperLogsCore).Core, err: errors.New("dial unix: no such file")}
 	if d = s.Diagnostics(); d.HelperLogsError != "" || d.HelperCrash != "" {
 		t.Fatalf("no Helper: %+v", d.HelperLogsError)
+	}
+}
+
+// A DNS tunnel's domain names its server: diagnostics mask it, with the
+// names under it that log lines carry.
+func TestDiagnosticsMaskTunnelDomain(t *testing.T) {
+	s, _ := logService(t)
+	s.mu.Lock()
+	s.prof.Proxies = append(s.prof.Proxies, profile.ProxyEntry{Node: node.Node{Name: "tunnel", Type: node.TypeSOCKS, Server: "127.0.0.1", Port: 1080,
+		DNSTT: &node.DNSTT{Domain: "t.tunnel-secret.example", PublicKey: strings.Repeat("ab", 32)}}})
+	got := s.serverMaskLocked().Replace("exchange abcd2345.t.tunnel-secret.example: i/o timeout")
+	s.mu.Unlock()
+	if strings.Contains(got, "tunnel-secret") || !strings.Contains(got, "server#") {
+		t.Fatalf("masked: %q", got)
 	}
 }

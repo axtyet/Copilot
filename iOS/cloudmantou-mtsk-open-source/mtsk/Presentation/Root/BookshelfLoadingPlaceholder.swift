@@ -79,7 +79,8 @@ struct BookshelfLoadingPlaceholder: View {
 }
 
 /// 一道斜向柔光从左扫到右，循环播放；减弱动态效果时保持静止。
-private struct PlaceholderShimmer: ViewModifier {
+/// 书架占位与推荐页骨架共用，骨架块本身用主题色填充（`Color.skin(.tertiaryFill)`）。
+struct PlaceholderShimmer: ViewModifier {
     let isAnimated: Bool
     @State private var phase: CGFloat = -1
 

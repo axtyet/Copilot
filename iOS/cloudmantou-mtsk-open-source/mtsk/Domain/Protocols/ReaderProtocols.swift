@@ -434,6 +434,14 @@ protocol BookmarkRepositoryProtocol: Sendable {
     func remove(bookID: String, chapterURL: String, utf16Offset: Int) async throws
 }
 
+/// 本地分类缓存：键为归一化书名+作者，供推荐画像免候选池反查；无记录时回退反查。
+protocol BookCategoryRepositoryProtocol: Sendable {
+    func fetchAll() async throws -> [String: String]
+    func save(bookKey: String, category: String) async throws
+    /// 一键清除画像时同步清空本地分类缓存。
+    func clearAll() async throws
+}
+
 protocol BookAnnotationRepositoryProtocol: Sendable {
     func fetch(bookID: String) async throws -> [BookAnnotationEntry]
     func fetchAll() async throws -> [BookAnnotationEntry]

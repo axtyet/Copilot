@@ -29,12 +29,15 @@ extension PlayerScreen {
         Task {
             if environment.library.entry(for: bangumiID) == nil, type != .none {
                 guard await addToLibrary(type) else {
-                    surface.toastMessage = String(localized: "拿不到番剧信息，没能加入收藏")
+                    showCollectToast(String(localized: "拿不到番剧信息，没能加入收藏"))
                     return
                 }
             } else {
                 applyLocalCollect(type)
             }
+            let statusText = type == .none
+                ? String(localized: "已取消追番")
+                : String(localized: "已标为\(String(describing: type.title))")
             if syncEnabled, type != .none {
                 let result = await environment.bangumiSync.pushCollectible(
                     bangumiID: bangumiID,
@@ -44,21 +47,27 @@ extension PlayerScreen {
                 switch result {
                 case let .failed(reason, revertTo):
                     applyLocalCollect(revertTo ?? previousType)
-                    surface.toastMessage = String(localized: "同步到 Bangumi 失败（\(reason)），已取消本次状态修改")
-                    return
+                    showCollectToast(String(localized: "同步到 Bangumi 失败（\(reason)），已取消本次状态修改"))
                 case let .uncertain(hint):
-                    surface.toastMessage = hint
-                    return
+                    showCollectToast(hint)
                 case .synced:
-                    if showToast { surface.toastMessage = "已同步到 Bangumi" }
+                    let syncText = String(localized: "已同步到 Bangumi")
+                    showCollectToast(showToast ? "\(statusText) · \(syncText)" : statusText)
                 case .superseded:
-                    return
+                    break
                 }
             } else if syncEnabled, type == .none {
-                surface.toastMessage = String(localized: "Bangumi 不支持在 App 内取消追番，请到网站删除")
+                let hint = String(localized: "Bangumi 不支持在 App 内取消追番，请到网站删除")
+                showCollectToast("\(statusText) · \(hint)")
+            } else {
+                showCollectToast(statusText)
             }
-            surface.hudToastMessage = type == .none ? String(localized: "已取消追番") : String(localized: "已标为\(String(describing: type.title))")
         }
+    }
+
+    func showCollectToast(_ message: String) {
+        gesture.hudToastSerial &+= 1
+        surface.hudToastMessage = message
     }
 
     func applyLocalCollect(_ type: CollectType) {

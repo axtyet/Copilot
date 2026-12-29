@@ -9,9 +9,11 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { FeedContextMenuItems } from "./FeedContextMenuItems";
 import { queryClient } from "@/lib/queryClient";
 import { useFilterEditorStore } from "@/stores/filter-editor-store";
+import { useConvertToLocalDialogStore } from "@/plugins/ConvertToLocalDialog";
 import type { Feed } from "@/types/api";
 import type { PluginContribution } from "@/plugins/types";
 
@@ -42,12 +44,13 @@ const feed: Feed = {
   updatedAt: "2024-01-01T00:00:00.000Z",
 };
 
-function renderMenu(feedOverride: Feed = feed) {
+function renderMenu(feedOverride: Feed = feed, onDelete?: (feedId: string) => void) {
   // 插槽里要调插件动作（useInvokePluginAction → useQueryClient），线上有 Provider，
   // 这里补上同一个 queryClient 单例，测试走的仍是线上结构
   return render(
     <QueryClientProvider client={queryClient}>
-      <ContextMenu>
+      <TooltipProvider>
+        <ContextMenu>
         <ContextMenuTrigger>
           <span>trigger</span>
         </ContextMenuTrigger>
@@ -58,12 +61,13 @@ function renderMenu(feedOverride: Feed = feed) {
             label={feedOverride.title}
             onRefresh={vi.fn()}
             onEdit={vi.fn()}
-            onDelete={vi.fn()}
+            onDelete={onDelete ?? vi.fn()}
             onMoveToFolder={vi.fn()}
             onChangeType={vi.fn()}
           />
         </ContextMenuContent>
-      </ContextMenu>
+        </ContextMenu>
+      </TooltipProvider>
     </QueryClientProvider>,
   );
 }
@@ -72,6 +76,7 @@ describe("FeedContextMenuItems（卡 B：第一栏与第二栏共用的订阅组
   afterEach(() => {
     cleanup();
     useFilterEditorStore.getState().close();
+    useConvertToLocalDialogStore.getState().close();
     queryClient.clear();
     pluginContributions.current = [];
   });
@@ -139,6 +144,22 @@ describe("FeedContextMenuItems（卡 B：第一栏与第二栏共用的订阅组
     expect(items.indexOf("automation.rule_from_feed")).toBeLessThan(
       items.indexOf("actions.unsubscribe"),
     );
+  });
+
+  it("同步源订阅：删除项可点击，触发删除（远端失败由调用方回显错误）", () => {
+    queryClient.setQueryData(["feeds"], [feed]);
+    const onDelete = vi.fn();
+    renderMenu({ ...feed, sourceType: "plugin" }, onDelete);
+
+    fireEvent.contextMenu(screen.getByText("trigger"));
+
+    const deleteItem = screen
+      .getByText("actions.unsubscribe")
+      .closest("[role=menuitem]");
+    expect(deleteItem).toBeTruthy();
+    expect(deleteItem!.hasAttribute("data-disabled")).toBe(false);
+    fireEvent.click(deleteItem!);
+    expect(onDelete).toHaveBeenCalledWith(feed.id);
   });
 
   it("「为此订阅新建规则」按该订阅打开规则编辑器", () => {
@@ -212,5 +233,38 @@ describe("FeedContextMenuItems（卡 B：第一栏与第二栏共用的订阅组
     // 第一栏不再有自己的菜单项实现（搬空了）
     expect(sidebarItem).not.toContain("actions.move_to_folder");
     expect(sidebarItem).not.toContain("handleNewRuleFromFeed");
+  });
+
+  it("宿主原生转换项：仅 sourceType=plugin 且有 syncSource.pluginId 时显示，不依赖插件贡献", () => {
+    pluginContributions.current = [];
+
+    // 普通本地 RSS：不显示转换项。
+    queryClient.setQueryData(["feeds"], [feed]);
+    renderMenu();
+    fireEvent.contextMenu(screen.getByText("trigger"));
+    expect(screen.queryByText("actions.convert_to_local")).toBeNull();
+    cleanup();
+
+    // 插件来源但缺少同步源归属：不动。
+    const pluginWithoutSource: Feed = { ...feed, sourceType: "plugin" };
+    queryClient.setQueryData(["feeds"], [pluginWithoutSource]);
+    renderMenu(pluginWithoutSource);
+    fireEvent.contextMenu(screen.getByText("trigger"));
+    expect(screen.queryByText("actions.convert_to_local")).toBeNull();
+    cleanup();
+
+    // 任意同步源插件托管订阅（这里用 freshrss 演示无 Miniflux 硬编码）：自动出现宿主原生项，
+    // 且没有提供任何 feed.contextmenu 插件贡献也照常出现。
+    const managed: Feed = {
+      ...feed,
+      sourceType: "plugin",
+      syncSource: { pluginId: "freshrss", label: "FreshRSS" },
+    };
+    queryClient.setQueryData(["feeds"], [managed]);
+    renderMenu(managed);
+    fireEvent.contextMenu(screen.getByText("trigger"));
+    expect(screen.getByText("actions.convert_to_local")).toBeTruthy();
+    fireEvent.click(screen.getByText("actions.convert_to_local"));
+    expect(useConvertToLocalDialogStore.getState().feed?.id).toBe(managed.id);
   });
 });

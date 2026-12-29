@@ -104,6 +104,9 @@
     <string name="loc_undone">Back to %1$s</string>
     <string name="loc_undo_stale">The line has changed since, so this was not undone</string>
     <string name="undo">Undo</string>
+    <string name="sub_notes">Tell me about problems</string>
+    <string name="sub_notes_hint">Linker also updates subscriptions while it is closed, and notifies you when a plan runs low or is about to end, or updates keep failing.</string>
+    <string name="sub_notes_denied">The system does not allow Linker to show notifications. Allow them in the system settings.</string>
     <string name="phone_sub_back">%1$s is back, and its lines download again</string>
     <string name="phone_sub_undo_failed">The subscription could not be added back now: its address may not be answering.</string>
     <string name="phone_undo_changed">The profile changed after this, so it was not undone.</string>
@@ -144,6 +147,7 @@
     <string name="onb_reopen_hint">Walk through adding lines, picking one and turning Linker on again.</string>
     <string name="onb_reopen_button">Open guide</string>
     <string name="lines_manual">Added by hand</string>
+    <string name="pol_src_chain">Chain</string>
     <string name="lines_current">Current</string>
     <string name="lines_auto_using">Auto is using</string>
     <string name="lines_exit_now">Exit now</string>
@@ -180,6 +184,30 @@
     <string name="req_open_for">Open for %1$s</string>
     <string name="req_closed_after">Ended after %1$s</string>
     <string name="req_app">App</string>
+    <string name="req_view_list">Connections</string>
+    <string name="req_view_apps">By app</string>
+    <string name="req_sort_speed">Speed</string>
+    <string name="req_sort_total">Total</string>
+    <string name="req_apps_note">Per app: open connections, speed now, and the data of the requests shown</string>
+    <string name="req_route_site">Route…</string>
+    <string name="route_goes">Goes through</string>
+    <string name="sites_r_off">Default</string>
+    <string name="sites_r_reject">Block</string>
+    <string name="sites_r_reject_long">Block (don\'t open)</string>
+    <string name="sites_set">%1$s: %2$s</string>
+    <string name="sites_mode_global">Global mode: every site goes through the line chosen on Home, so the choices below are set aside until you switch back to Rule.</string>
+    <string name="sites_mode_direct">Direct mode: nothing goes through a line, so the choices below are set aside until you switch back to Rule.</string>
+    <string name="dur_always">Permanent</string>
+    <string name="dur_1h">1 hour</string>
+    <string name="dur_4h">4 hours</string>
+    <string name="dur_tonight">Until tonight</string>
+    <string name="dur_temp_hint">Temporary: when the time is up, it goes the way it did before.</string>
+    <string name="temp_left">%1$s left</string>
+    <string name="temp_extend">+1 hour</string>
+    <string name="temp_remove">End now</string>
+    <string name="temp_minutes">%1$s min</string>
+    <string name="temp_hours">%1$s h %2$s min</string>
+    <string name="temp_days">%1$s d %2$s h</string>
     <string name="conn_timeout">No answer in time</string>
     <string name="conn_refused">Connection refused</string>
     <string name="conn_dns">Could not find the server (DNS)</string>
@@ -208,6 +236,11 @@
     <string name="sub_hour">%1$s h ago</string>
     <string name="sub_day">%1$s d ago</string>
     <string name="sub_never_ok">It has not updated successfully yet.</string>
+    <string name="plan_left">%1$s left of %2$s</string>
+    <string name="plan_expired">expired %1$s</string>
+    <string name="plan_used">Data used</string>
+    <string name="plan_alert_exhausted">No data left</string>
+    <string name="plan_alert_low">Data running low</string>
     <string name="sub_added">Added subscription “%1$s”</string>
     <string name="imp_title">Add lines</string>
     <string name="imp_body">Paste the links your provider gave you (they start with vless://, ss://, trojan:// …). Many at once is fine. Surge and Clash configurations are detected automatically.</string>
@@ -220,6 +253,17 @@
     <string name="cancel">Cancel</string>
     <string name="close">Close</string>
     <string name="version">Version</string>
+    <string name="about_core_version">Linker core</string>
+    <string name="upd_new_version">New version %1$s</string>
+    <string name="upd_up_to_date">Up to date</string>
+    <string name="upd_check">Check for updates</string>
+    <string name="upd_checking">Checking…</string>
+    <string name="upd_unreachable">Can\'t reach GitHub</string>
+    <string name="upd_rate_limited">GitHub rate limit; try later</string>
+    <string name="upd_check_failed">Update check failed</string>
+    <string name="set_update_reminders">Check for new versions automatically</string>
+    <string name="upd_page">Opens its page on GitHub</string>
+    <string name="upd_hint">Linker asks GitHub once a day for the newest version of the Android app. Off, it looks only when you tap Check for updates.</string>
     <string name="save">Save</string>
     <string name="pol_title">Policy groups</string>
     <string name="pol_test">Test speed</string>
@@ -261,7 +305,29 @@
     <string name="pol_switch_better">%1$s scored clearly better than %2$s</string>
     <string name="pol_switch_down_check">%1$s was down: its health check failed</string>
     <string name="pol_switch_down">%1$s was down</string>
+    <string name="pick_search">Search</string>
     <string name="rules_title">Rules</string>
+    <string name="rules_new">New rule</string>
+    <string name="rules_edit">Edit rule #%1$s</string>
+    <string name="rules_edit_btn">Edit</string>
+    <string name="rules_remove">Remove rule</string>
+    <string name="rules_up">Move up</string>
+    <string name="rules_down">Move down</string>
+    <string name="rules_add_btn">Add rule</string>
+    <string name="rules_save">Save</string>
+    <string name="rules_where">Where</string>
+    <string name="rules_where_top">At the top (wins first)</string>
+    <string name="rules_where_bottom">Before the final rule</string>
+    <string name="rules_mode_form">Form</string>
+    <string name="rules_mode_text">Text</string>
+    <string name="rules_line">Rule</string>
+    <string name="rules_type">Type</string>
+    <string name="rules_value">Value</string>
+    <string name="rules_goes">Go through</string>
+    <string name="rules_final_goes">Everything no rule matches goes through</string>
+    <string name="rules_no_resolve_hint">don\'t look up a website\'s address for this rule</string>
+    <string name="rules_checking">Checking…</string>
+    <string name="rules_valid">Valid rule</string>
     <string name="rules_everything_else">Everything else</string>
     <string name="rules_unreadable">Unreadable</string>
     <string name="rules_src_device">Devices</string>
@@ -281,6 +347,7 @@
     <string name="mod_via_auto">Fastest</string>
     <string name="mod_via_direct">Direct</string>
     <string name="mod_show_rules">Show the rules of %1$s</string>
+    <string name="mod_switch">Module %1$s</string>
     <string name="mod_skipped">Skipped</string>
     <string name="mod_skip_line">[%1$s] line %2$s</string>
     <string name="mod_reason_mitm">MITM needs a trusted root certificate; Linker does not decrypt HTTPS</string>
@@ -339,6 +406,21 @@
     <string name="asst_cc_privacy">What you type and Linker\'s state (names of lines and groups, rules, the sites in your request history, latencies, logs) go to Anthropic through Claude Code. Passwords, keys, server addresses and subscription addresses never do. Claude Code also loads your own hooks, CLAUDE.md files and plugins.</string>
     <string name="asst_base_url">Address</string>
     <string name="asst_base_url_hint">For example https://api.deepseek.com/v1, or http://127.0.0.1:11434/v1 for Ollama on this computer.</string>
+    <string name="asst_api">Request format</string>
+    <string name="asst_api_auto">Automatic</string>
+    <string name="asst_api_chat">Chat Completions</string>
+    <string name="asst_api_responses">Responses API</string>
+    <string name="asst_api_hint">Automatic uses Chat Completions, and OpenAI\'s Responses API for a model that takes its tools only there (newer OpenAI models). Linker remembers it per model.</string>
+    <string name="asst_api_learned">Responses API for: %1$s</string>
+    <string name="asst_reasoning">Reasoning effort</string>
+    <string name="asst_reasoning_default">Service default</string>
+    <string name="asst_reasoning_none">None</string>
+    <string name="asst_reasoning_minimal">Minimal</string>
+    <string name="asst_reasoning_low">Low</string>
+    <string name="asst_reasoning_medium">Medium</string>
+    <string name="asst_reasoning_high">High</string>
+    <string name="asst_reasoning_xhigh">Extra high</string>
+    <string name="asst_reasoning_hint">For reasoning models: how long they think before answering. Some services refuse it; then keep Service default.</string>
     <string name="asst_model">Model</string>
     <string name="asst_model_hint">The id as the service lists it, e.g. gpt-5, deepseek-chat or qwen-plus. Several ids, separated by commas: the first is used, the next only when the service says it has no model by the earlier name.</string>
     <string name="asst_per_m_tok">per million tokens</string>
@@ -468,6 +550,7 @@
     <string name="chg_app_block_clear">No app is blocked when Linker is off</string>
     <string name="chg_conn_closed">Connection closed</string>
     <string name="chg_conn_closed_all">All connections closed</string>
+    <string name="chg_stats_sites_clear">Site history cleared</string>
     <string name="chg_core_started">Linker is on, at %1$s</string>
     <string name="chg_core_started_proxy">Linker is on, at %1$s, and the system proxy is set</string>
     <string name="chg_core_stopped">Linker is off</string>
@@ -501,6 +584,9 @@
     <string name="chg_node_nickname_clear">%1$s is shown by its own name</string>
     <string name="chg_node_via">%1$s now connects via %2$s</string>
     <string name="chg_node_via_direct">%1$s now connects directly</string>
+    <string name="chg_chain_added">Chained line %1$s added: %2$s → %3$s</string>
+    <string name="chg_chain_changed">Chained line %1$s is now %2$s → %3$s</string>
+    <string name="chg_chain_removed">Chained line %1$s removed</string>
     <string name="chg_profile_replaced">Configuration replaced</string>
     <string name="chg_profile_valid">The configuration is valid</string>
     <string name="chg_profile_clash">Configuration replaced from the Clash config</string>
@@ -566,6 +652,7 @@
     <string name="reason_group_not_found">There is no policy group %1$s</string>
     <string name="reason_group_auto_exists">%1$s already has an automatic group, %2$s</string>
     <string name="reason_node_not_found">There is no node %1$s</string>
+    <string name="reason_node_is_chain">%1$s is a chained line, not a server: share its exit instead</string>
     <string name="reason_node_via_cycle">These nodes and groups would connect through each other in a loop</string>
     <string name="reason_node_via_cycle_hint">Pick a node or group that does not lead back here.</string>
     <string name="reason_rulelist_fetch">Could not download the rule list</string>
@@ -577,6 +664,8 @@
     <string name="reason_core_vpn_denied_hint">Turn Linker on again and allow the VPN when your phone asks.</string>
     <string name="reason_core_vpn_timeout">The VPN did not start</string>
     <string name="reason_core_vpn_timeout_hint">Turn off other VPN apps, then turn Linker on again.</string>
+    <string name="reason_core_vpn_held">iOS turned Linker off again</string>
+    <string name="reason_core_vpn_held_hint">If this Wi-Fi is on your list (Settings, Off on these Wi-Fi networks), Linker turns on by itself when you leave it. If not, turn off other VPN apps and try again.</string>
     <string name="reason_profile_conflict">The configuration was changed elsewhere meanwhile</string>
     <string name="reason_profile_conflict_hint">Reload the page and make your change again.</string>
     <string name="reason_assistant_not_setup">The assistant has no API key or model yet</string>
@@ -628,6 +717,10 @@
         <item quantity="one">%1$d line · updated %2$s</item>
         <item quantity="other">%1$d lines · updated %2$s</item>
     </plurals>
+    <plurals name="plan_expires">
+        <item quantity="one">expires %2$s (%1$d day)</item>
+        <item quantity="other">expires %2$s (%1$d days)</item>
+    </plurals>
     <plurals name="loc_test_n">
         <item quantity="one">Test %1$d line</item>
         <item quantity="other">Test %1$d lines</item>
@@ -635,6 +728,10 @@
     <plurals name="apps_nodes">
         <item quantity="one">%1$d line</item>
         <item quantity="other">%1$d lines</item>
+    </plurals>
+    <plurals name="req_app_counts">
+        <item quantity="one">%2$s open · %1$d request</item>
+        <item quantity="other">%2$s open · %1$d requests</item>
     </plurals>
     <plurals name="stats_days">
         <item quantity="one">%1$d day</item>
@@ -773,6 +870,9 @@
     <string name="chg_node_nickname_clear__args" translatable="false">name</string>
     <string name="chg_node_via__args" translatable="false">name,via</string>
     <string name="chg_node_via_direct__args" translatable="false">name</string>
+    <string name="chg_chain_added__args" translatable="false">name,entry,exit</string>
+    <string name="chg_chain_changed__args" translatable="false">name,entry,exit</string>
+    <string name="chg_chain_removed__args" translatable="false">name</string>
     <string name="chg_rule_added__args" translatable="false">pos</string>
     <string name="chg_rule_added_replacing__args" translatable="false">pos</string>
     <string name="chg_rule_moved__args" translatable="false">to</string>
@@ -805,6 +905,7 @@
     <string name="reason_group_not_found__args" translatable="false">name</string>
     <string name="reason_group_auto_exists__args" translatable="false">group,name</string>
     <string name="reason_node_not_found__args" translatable="false">name</string>
+    <string name="reason_node_is_chain__args" translatable="false">name</string>
     <string name="reason_rulelist_exists__args" translatable="false">name</string>
     <string name="reason_assistant_key_invalid__args" translatable="false">status</string>
     <string name="reason_assistant_provider__args" translatable="false">status</string>

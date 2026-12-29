@@ -21,6 +21,7 @@ struct CaptchaSheet: View {
                 .frame(maxWidth: .infinity)
             }
             .frame(maxWidth: .infinity)
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .background(KazumiPalette.heroBackground(for: colorScheme).ignoresSafeArea())
             .navigationTitle(sheetTitle)
             .navigationBarTitleDisplayMode(.inline)

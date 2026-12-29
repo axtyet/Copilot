@@ -42,11 +42,11 @@ func TestNormalizeNetworkConfigHosts(t *testing.T) {
 // TestNormalizeRequestHeaders 合法 token 保留并小写化/去重；敏感、逐跳、非法 token 名剔除。
 func TestNormalizeRequestHeaders(t *testing.T) {
 	got := NormalizeRequestHeaders([]string{
-		"X-Zse-96", "x-zse-96", "X-Custom-Abc",
+		"X-Zse-96", "x-zse-96", "X-Custom-Abc", "X-Auth-Token",
 		"Authorization", "Cookie", "Host", "Proxy-Authorization", "Content-Length",
 		"X Bad!", "", "connection",
 	})
-	require.Equal(t, []string{"x-zse-96", "x-custom-abc"}, got)
+	require.Equal(t, []string{"x-zse-96", "x-custom-abc", "x-auth-token"}, got)
 }
 
 // TestNormalizeNetworkConfigRequestHeaders 归一化后的附加头随 network 段一起保留。

@@ -1,9 +1,31 @@
 import Foundation
 import os
 
+struct PluginCatalogSource: Codable, Hashable, Sendable {
+    let url: String
+    let name: String
+    let isBuiltIn: Bool
+
+    init(url: String, name: String, isBuiltIn: Bool = false) {
+        self.url = url
+        self.name = name
+        self.isBuiltIn = isBuiltIn
+    }
+
+    var indexURL: String {
+        KazumiEndpoints.indexURL(for: url)
+    }
+
+    var shopBaseURL: String {
+        KazumiEndpoints.shopBaseURL(for: url)
+    }
+}
+
 enum KazumiEndpoints {
     static let officialPluginShop = "https://raw.githubusercontent.com/Predidit/KazumiRules/main/"
+    static let officialPluginShopIndex = officialPluginShop + "index.json"
     private static let customPluginShopKey = "customRulesRepositoryURL"
+    private static let sourcesKey = "pluginCatalogSources"
 
     static var customPluginShop: String? {
         let value = UserDefaults.standard.string(forKey: customPluginShopKey)?
@@ -11,22 +33,43 @@ enum KazumiEndpoints {
         return value?.isEmpty == false ? value : nil
     }
 
-    static var pluginShop: String {
-        guard let customPluginShop,
-              let url = URL(string: customPluginShop) else { return officialPluginShop }
+    static func indexURL(for repositoryURL: String) -> String {
+        let trimmed = repositoryURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) else { return trimmed }
+        if url.pathExtension.lowercased() == "json" {
+            return trimmed
+        }
+        return shopBaseURL(for: trimmed) + "index.json"
+    }
+
+    static func shopBaseURL(for repositoryURL: String) -> String {
+        let trimmed = repositoryURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) else { return trimmed }
         if url.pathExtension.lowercased() == "json" {
             let root = url.deletingLastPathComponent().absoluteString
             return root.hasSuffix("/") ? root : root + "/"
         }
-        return url.absoluteString.hasSuffix("/") ? url.absoluteString : url.absoluteString + "/"
+        return trimmed.hasSuffix("/") ? trimmed : trimmed + "/"
     }
 
-    static var pluginShopIndex: String {
-        guard let customPluginShop,
-              let url = URL(string: customPluginShop) else { return officialPluginShop + "index.json" }
-        return url.pathExtension.lowercased() == "json"
-            ? url.absoluteString
-            : url.appendingPathComponent("index.json").absoluteString
+    static var pluginShopSources: [PluginCatalogSource] {
+        if let data = UserDefaults.standard.data(forKey: sourcesKey),
+           let sources = try? JSONDecoder().decode([PluginCatalogSource].self, from: data) {
+            return sources
+        }
+        if let customPluginShop, !customPluginShop.isEmpty {
+            let name = RulesRepositoryNaming.defaultName(
+                for: customPluginShop,
+                existingNames: [RulesRepositoryNaming.builtInName]
+            )
+            return [PluginCatalogSource(url: customPluginShop, name: name, isBuiltIn: false)]
+        }
+        return [PluginCatalogSource(url: officialPluginShopIndex, name: RulesRepositoryNaming.builtInName, isBuiltIn: true)]
+    }
+
+    static func setPluginShopSources(_ sources: [PluginCatalogSource]) {
+        guard let data = try? JSONEncoder().encode(sources) else { return }
+        UserDefaults.standard.set(data, forKey: sourcesKey)
     }
 
     static func setCustomPluginShop(_ value: String?) {

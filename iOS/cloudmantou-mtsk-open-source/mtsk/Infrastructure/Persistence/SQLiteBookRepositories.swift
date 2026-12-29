@@ -500,3 +500,38 @@ actor SQLiteBookAnnotationRepository: BookAnnotationRepositoryProtocol {
         )
     }
 }
+
+actor SQLiteBookCategoryRepository: BookCategoryRepositoryProtocol {
+    private let database: Database
+
+    init(database: Database) {
+        self.database = database
+    }
+
+    func fetchAll() async throws -> [String: String] {
+        let rows = try await database.query("SELECT book_key, category FROM book_category;")
+        var result: [String: String] = [:]
+        for row in rows {
+            if case .text(let key)? = row["book_key"], case .text(let category)? = row["category"] {
+                result[key] = category
+            }
+        }
+        return result
+    }
+
+    func save(bookKey: String, category: String) async throws {
+        let trimmed = category.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bookKey.isEmpty, !trimmed.isEmpty else { return }
+        try await database.execute(
+            """
+            INSERT INTO book_category (book_key, category, updated_at) VALUES (?, ?, ?)
+            ON CONFLICT(book_key) DO UPDATE SET category = excluded.category, updated_at = excluded.updated_at;
+            """,
+            bindings: [.text(bookKey), .text(trimmed), .double(Date().timeIntervalSince1970)]
+        )
+    }
+
+    func clearAll() async throws {
+        try await database.execute("DELETE FROM book_category;")
+    }
+}

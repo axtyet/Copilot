@@ -14,7 +14,12 @@ final class AppModel: ObservableObject {
     /// The lines (and groups) a speed test is measuring now; their rows show
     /// a spinner in place of the last result, and the test buttons wait.
     @Published private(set) var testing: Set<String> = []
+    /// An action runs (adding a line, updating a subscription, ...).
     @Published private(set) var busy = false
+    private var actions = 0 { didSet { busy = actions > 0 } }
+    /// Linker is being turned on or off. It has its own mark, so it works
+    /// while another action runs, and only its own button spins.
+    @Published private(set) var switching = false
     @Published var errorMessage: String?
     @Published private(set) var subscriptions: [SubscriptionInfo]? {
         // Overrides name subscriptions: read them again with the list.
@@ -37,8 +42,13 @@ final class AppModel: ObservableObject {
     /// The overrides, read only (edited in Linker on a computer).
     @Published private(set) var overrides: [OverrideInfo]?
     @Published private(set) var modules: [ModuleInfo]?
+    /// Whether Linker tells about subscriptions with a problem; nil until
+    /// read (SubscriptionNotesToggle).
+    @Published private(set) var subscriptionNotes: Bool?
     /// Routing by site and service (Sites & services).
     @Published private(set) var sites: SitesInfo?
+    /// The rules that end by themselves, for a request's details.
+    @Published private(set) var temporary: [TempRuleInfo] = []
     /// Data usage: per day and month, and the series of the chosen range.
     @Published private(set) var usage: UsageInfo?
     @Published private(set) var usageSeries: UsageSeries?
@@ -267,12 +277,21 @@ final class AppModel: ObservableObject {
 
     // MARK: Actions
 
-    func toggle() {
+    /// Turns Linker on or off. A second tap while it does so is ignored.
+    @discardableResult
+    func toggle(post: ((String) throws -> Void)? = nil) -> Task<Void, Never>? {
+        guard !switching else { return nil }
         let path = running ? "/v1/core/stop" : "/v1/core/start"
-        perform { client in
-            try client.post(path, Empty())
+        let send: () throws -> Void
+        if let post {
+            send = { try post(path) }
+        } else if let client {
+            send = { try client.post(path, Empty()) }
+        } else {
             return nil
         }
+        switching = true
+        return perform({ try send(); return nil }, after: { $0.switching = false })
     }
 
     func setMode(_ mode: String) {
@@ -502,11 +521,23 @@ final class AppModel: ObservableObject {
     // MARK: Data usage (web/src/pages/Stats.tsx)
 
     /// The days (for the totals) and months; the series of range (today,
-    /// 7d, 30d) by line. iOS does not say which app made a connection, so a
-    /// phone shows lines only.
-    func loadUsage(range: String) {
+    /// 7d, 30d) by site or line. iOS does not say which app made a connection,
+    /// so the site stands in for the desktop's By app.
+    func loadUsage(range: String, by: String) {
         load("usage", "/v1/stats?days=31", as: UsageInfo.self) { model, u in model.usage = u }
-        load("usageSeries", "/v1/stats/series?by=line&range=\(range)&top=10", as: UsageSeries.self) { model, s in model.usageSeries = s }
+        load("usageSeries", "/v1/stats/series?by=\(by)&range=\(range)&top=\(by == "site" ? 20 : 10)", as: UsageSeries.self) { model, s in model.usageSeries = s }
+    }
+
+    /// Forgets which sites used data, on every day; the page then shows the
+    /// range again.
+    func clearSiteHistory(range: String) {
+        perform { client in
+            let ch = try client.post("/v1/stats/sites/clear", ClearSitesRequest())
+            return { model in
+                model.notice = ch.text
+                model.loadUsage(range: range, by: "site")
+            }
+        }
     }
 
     // MARK: Sites & services (web/src/pages/Sites.tsx)
@@ -525,6 +556,57 @@ final class AppModel: ObservableObject {
                 model.sites = s
                 model.notice = notice
             }
+        }
+    }
+
+    func loadTemporary() {
+        load("temporary", "/v1/temporary", as: TempRuleList.self) { model, list in model.temporary = list.rules }
+    }
+
+    /// Sends one site another way, from a request's details: for good, or
+    /// for a while. A choice for good also ends a temporary one, which
+    /// would go before it.
+    func routeRequestSite(_ site: String, via: String, lasting duration: RouteDuration) {
+        let limits = duration.limits()
+        let notice = Words.ui("sites.set", ["what": site, "how": routeLabel(via)])
+        perform { client in
+            try client.post("/v1/sites/route", SiteRouteRequest(domain: site, via: via, for: limits.for, until: limits.until))
+            if duration == .always {
+                let old = try client.get("/v1/temporary", as: TempRuleList.self).rules
+                for r in old where r.subject == "site:\(site)" {
+                    try client.post("/v1/temporary/remove", TempChange(id: r.id))
+                }
+            }
+            return try Self.routesRead(client, notice: notice)
+        }
+    }
+
+    /// Ends a temporary rule now.
+    func endTemporary(_ rule: TempRuleInfo) {
+        perform { client in
+            let ch = try client.post("/v1/temporary/remove", TempChange(id: rule.id))
+            return try Self.routesRead(client, notice: ch.text)
+        }
+    }
+
+    /// Lets a temporary rule last an hour longer.
+    func extendTemporary(_ rule: TempRuleInfo) {
+        guard let ends = rule.ends else { return }
+        let until = ISO8601DateFormatter().string(from: ends.addingTimeInterval(3600))
+        perform { client in
+            try client.post("/v1/temporary/extend", TempChange(id: rule.id, until: until))
+            return try Self.routesRead(client, notice: nil)
+        }
+    }
+
+    /// The sites and temporary rules as they are after a change.
+    nonisolated private static func routesRead(_ client: LinkerClient, notice: String?) throws -> Apply {
+        let s = try client.get("/v1/sites", as: SitesInfo.self)
+        let t = try client.get("/v1/temporary", as: TempRuleList.self).rules
+        return { model in
+            model.sites = s
+            model.temporary = t
+            if let notice { model.notice = notice }
         }
     }
 
@@ -573,6 +655,23 @@ final class AppModel: ObservableObject {
 
     func loadSubscriptions() {
         load("subscriptions", "/v1/subscriptions", as: [SubscriptionInfo].self) { model, list in model.subscriptions = list }
+    }
+
+    func loadSubscriptionNotes() {
+        load("notifications", "/v1/notifications", as: NotificationSwitches.self) { model, n in
+            model.subscriptionNotes = n.settings["subscription"] ?? true
+        }
+    }
+
+    /// The switch moves at once and goes back when the change fails.
+    func setSubscriptionNotes(_ on: Bool) {
+        guard let client else { return }
+        subscriptionNotes = on
+        perform({
+            let body = NotificationSwitches(settings: ["subscription": on])
+            _ = try client.patch("/v1/notifications", body, as: NotificationSwitches.self)
+            return nil
+        }, after: { $0.loadSubscriptionNotes() })
     }
 
     /// Adds and fetches a subscription. Its lines join the main group, it
@@ -701,15 +800,22 @@ final class AppModel: ObservableObject {
     /// main thread) or error lands on the model, then status refreshes.
     private func perform(_ work: @escaping (LinkerClient) throws -> Apply?) {
         guard let client else { return }
-        busy = true
-        Task {
+        perform({ try work(client) })
+    }
+
+    /// The same for work that has what it needs; after runs either way.
+    @discardableResult
+    private func perform(_ work: @escaping () throws -> Apply?, after: Apply? = nil) -> Task<Void, Never> {
+        actions += 1
+        return Task {
             do {
-                let apply = try await Task.detached { try work(client) }.value
+                let apply = try await Task.detached { try work() }.value
                 apply?(self)
             } catch {
                 errorMessage = error.localizedDescription
             }
-            busy = false
+            actions -= 1
+            after?(self)
             refresh()
         }
     }
@@ -741,7 +847,7 @@ extension AppModel {
     /// do nothing and the fixture stays.
     func useFixture(status: Status?, traffic: Traffic? = nil, delays: [String: Delay] = [:], regions: [String: RegionInfo] = [:],
                     nodes: [String: NodeBrief] = [:], subscriptions: [SubscriptionInfo]? = nil, requests: [RequestEntry] = [],
-                    sites: SitesInfo? = nil, rules: [RuleInfo]? = nil, modules: [ModuleInfo]? = nil,
+                    sites: SitesInfo? = nil, temporary: [TempRuleInfo] = [], rules: [RuleInfo]? = nil, modules: [ModuleInfo]? = nil,
                     usage: UsageInfo? = nil, usageSeries: UsageSeries? = nil, tab: AppTab = .home, testing: Set<String> = [],
                     defaults: UserDefaults? = nil) {
         self.defaults = defaults
@@ -756,6 +862,7 @@ extension AppModel {
         self.overrides = []
         self.requests = requests
         self.sites = sites
+        self.temporary = temporary
         self.rules = rules
         self.modules = modules
         self.usage = usage
@@ -764,6 +871,9 @@ extension AppModel {
         self.notice = nil
         self.errorMessage = nil
     }
+
+    /// As if another action were running.
+    func useBusyFixture() { actions += 1 }
 }
 #endif
 

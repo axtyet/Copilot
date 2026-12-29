@@ -24,8 +24,15 @@ export function AddFeedPage({
 }: AddFeedPageProps) {
   const { t } = useTranslation();
   const [selectedType, setSelectedType] = useState<ContentType>(contentType);
-  const { feedPreview, isLoading, error, rewrittenFrom, discoverFeed, subscribeFeed } =
-    useAddFeed(selectedType);
+  const {
+    feedPreview,
+    isLoading,
+    error,
+    rewrittenFrom,
+    addPolicy,
+    discoverFeed,
+    subscribeFeed,
+  } = useAddFeed(selectedType);
 
   const { data: folders = [] } = useFolders();
 
@@ -106,6 +113,18 @@ export function AddFeedPage({
             </p>
           )}
 
+          {/* 同步源接管新增：提示订阅会先交给对应插件创建；不可用原因原样展示（提交仍由后端兜底报错） */}
+          {addPolicy?.active && (
+            <div className="mt-4 rounded-lg border border-primary/30 bg-primary/5 px-4 py-3 text-sm text-foreground">
+              {t("add_feed.sync_active", { plugin: addPolicy.pluginName ?? "" })}
+              {addPolicy.unavailableReason && (
+                <p className="mt-1 text-xs text-destructive">
+                  {addPolicy.unavailableReason}
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Error Message */}
           {error && (
             <div className="mt-4 rounded-lg border border-destructive/50 bg-destructive/10 px-4 py-3 text-sm text-destructive">
@@ -120,6 +139,7 @@ export function AddFeedPage({
                 feed={feedPreview}
                 folders={folders}
                 contentType={selectedType}
+                addPolicy={addPolicy}
                 onContentTypeChange={setSelectedType}
                 onSubscribe={handleSubscribe}
                 isLoading={isLoading}

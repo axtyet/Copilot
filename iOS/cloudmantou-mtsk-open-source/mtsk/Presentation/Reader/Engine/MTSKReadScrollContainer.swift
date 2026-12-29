@@ -541,8 +541,11 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         return false
     }
 
+    // UIKit 在无减速的松手回调内仍可能报告 isTracking。此时最后一次位置上报
+    // 必须按停稳处理，否则同一切片内不会再收到新的翻页事件来提交进度。
+    private var reportingSettledPosition = false
     public var isActivelyScrolling: Bool {
-        tableView.isTracking || tableView.isDragging || tableView.isDecelerating
+        !reportingSettledPosition && (tableView.isTracking || tableView.isDragging || tableView.isDecelerating)
     }
 
     private var activeSpeechChapterIndex: Int?
@@ -1702,12 +1705,17 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
 
     public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         guard !decelerate else { return }
-        didReportUserNavigation = false
-        flushDeferredChapterSyncIfNeeded()
-        scrollDelegate?.scrollContainerDidEndScrolling(self)
+        finishUserScroll()
     }
 
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        finishUserScroll()
+    }
+
+    private func finishUserScroll() {
+        guard !reportingSettledPosition else { return }
+        reportingSettledPosition = true
+        defer { reportingSettledPosition = false }
         didReportUserNavigation = false
         flushDeferredChapterSyncIfNeeded()
         scrollDelegate?.scrollContainerDidEndScrolling(self)

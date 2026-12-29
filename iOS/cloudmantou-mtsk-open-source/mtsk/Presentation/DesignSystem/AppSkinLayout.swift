@@ -34,7 +34,7 @@ struct AppSkinLayout: Equatable, Sendable {
     var listSurface: AppSkinVariant
     /// 占位分隔视图画成淡发丝线（`inkHairlineIfRefined`）。
     var hairlineSeparator: AppSkinVariant
-    /// 抽屉拉出时书架页后退缩小、圆角浮起（`InkDrawerPushEffect`）。
+    /// 抽屉拉出时书架页后退缩小、圆角浮起（由 `HomeDrawerContainer` 的 UIKit 层执行）。
     var drawerPush: AppSkinVariant
 
     // MARK: 页面

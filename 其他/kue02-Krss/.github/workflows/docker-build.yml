@@ -26,8 +26,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # 计算开发版版本号：<最近稳定 tag 的 PATCH+1>-dev.<run_number>+<短 sha>
-  # 例：最近 tag v1.4.6 → 1.4.7-dev.1234+abc1234
+  # 计算开发版版本号：<最近稳定 tag 的 PATCH+1>-dev.<该版本线内递增序号>
+  # 例：1.4.9 版本线首个开发版 1.4.9-dev.1；已有 1.4.9-dev.50+c5b56ce 时下一个是 1.4.9-dev.51；
+  #     1.4.9 正式版发布后新开的 1.4.10 线重新从 1.4.10-dev.1 开始。
   # 发版提交（package.json 版本已高于最新稳定 tag、但 tag 还没打）不构建开发版：
   # 只跑测试门，等打 tag 后由 release.yml 出稳定版，避免发版时多出一个 <旧版 PATCH+1>-dev 中间构建。
   prepare:
@@ -64,7 +65,26 @@ jobs:
              [ "$(printf '%s\n%s\n' "$BASE" "$PKG_VERSION" | sort -V | tail -n 1)" = "$PKG_VERSION" ]; then
             SKIP_DEV=true
           fi
-          echo "version=${NEXT}-dev.${{ github.run_number }}+${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          # 当前提交已打过同版本线的开发版 tag（同一 workflow run 重跑）时沿用该版本，保持幂等。
+          DEV_TAG="$(git tag --points-at "$GITHUB_SHA" --list "v${NEXT}-dev.*" --sort=-v:refname | head -n 1 || true)"
+          if [ -n "$DEV_TAG" ]; then
+            DEV_VERSION="${DEV_TAG#v}"
+          else
+            # 同版本线内序号：取已有 v<NEXT>-dev.<n>[+sha] tag 的最大序号 +1（兼容旧的 run_number+sha 形态）。
+            DEV_SEQ=0
+            for TAG in $(git tag --list "v${NEXT}-dev.*"); do
+              NUM="${TAG#v${NEXT}-dev.}"
+              NUM="${NUM%%+*}"
+              case "$NUM" in
+                ''|*[!0-9]*) continue ;;
+              esac
+              if [ "$NUM" -gt "$DEV_SEQ" ]; then
+                DEV_SEQ="$NUM"
+              fi
+            done
+            DEV_VERSION="${NEXT}-dev.$((DEV_SEQ + 1))"
+          fi
+          echo "version=${DEV_VERSION}" >> "$GITHUB_OUTPUT"
           echo "commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
           echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           echo "skip_dev=${SKIP_DEV}" >> "$GITHUB_OUTPUT"

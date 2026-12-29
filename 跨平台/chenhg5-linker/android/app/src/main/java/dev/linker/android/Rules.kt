@@ -2,9 +2,9 @@ package dev.linker.android
 
 import org.json.JSONObject
 
-// Rules and modules, read only (GET /v1/rules, GET /v1/modules). They are
-// edited on the desktop (web/src/pages/Rules.tsx, components/Modules.tsx);
-// the iOS app shows them the same way (ios/App/Views/RulesModulesView.swift).
+// Rules (GET /v1/rules; RuleEdit.kt changes them) and modules, which can be
+// turned on and off (GET /v1/modules) but are added on the desktop
+// (web/src/components/Modules.tsx).
 
 /** One rule, in match order. */
 data class Rule(
@@ -21,6 +21,7 @@ data class Rule(
     val error: String?,
     /** The override that takes this rule out (it stays in the profile). */
     val removedBy: String? = null,
+    val noResolve: Boolean = false,
 ) {
     companion object {
         fun parse(o: JSONObject) = Rule(
@@ -32,6 +33,7 @@ data class Rule(
             source = o.optString("source").ifEmpty { null },
             error = o.optString("error").ifEmpty { null },
             removedBy = o.optString("removed_by").ifEmpty { null },
+            noResolve = o.optBoolean("no_resolve"),
         )
     }
 }

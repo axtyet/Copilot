@@ -12,11 +12,23 @@ struct VoicePackLoginSheet: View {
 
     let profile: TTSProviderProfile
     let service: LegadoAccessActionService
+    @ObservedObject var store: TTSProfileStore
     @State private var actionURL: URL?
     @State private var fieldValues: [String: String] = [:]
     @State private var isExecuting = false
     @State private var feedbackMessage: String?
     @State private var isError = false
+
+    @MainActor
+    init(
+        profile: TTSProviderProfile,
+        service: LegadoAccessActionService,
+        store: TTSProfileStore = .shared
+    ) {
+        self.profile = profile
+        self.service = service
+        self.store = store
+    }
 
     private var rule: LegadoHTTPTTSRule? {
         profile.voicePackConfig?.httpRule
@@ -80,10 +92,12 @@ struct VoicePackLoginSheet: View {
                                 SecureField(field.name, text: binding(for: field.name))
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
+                                    .onSubmit { submitFieldActionIfNeeded(field) }
                             } else {
                                 TextField(field.name, text: binding(for: field.name))
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
+                                    .onSubmit { submitFieldActionIfNeeded(field) }
                             }
                         }
                     } header: {
@@ -179,8 +193,30 @@ struct VoicePackLoginSheet: View {
         }
     }
 
+    /// 输入框回车时执行行上声明的 action（如 API Key 的 `savekey()`），与 Legado 一致。
+    private func submitFieldActionIfNeeded(_ row: LegadoLoginUIRow) {
+        guard trimmedNonEmptyString(row.action) != nil else { return }
+        submitLogin(row)
+    }
+
+    /// 把 loginUi 选中的音色写回语音包配置：界面显示"音色: xxx"，缓存键随 voice 变化，
+    /// 正在朗读的会话也会 force 重配以用新音色。
+    private func applySelectedVoice(_ label: String) {
+        let current = store.profiles.first(where: { $0.id == profile.id }) ?? profile
+        guard current.voice != label else { return }
+        var updated = current
+        updated.voice = label
+        store.updateVoicePackProfile(updated)
+    }
+
     private func submitLogin(_ row: LegadoLoginUIRow? = nil) {
         guard !isExecuting else { return }
+        // 纯展示按钮（如 MiMo 的"当前搭配"，action 为空）：不执行登录、不关闭页面。
+        if let row, trimmedNonEmptyString(row.action) == nil {
+            isError = false
+            feedbackMessage = String(localized: "「\(row.name)」")
+            return
+        }
         isExecuting = true
         actionURL = nil
         feedbackMessage = nil
@@ -195,10 +231,19 @@ struct VoicePackLoginSheet: View {
                     let url = try await provider.performFormAction(row, values: values, using: service)
                     if let url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") { actionURL = url }
                     if profile.loadCredential("loginInfo") != before { loadExistingLoginInfo() }
+                    // loginUi 动作（选角色/风格等）写进源级变量后已由 Provider 落盘；
+                    // 这里把它同步成语音包的 voice。
+                    if row.isButton || row.isSelect,
+                       let label = HTTPTTSProvider.selectedVoiceLabel(
+                           fromSourceVariables: provider.currentSourceVariables()
+                       ) {
+                        applySelectedVoice(label)
+                    }
                     feedbackMessage = String(localized: "已执行「\(row.name)」")
                 } else {
                     try await provider.executeLoginAsync(formValues: values)
-                    feedbackMessage = String(localized: "登录信息已安全保存到钥匙串。")
+                    // 保存后登录页保持打开，可继续点选音色 / 风格；不会自动关闭。
+                    feedbackMessage = String(localized: "登录信息已安全保存到钥匙串，可继续在本页点选音色。")
                 }
             } catch {
                 isError = true

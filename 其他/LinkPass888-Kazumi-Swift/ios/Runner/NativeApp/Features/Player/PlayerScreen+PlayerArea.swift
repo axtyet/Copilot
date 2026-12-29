@@ -241,7 +241,7 @@ extension PlayerScreen {
             }
             if let message = surface.hudToastMessage {
                 PlayerHUDQuarterContainer {
-                    PlayerHUDToastBubble(message: message)
+                    KazumiGlassToast(message: message)
                         .task(id: "\(gesture.hudToastSerial)|\(message)") {
                             await surface.hideToast(message, slot: .hud)
                         }

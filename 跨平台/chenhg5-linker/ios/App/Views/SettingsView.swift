@@ -1,16 +1,29 @@
 import SwiftUI
 
-/// Settings: lines and rules, import, appearance, and about.
+/// Settings: subscriptions first, as on Android; then appearance, the
+/// guide, the kill switch, the Wi-Fi networks where Linker is off, the
+/// Advanced pages and about.
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @AppStorage(OnboardingView.key) private var guide = ""
     @AppStorage(ThemeChoice.key) private var theme = ThemeChoice.system.rawValue
     @AppStorage(KillSwitch.key) private var killSwitch = false
     @State private var killSwitchError = ""
+    @State private var wifiOff = 0
 
     var body: some View {
         NavigationStack {
             Form {
+                // What people come back for: update, add, see what is left.
+                Section {
+                    NavigationLink {
+                        SubscriptionsView()
+                    } label: {
+                        subscriptionsLabel
+                    }
+                }
+                .panelRows()
+
                 Section {
                     LinkerSegmented(
                         options: ThemeChoice.allCases.map { SegmentOption(value: $0.rawValue, label: $0.name) },
@@ -75,6 +88,22 @@ struct SettingsView: View {
                 }
                 .panelRows()
 
+                Section {
+                    NavigationLink {
+                        WiFiOffView()
+                    } label: {
+                        HStack {
+                            SettingsLabel(Words.ui("phone.wifiOff"), icon: "wifi.slash")
+                            Spacer(minLength: Space.s)
+                            if wifiOff > 0 {
+                                Text(verbatim: String(wifiOff)).foregroundStyle(Palette.muted)
+                            }
+                        }
+                    }
+                }
+                .panelRows()
+                .onAppear { wifiOff = WiFiOff.names.count }
+
                 // The desktop's AI assistant page, as a row (docs/assistant.md).
                 Section {
                     NavigationLink {
@@ -92,11 +121,6 @@ struct SettingsView: View {
 
                 // The desktop's Advanced pages (ui-standard.md §5.2, §5.5).
                 Section {
-                    NavigationLink {
-                        SubscriptionsView()
-                    } label: {
-                        subscriptionsLabel
-                    }
                     NavigationLink {
                         RequestsView()
                     } label: {
@@ -123,6 +147,12 @@ struct SettingsView: View {
                 .panelRows()
 
                 Section {
+                    // The app has its own version; the Linker core inside it
+                    // is versioned with the desktop's.
+                    LabeledContent(Words.ui("phone.appVersion"), value: AppVersion.text)
+                    if let v = model.status?.version, !v.isEmpty {
+                        LabeledContent(Words.ui("phone.coreVersion"), value: v)
+                    }
                     LabeledContent(Words.ui("phone.lineCount"), value: "\(model.status?.nodes ?? 0)")
                     #if targetEnvironment(simulator)
                     LabeledContent("Simulator", value: "proxy on 127.0.0.1:\(Shared.simulatorProxyPort)")
@@ -138,6 +168,17 @@ struct SettingsView: View {
             .navigationTitle(Words.ui("nav.settings"))
             .navigationBarTitleDisplayMode(.inline)
         }
+    }
+}
+
+/// The app's own version and build, as TestFlight shows them: "0.2.0 (12)".
+enum AppVersion {
+    static var text: String { text(Bundle.main.infoDictionary ?? [:]) }
+
+    static func text(_ info: [String: Any]) -> String {
+        let version = info["CFBundleShortVersionString"] as? String ?? ""
+        guard let build = info["CFBundleVersion"] as? String, !build.isEmpty else { return version }
+        return "\(version) (\(build))"
     }
 }
 

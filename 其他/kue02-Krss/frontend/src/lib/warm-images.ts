@@ -6,13 +6,14 @@
  * 现在后端会落盘，但第一次仍要出网 —— 预载时顺手把前几张取一遍，
  * 用户点开时这几张就是毫秒级。
  *
- * 用 `new Image()` 而不是 fetch：这样走的是浏览器自己的图片加载路径，
- * 同时把**浏览器缓存**和**后端磁盘缓存**都填上，后面真正渲染时两边都命中。
+ * 预载请求统一走 `proxy-image-scheduler` 的低优先级队列：不与正在渲染的图片抢并发槽位，
+ * 也不能绕过同一并发池把 6 个浏览器连接占满。
  */
 
 import { extractImagesFromHtml } from "./extract-images";
 import { getProxiedImageUrl } from "./image-proxy";
 import { API_BASE_URL } from "./server-url";
+import { scheduleProxyImage } from "./proxy-image-scheduler";
 
 /** 默认 warm 几张：够盖住首屏，又不会为了用户可能不看的内容狂拉流量 */
 export const DEFAULT_WARM_IMAGE_COUNT = 3;
@@ -21,6 +22,7 @@ export function warmEntryImages(
   content: string | null | undefined,
   articleUrl: string | undefined,
   limit: number = DEFAULT_WARM_IMAGE_COUNT,
+  signal?: AbortSignal,
 ): void {
   if (!content || limit <= 0) return;
   if (typeof Image === "undefined") return; // 非浏览器环境（测试/SSR）直接跳过
@@ -37,10 +39,7 @@ export function warmEntryImages(
   for (const url of urls.slice(0, limit)) {
     const src = getProxiedImageUrl(url, articleUrl);
     if (!src || src.startsWith("data:")) continue;
-    const img = new Image();
-    img.decoding = "async";
-    // 别与正在渲染的内容抢优先级
-    img.fetchPriority = "low";
-    img.src = src;
+    // 低优先级预热：排在渲染图片之后，共用同一并发池
+    void scheduleProxyImage(src, { priority: "low", signal });
   }
 }

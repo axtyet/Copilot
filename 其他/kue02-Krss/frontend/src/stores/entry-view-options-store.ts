@@ -13,17 +13,20 @@ import { create } from "zustand";
  * - 触发按钮重挂不会卸载浮层；新实例 mount 时 `register` 递增代数并清掉孤儿清理定时器，
  *   浮层沿用同一份打开状态与固定坐标；
  * - 锚点在打开瞬间按触发按钮的 viewport rect 算成 fixed 坐标并夹在视口内，之后内容怎么变
- *   都不重算，x/y 不跳；宽度固定 `ENTRY_VIEW_OPTIONS_PANEL_WIDTH`，高度由面板自身布局固定。
+ *   都不重算，x/y 不跳；宽度固定 `ENTRY_VIEW_OPTIONS_PANEL_WIDTH`，高度随视图选项自适应并设上限。
  */
 
 export type EntryViewOptionsView =
+  | "recommended"
   | "article"
-  | "notification"
   | "picture"
-  | "video";
+  | "notification"
+  | "social"
+  | "video"
+  | "podcast";
 
 /** 浮层固定宽度（px）：既是 inline width，也是打开时把浮层夹在视口内的计算基准 */
-export const ENTRY_VIEW_OPTIONS_PANEL_WIDTH = 250;
+export const ENTRY_VIEW_OPTIONS_PANEL_WIDTH = 300;
 
 /** 浮层顶边与触发按钮底边的间隙（px） */
 const PANEL_GAP = 4;

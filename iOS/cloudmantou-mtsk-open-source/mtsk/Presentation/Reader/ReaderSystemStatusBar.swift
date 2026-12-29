@@ -145,6 +145,11 @@ private struct ReaderPresentationAppearance: Equatable {
     let isFullPlayerPresented: Bool
 }
 
+/// 跨子 `UIHostingController` 边界中转状态栏偏好的不透明令牌（仅在阅读器进出或菜单切换时更新）。
+struct ReaderStatusBarForwardedPreference: Equatable {
+    fileprivate let appearance: ReaderPresentationAppearance
+}
+
 private struct ReaderSystemStatusBarPreference: PreferenceKey {
     static let defaultValue: ReaderPresentationAppearance? = nil
 
@@ -396,5 +401,21 @@ extension View {
 
     func readerSystemStatusBarHost(defaultColorScheme: ColorScheme?, isFullPlayerPresented: Bool = false) -> some View {
         modifier(ReaderSystemStatusBarHost(defaultColorScheme: defaultColorScheme, isFullPlayerPresented: isFullPlayerPresented))
+    }
+
+    /// 将子 `UIHostingController` 内的状态栏偏好转发给外层窗口根宿主。
+    func forwardReaderSystemStatusBarPreference(
+        _ onChange: @escaping (ReaderStatusBarForwardedPreference?) -> Void
+    ) -> some View {
+        onPreferenceChange(ReaderSystemStatusBarPreference.self) { next in
+            onChange(next.map(ReaderStatusBarForwardedPreference.init))
+        }
+    }
+
+    /// 在外层根宿主中重新注入由子容器转发的状态栏偏好。
+    func applyForwardedReaderSystemStatusBarPreference(
+        _ forwarded: ReaderStatusBarForwardedPreference?
+    ) -> some View {
+        preference(key: ReaderSystemStatusBarPreference.self, value: forwarded?.appearance)
     }
 }

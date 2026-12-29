@@ -1,3 +1,4 @@
+import { MinifluxIcon } from "./brand-icons";
 import {
   AlertCircle,
   AlignJustify,
@@ -230,6 +231,7 @@ export const PLUGIN_ICONS = {
   "message-circle": MessageCircle,
   "message-square": MessageSquare,
   "messages-square": MessagesSquare,
+  miniflux: MinifluxIcon,
   "minus": Minus,
   "monitor-play": MonitorPlay,
   "more-horizontal": MoreHorizontal,

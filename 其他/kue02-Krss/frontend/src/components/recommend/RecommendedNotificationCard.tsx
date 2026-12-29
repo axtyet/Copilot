@@ -87,6 +87,7 @@ export const RecommendedNotificationCard = memo(
         targetLanguage={targetLanguage}
         onSelectFeedFromEntry={onSelectFeedFromEntry}
         embedded
+        avatarAside
         showContentTypeBadge
         showReasonChips
         readDecisionView={readDecisionView}

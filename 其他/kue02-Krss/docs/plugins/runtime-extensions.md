@@ -7,7 +7,7 @@ SDK 契约在 `sdk/plugin/`：
 
 | 子系统 | SDK 类型 | 文件 |
 | --- | --- | --- |
-| 异步任务 | `TaskHandler` / `TaskProvider` / `TaskRequest` / `TaskResult` / `TaskDescriptor` | `task.go` |
+| 异步任务 | `TaskHandler` / `TaskProvider` / `TaskRequest` / `TaskResult` / `TaskDescriptor` / `TaskSchedule` / `ScheduledTaskHandler` | `task.go` |
 | Provider 注册表 | `ProviderDescriptor` / `ProviderProvider` / `ProviderRef` | `provider.go` |
 | 流水线 | `PipelineStage` / `PipelineProvider` / `PipelineContext` / 阶段常量 | `pipeline.go` |
 
@@ -35,12 +35,37 @@ type TaskHandler interface {
 
 `ctx` 带超时与取消信号，阻塞操作必须尊重 `ctx.Done()`；插件不得 panic（宿主会兜底恢复并把任务记为 failed）。
 
+### 周期调度（宿主定时调用）
+
+任务处理器可选实现 `ScheduledTaskHandler`，声明宿主自动提交任务的周期：
+
+```go
+type TaskSchedule struct {
+    IntervalSeconds int  `json:"intervalSeconds"`
+    RunOnStart      bool `json:"runOnStart,omitempty"`
+}
+
+type ScheduledTaskHandler interface {
+    TaskSchedule() *TaskSchedule
+}
+```
+
+- `IntervalSeconds` 相邻两次自动提交的最小间隔，**必须 >= 60 秒**；低于此值的声明在 conformance 校验中直接失败，宿主调度器也会忽略。
+- `RunOnStart` 进程内首次见到该处理器、且历史上从未跑过时，是否立即提交一次（空 input `{}`）；为 `false` 时从进程内首次见到起等一个完整间隔再跑。
+- `/meta.taskHandlers` 条目形状为 `[{id,label,description,schedule?}]`；向后兼容：老插件只发 `{"id":"..."}` 仍能解析，`schedule` 缺省为 `nil`（不参与定时调度）。
+
 ### 宿主侧
 
 - 任务记录持久化在 `plugin_tasks` 表（迁移 78）；worker 池并发上限默认 4，单任务超时默认 60s。
 - 提交不阻塞请求线程：落库 `queued` 后立刻返回，worker 后台执行。
 - 归属校验：任务记录带 `plugin_id`；查询 / 取消只认属于该插件的任务，跨插件访问按 404 处理。
 - 宿主重启后残留的 `queued / running` 任务在启动期统一收口为 `failed`（孤儿任务，错误原因「宿主重启，任务中断」）。
+- 周期调度器随宿主启动、随宿主退出（ctx 取消即收尾）：每约 5s 扫描一轮，遍历已启用插件中注册了合法 `TaskSchedule` 的处理器。
+- 到期条件（同时满足才提交，复用既有 `SubmitTask`，不新造队列）：
+  - 无同 `(plugin, handler)` 的 `queued / running` 任务（不重叠提交）；
+  - `plugin_tasks` 表中该 handler 最新一条任务距今已 >= `intervalSeconds`；
+  - 从未跑过时：`RunOnStart=true` 立即提交一次空 input `{}`；`RunOnStart=false` 从进程内首次见到起等一个间隔。
+- 重启后按 DB 最新任务时间恢复节奏，不提前补跑；插件停用 / 卸载后自动跳过；提交失败只记日志，不影响主流程与其它任务。
 - 任务 panic / 出错 / 超时只隔离到本任务，不影响其他任务与主流程。
 - 设置页每个已启用插件卡片内有任务面板：展示状态 / 进度 / 错误与取消按钮；存在非终态任务时轮询，组件卸载停止轮询。
 
@@ -73,7 +98,7 @@ type ProviderProvider interface {
 
 ### 选择与生效
 
-- 宿主在设置页按 `kind` 列出当前可用 Provider，用户选择后落库：设置键 `plugin.provider.<kind>`，值为 `ProviderRef` JSON（`{kind, pluginId, id}`）。
+- 宿主把 Provider 选择收进对应插件卡片内部（如已安装插件页中具备 `sync.source` 权限的卡片内由宿主通用渲染同步源状态/当前同步源选择，不写死具体插件）；用户选择后落库：设置键 `plugin.provider.<kind>`，值为 `ProviderRef` JSON（`{kind, pluginId, id}`）。当某 `kind` 仅有一个可用 Provider 时自动生效，不需要用户选择。
 - 生效解析时校验选中项仍在当前可用清单里；插件停用 / 卸载 / 重载后它的 Provider 消失，选中项随之回落安全值（空），不保留指向死进程的引用。
 - 未接设置仓储时只读当前清单，不落选择。
 

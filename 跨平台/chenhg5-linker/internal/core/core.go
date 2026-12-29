@@ -6,6 +6,7 @@ package core
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"time"
 )
 
@@ -90,6 +91,11 @@ type GroupState struct {
 	// (GET /v1/status?brief=true).
 	MemberCount int    `json:"member_count,omitempty"`
 	Selected    string `json:"selected"`
+	// Subscription: the group comes with this subscription's rules
+	// (rules_and_groups); Detached: the person's copy replaces that
+	// subscription's group of this name.
+	Subscription string `json:"subscription,omitempty"`
+	Detached     string `json:"detached,omitempty"`
 	// Now is the member traffic actually uses after following nested groups.
 	Now string `json:"now,omitempty"`
 	// Unhealthy maps the members of a fallback group that are down to the
@@ -280,6 +286,14 @@ type Downloader interface {
 // would see it.
 type DNSResolver interface {
 	QueryDNS(ctx context.Context, name, qtype string) (*DNSResponse, error)
+}
+
+// DirectLookup is implemented by cores that can resolve a name with their
+// direct DNS server alone: no DNS rules, no fake IPs. Linker uses it when
+// the system's answer is one of the core's fake addresses (enhanced mode)
+// and it must know the real one.
+type DirectLookup interface {
+	LookupDirect(ctx context.Context, name string) ([]netip.Addr, error)
 }
 
 // DNSResponse is the core's answer to one query.

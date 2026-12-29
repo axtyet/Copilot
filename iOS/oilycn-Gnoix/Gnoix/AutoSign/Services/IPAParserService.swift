@@ -402,6 +402,8 @@ public final class IPAParserService {
         reuseHostExtensionProfiles: Bool = false,
         hostPluginsToEmbed: [(manifest: GnoixPluginManifest, directory: URL)] = [],
         hostExtensionsToEmbed: [URL] = [],
+        installSettings: PreInstallSettings? = nil,
+        sharedTweaksDir: URL? = nil,
         onExtensionsRemoved: (([(name: String, reason: String)]) -> Void)? = nil,
         progressHandler: ((String, Double) -> Void)? = nil
     ) throws -> URL {
@@ -665,6 +667,29 @@ public final class IPAParserService {
             } catch {
                 // 插件内嵌失败不应阻塞宿主更新；Documents/Plugins 源库保留，更新后仍可手动内嵌
                 NSLog("[IPAParser] ⚠️ 宿主更新自动内嵌插件失败（插件源库仍保留待手动内嵌）: %@", error.localizedDescription)
+            }
+        }
+
+        // 4.6 安装前自定义配置（图标 / 版本 / 文件共享 / 机型限制 / 最低系统版本 / Watch 瘦身 / dylib/deb 注入）
+        if let settings = installSettings {
+            if let rawName = settings.trimmedDisplayName {
+                AppBundleDisplayName.applyOverride(rawName, toAppBundle: appURL, fileManager: fileManager)
+            }
+            let customLogs = AppBundleCustomizer.applyInfoPlistAndCleanup(settings, toAppBundle: appURL, fileManager: fileManager)
+            for line in customLogs {
+                progressHandler?(line, 0.67)
+            }
+            let tweakRes = AppBundleCustomizer.injectTweaksForSpringboard(
+                settings,
+                intoAppBundle: appURL,
+                sharedTweaksDir: sharedTweaksDir,
+                fileManager: fileManager
+            )
+            if !tweakRes.injected.isEmpty {
+                progressHandler?("已注入 \(tweakRes.injected.count) 个插件到 Frameworks", 0.675)
+            }
+            for warn in tweakRes.warnings {
+                NSLog("[IPAParser] ⚠️ 插件注入提示: %@", warn)
             }
         }
 
@@ -985,6 +1010,31 @@ public final class IPAParserService {
         }
         
         return trimmed
+    }
+
+    /// 校验单个 Bundle ID 分段是否符合苹果 10 位混合字母数字 Team ID 格式
+    private static func isTenCharAppleTeamIDSegment(_ segment: String) -> Bool {
+        segment.count == 10
+            && segment.allSatisfy { $0.isLetter || $0.isNumber }
+            && segment.contains { $0.isNumber }
+            && segment.contains { $0.isLetter }
+    }
+
+    /// 从 Bundle ID 提取苹果 10 位混合字母数字 Team ID（支持末尾 `.TEAMID` 以及扩展倒数第二段 `.TEAMID.ext`）
+    public static func extractEmbeddedTeamID(from bundleID: String) -> String? {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.components(separatedBy: ".")
+        if parts.count >= 3, let last = parts.last, isTenCharAppleTeamIDSegment(last) {
+            return last.uppercased()
+        }
+        if parts.count >= 4 {
+            let secondToLast = parts[parts.count - 2]
+            if isTenCharAppleTeamIDSegment(secondToLast) {
+                return secondToLast.uppercased()
+            }
+        }
+        return nil
     }
     
     /// SideStore 官方标准：生成符合 Apple 规范的基础 Bundle ID

@@ -21,12 +21,14 @@ nonisolated private struct HistoryRefreshRequest: Equatable {
 
 struct HistoryListView: View {
     @Environment(HistoryModel.self) private var historyModel
+    @Environment(AppFavoriteModel.self) private var favoriteModel
     @Environment(\.displayScale) private var displayScale
     private let catalogRevision: UInt
     private let migratesStandaloneHistory: Bool
     @State private var hasPreparedHistory = false
     @State private var showClearAlert = false
-    @State private var selectedType = 0
+    @State private var selectedType: HistoryContentKind = .live
+    private let vodStore: VodProgressStore
     @State private var progressStore: ShortDramaProgressStore
     @State private var historyError: String?
     @State private var liveRooms: [LiveModel] = []
@@ -34,9 +36,11 @@ struct HistoryListView: View {
 
     init(
         progressStore: ShortDramaProgressStore = .shared,
+        vodStore: VodProgressStore = .shared,
         catalogRevision: UInt = 0,
         migratesStandaloneHistory: Bool = true
     ) {
+        self.vodStore = vodStore
         _progressStore = State(initialValue: progressStore)
         self.catalogRevision = catalogRevision
         self.migratesStandaloneHistory = migratesStandaloneHistory
@@ -49,7 +53,7 @@ struct HistoryListView: View {
         guard !Task.isCancelled, request.rooms.matchesRoomListContent(historyModel.watchList) else { return }
         classification = (request, snapshot)
         refreshLiveRooms(for: request)
-        historyError = progressStore.historyWarning
+        if let warning = progressStore.historyWarning { historyError = warning }
     }
 
     private func refreshLiveRooms(for request: HistoryRefreshRequest) {
@@ -59,15 +63,22 @@ struct HistoryListView: View {
     }
 
     private var hasCurrentHistory: Bool {
-        selectedType == 0 ? !liveRooms.isEmpty : !progressStore.historyEntries.isEmpty
+        switch selectedType {
+        case .live: !liveRooms.isEmpty
+        case .shortDrama: !progressStore.historyEntries.isEmpty
+        case .vod: !vodStore.historyEntries.isEmpty
+        }
     }
 
     private func clearCurrentHistory() {
-        if selectedType == 0 {
-            historyModel.removeHistories(ids: Set(liveRooms.map(\.id)))
-        } else {
-            do { try progressStore.clearHistory() }
-            catch { historyError = "清空短剧历史失败，请重试。" }
+        do {
+            switch selectedType {
+            case .live: historyModel.removeHistories(ids: Set(liveRooms.map(\.id)))
+            case .shortDrama: try progressStore.clearHistory()
+            case .vod: try vodStore.clearHistory()
+            }
+        } catch {
+            historyError = "清空\(selectedType.rawValue)历史失败，请重试。"
         }
     }
 
@@ -106,12 +117,16 @@ struct HistoryListView: View {
     @ViewBuilder
     private var playerPresentation: some View {
         let request = HistoryRefreshRequest(rooms: historyModel.watchList, catalogRevision: catalogRevision)
+        let capabilities = favoriteModel.installedOnDemandCapabilities
         let baseView = HistoryListViewControllerWrapper(
+            capabilities: capabilities,
             navigationState: navigationState,
             namespace: roomTransitionNamespace,
             progressStore: progressStore,
+            vodStore: vodStore,
             liveRooms: migratesStandaloneHistory ? liveRooms.refreshingDirectStreamTitles() : liveRooms,
             historyEntries: progressStore.historyEntries,
+            vodEntries: vodStore.historyEntries,
             catalogRevision: catalogRevision,
             selectedType: $selectedType,
             onOpenShortDrama: { room in
@@ -122,6 +137,12 @@ struct HistoryListView: View {
                 #endif
             }
         )
+        // JX caches children by index. Rebuild only when the tab identities change.
+        .id(capabilities)
+        .onChange(of: capabilities, initial: true) { _, next in
+            showClearAlert = false
+            selectedType = next.historySelection(selectedType)
+        }
         .navigationTitle("历史记录")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -142,7 +163,7 @@ struct HistoryListView: View {
                 }
             }
         }
-        .alert(selectedType == 0 ? "清空直播历史" : "清空短剧历史", isPresented: $showClearAlert) {
+        .alert("清空\(selectedType.rawValue)历史", isPresented: $showClearAlert) {
             Button("取消", role: .cancel) { }
                 .accessibilityIdentifier("history.clear.cancel")
             Button("清空", role: .destructive) {
@@ -150,9 +171,15 @@ struct HistoryListView: View {
             }
             .accessibilityIdentifier("history.clear.confirm")
         } message: {
-            Text(selectedType == 0 ? "确定要清空直播观看记录吗？" : "确定要清空短剧观看记录吗？续播进度仍会保留。")
+            Text(selectedType.clearMessage)
         }
 
+        .task(id: selectedType) {
+            if selectedType == .vod { await vodStore.loadHistoryAsync() }
+        }
+        .onChange(of: vodStore.historyWarning) { _, warning in
+            if let warning { historyError = warning }
+        }
         .task(id: request) {
             await refreshHistory(request)
         }
@@ -183,24 +210,29 @@ struct HistoryListViewControllerWrapper: UIViewControllerRepresentable {
     @Environment(AppFavoriteModel.self) private var favoriteModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.presentToast) private var presentToast
+    let capabilities: OnDemandCapabilities
     let navigationState: LiveRoomNavigationState
     let namespace: Namespace.ID
     let progressStore: ShortDramaProgressStore
+    let vodStore: VodProgressStore
     let liveRooms: [LiveModel]
     let historyEntries: [ShortDramaHistoryEntry]
+    let vodEntries: [VodHistoryEntry]
     let catalogRevision: UInt
-    @Binding var selectedType: Int
+    @Binding var selectedType: HistoryContentKind
     let onOpenShortDrama: (LiveModel) -> Void
 
     @MainActor final class Coordinator {
         var liveRooms: [LiveModel]
         var entries: [ShortDramaHistoryEntry]
+        var vodEntries: [VodHistoryEntry]
         var historyRevision: UInt
         var catalogRevision: UInt
 
         init(_ wrapper: HistoryListViewControllerWrapper) {
             liveRooms = wrapper.liveRooms
             entries = wrapper.historyEntries
+            vodEntries = wrapper.vodEntries
             historyRevision = wrapper.progressStore.historyRevision
             catalogRevision = wrapper.catalogRevision
         }
@@ -211,21 +243,35 @@ struct HistoryListViewControllerWrapper: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> HistoryListViewController {
         let vc = HistoryListViewController(
             historyModel: historyModel,
+            availableTabs: capabilities.historyTabs,
+            selectedType: capabilities.historySelection(selectedType),
             navigationState: navigationState,
             namespace: namespace,
             progressStore: progressStore,
+            vodStore: vodStore,
             liveRooms: liveRooms,
             favoriteModel: favoriteModel
         )
         vc.toastPresenter = { presentToast($0) }
-        vc.onSelectionChanged = { selectedType = $0 }
+        vc.onSelectionChanged = selectType
         vc.onOpenShortDrama = onOpenShortDrama
         return vc
     }
 
+    private func selectType(_ kind: HistoryContentKind) {
+        guard favoriteModel.installedOnDemandCapabilities == capabilities else { return }
+        selectedType = kind
+    }
+
+    static func dismantleUIViewController(_ controller: HistoryListViewController, coordinator: Coordinator) {
+        controller.cancelPendingNavigation()
+        controller.onSelectionChanged = nil
+        controller.onOpenShortDrama = nil
+    }
+
     func updateUIViewController(_ uiViewController: HistoryListViewController, context: Context) {
         uiViewController.toastPresenter = { presentToast($0) }
-        uiViewController.onSelectionChanged = { selectedType = $0 }
+        uiViewController.onSelectionChanged = selectType
         uiViewController.onOpenShortDrama = onOpenShortDrama
         // 避免后台状态触发 UICollectionView 更新导致 iOS 18 崩溃
         guard scenePhase == .active else { return }
@@ -242,11 +288,15 @@ struct HistoryListViewControllerWrapper: UIViewControllerRepresentable {
                 && old.episodeNumber == new.episodeNumber && old.episodeTitle == new.episodeTitle
                 && old.completed == new.completed && floor(old.position) == floor(new.position)
         }
+        if applied.vodEntries != vodEntries || applied.catalogRevision != catalogRevision {
+            applied.vodEntries = vodEntries
+            uiViewController.reloadPosters(.vod)
+        }
         if applied.historyRevision != revision || applied.catalogRevision != catalogRevision || !sameEntries {
             applied.entries = historyEntries
             applied.historyRevision = revision
             applied.catalogRevision = catalogRevision
-            uiViewController.reloadShortDrama()
+            uiViewController.reloadPosters(.shortDrama)
         }
     }
 }

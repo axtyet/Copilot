@@ -295,25 +295,8 @@ final class LegadoRuleAnalyzer {
         let separators: String  // joined form, stable ordering
     }
 
-    /// Flush all caches. Call after processing a large batch to release memory.
-    func flushCaches() {
-        splitRuleCache.removeAll(keepingCapacity: false)
-        splitRuleCacheAccessStamps.removeAll(keepingCapacity: false)
-        splitRuleCacheAccessClock = 0
-        cssRuleCache.removeAll(keepingCapacity: false)
-        replaceRuleCache.removeAll(keepingCapacity: false)
-        xpathCache.removeAll(keepingCapacity: false)
-        cssResultCache.removeAll(keepingCapacity: false)
-        segmentCache.removeAll(keepingCapacity: false)
-        regexCache.removeAll(keepingCapacity: false)
-        javaGetterSourceRuleCache.removeAll(keepingCapacity: false)
-        putGetVariables.removeAll(keepingCapacity: false)
-        putGetVariableAccessStamps.removeAll(keepingCapacity: false)
-        putGetVariableAccessClock = 0
-    }
-
     /// Clears declarative @put values for one Android-like variable scope.
-    /// This is intentionally narrower than flushCaches(): a refreshed TOC
+    /// Parser caches stay reusable: a refreshed TOC
     /// chapter gets a new variable map, while parser caches remain reusable.
     func resetPutGetVariableScope(sourceKey: String) {
         let normalizedSourceKey = sourceKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2581,7 +2564,9 @@ final class LegadoRuleAnalyzer {
         executionContext: LegadoJavaExecutionContext = .analyzeRule,
         useSharedJSLibRealm: Bool = true,
         refreshTocURL: ((String, String, [String: String]) -> String?)? = nil,
-        javaGetResponse: (([String: String]) throws -> [String: Any])? = nil
+        javaGetResponse: (([String: String]) throws -> [String: Any])? = nil,
+        javaWebSocket: ((String) throws -> String)? = nil,
+        javaSetResponseBase64: ((String, String?) throws -> Void)? = nil
     ) throws -> Any {
         let prepared = prepareLegadoEvaluation(
             script: rawScript,
@@ -2751,6 +2736,8 @@ final class LegadoRuleAnalyzer {
                     try self.evaluateSourceLogin(from: params)
                 },
                 javaGetResponse: javaGetResponse,
+                javaWebSocket: javaWebSocket,
+                javaSetResponseBase64: javaSetResponseBase64,
                 batchContext: params.extras["batchContext"] as? BatchContentContext
             ),
             useSharedJSLibRealm: useSharedJSLibRealm
@@ -2787,7 +2774,7 @@ final class LegadoRuleAnalyzer {
     /// `source.login` wrapper puts back the globals this evaluation rebinds.
     /// The stored loginUrl is used: Rhino's NativeBaseSource ignores a rule
     /// assigning `source.loginUrl`.
-    func evaluateSourceLogin(from params: LegadoRuntimeParams) throws {
+    func evaluateSourceLogin(from params: LegadoRuntimeParams, formResult: [String: String]? = nil) throws {
         guard let loginJs = try Self.androidLoginJs(params.source.loginUrl),
               !loginJs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return
@@ -2834,7 +2821,7 @@ final class LegadoRuleAnalyzer {
         )
         _ = try evaluateLegadoJS(
             script: script,
-            result: nil,
+            result: formResult,
             params: loginParams,
             executionContext: .baseSource
         )

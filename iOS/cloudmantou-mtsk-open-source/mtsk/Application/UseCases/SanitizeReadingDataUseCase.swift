@@ -15,22 +15,6 @@ struct ReadingDataCleanupReport: Hashable {
     var hasChanges: Bool {
         repairedProgressCount > 0 || repairedCacheCount > 0 || removedCacheCount > 0
     }
-
-    var toastMessage: String? {
-        guard hasChanges else { return nil }
-
-        var parts: [String] = []
-        if repairedProgressCount > 0 {
-            parts.append("已修复 \(repairedProgressCount) 条阅读记录")
-        }
-        if repairedCacheCount > 0 {
-            parts.append("已迁移 \(repairedCacheCount) 条章节缓存")
-        }
-        if removedCacheCount > 0 {
-            parts.append("已清理 \(removedCacheCount) 条脏缓存")
-        }
-        return parts.joined(separator: "，")
-    }
 }
 
 enum ReadingDataHealth {
@@ -202,18 +186,15 @@ enum ReadingDataHealth {
         return trimmedTitle.isEmpty ? String(localized: "继续阅读") : trimmedTitle
     }
 
-    static func needsProgressRepair(_ entry: ReadingProgressEntry, cachedEntry: ChapterCacheEntry?) -> Bool {
+    /// 仅基于进度记录自身的结构健康度判定是否需要修复：
+    /// 缓存失效或不可读只触发单章回源重拉，绝不因此重置用户的章节阅读进度。
+    static func needsProgressRepair(_ entry: ReadingProgressEntry) -> Bool {
         if let sanitized = sanitizedProgressEntry(for: entry), sanitized != entry {
             return true
         }
 
         if looksLikeBookRootURL(entry.chapterURL),
            !ReaderCatalogCoordinator.isLikelyReadableChapterTitle(entry.chapterTitle) {
-            return true
-        }
-
-        if let cachedEntry,
-           !isReadableChapterContent(cleanContent: cachedEntry.cleanContent, requestedURL: cachedEntry.chapterURL) {
             return true
         }
 
@@ -423,6 +404,27 @@ enum ReadingDataHealth {
         chapterContentRejectionReason(cleanContent: cleanContent, requestedURL: requestedURL) == nil
     }
 
+    /// 漫画正文源缓存判定（与 `ComicContentAdapter` 同源）：命中漫画清单标记或可解析图片列表即合法。
+    static func isValidComicCacheContent(cleanContent: String, rawContent: String, chapterURL: String) -> Bool {
+        if rawContent.hasPrefix(XBSKernelService.comicManifestMarker) { return true }
+        return [rawContent, cleanContent].contains { candidate in
+            guard !candidate.isEmpty else { return false }
+            if case .success = ComicImageListExtractor.extract(from: candidate, chapterURL: chapterURL) { return true }
+            return false
+        }
+    }
+
+    /// 持久化 `chapter_cache` 行的统一合法性判定（供历史迁移清理复用）：
+    /// 放行可读小说正文与合法漫画正文源，清理旧版残留的视频/音频短期流地址和坏文本缓存。
+    static func isValidPersistedChapterCache(
+        cleanContent: String,
+        rawContent: String,
+        chapterURL: String
+    ) -> Bool {
+        isReadableChapterContent(cleanContent: cleanContent, requestedURL: chapterURL)
+            || isValidComicCacheContent(cleanContent: cleanContent, rawContent: rawContent, chapterURL: chapterURL)
+    }
+
     private static func looksLikeIncompleteChapterContent(_ content: String) -> Bool {
         let sample = content
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -503,18 +505,26 @@ enum ReadingDataHealth {
 }
 
 struct SanitizeReadingDataUseCase {
+    static let cacheSanitizeMigrationID = "019_chapter_cache_sanitize_v2"
+
     private let cacheRepository: CacheMaintenanceRepositoryProtocol
     private let progressRepository: ProgressRepositoryProtocol
     private let logger: AppLogger
+    private let isCacheSanitizeCompleted: (@Sendable () async -> Bool)?
+    private let markCacheSanitizeCompleted: (@Sendable () async -> Void)?
 
     init(
         cacheRepository: CacheMaintenanceRepositoryProtocol,
         progressRepository: ProgressRepositoryProtocol,
-        logger: AppLogger
+        logger: AppLogger,
+        isCacheSanitizeCompleted: (@Sendable () async -> Bool)? = nil,
+        markCacheSanitizeCompleted: (@Sendable () async -> Void)? = nil
     ) {
         self.cacheRepository = cacheRepository
         self.progressRepository = progressRepository
         self.logger = logger
+        self.isCacheSanitizeCompleted = isCacheSanitizeCompleted
+        self.markCacheSanitizeCompleted = markCacheSanitizeCompleted
     }
 
     /// Repairs identity fields that the bookshelf and reader consume during
@@ -551,56 +561,44 @@ struct SanitizeReadingDataUseCase {
 
     func execute() async -> ReadingDataCleanupReport {
         do {
-            let progressLimit = max(try await progressRepository.count(), 1)
-            let cacheLimit = max(try await cacheRepository.count(), 1)
-            let progressEntries = try await progressRepository.fetchAll(limit: progressLimit)
-            let cacheEntries = try await cacheRepository.fetchAll(limit: cacheLimit)
-
-            var removedCacheIDs: Set<String> = []
             var repairedCacheCount = 0
             var removedDirtyCacheCount = 0
-            for entry in cacheEntries {
-                guard ReadingDataHealth.isReadableChapterContent(
-                    cleanContent: entry.cleanContent,
-                    requestedURL: entry.chapterURL
-                ) else {
-                    removedCacheIDs.formUnion(cacheIDs(for: entry))
-                    removedDirtyCacheCount += 1
-                    continue
+            var removedCacheRowCount = 0
+
+            // 全表章节缓存迁移按 SQLite 自身 schema_migrations 仅执行一次：
+            // 常规冷启动零全表扫描开销，恢复旧版备份时因旧库缺少该迁移记录会自动静默自愈。
+            if await !(isCacheSanitizeCompleted?() ?? false) {
+                let cacheEntries = try await cacheRepository.fetchAll(limit: max(try await cacheRepository.count(), 1))
+                var removedCacheIDs: Set<String> = []
+                for entry in cacheEntries {
+                    guard ReadingDataHealth.isValidPersistedChapterCache(
+                        cleanContent: entry.cleanContent, rawContent: entry.rawContent, chapterURL: entry.chapterURL
+                    ) else {
+                        removedCacheIDs.formUnion(cacheIDs(for: entry))
+                        removedDirtyCacheCount += 1
+                        continue
+                    }
+                    let sanitizedChapterURL = ReadingDataHealth.sanitizedLegacyMultilineURL(entry.chapterURL) ?? entry.chapterURL
+                    guard sanitizedChapterURL != entry.chapterURL else { continue }
+                    let repairedEntry = ChapterCacheEntry(
+                        sourceID: entry.sourceID, chapterURL: sanitizedChapterURL, bookURL: entry.bookURL,
+                        title: entry.title, rawContent: entry.rawContent, cleanContent: entry.cleanContent, fetchedAt: entry.fetchedAt
+                    )
+                    try await cacheRepository.save(repairedEntry)
+                    removedCacheIDs.formUnion(cacheIDs(for: entry).subtracting([repairedEntry.id]))
+                    repairedCacheCount += 1
                 }
-
-                let sanitizedChapterURL = ReadingDataHealth.sanitizedLegacyMultilineURL(entry.chapterURL) ?? entry.chapterURL
-                guard sanitizedChapterURL != entry.chapterURL else { continue }
-
-                let repairedEntry = ChapterCacheEntry(
-                    sourceID: entry.sourceID,
-                    chapterURL: sanitizedChapterURL,
-                    bookURL: entry.bookURL,
-                    title: entry.title,
-                    rawContent: entry.rawContent,
-                    cleanContent: entry.cleanContent,
-                    fetchedAt: entry.fetchedAt
-                )
-                try await cacheRepository.save(repairedEntry)
-                // Normalization may retain the same key. Do not delete the row just saved.
-                removedCacheIDs.formUnion(cacheIDs(for: entry).subtracting([repairedEntry.id]))
-                repairedCacheCount += 1
-            }
-            if !removedCacheIDs.isEmpty {
-                try await cacheRepository.remove(ids: Array(removedCacheIDs))
+                if !removedCacheIDs.isEmpty { try await cacheRepository.remove(ids: Array(removedCacheIDs)) }
+                removedCacheRowCount = removedCacheIDs.count
+                await markCacheSanitizeCompleted?()
             }
 
-            // 修复阶段可能让多条缓存落到同一 id（URL 规整后撞键）；uniqueKeysWithValues 遇重复会直接崩溃，保留最新一条。
-            let cacheByID = Dictionary(cacheEntries.map {
-                (ChapterCacheEntry.id(sourceID: $0.sourceID, chapterURL: $0.chapterURL, bookURL: $0.bookURL), $0)
-            }, uniquingKeysWith: { first, next in first.fetchedAt >= next.fetchedAt ? first : next })
+            let progressLimit = max(try await progressRepository.count(), 1)
+            let progressEntries = try await progressRepository.fetchAll(limit: progressLimit)
             var repairedProgressCount = 0
 
             for entry in progressEntries {
-                let cacheID = ChapterCacheEntry.id(sourceID: ReadingDataHealth.sourceID(from: entry.bookID),
-                    chapterURL: entry.chapterURL, bookURL: ReadingDataHealth.detailURL(from: entry.bookID))
-                let cachedEntry = cacheByID[cacheID]
-                guard ReadingDataHealth.needsProgressRepair(entry, cachedEntry: cachedEntry),
+                guard ReadingDataHealth.needsProgressRepair(entry),
                       let repairedEntry = ReadingDataHealth.repairedProgressEntry(for: entry) else {
                     continue
                 }
@@ -620,10 +618,11 @@ struct SanitizeReadingDataUseCase {
 
             if report.hasChanges {
                 let sanitizedProgressCount = repairedProgressCount
-                let sanitizedCacheCount = removedCacheIDs.count
+                let sanitizedCacheCount = removedCacheRowCount
+                let migratedCacheCount = repairedCacheCount
                 await MainActor.run {
                     logger.log(
-                        "reading data sanitized: progress=\(sanitizedProgressCount), cache=\(sanitizedCacheCount)",
+                        "reading data sanitized: progress=\(sanitizedProgressCount), migratedCache=\(migratedCacheCount), removedCache=\(sanitizedCacheCount)",
                         category: "storage"
                     )
                 }

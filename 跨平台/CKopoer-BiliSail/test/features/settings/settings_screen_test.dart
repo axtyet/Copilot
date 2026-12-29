@@ -2701,6 +2701,13 @@ void main() {
     await tester.tap(darkChoice);
     await tester.pumpAndSettle();
     expect(repository.settings.theme, AppThemePreference.dark);
+    final neutral = find.widgetWithText(ChoiceChip, '中性深灰');
+    await tester.ensureVisible(neutral);
+    await tester.pumpAndSettle();
+    await tester.tap(neutral);
+    await tester.pumpAndSettle();
+    expect(repository.settings.theme, AppThemePreference.darkNeutral);
+    expect(tester.widget<ChoiceChip>(neutral).selected, isTrue);
     expect(tester.takeException(), isNull);
   });
   testWidgets('failed save rolls back visible preference and shows feedback', (
@@ -2717,10 +2724,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final dark = find.widgetWithText(ChoiceChip, '深色');
-    await tester.ensureVisible(dark);
+    final neutral = find.widgetWithText(ChoiceChip, '中性深灰');
+    await tester.ensureVisible(neutral);
     await tester.pumpAndSettle();
-    await tester.tap(dark);
+    await tester.tap(neutral);
     await tester.pumpAndSettle();
     expect(repository.settings.theme, AppThemePreference.system);
     expect(

@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -337,6 +338,19 @@ func Handler(c core.Core) http.Handler {
 		}
 		return d.QueryDNS(r.Context(), q.Name, q.Type)
 	})
+	// Read-only: a name through the direct DNS server alone (no rules,
+	// no fake IPs).
+	h("/dns-direct", func(r *http.Request) (any, error) {
+		var q dnsReq
+		if err := dec(r, &q); err != nil {
+			return nil, err
+		}
+		d, ok := c.(core.DirectLookup)
+		if !ok {
+			return nil, errors.New("core cannot look names up directly")
+		}
+		return d.LookupDirect(r.Context(), q.Name)
+	})
 	// Read-only: how the direct DNS server's first server answers.
 	h("/dns-health", func(r *http.Request) (any, error) {
 		d, ok := c.(core.DNSHealthReporter)
@@ -643,6 +657,19 @@ func (c *Client) QueryDNS(ctx context.Context, name, qtype string) (*core.DNSRes
 		return nil, err
 	}
 	return &d, nil
+}
+
+// LookupDirect implements core.DirectLookup. A Helper from before it
+// fails (errNoPath).
+func (c *Client) LookupDirect(ctx context.Context, name string) ([]netip.Addr, error) {
+	var out []netip.Addr
+	if err := c.call(ctx, "/dns-direct", dnsReq{Name: name}, &out); err != nil {
+		if errors.Is(err, errNoPath) {
+			return nil, errors.New("the Linker Helper is too old to look names up directly")
+		}
+		return nil, err
+	}
+	return out, nil
 }
 
 // DNSHealth implements core.DNSHealthReporter. A Helper from before it

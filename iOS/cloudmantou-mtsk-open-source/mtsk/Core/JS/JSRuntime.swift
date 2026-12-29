@@ -48,6 +48,12 @@ struct JSRuntimeEvaluationHooks {
     let sourceLogin: (() throws -> Void)?
     /// HttpTTS `loginCheckJs` retry hook (`java.getResponse()`), preserving raw binary bytes in Swift.
     let javaGetResponse: (([String: String]) throws -> [String: Any])?
+    /// HttpTTS `loginCheckJs` generic synchronous WebSocket hook (`java.webSocket`).
+    /// Takes a JSON request string and returns a JSON result string.
+    let javaWebSocket: ((String) throws -> String)?
+    /// HttpTTS `loginCheckJs` base64 audio override hook (`java.setResponseBase64`).
+    /// Only set during HTTP TTS synthesis; nil elsewhere so the call fails closed.
+    let javaSetResponseBase64: ((String, String?) throws -> Void)?
     /// Batch content context (Android BatchContentContext) for `java.cacheContent`.
     let batchContext: BatchContentContext?
 
@@ -64,6 +70,8 @@ struct JSRuntimeEvaluationHooks {
         refreshTocURL: ((String, String, [String: String]) -> String?)? = nil,
         sourceLogin: (() throws -> Void)? = nil,
         javaGetResponse: (([String: String]) throws -> [String: Any])? = nil,
+        javaWebSocket: ((String) throws -> String)? = nil,
+        javaSetResponseBase64: ((String, String?) throws -> Void)? = nil,
         batchContext: BatchContentContext? = nil
     ) {
         self.runtimeParams = runtimeParams
@@ -78,6 +86,8 @@ struct JSRuntimeEvaluationHooks {
         self.refreshTocURL = refreshTocURL
         self.sourceLogin = sourceLogin
         self.javaGetResponse = javaGetResponse
+        self.javaWebSocket = javaWebSocket
+        self.javaSetResponseBase64 = javaSetResponseBase64
         self.batchContext = batchContext
     }
 }
@@ -610,6 +620,13 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
         let overrideURLRegex: String?
         /// The source bound to the calling script; picks its cookie partition.
         var sourceKey: String? = nil
+        /// Request headers to carry into the WebView (already credential-sanitized
+        /// by the caller); empty for plain `java.webView` calls.
+        var headers: [String: String] = [:]
+        var forbidCookie: Bool = false
+        /// Extra wait before evaluating `js`, e.g. for a challenge page to
+        /// write its cookie and finish reloading.
+        var jsDelay: TimeInterval = 0
     }
 
     private final class WebViewResultBox: @unchecked Sendable {
@@ -1430,6 +1447,49 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
             }
         }
         context.setObject(nativeJavaGetResponse, forKeyedSubscript: "_nativeJavaGetResponse" as NSString)
+
+        // Generic synchronous WebSocket bridge (`java.webSocket`): takes a JSON
+        // request string and returns a JSON result string. Unavailable outside
+        // HttpTTS loginCheckJs evaluation, failing closed.
+        let nativeJavaWebSocket: @convention(block) (String) -> String = { [weak self] requestJSON in
+            guard let self, let context = JSContext.current() else {
+                return "{\"ok\":false,\"status\":0,\"error\":\"java.webSocket is unavailable in this evaluation\"}"
+            }
+            guard let javaWebSocket = self.currentEvaluationHooks(for: context)?.javaWebSocket else {
+                return "{\"ok\":false,\"status\":0,\"error\":\"java.webSocket is unavailable in this evaluation\"}"
+            }
+            do {
+                return try javaWebSocket(requestJSON)
+            } catch {
+                let escaped = error.localizedDescription
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "\"", with: "\\\"")
+                    .replacingOccurrences(of: "\n", with: "\\n")
+                    .replacingOccurrences(of: "\r", with: "\\r")
+                return "{\"ok\":false,\"status\":0,\"error\":\"\(escaped)\"}"
+            }
+        }
+        context.setObject(nativeJavaWebSocket, forKeyedSubscript: "_nativeJavaWebSocket" as NSString)
+        // Returns nil on success, or the failure text for the JavaScript
+        // wrapper to throw, like the source-login bridge above.
+        let nativeJavaSetResponseBase64: @convention(block) (JSValue?, JSValue?) -> String? = { [weak self] base64Value, contentTypeValue in
+            guard let self, let context = JSContext.current() else {
+                return "java.setResponseBase64 is unavailable in this evaluation"
+            }
+            guard let javaSetResponseBase64 = self.currentEvaluationHooks(for: context)?.javaSetResponseBase64 else {
+                return "java.setResponseBase64 is unavailable in this evaluation"
+            }
+            let base64 = self.bridgeString(base64Value) ?? ""
+            let contentType = self.bridgeString(contentTypeValue)
+            do {
+                try javaSetResponseBase64(base64, contentType)
+                return nil
+            } catch {
+                return error.localizedDescription
+            }
+        }
+        context.setObject(nativeJavaSetResponseBase64, forKeyedSubscript: "_nativeJavaSetResponseBase64" as NSString)
+
     }
 
     private static let pooledContextCleanupFactoryScript = """
@@ -5560,6 +5620,29 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
         commentReuseScopeID: String? = nil,
         skipRateLimit: Bool = false
     ) throws -> NativeHTTPResponse {
+        // URL 选项里写了 {"webView":true} 的 java.ajax 必须真的走 WebView；
+        // 以前这里只跳过 bodyJs，请求照样原生发出，验证页原样回到脚本手里。
+        if descriptor.useWebView, descriptor.method == .get, !descriptor.binaryResponseMode,
+           let webViewResponse = performDescriptorWebView(
+               descriptor,
+               targetURL: descriptor.url,
+               js: descriptor.webViewJs?.isEmpty == false
+                   ? descriptor.webViewJs!
+                   : "document.documentElement.outerHTML",
+               sourceRegex: descriptor.sourceRegex,
+               overrideURLRegex: descriptor.overrideURLRegex,
+               jsDelay: descriptor.webViewJsDelay,
+               sourceKeyOverride: sourceKeyOverride
+           ),
+           !webViewResponse.source.isEmpty {
+            return NativeHTTPResponse(
+                body: webViewResponse.source,
+                headers: [:],
+                statusCode: 200,
+                finalURL: webViewResponse.finalURL.isEmpty ? descriptor.url : webViewResponse.finalURL,
+                statusMessage: "OK"
+            )
+        }
         let response = try executeNativeResponse(
             descriptor,
             followRedirects: followRedirects,
@@ -5568,12 +5651,104 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
             skipRateLimit: skipRateLimit
         )
         var httpResponse = nativeHTTPResponse(from: response, descriptor: descriptor)
+        // 原生请求撞上 JS Challenge（200 + x-challenge: cn-js）时转 WebView
+        // 过验证；Cookie 由 WebViewRunner 同步回该书源分区，后续 ajax 直达。
+        if descriptor.method == .get, !descriptor.binaryResponseMode, !descriptor.useWebView,
+           JSChallengeDetector.isJSChallenge(statusCode: response.statusCode, headers: response.headers),
+           let solved = solveJSChallengeViaWebView(
+               descriptor,
+               finalURL: response.finalURL,
+               sourceKeyOverride: sourceKeyOverride
+           ) {
+            var headers = response.headers
+            headers = headers.filter { $0.key.caseInsensitiveCompare("x-challenge") != .orderedSame }
+            httpResponse = NativeHTTPResponse(
+                body: solved.source,
+                headers: headers,
+                statusCode: 200,
+                finalURL: solved.finalURL.isEmpty ? response.finalURL : solved.finalURL,
+                statusMessage: "OK"
+            )
+        }
         if !descriptor.binaryResponseMode && !descriptor.useWebView,
            let bodyJs = descriptor.bodyJs?.trimmingCharacters(in: .whitespacesAndNewlines),
            !bodyJs.isEmpty {
             httpResponse = try applyBodyJs(bodyJs, to: httpResponse, descriptor: descriptor)
         }
         return httpResponse
+    }
+
+    /// 把一次 AnalyzeUrl 描述符交给后台 WebView。请求头先按目标地址做凭据
+    /// 过滤，显式 Cookie 不带（让 CookieJar 里刚同步的值权威）。
+    private func performDescriptorWebView(
+        _ descriptor: RequestDescriptor,
+        targetURL: String,
+        js: String,
+        sourceRegex: String?,
+        overrideURLRegex: String?,
+        jsDelay: TimeInterval,
+        sourceKeyOverride: String?
+    ) -> WebViewResult? {
+        guard let handler = webViewHandler, let url = URL(string: targetURL) else { return nil }
+        var headers = SourceCredentialPolicy.sanitizedHeaders(
+            descriptor.headers,
+            sourceKey: sourceKeyOverride ?? descriptor.sourceConcurrencyKey,
+            targetURL: url,
+            forbidCookie: descriptor.forbidCookie,
+            allowsInsecureHTTP: environment.buildFlavor == .capability,
+            cookieManager: cookieManager
+        )
+        headers = headers.filter {
+            $0.key.caseInsensitiveCompare("Cookie") != .orderedSame
+                && $0.key.caseInsensitiveCompare(CookieManager.cookieJarHeader) != .orderedSame
+        }
+        return performWebViewCall(
+            request: WebViewRequest(
+                html: "",
+                url: targetURL,
+                js: js,
+                sourceRegex: sourceRegex,
+                overrideURLRegex: overrideURLRegex,
+                // 分区必须和原生请求用的 CookieJar 属主一致，验证 Cookie 才回得来。
+                sourceKey: descriptor.sourceConcurrencyKey
+                    ?? sourceKeyOverride
+                    ?? boundSourceKeyForCurrentContext(),
+                headers: headers,
+                forbidCookie: descriptor.forbidCookie,
+                jsDelay: jsDelay
+            ),
+            handler: handler
+        )
+    }
+
+    /// WebView 过 JS Challenge：最多两趟，第二趟吃第一趟同步回来的 Cookie。
+    /// 仍是验证页或 WebView 不可用时返回 nil，调用方原样交付原生响应。
+    private func solveJSChallengeViaWebView(
+        _ descriptor: RequestDescriptor,
+        finalURL: String,
+        sourceKeyOverride: String?
+    ) -> WebViewResult? {
+        let targetURL = finalURL.hasPrefix("http") ? finalURL : descriptor.url
+        for attempt in 1...2 {
+            guard let result = performDescriptorWebView(
+                descriptor,
+                targetURL: targetURL,
+                js: "document.documentElement.outerHTML",
+                sourceRegex: nil,
+                overrideURLRegex: nil,
+                // 验证页写完 Cookie 会自动刷新；多等一秒让刷新后的正文落定。
+                jsDelay: max(descriptor.webViewJsDelay, 1),
+                sourceKeyOverride: sourceKeyOverride
+            ) else {
+                return nil
+            }
+            if !result.source.isEmpty, !JSChallengeDetector.isChallengeDocument(result.source) {
+                emitLog("[js.http] js challenge solved via webview attempt=\(attempt) url=\(DiagnosticDescription.url(targetURL))")
+                return result
+            }
+            emitLog("[js.http] js challenge webview still challenged attempt=\(attempt) url=\(DiagnosticDescription.url(targetURL))")
+        }
+        return nil
     }
 
     private func applyBodyJs(

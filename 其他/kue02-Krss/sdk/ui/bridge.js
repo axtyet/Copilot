@@ -22,7 +22,7 @@
  *               plugin:net.get                    {id, url, method?, headers?, body?}
  *               plugin:credentials.get            {id, site}
  *               plugin:credentials.set            {id, site, values}（只限本插件声明过的站点）
- *   宿主 → 插件  host:init                         {version, pluginId, permissions, locale, theme, entry?, view?}
+ *   宿主 → 插件  host:init                         {version, pluginId, permissions, locale, theme, entry?, feed?, view?}
  *               host:theme                        {theme}（主题变化时主动推送，theme 与 host:init 的 theme 同形）
  *               host:data.result                  {id, value?, error?}
  *               host:entries.result               {id, entry?, error?}

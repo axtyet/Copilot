@@ -16,7 +16,7 @@ SKIP_FRONTEND=0
 usage() {
     cat <<'EOF'
 用法: scripts/package-release.sh --version <semver> [选项]
-  --version <semver>     版本号（必填，如 1.5.0 或 1.4.7-dev.1234+abc1234）
+  --version <semver>     版本号（必填，如 1.5.0 或 1.4.10-dev.1）
   --commit <sha>         提交（默认 git 短 sha）
   --built-at <rfc3339>   构建时间（默认当前 UTC 时间）
   --channel <stable|dev> 发布通道（默认 stable）

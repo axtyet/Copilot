@@ -1,0 +1,270 @@
+name: Release Android
+
+# A release of the Android app, with its own versions (docs/versioning.md):
+# pushing a tag such as android-v1.0.0, or running this workflow by hand
+# with a version, builds signed APKs (per ABI and universal) and publishes
+# them as a GitHub release. The notes are that version's section of
+# CHANGELOG.md ("## android-v1.0.0"). A manual run creates the tag on the
+# commit it ran from. -beta.N and -rc.N make a pre-release.
+#
+# The release is never the repository's latest: the desktop app looks for
+# its updates at releases/latest, and so do the download links. publish
+# checks that and puts it right.
+#
+# Nothing is published unless the tests pass, the APKs are signed with the
+# release key and attested. verify then downloads them and checks them
+# again (scripts/android-release.sh).
+on:
+  push:
+    tags: ["android-v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 1.0.0 (its tag is android-v1.0.0)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-android
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.info.outputs.tag }}
+      name: ${{ steps.info.outputs.name }}
+      code: ${{ steps.info.outputs.code }}
+      prerelease: ${{ steps.info.outputs.prerelease }}
+      core: ${{ steps.core.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # every tag, and main
+      - name: Version, version code
+        id: info
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          scripts/android-release.sh info "$VERSION" > info.txt
+          tee -a "$GITHUB_OUTPUT" < info.txt
+      - name: The commit is on main, and the tag is free or this commit's
+        env:
+          TAG: ${{ steps.info.outputs.tag }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
+            { echo "::error::$GITHUB_SHA is not on main"; exit 1; }
+          if at=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}") && [ "$at" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG is at $at already, not at $GITHUB_SHA"; exit 1
+          fi
+      # Android refuses to install a lower version code. v0.7.30, the last
+      # release with the desktop's, has 7030.
+      - name: Not older than the releases so far
+        env:
+          CODE: ${{ steps.info.outputs.code }}
+        run: |
+          max=7030
+          for t in $(git tag -l 'android-v*'); do
+            c=$(scripts/android-release.sh info "$t" 2> /dev/null | sed -n 's/^code=//p')
+            [ "${c:-0}" -le "$max" ] || max=$c
+          done
+          [ "$CODE" -ge "$max" ] || { echo "::error::version code $CODE is lower than $max, released already"; exit 1; }
+      - name: CHANGELOG.md has its notes
+        env:
+          TAG: ${{ steps.info.outputs.tag }}
+        run: scripts/android-release.sh notes "$TAG"
+      - name: Version of the Linker core inside
+        id: core
+        run: echo "version=$(git describe --tags --match 'v[0-9]*' --always)" | tee -a "$GITHUB_OUTPUT"
+
+  test:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        run: sh scripts/go-retry.sh modules
+      - name: Desktop proxy tools (Linux system proxy tests use the real gsettings and kwriteconfig)
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends gsettings-desktop-schemas kde-cli-tools
+      - run: make vet
+      - run: make test
+
+  # The key (docs/android-plan.md §6) is on the runner only while the APKs
+  # are signed. Without it there is no release.
+  apk:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NAME: ${{ needs.version.outputs.name }}
+      CODE: ${{ needs.version.outputs.code }}
+      CORE: ${{ needs.version.outputs.core }}
+    steps:
+      - name: The signing secrets are set
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          [ -n "$KEYSTORE" ] || { echo "::error::no ANDROID_KEYSTORE_BASE64 secret (docs/android-plan.md §6)"; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Download the Go modules (retried)
+        run: sh scripts/go-retry.sh modules
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Android SDK platform and NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.1" "ndk;27.3.13750724"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
+      - name: Build linkerkit.aar
+        run: make android-aar VERSION="$CORE"
+      - name: Lint and test the app
+        working-directory: android
+        run: ./gradlew --no-daemon lintDebug testDebugUnitTest
+      - name: Build the signed APKs
+        working-directory: android
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/linker-release.jks"
+          trap 'rm -f "$ANDROID_KEYSTORE_FILE"' EXIT
+          (umask 077; printf '%s' "$KEYSTORE" | base64 -d > "$ANDROID_KEYSTORE_FILE")
+          ./gradlew --no-daemon assembleRelease -PlinkerVersion="$NAME" -PlinkerVersionCode="$CODE" -PlinkerSplits
+      - name: Name the files
+        run: |
+          mkdir -p dist
+          for abi in arm64-v8a x86_64 universal; do
+            cp "android/app/build/outputs/apk/release/app-$abi-release.apk" "dist/Linker_v${NAME}_android_$abi.apk"
+          done
+          ls -l dist
+      - name: Check the version, the key and the packaging
+        run: |
+          scripts/android-release.sh check "$NAME" dist
+          python3 scripts/check-apk-packaging.py dist/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-app
+          path: dist/*.apk
+          if-no-files-found: error
+
+  # Build provenance, as in release.yml: only this job may mint the OIDC
+  # token, and publish refuses other bytes. Check a file with
+  # `gh attestation verify FILE --repo chenhg5/linker`.
+  attest:
+    needs: [test, apk]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-app
+          path: dist
+      - name: Checksums
+        run: cd dist && sha256sum *.apk > ../SHA256SUMS && mv ../SHA256SUMS . && cat SHA256SUMS
+      - uses: actions/attest@v4
+        with:
+          subject-path: dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: attested-sha256sums
+          path: dist/SHA256SUMS
+          overwrite: true
+
+  publish:
+    needs: [version, attest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.version.outputs.tag }}
+      NAME: ${{ needs.version.outputs.name }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: The files are the attested ones
+        run: cd dist && sha256sum --strict -c SHA256SUMS && test "$(ls | wc -l)" -eq 4
+      - name: Publish, not as the latest
+        run: |
+          scripts/android-release.sh notes "$TAG" > notes.md
+          before=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          echo "latest before: $before"
+          [[ $before == v[0-9]* ]] || { echo "::error::the latest release is $before, not the desktop's"; exit 1; }
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --latest=false --prerelease="$PRERELEASE" \
+            --title "Linker for Android v$NAME" --notes-file notes.md
+      # A desktop release may come out meanwhile: any v tag is right.
+      - name: The latest release is still the desktop's
+        run: |
+          for i in 1 2 3 4 5 6; do
+            now=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            echo "latest: $now"
+            if ! [[ $now == v[0-9]* ]]; then
+              good=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select((.draft or .prerelease | not) and (.tag_name | test("^v[0-9]")))] | max_by(.tag_name[1:] | split(".") | map(tonumber)) | .id')
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$good" -f make_latest=true --jq '"latest set back to \(.tag_name)"'
+              echo "::error::GitHub made $now the latest release; it was set back to the desktop's. Check releases/latest."
+              exit 1
+            fi
+            sleep 5
+          done
+
+  # The release is out already; a failure here fails the run so it shows.
+  verify:
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read # gh attestation verify
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the published files
+        run: |
+          mkdir dl
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[] | "\(.id) \(.name)"' > assets.txt
+          cat assets.txt
+          while read -r id name; do
+            gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "dl/$name"
+          done < assets.txt
+      - name: Checksums, versions and signatures
+        run: |
+          (cd dl && sha256sum --strict -c SHA256SUMS)
+          scripts/android-release.sh check "$TAG" dl
+      - name: Attestations
+        run: |
+          for f in dl/*; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-android.yml"
+          done
+
+  report:
+    needs: [version, test, apk, attest, publish, verify]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Jobs of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-jobs-report.sh "${{ github.run_id }}" --skip report

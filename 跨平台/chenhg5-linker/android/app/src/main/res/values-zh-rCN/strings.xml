@@ -41,9 +41,8 @@
     <string name="onb_pick_other">换一条线路</string>
     <string name="widget_description">是否已连接、当前线路，以及一个开关。</string>
     <string name="rules_search">搜索规则</string>
-    <string name="read_only_here">这里只能查看，请在电脑上的 Linker 里修改。</string>
-    <string name="module_on">开</string>
-    <string name="module_off">关</string>
+    <string name="rules_hint">从上往下匹配，先匹配的生效。点一条规则可以编辑、移动或删除。</string>
+    <string name="mod_on_computer">添加和删除模块请在电脑上的 Linker 里操作。</string>
     <string name="shortcut_mode_rule">规则模式</string>
     <string name="shortcut_mode_global">全局模式</string>
     <string name="shortcut_mode_direct">直连模式</string>
@@ -54,4 +53,6 @@
     <string name="scan_open_settings">打开设置</string>
     <string name="scan_no_camera">这台手机没有可用的相机。</string>
     <string name="scan_not_linker">这个二维码里没有订阅地址或线路。</string>
+    <!-- Requests: routing a site while its app is routed on its own. -->
+    <string name="req_app_first">这个应用在「应用」页有自己的设置，会优先生效；临时的选择比两者都优先。</string>
 </resources>

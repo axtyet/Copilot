@@ -1,0 +1,938 @@
+---
+title: "LangBot API"
+---
+
+モデル、ツール、ナレッジベース、ストレージには `self.plugin` を使用します。現在のイベント、返信、会話の状態については[コンテキスト API](/ja/plugin/dev/apis/agent-run) を参照してください。
+
+リトライ、タイムアウト、数値思考予算、prompt caching、ヘッダー、ストリーム終了は [LLM リクエスト設定](/ja/plugin/dev/apis/llm-requests)を参照してください。
+
+<Info>
+このページのほとんどのメソッドには、プラグインが `manifest.yaml` で宣言し、インストール後にワークスペースのメンバーが許可した機能が必要です。たとえば `invoke_llm` には `models.invoke`、`send_message` には `bot.message.send` が必要です。許可のない呼び出しは `permission_denied` になります。各メソッドに必要な機能は[プラグインの権限](/ja/plugin/dev/permissions#機能)を参照してください。Agent、チャット、ボットなどのワークスペースリソースを管理するには[ワークスペース API](/ja/plugin/dev/apis/workspace) を使います。ストレージ、設定ファイル、モデル呼び出し、ベクトルストア、ツール、サンドボックスはプラグイン専用の正式な API で、今後も維持されます。ワークスペース操作と重複する一部のメソッドも引き続き使えます。対応は[プラグインの権限](/ja/plugin/dev/permissions#機能)を参照してください。
+</Info>
+
+## LangBot API
+
+これらのAPIは、通常のプラグインコンポーネントで呼び出すことができます。アクセス方法:
+
+- プラグインルートディレクトリの`main.py`内: `self`オブジェクトの内部メソッド。これらのAPIはすべて、プラグインクラスの親クラス`BasePlugin`によって提供されます。
+- 通常のプラグインコンポーネントクラス内: `self.plugin`オブジェクトの内部メソッド。
+
+### プラグイン設定の取得
+
+プラグイン設定フォーマットは`manifest.yaml`に記述でき、ユーザーはLangBotのプラグイン管理でプラグイン設定フォーマットに従って入力する必要があります。プラグインコードはこのAPIを呼び出してプラグイン設定情報を取得できます。
+
+```python
+def get_config(self) -> dict[str, typing.Any]:
+    """プラグインの設定を取得する。"""
+
+# 使用例
+config = self.plugin.get_config()
+```
+
+<Info>
+`get_config()` は現在のインストールの設定を返します。通常のプラグイン（専用モード、未認証プラグインの既定）は `initialize()` でも、自分で起動したバックグラウンドタスクでも読み取れます。ユーザーが設定を保存するとプラグインは再起動し、`initialize()` が再実行されます。[認証プラグイン](/ja/plugin/certified-plugins)は共有モードで動作し、`initialize()` はプロセス単位の初期化で「現在のインストール」がないため、設定はハンドラー内でのみ読み取ってください。Plugin Runtime が `langbot-plugin` 0.7.30 以降である必要があります。それ以前のバージョンでは、専用プラグインが `initialize()` で空の設定を読み取ります。
+</Info>
+
+コンポーネントでは `self.get_plugin_config()` でも同じ設定を読み取れます。`self.plugin.get_config()` と同等です。Runner では `ctx.config` も使えますが、これは現在の Agent またはプロセッサーの設定で、プラグインレベルの設定ではありません。
+
+### 現在のインストールバインディングの取得
+
+```python
+def get_installation_binding(self) -> InstallationBinding | None:
+    """Return the active installation binding, if any."""
+
+# 使用例（プラグインクラスでもコンポーネントでも可）
+binding = self.get_installation_binding()
+if binding is not None:
+    cache_key = binding.installation_uuid
+```
+
+現在の呼び出しが属するプラグインのインストールを返します。`installation_uuid`、`workspace_uuid`、`instance_uuid`、`runtime_revision`、`artifact_digest` を含みます。呼び出しの外（例：[認証プラグイン](/ja/plugin/certified-plugins)の `initialize()`）では `None` を返します。
+
+主に共有モードで動作するプラグインで、プロセス内キャッシュをインストールごとに分けるために使います。`installation_uuid` をキーにし、`on_installation_revoked(binding)` で同じキーを解放してください。認可の根拠には使わず、呼び出しをまたいで `self` に保持しないでください。
+
+### LangBotバージョンの取得
+
+LangBotのバージョン番号を取得します。`v<major>.<minor>.<patch>`形式の文字列として返されます。
+
+```python
+async def get_langbot_version(self) -> str:
+    """LangBotバージョンを取得する"""
+
+# 使用例
+langbot_version = await self.plugin.get_langbot_version()
+```
+
+### 設定済みBotリストの取得
+
+ワークスペース内のすべての Bot の情報リストを返します。各要素は `uuid`、`name`、`adapter`、`enable` などのフィールドを持つ辞書です（アダプターの秘密情報は含みません）。UUID が必要な場合は `bot["uuid"]` を使います。
+
+```python
+async def get_bots(self) -> list[dict[str, typing.Any]]:
+    """すべてのBotを取得する"""
+
+# 使用例
+bots = await self.plugin.get_bots()
+bot_uuids = [bot["uuid"] for bot in bots]
+enabled = [bot["uuid"] for bot in bots if bot.get("enable")]
+```
+
+<Info>
+以前のドキュメントでは UUID 文字列のリストを返すと記載していましたが、誤りです。このインターフェースは常に辞書を返します。リストの要素をそのまま `get_bot_info` や `send_message` に渡さず、先に `["uuid"]` を取り出してください。
+</Info>
+
+### Bot情報の取得
+
+Bot情報を取得します。
+
+```python
+async def get_bot_info(self, bot_uuid: str) -> dict[str, Any]:
+    """Bot情報を取得する"""
+
+# 使用例
+bot_info = await self.plugin.get_bot_info("de639861-be05-4018-859b-c2e2d3e0d603")
+
+# 返り値の例
+{
+    "uuid": "de639861-be05-4018-859b-c2e2d3e0d603",
+    "name": "aiocqhttp",
+    "description": "Migrated from LangBot v3",
+    "adapter": "aiocqhttp",
+    "enable": true,
+    "use_pipeline_name": "ChatPipeline",
+    "use_pipeline_uuid": "c30a1dca-e91c-452b-83ec-84d635a30028",
+    "created_at": "2025-05-10T13:53:08",
+    "updated_at": "2025-08-12T11:27:30",
+    "adapter_runtime_values": {  # Botが現在実行中の場合に存在
+        "bot_account_id": 960164003  # BotアカウントID
+    }
+}
+```
+
+### プロアクティブメッセージの送信
+
+Bot UUIDとターゲットセッションIDを通じてプロアクティブメッセージを送信します。
+
+メッセージチェーンの構築方法については、[メッセージプラットフォームエンティティ](/en/plugin/dev/apis/messages)を参照してください。
+
+```python
+async def send_message(
+    self,
+    bot_uuid: str,
+    target_type: str,
+    target_id: str,
+    message_chain: platform_message.MessageChain,
+    *,
+    timeout: float | None = None,
+) -> None:
+    """セッションにメッセージを送信する"""
+
+# 使用例
+await self.plugin.send_message(
+    bot_uuid="de639861-be05-4018-859b-c2e2d3e0d603",
+    target_type="person",
+    target_id="1010553892",
+    message_chain=platform_message.MessageChain([platform_message.Plain(text="Hello, world!")]),
+)
+
+# 画像などのメディアメッセージでは待ち時間を明示的に延ばせます
+await self.plugin.send_message(
+    bot_uuid="de639861-be05-4018-859b-c2e2d3e0d603",
+    target_type="person",
+    target_id="1010553892",
+    message_chain=platform_message.MessageChain([platform_message.Image(url="https://example.com/a.png")]),
+    timeout=180,
+)
+```
+
+`timeout` はプラグインが LangBot の送信完了を待つ秒数です。デフォルトは 60 秒で、キーワード引数としてのみ指定でき、正の数である必要があります。そうでない場合は `ValueError` が発生します。画像・ファイル・音声などのメディアメッセージは送信前にメッセージプラットフォームへアップロードされるため時間がかかることがあり、必要に応じて大きくしてください。タイムアウトはプラグインが待つのをやめるだけで、LangBot で進行中の送信は取り消されません。重複送信を避けるため、タイムアウト後にすぐ再送しないでください。
+
+<Info>
+0.7.22 より後にリリースされる `langbot-plugin` が必要です。`timeout` を渡すにはプラグインがその SDK を使う必要があり、60 秒のデフォルトとプラグイン指定のタイムアウトを適用するには Plugin Runtime もそのバージョンである必要があります。0.7.22 以前は 15 秒固定で待機します。
+</Info>
+
+### バックグラウンドタスクと定期プッシュ
+
+外部データを定期的に取得してグループへプッシュする場合（チケットやフィードバックキューのポーリングなど）は、`initialize()` でバックグラウンドタスクを起動します。
+
+```python
+import asyncio
+import logging
+
+from langbot_plugin.api.definition.plugin import BasePlugin
+from langbot_plugin.api.entities.builtin.platform import message as platform_message
+
+logger = logging.getLogger(__name__)
+
+
+class FeedPlugin(BasePlugin):
+    async def initialize(self):
+        # ガベージコレクションされないよう参照を保持する
+        self._poll_task = asyncio.create_task(self._poll_loop())
+
+    async def _poll_loop(self):
+        while True:
+            config = self.get_config()  # 毎回読み直す
+            try:
+                for text in await fetch_new_items(config):  # 独自の取得処理
+                    await self.send_message(
+                        bot_uuid=config["bot"],  # bot-selector 設定項目
+                        target_type="group",
+                        target_id=config["group_id"],
+                        message_chain=platform_message.MessageChain(
+                            [platform_message.Plain(text=text)]
+                        ),
+                    )
+            except Exception:
+                # ログだけ残して続行する。1 回の失敗でループを終わらせない
+                logger.exception("poll failed")
+            await asyncio.sleep(int(config.get("interval_seconds", 300)))
+```
+
+注意事項：
+
+- 通常のプラグイン（専用モード）のみが対象です。[認証プラグイン](/ja/plugin/certified-plugins)は共有モードで動作し、ハンドラーが戻った後は LangBot API を呼べないため、バックグラウンドタスクを起動しないでください。
+- プラグインの無効化・アンインストール・アップグレード・設定変更時に、タスクはプラグインプロセスとともに終了し、次の `initialize()` で再び起動します。後始末は不要です。
+- 各ラウンドを `try/except` で囲んでください。そうしないと、1 回のネットワークエラーでループが終了したままになります。
+- `target_id` はメッセージプラットフォーム固有のセッション ID（QQ グループ番号、QQ 公式ボットのグループ openid など）です。対象グループで `context.session.launcher_id` を返すコマンドを用意すると、ユーザーがコピーできます。
+- プロアクティブメッセージはメッセージプラットフォームの規則に従い、一部のプラットフォーム（QQ 公式ボットなど）では制限があります。本番運用の前に、対象セッションへテストメッセージを 1 件送って確認してください。
+- Plugin Runtime が `langbot-plugin` 0.7.30 以降である必要があります。それ以前のバージョンでは、専用プラグインのバックグラウンドタスクから LangBot API を呼ぶと `Plugin invocation has ended` で失敗します。
+
+決まった時刻に実行する処理には、次のプラグインのスケジュールタスクをおすすめします。タイマーは LangBot が管理するため、プラグインが再起動しても予定は失われず、認証プラグインでも使えます。
+
+### プラグインのスケジュールタスク
+
+プラグインは非同期メソッドをスケジュールタスクのハンドラーとして登録し、`self.plugin.schedules` で自分のスケジュールを作成できます。時刻になると LangBot がハンドラーを呼び出し、ハンドラー内では他のハンドラーと同様に `self.plugin` の API を使えます。
+
+```python
+from langbot_plugin.api.definition.plugin import BasePlugin
+from langbot_plugin.api.entities.schedule import ScheduledTaskContext
+
+
+class DigestPlugin(BasePlugin):
+    async def initialize(self):
+        # upsert はキーごとに冪等：既存のスケジュールを更新し、重複して作成しない
+        result = await self.schedules.upsert(
+            "daily-digest",
+            schedule_type="cron",
+            cron_expression="0 9 * * *",  # 毎日 09:00（ワークスペースのタイムゾーン）
+            payload={"group_id": "123456"},
+        )
+        if not result["ok"]:
+            print(result["error"]["message"])
+
+    @BasePlugin.schedule_handler("daily-digest")
+    async def send_digest(self, context: ScheduledTaskContext):
+        group_id = context.payload["group_id"]
+        ...  # データの取得、send_message の呼び出しなど
+        return {"sent": True}  # 戻り値は実行のサマリーになる
+```
+
+**権限**：これらは[ワークスペース操作](/ja/plugin/dev/permissions#権限を宣言する)です。`manifest.yaml` の `spec.permissions.workspace_operations` で宣言します。`schedule.self.upsert`、`schedule.self.get` のように個別に並べるか、`schedule.self.*` でまとめて申請してください。付与するメンバーには `resource.manage` が必要です（読み取り専用の `list`、`get`、`preview` は `resource.view`）。`schedule.*` はメンバー専用の操作を含むため使えません。
+
+**ハンドラー**：プラグインクラス（`BasePlugin` のサブクラス）の `async` メソッドを `@BasePlugin.schedule_handler(key)` で修飾します。キーは空にできず、プラグイン内で一意である必要があります。ハンドラーは `ScheduledTaskContext` を受け取ります。
+
+| 属性 | 説明 |
+| --- | --- |
+| `task_uuid` | スケジュールの UUID |
+| `run_uuid` | 今回の実行の UUID |
+| `occurrence_key` | 今回の発火を一意に示す ID。重複排除に使えます |
+| `handler_key` | 呼び出されたハンドラーのキー |
+| `payload` | スケジュール作成時に渡した `payload` |
+| `trigger_source` | `schedule`（定刻）、`manual`（手動実行）、`retry`（再試行） |
+| `scheduled_for` | 予定された発火時刻 |
+| `attempt` | 試行回数（1 から） |
+
+ハンドラーの戻り値は文字列に変換され、スケジュールの実行履歴にサマリーとして表示されます。例外やタイムアウトで実行は失敗し、`retry_policy` による再試行では `attempt` が増えます。再試行や手動実行で同じ発火が複数回実行されることがあるため、副作用のある処理は `occurrence_key` で重複排除してください。
+
+**管理メソッド**：`self.plugin.schedules` が扱えるのは現在のインストール自身のスケジュールだけで、他のプラグインやメンバーのスケジュールは見えません。すべてのメソッドは[ワークスペース API](/ja/plugin/dev/apis/workspace#戻り値とエラー) の `{"ok": ..., "result": ...}` 形式を返し、業務エラーで例外を送出しません。
+
+| メソッド | 操作 ID | 説明 |
+| --- | --- | --- |
+| `upsert(key, **schedule_data)` | `schedule.self.upsert` | `key` のスケジュールを作成または更新し、スケジュールのレコードを返す |
+| `schedule_once(key, **schedule_data)` | `schedule.self.schedule_once` | `upsert` と同じだが常に 1 回限り。`run_at` が必要 |
+| `list(status=None)` | `schedule.self.list` | このインストールのスケジュール一覧。状態で絞り込み可 |
+| `get(key)` | `schedule.self.get` | スケジュールを 1 件取得。存在しなければ `result` は `None` |
+| `pause(key)` / `resume(key, run_at=None)` | `schedule.self.pause` / `schedule.self.resume` | 一時停止・再開 |
+| `trigger(key)` | `schedule.self.trigger` | 今すぐ 1 回実行（`trigger_source` は `manual`） |
+| `delete(key)` | `schedule.self.delete` | 削除し、削除できたかどうかを返す |
+| `preview(**schedule_data)` | `schedule.self.preview` | スケジュールを作らずに次の発火時刻を確認 |
+
+`key` は最大 128 文字です。`schedule_data` には次のフィールドを指定できます。
+
+| フィールド | 説明 |
+| --- | --- |
+| `schedule_type` | 必須：`cron`、`interval`、`once` |
+| `cron_expression` | `cron` で必須。5 フィールドの cron 式で指定します。例えば `0 9 * * SUN-TUE` は毎週日曜・月曜・火曜の 09:00 に実行されます。 |
+| `interval_seconds` | `interval` で必須。60 以上 |
+| `run_at` | `once` で必須。未来の ISO 8601 時刻 |
+| `timezone` | `Asia/Tokyo` などの IANA タイムゾーン。作成時に省略するとワークスペースのタイムゾーン |
+| `handler_key` | 呼び出すハンドラー。既定は `key` |
+| `payload` | ハンドラーに渡す辞書。既定は空 |
+| `name`、`description` | スケジュール画面に表示する名前と説明。`name` の既定は `key` |
+| `enabled` | 有効かどうか |
+| `timeout_seconds` | 1 回の実行のタイムアウト。10〜3600 秒、既定 300 |
+| `retry_policy` | 例：`{"max_attempts": 2}`。`max_attempts` は 0〜3、既定 0（再試行なし） |
+| `misfire_policy` | LangBot の停止中に過ぎた発火時刻の扱い：`skip`（既定）または `fire_once`（1 回だけ追いつき実行） |
+| `jitter_seconds` | cron タスクごとに決まる遅延の上限（秒）。各実行を同じ時間だけ遅らせ、実行間隔は変えません。 |
+| `remaining_runs` | 終了までの残り実行回数。省略すると無制限 |
+
+注意事項：
+
+- プラグインのスケジュールはワークスペースのスケジュール画面に表示され、メンバーが一時停止・編集・手動実行できます。メンバーが発火時刻を変更した後は、プラグインが `upsert` してもメンバーの時刻設定は上書きされず、その他のフィールドだけが更新されます。
+- 呼び出せるのはプラグイン自身の呼び出しの中だけです：コマンド・イベント・ツールなどのハンドラー、スケジュールタスクのハンドラー、専用プラグインの `initialize()`。認証プラグインの `initialize()` には現在のインストールがないため、ハンドラー内で呼び出してください。Runner の `run(ctx)` 内では呼び出せません。
+- プラグインが無効な間に来た実行はスキップされ、アンインストール後の実行は失敗します。アップグレード後にハンドラーが見つからない場合、スケジュールは `needs_rebind` になりワークスペースに通知されます。ハンドラーを戻すか、スケジュールを削除してください。
+- スケジュールタスクのハンドラーはプラグインレベルのメソッドです。`self.plugin.workspace.call("schedule.self.upsert", key=..., schedule_data={...})` は `self.plugin.schedules.upsert(...)` と同等です。これらの操作は生成された型付きメソッド `self.plugin.workspace.schedule.*` には含まれません。
+- LangBot 4.12.0 以降と `langbot-plugin` 0.7.29 以降が必要です。
+
+### 設定済みLLMモデルリストの取得
+
+設定されたすべてのLLMモデルのUUIDのリストを返します。
+
+```python
+async def get_llm_models(self) -> list[str]:
+    """すべてのLLMモデルを取得する"""
+
+# 使用例
+llm_models = await self.plugin.get_llm_models()
+```
+
+### LLMモデルの呼び出し
+
+LLMモデルを呼び出し、LLMメッセージを返します。非ストリーミング。
+
+```python
+async def invoke_llm(
+    self,
+    llm_model_uuid: str,
+    messages: list[provider_message.Message],
+    funcs: list[resource_tool.LLMTool] = [],
+    extra_args: dict[str, Any] = {},
+    timeout: float | None = None,
+    *,
+    reasoning_level: ReasoningLevel | None = None,
+) -> provider_message.Message:
+    """LLMモデルを呼び出す"""
+
+# 使用例
+llm_message = await self.plugin.invoke_llm(
+    llm_model_uuid="llm_model_uuid",
+    messages=[provider_message.Message(role="user", content="Hello, world!")],
+    funcs=[],
+    extra_args={},
+)
+```
+
+
+### 思考レベル
+
+上記のモデル呼び出しメソッドはいずれも、キーワード専用の任意引数 `reasoning_level` を受け付けます。
+
+```python
+response = await self.plugin.invoke_llm(
+    llm_model_uuid=model_uuid,
+    messages=[provider_message.Message(role="user", content="この問題を分析して")],
+    reasoning_level="medium",
+)
+```
+
+指定できる値は `provider_default`、`disabled`、`enabled`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` で、使えるレベルはモデルによって異なります。LangBot が対応を確認してプロバイダーのパラメーターに変換し、対応していないレベルはエラーになります。
+
+- 省略または `None`：従来どおり、モデル設定と `extra_args` を使います。
+- `provider_default`：思考レベルを明示的に指定しません。
+- その他のレベル：この呼び出しにだけ適用されます。プロバイダー固有の思考パラメーターを `extra_args` で重ねて指定しないでください。
+
+Runner は自身の設定を読み、フォールバックモデルやツール呼び出し後の続きも含め、呼び出しごとに適切なレベルを明示的に渡してください。LangBot は Runner の設定から思考レベルを読み取りません。既存のプラグインは変更不要です。新しい引数を明示的に使い、Host が対応していない場合は、モデル呼び出しの前に SDK がアップグレードを求めます。
+
+### モデルのストリーミングと使用量
+
+| メソッド | 戻り値 |
+| --- | --- |
+| `invoke_llm_with_usage(llm_model_uuid, messages, funcs=[], extra_args={}, timeout=None, *, reasoning_level=None)` | `LLMInvokeResult` |
+| `invoke_llm_stream(llm_model_uuid, messages, funcs=[], extra_args={}, *, reasoning_level=None)` | `MessageChunk` の非同期イテレーター |
+| `invoke_llm_stream_events(llm_model_uuid, messages, funcs=[], extra_args={}, *, reasoning_level=None)` | `LLMStreamEvent` の非同期イテレーター |
+
+
+引数は `invoke_llm` と同じです。`timeout` は秒数で、非ストリーミング呼び出しの既定値は 120 秒です。トークン使用量が必要な場合は `invoke_llm_with_usage` を使用します：
+
+```python
+from langbot_plugin.api.entities.builtin.provider.message import Message
+
+result = await self.plugin.invoke_llm_with_usage(
+    llm_model_uuid=model_uuid,
+    messages=[Message(role="user", content="Hello!")],
+)
+print(result.message.content)
+if result.usage is not None:
+    print(result.usage.total_tokens)
+```
+
+`usage` は `None` の場合があり、`prompt_tokens`、`completion_tokens`、`total_tokens` も欠ける場合があります。未取得は使用量ゼロを意味しません。キャッシュなどの追加フィールドは保持されます。
+
+```python
+async for event in self.plugin.invoke_llm_stream_events(
+    llm_model_uuid=model_uuid,
+    messages=[Message(role="user", content="Hello!")],
+):
+    if event.chunk is not None:
+        print(event.chunk.content)
+    if event.usage is not None:
+        print(event.usage.model_dump())
+```
+
+`LLMStreamEvent` は任意の `chunk` と `usage` を持ち、最後が使用量のみの場合もあります。`invoke_llm_stream` はメッセージ・ツール呼び出しのチャンクのみ返します。`MessageChunk.content` は現在の断片、`all_content` は提供される場合に累積テキストです。累積テキストは置換し、差分だけ追加します。`is_final` のチャンクにもテキストが含まれる場合があります。モデルのストリーミングはプラットフォームに送信しません。送信方法は[実行コンテキスト API](/ja/plugin/dev/apis/agent-run)を参照してください。
+
+
+### 利用可能なツール一覧を取得
+
+現在の LangBot インスタンスで利用可能なすべてのツール（プラグインツールおよび MCP ツール）を取得します。
+
+```python
+async def list_tools(self) -> list[dict[str, Any]]:
+    """利用可能なすべてのツールを取得
+
+    Returns:
+        ツールのリスト。各要素に以下が含まれます：
+        - name: ツール名
+        - label: 表示名（多言語）
+        - description: ツールの説明（多言語）
+        - icon: ツールアイコン
+        - spec: ツール仕様（llm_prompt と parameters を含む）
+    """
+
+# 使用例
+tools = await self.plugin.list_tools()
+for tool in tools:
+    print(f"Tool: {tool['name']}")
+```
+
+### ツール詳細を取得
+
+特定のツールの詳細情報を取得します。
+
+```python
+async def get_tool_detail(self, tool_name: str) -> dict[str, Any]:
+    """特定のツールの詳細情報を取得
+
+    Args:
+        tool_name: ツール名（metadata.name、例: "get_weather_alerts"）
+
+    Returns:
+        ツール詳細 dict（name、label、description、spec を含む）
+    """
+
+# 使用例
+detail = await self.plugin.get_tool_detail("get_weather_alerts")
+print(detail['spec']['parameters'])
+```
+
+### ツールを呼び出す
+
+指定されたツールを呼び出します。
+
+```python
+async def call_tool(
+    self,
+    tool_name: str,
+    parameters: dict[str, Any],
+    session: dict[str, Any],
+    query_id: int,
+) -> dict[str, Any]:
+    """特定のツールを呼び出す
+
+    Args:
+        tool_name: ツール名（metadata.name）
+        parameters: ツールパラメータ
+        session: セッション情報
+        query_id: クエリ ID
+
+    Returns:
+        ツールの応答 dict
+    """
+
+# 使用例
+result = await self.plugin.call_tool(
+    tool_name="get_weather_alerts",
+    parameters={"state": "CA"},
+    session={},
+    query_id=0,
+)
+print(result)
+```
+
+<Tip>
+ツール名は `metadata.name`（例: `echo_tool`、`get_weather_alerts`）を使用します。作者やプラグイン名のプレフィックスは不要です。
+</Tip>
+
+### データ永続化のルール
+
+<Warning>
+プラグインは、保持が必要なデータをファイルシステム（プラグインディレクトリ、`data/`、カレントディレクトリ、独自の SQLite / JSON ファイルなど）に書き込まないでください。永続化が必要なデータは、すべて API を通じて LangBot Core の永続化データベースに書き込みます。
+</Warning>
+
+プラグインは Plugin Runtime 内で動作し、そのディスクは永続ストレージではありません。プラグインのアップグレードや再インストールでディレクトリは置き換えられ、Runtime は別のコンテナや別のマシンで動作する場合があるため、再起動・移行・スケールアウト後にローカルファイルが失われることがあります。また、ローカルファイルはプラグインやワークスペースごとに分離されず、LangBot のデータと一緒にバックアップされません。
+
+データの種類に応じて API を選択します：
+
+| データ | 使用する API |
+| --- | --- |
+| プラグイン専用の状態、キャッシュ、カウンター、カーソルなど | `set_plugin_storage` / `get_plugin_storage`（`storage.plugin` 機能が必要） |
+| 複数のプラグインで共有するデータ | `set_workspace_storage` / `get_workspace_storage`（`storage.workspace` 機能が必要） |
+| Runner の会話・ユーザー・ランナー状態 | [`ctx.state_get` / `ctx.state_set`](/ja/plugin/dev/apis/agent-run) |
+| ベクトルとナレッジベースのデータ | [RAG API](#rag-api)：`vector_upsert` / `vector_search` / `vector_delete` |
+| ユーザーがアップロードした設定ファイル | `get_config_file` |
+
+値はバイト列です。構造化データは自分でシリアライズしてください（例：`json.dumps(data).encode()`）。1 つの値の上限はデフォルトで 10 MiB です（インスタンス設定 `plugin.binary_storage.max_value_bytes`）。それより大きいデータは複数のキーに分割してください。
+
+処理中にどうしてもディスクが必要な一時ファイル（外部ツールへの入力など）は、システムの一時ディレクトリ（`tempfile`）にのみ書き込み、使用後に削除してください。次回の呼び出し時に残っていることを前提にしてはいけません。
+
+### プラグイン永続データの設定
+
+プラグインデータを永続的に保存します。このインターフェースを通じて保存されたデータは、このプラグインのみがアクセスできます。値は手動でbytesに変換する必要があります。
+
+```python
+async def set_plugin_storage(self, key: str, value: bytes) -> None:
+    """プラグインストレージ値を設定する"""
+
+# 使用例
+await self.plugin.set_plugin_storage("key", b"value")
+```
+
+### プラグイン永続データの取得
+
+```python
+async def get_plugin_storage(self, key: str) -> bytes:
+    """プラグインストレージ値を取得する"""
+
+# 使用例
+plugin_storage = await self.plugin.get_plugin_storage("key")
+```
+
+### すべてのプラグイン永続データキーの取得
+
+```python
+async def get_plugin_storage_keys(self) -> list[str]:
+    """すべてのプラグインストレージキーを取得する"""
+
+# 使用例
+plugin_storage_keys = await self.plugin.get_plugin_storage_keys()
+```
+
+### プラグイン永続データの削除
+
+```python
+async def delete_plugin_storage(self, key: str) -> None:
+    """プラグインストレージ値を削除する"""
+
+# 使用例
+await self.plugin.delete_plugin_storage("key")
+```
+
+### ワークスペース永続データの取得
+
+このインターフェースを通じて保存されたデータは、すべてのプラグインがアクセスできます。値は手動でbytesに変換する必要があります。
+
+```python
+async def set_workspace_storage(self, key: str, value: bytes) -> None:
+    """ワークスペースストレージ値を設定する"""
+
+# 使用例
+await self.plugin.set_workspace_storage("key", b"value")
+```
+
+### ワークスペース永続データの取得
+
+```python
+async def get_workspace_storage(self, key: str) -> bytes:
+    """ワークスペースストレージ値を取得する"""
+
+# 使用例
+workspace_storage = await self.plugin.get_workspace_storage("key")
+```
+
+### すべてのワークスペース永続データキーの取得
+
+```python
+async def get_workspace_storage_keys(self) -> list[str]:
+    """すべてのワークスペースストレージキーを取得する"""
+
+# 使用例
+workspace_storage_keys = await self.plugin.get_workspace_storage_keys()
+```
+
+### ワークスペース永続データの削除
+
+```python
+async def delete_workspace_storage(self, key: str) -> None:
+    """ワークスペースストレージ値を削除する"""
+
+# 使用例
+await self.plugin.delete_workspace_storage("key")
+```
+
+### プラグインファイル型設定フィールドデータの取得
+
+```python
+async def get_config_file(self, file_key: str) -> bytes:
+    """設定ファイル値を取得する"""
+
+# 使用例
+file_bytes = await self.plugin.get_config_file("key")
+```
+
+これは[``fileまたはarray[file``](/en/plugin/dev/basic-info.html#type-file)型の設定フィールドと組み合わせて使用します。
+
+## ナレッジベース API
+
+これらのAPIは通常のコンポーネントから`self.plugin`経由でアクセスでき、チャットの制限なしにLangBotインスタンス内のすべてのナレッジベースの一覧取得と検索が可能です。
+
+### すべてのナレッジベースの一覧取得
+
+LangBotインスタンスで利用可能なすべてのナレッジベースを一覧取得します。
+
+```python
+async def list_knowledge_bases(self) -> list[dict[str, Any]]:
+    """すべてのナレッジベースを一覧取得
+
+    Returns:
+        ナレッジベースのリスト、各要素は以下を含む：
+        - uuid: ナレッジベースUUID
+        - name: ナレッジベース名
+        - description: ナレッジベースの説明
+    """
+
+# 使用例
+knowledge_bases = await self.plugin.list_knowledge_bases()
+for kb in knowledge_bases:
+    print(f"KB: {kb['name']} ({kb['uuid']})")
+```
+
+### ナレッジベースからの検索
+
+任意のナレッジベースから関連ドキュメントを検索します。
+
+```python
+async def retrieve_knowledge(
+    self,
+    kb_id: str,
+    query_text: str,
+    top_k: int = 5,
+    filters: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """ナレッジベースから検索
+
+    Args:
+        kb_id: ナレッジベースUUID（list_knowledge_basesから取得）
+        query_text: 検索クエリテキスト
+        top_k: 返す結果の数（デフォルト：5）
+        filters: オプションのメタデータフィルター
+
+    Returns:
+        検索結果エントリのリスト
+    """
+
+# 使用例
+results = await self.plugin.retrieve_knowledge(
+    kb_id="kb-uuid-here",
+    query_text="システムの設定方法は？",
+    top_k=3,
+)
+for entry in results:
+    print(entry)
+```
+
+<Tip>
+これらのAPIは`query_id`を必要とせず、通常のコンポーネント（Toolコンポーネントを含む）で使用できます。現在のチャット設定に制限されることなく、すべてのナレッジベースにアクセスできます。
+</Tip>
+
+## RAG API
+
+これらのAPIは`KnowledgeEngine`コンポーネントがLangBotホストの埋め込みモデル、ベクトルデータベース、ファイルストレージにアクセスするために使用できます。アクセス方法:
+
+- `KnowledgeEngine`コンポーネントクラス内: `self.plugin`オブジェクトの内部メソッド。
+
+### 埋め込みモデルの呼び出し
+
+ホストに設定された埋め込みモデルを使用してテキストのベクトルを生成します。
+
+```python
+async def invoke_embedding(
+    self,
+    embedding_model_uuid: str,
+    texts: list[str],
+) -> list[list[float]]:
+    """埋め込みモデルを使用してベクトルを生成
+
+    Args:
+        embedding_model_uuid: 埋め込みモデルUUID
+        texts: 埋め込むテキストのリスト
+
+    Returns:
+        ベクトルのリスト、入力テキストごとに1つ
+    """
+
+# 使用例
+vectors = await self.plugin.invoke_embedding("model_uuid", ["Hello", "World"])
+```
+
+### ベクトルの書き込み
+
+ホストのベクトルデータベースにベクトルを書き込みます。
+
+全文検索のみの LangRAG では `vectors=None`、チャンク本文の `documents`、各チャンクの `metadata.file_id` を渡します。検索には `search_type="full_text"` と `query_text` を指定します。ベクトル検索を使う場合は埋め込みが必要です。
+
+```python
+async def vector_upsert(
+    self,
+    collection_id: str,
+    vectors: list[list[float]] | None,
+    ids: list[str],
+    metadata: list[dict[str, Any]] | None = None,
+    documents: list[str] | None = None,
+) -> None:
+    """ベクトルの書き込み
+
+    Args:
+        collection_id: ターゲットコレクションID
+        vectors: ベクトルのリスト
+        ids: ベクトルの一意識別子リスト
+        metadata: オプションのメタデータリスト
+        documents: オプションの生テキストドキュメントリスト。全文検索や
+            混合検索をサポートするバックエンドで必要です。
+    """
+
+# 使用例
+await self.plugin.vector_upsert(
+    collection_id="kb_uuid",
+    vectors=[[0.1, 0.2, ...], [0.3, 0.4, ...]],
+    ids=["chunk_0", "chunk_1"],
+    metadata=[{"document_id": "doc1"}, {"document_id": "doc1"}],
+    documents=["チャンクテキスト 0", "チャンクテキスト 1"],
+)
+```
+
+### ベクトル検索
+
+ホストのベクトルデータベースで類似ベクトルを検索します。
+
+```python
+async def vector_search(
+    self,
+    collection_id: str,
+    query_vector: list[float] | None = None,
+    top_k: int = 5,
+    filters: dict[str, Any] | None = None,
+    search_type: str = "vector",
+    query_text: str = "",
+) -> list[dict[str, Any]]:
+    """ベクトル検索
+
+    Args:
+        collection_id: ターゲットコレクションID
+        query_vector: 類似性検索のクエリベクトル
+        top_k: 返す結果の数
+        filters: オプションのメタデータフィルター
+        search_type: 検索方式、'vector'、'full_text'、'hybrid' のいずれか
+        query_text: 生のクエリテキスト、全文検索と混合検索で使用
+
+    Returns:
+        検索結果のリスト（id, score, metadataなどを含むdict）
+    """
+
+# 使用例
+results = await self.plugin.vector_search(
+    collection_id="kb_uuid",
+    query_vector=[0.1, 0.2, ...],
+    top_k=5,
+    search_type="hybrid",
+    query_text="検索クエリ",
+)
+# 返却フォーマット: [{"id": "chunk_0", "score": 0.123, "metadata": {"document_id": "doc1", ...}}, ...]
+```
+
+<Info>
+`vector_search`が返す各結果はdictで、`id`（ベクトルID）、`score`（距離スコア）、`metadata`（upsert時に提供したメタデータ）の3つのフィールドを含みます。検索結果にテキスト内容が必要な場合は、取り込み時にmetadataにテキストを保存してください。
+</Info>
+
+### ベクトルの削除
+
+ホストのベクトルデータベースからベクトルを削除します。
+
+```python
+async def vector_delete(
+    self,
+    collection_id: str,
+    file_ids: list[str] | None = None,
+    filters: dict[str, Any] | None = None,
+) -> int:
+    """ベクトルの削除
+
+    Args:
+        collection_id: ターゲットコレクションID
+        file_ids: 削除するファイルIDのリスト
+        filters: オプションのメタデータフィルター
+
+    Returns:
+        削除されたアイテム数
+    """
+
+# 使用例
+deleted = await self.plugin.vector_delete(
+    collection_id="kb_uuid",
+    file_ids=["doc_001"],
+)
+```
+
+<Info>
+`filters`パラメータはChromaスタイルの`where`構文によるメタデータフィルタリングをサポートしています。複数のトップレベルキーはAND条件として結合されます。サポートされる演算子：`$eq`、`$ne`、`$gt`、`$gte`、`$lt`、`$lte`、`$in`、`$nin`。
+
+Chroma では、同じフィールドに指定した複数の演算子も AND で結合されます。Chroma と Valkey Search では、空の `$in` リストはどのレコードにも一致せず、空の `$nin` リストは条件を追加しません。Chroma で `{}` または `{"file_id": {"$nin": []}}` を指定すると、検索と一覧取得では全件が対象になります。どちらの場合も `delete_by_filter` は `0` を返し、全レコードが保持されます。Valkey Search でも削除には有効な条件が必要です。Qdrant は浮動小数点数の等価判定とリスト内の一致判定に数値比較を使用し、フィルター内の非有限値を拒否します。
+
+```python
+# 暗黙的な $eq
+results = await self.plugin.vector_search(
+    collection_id="kb_uuid",
+    query_vector=[0.1, 0.2, ...],
+    filters={"file_id": "abc"},
+)
+
+# 比較演算子
+results = await self.plugin.vector_search(
+    collection_id="kb_uuid",
+    query_vector=[0.1, 0.2, ...],
+    filters={"created_at": {"$gte": 1700000000}},
+)
+
+# リスト演算子
+results = await self.plugin.vector_search(
+    collection_id="kb_uuid",
+    query_vector=[0.1, 0.2, ...],
+    filters={"file_type": {"$in": ["pdf", "docx"]}},
+)
+
+# フィルターによる削除
+deleted = await self.plugin.vector_delete(
+    collection_id="kb_uuid",
+    filters={"file_type": {"$eq": "pdf"}},
+)
+```
+
+**注意：** Chroma、Qdrant、SeekDBは完全なメタデータを保存し、任意のフィールドでフィルタリングできます。MilvusとpgvectorはDB側に`text`、`file_id`、`chunk_uuid`のみ保存しており、それ以外のフィールドでのフィルタリングは無視されます。
+</Info>
+
+ホストストレージからアップロードされたファイルの内容を取得します。
+
+```python
+async def get_knowledge_file_stream(self, storage_path: str) -> bytes:
+    """ファイル内容を取得
+
+    Args:
+        storage_path: ファイルのストレージパス（FileObject.storage_pathから取得）
+
+    Returns:
+        ファイル内容のバイトデータ
+    """
+
+# 使用例
+file_bytes = await self.plugin.get_knowledge_file_stream(context.file_object.storage_path)
+```
+
+
+## その他のリソース API
+
+以下も `self.plugin` から呼び出します。
+
+### リランクモデルの呼び出し
+
+```python
+async def invoke_rerank(
+    self, rerank_model_uuid: str, query: str, documents: list[str],
+    top_k: int | None = None, extra_args: dict[str, Any] | None = None,
+    timeout: float = 60.0,
+) -> list[dict[str, Any]]:
+    ...
+
+scores = await self.plugin.invoke_rerank(
+    rerank_model_uuid=rerank_model_uuid,
+    query="How do I configure a bot?",
+    documents=["Bot configuration guide", "Plugin publishing guide"],
+    top_k=1,
+)
+```
+
+結果には通常、元の文書の `index` と関連度 `relevance_score` が含まれます。
+
+
+### ベクトルレコード一覧
+
+```python
+async def vector_list(
+    self, collection_id: str, filters: dict[str, Any] | None = None,
+    limit: int = 20, offset: int = 0,
+) -> dict[str, Any]:
+    ...
+
+page = await self.plugin.vector_list(
+    collection_id=collection_id,
+    filters={"file_id": "doc_001"},
+    limit=20,
+    offset=0,
+)
+for item in page["items"]:
+    print(item["id"], item.get("metadata"))
+```
+
+`items` と `total` を返します。各項目は `id`、`document`、`metadata` を含み、`total` はストレージが取得可能な一致件数です。フィルターは上記のベクトル API と同じ形式です。
+
+### プラグインとコマンド一覧
+
+```python
+manifests = await self.plugin.list_plugins_manifest()
+commands = await self.plugin.list_commands()
+```
+
+いずれも引数なしで、ホストが提供するプラグインのマニフェスト一覧とコマンド一覧を返します。
+
+### 低レベルの呼び出し口
+
+`self.plugin.execution` は Plugin Runtime のアクションを名前で直接呼び出します。このページの型付きメソッドはこれらのアクションの上に作られています。Runner の `ctx.api.execution` は現在の `run_id` を自動的に付けます。
+
+```python
+result = await self.plugin.execution.invoke("list_commands")
+commands = result["commands"]
+```
+
+`invoke(operation_id, **arguments)` は 1 回で結果を返すアクション用、`stream(operation_id, **arguments)` はストリーミングアクション用で非同期イテレーターを返します。アクション名の `execution.` 接頭辞は省略できます。引数と戻り値は生の伝送形式で（上の例は `{"commands": [...]}` を返しますが、`list_commands()` はリストそのものを返します）、型チェックはなく、バージョンによって変わる可能性があります。権限は回避されず、[プラグインの機能](/ja/plugin/dev/permissions#機能)と実行の権限で引き続きチェックされます。型付きメソッドがある場合はそちらを使い、SDK がまだラップしていないアクションにだけこの入口を使ってください。
+
+### Box サンドボックス
+
+`self.plugin` から現在のワークスペースに対して呼び出します。Runner 内では実行権限が自動的に引き継がれます。
+
+| メソッド | 戻り値 | 説明 |
+| --- | --- | --- |
+| `await self.plugin.get_box_status()` | `BoxStatus` | `enabled`、`available`、上限 `limit`、使用数 `used`、残数 `remaining`、任意の `required_reuse_key`、利用不可理由 `reason` |
+| `await self.plugin.list_boxes()` | `list[BoxSession]` | `id` と状態 `status`（`idle`、`running`、`closing`）のスナップショット |
+| `await self.plugin.acquire_box(reuse_key, options=None)` | `BoxSession` | 同一キーで再利用、または上限内で作成。`options` は `image` をサポート |
+
+不明な数量は `None` です。残数がゼロでも既存 Box の再利用は可能です。新規作成時の上限は Runtime が原子的に確認します。キーは Runner が計算しますが、`required_reuse_key` が返された場合はその値を使います。異なるワークスペース間では同じキーでも共有されません。
+
+取得後は[Runner コンテキスト](/ja/plugin/dev/apis/agent-run#runner)でバインドしてから、添付のインポートやツール実行を行います。
+
+## 型付き Artifact ヘルパー
+
+プラグインでは `self.plugin.artifacts`、Runner では `ctx.api.artifacts` を使用します。ヘルパーは明示的に許可された七つの Workspace 操作を再利用し、新しい転送 action や capability は追加しません。run 呼び出しには実行中の run と固定された `workspace_operations` も必要です。インストールへの許可だけでは run の権限を拡張できません。
+
+```python
+asset = await self.plugin.artifacts.create("notes.txt", b"bounded content", mime_type="text/plain")
+body = await self.plugin.artifacts.read(asset.id, max_bytes=262144)
+assert body.content == b"bounded content"
+await self.plugin.artifacts.delete(asset.id)
+```
+
+`create(filename, content: bytes, mime_type=..., ttl_seconds=...)`、`get`、`retain`、`release` は `ArtifactMetadata` を返します。`read` は `ArtifactData(metadata, content: bytes)` を返します。`read_content` は共通の構造化コンテンツリストを返し、`mode`、`offset`、`max_chars`、`page_start`、`page_end` を受け取ります。`delete` は結果辞書を返します。SDK が 256 KiB の JSON RPC エンベロープを符号化・復号するため、base64 を通常のモデルテキストに入れないでください。
+
+操作失敗時は Host の `code` と `details` を保持する `ArtifactOperationError` が発生します。既存の Workspace カタログ（`workspace.list` と create schema の `content_base64`）で利用可否を確認します。新しい feature flag はありません。古い Host や未許可の呼び出しは `not_found`、`permission_denied` などの操作エラーを返します。内部ストレージパスにフォールバックしないでください。
+
+既存の Workspace action は独立配置された古い Runtime でも転送できますが、Artifact のキャンセル伝播には対応する Core/SDK/Runtime の組み合わせを使用してください。古い経路を通るキャンセルはベストエフォートであり、Host の変更処理が停止した証拠ではありません。従来の run `file_id`、アップロード、配信の契約は変更しません。新しいヘルパーを利用する前に実際の配置構成を検証してください。
+
+便宜ヘルパーと生成された `workspace.artifact` メソッドは異なります。後者は通常の `ok/result/error` エンベロープを返し、転送フィールド `content_base64` を公開します。二つの結果形式を混同しないでください。共有プラグインヘルパーは現在の run 呼び出しを引き継ぎ、保持した呼び出しコンテキストの終了後は利用を拒否します。

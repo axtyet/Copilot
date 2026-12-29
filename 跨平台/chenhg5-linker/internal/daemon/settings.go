@@ -48,12 +48,13 @@ func (s *Service) Settings() api.Settings {
 		out.Android = &a
 	}
 	speed, style, lines := !s.st.HideMenuBarSpeed, s.menuBarStyleLocked(), s.menuBarSpeedLinesLocked()
+	counts := s.menuBarTrafficLocked()
 	trusted := append([]string{}, s.st.QuickLinksTrusted...)
 	silent, light, dock := !s.st.ShowAtLogin, s.st.LightweightWindow, s.st.HideDockIcon
 	out.UpdateReminders = ptrTo(!s.st.NoUpdateReminders)
 	s.mu.Unlock()
 	if s.appExe != "" {
-		out.MenuBarSpeed = &speed
+		out.MenuBarSpeed, out.MenuBarSpeedTraffic = &speed, &counts
 		out.QuickLinksTrusted = &trusted
 		out.LaunchSilently, out.LightweightWindow = &silent, &light
 		if dockOS {
@@ -194,6 +195,7 @@ func (s *Service) PatchSettings(p api.SettingsPatch) (api.Change, error) {
 	req.LaunchAtLogin, req.MenuBarSpeed, req.QuickLinksTrusted, req.DNSHosts, req.DNSPolicy = p.LaunchAtLogin, p.MenuBarSpeed, p.QuickLinksTrusted, nil, nil
 	req.LaunchSilently, req.LightweightWindow = p.LaunchSilently, p.LightweightWindow
 	req.HideDockIcon, req.MenuBarStyle, req.MenuBarSpeedLines = p.HideDockIcon, p.MenuBarStyle, p.MenuBarSpeedLines
+	req.MenuBarSpeedTraffic = p.MenuBarSpeedTraffic
 	req.UpdateReminders = p.UpdateReminders
 	req.LogLevel = ""
 	if p.LogLevel != nil {
@@ -301,7 +303,7 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 	if req.LaunchAtLogin != nil && s.appExe == "" {
 		return api.Change{}, errorf(api.CodeUnsupported, "launch at login is set from the Linker app", "not running inside the Linker app")
 	}
-	if req.MenuBarSpeed != nil && s.appExe == "" {
+	if (req.MenuBarSpeed != nil || req.MenuBarSpeedTraffic != nil) && s.appExe == "" {
 		return api.Change{}, errorf(api.CodeUnsupported, "the menu bar is the Linker app's", "not running inside the Linker app")
 	}
 	if (req.MenuBarStyle != nil || req.MenuBarSpeedLines != nil) && (s.appExe == "" || !dockOS) {
@@ -309,6 +311,9 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 	}
 	if req.MenuBarStyle != nil && !contains(api.MenuBarStyles, *req.MenuBarStyle) {
 		return api.Change{}, errorf(api.CodeBadRequest, "one of "+strings.Join(api.MenuBarStyles, ", "), "unknown menu_bar_style %q", *req.MenuBarStyle)
+	}
+	if v := req.MenuBarSpeedTraffic; v != nil && !contains(api.MenuBarTraffics, *v) {
+		return api.Change{}, errorf(api.CodeBadRequest, "one of "+strings.Join(api.MenuBarTraffics, ", "), "unknown menu_bar_speed_traffic %q", *v)
 	}
 	if n := req.MenuBarSpeedLines; n != nil && *n != 1 && *n != 2 {
 		return api.Change{}, errorf(api.CodeBadRequest, "1 or 2", "menu_bar_speed_lines cannot be %d", *n)
@@ -369,7 +374,7 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 	}
 	logChanged = logChanged || accentChanged
 	s.mu.Unlock()
-	if (req.MenuBarSpeed != nil || req.MenuBarStyle != nil || req.MenuBarSpeedLines != nil) && !req.DryRun {
+	if (req.MenuBarSpeed != nil || req.MenuBarStyle != nil || req.MenuBarSpeedLines != nil || req.MenuBarSpeedTraffic != nil) && !req.DryRun {
 		s.mu.Lock()
 		// A client that sends all settings back with only the switch changed
 		// repeats the style as it was: that is no choice.
@@ -381,6 +386,9 @@ func (s *Service) setSettings(req api.Settings) (api.Change, error) {
 		}
 		if req.MenuBarSpeedLines != nil {
 			s.st.MenuBarSpeedOneLine = *req.MenuBarSpeedLines == 1
+		}
+		if req.MenuBarSpeedTraffic != nil {
+			s.st.MenuBarSpeedProxied = *req.MenuBarSpeedTraffic == api.MenuBarTrafficProxied
 		}
 		s.saveState()
 		s.mu.Unlock()
@@ -675,6 +683,21 @@ func (s *Service) MenuBar() (style string, lines int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.menuBarStyleLocked(), s.menuBarSpeedLinesLocked()
+}
+
+// MenuBarTraffic reports what the speed in the menu bar or tray counts, one
+// of api.MenuBarTraffics.
+func (s *Service) MenuBarTraffic() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.menuBarTrafficLocked()
+}
+
+func (s *Service) menuBarTrafficLocked() string {
+	if s.st.MenuBarSpeedProxied {
+		return api.MenuBarTrafficProxied
+	}
+	return api.MenuBarTrafficAll
 }
 
 func (s *Service) menuBarStyleLocked() string {

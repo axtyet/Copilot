@@ -111,6 +111,7 @@ struct ThirdPartyLicensesScreen: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle("第三方许可证")
         .navigationBarTitleDisplayMode(.inline)
@@ -130,6 +131,7 @@ struct LicenseTextScreen: View {
                 .padding(16)
                 .background(KazumiPalette.groupedRow(for: colorScheme))
         }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .navigationTitle(document.title)
         .navigationBarTitleDisplayMode(.inline)

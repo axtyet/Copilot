@@ -142,6 +142,69 @@ struct ComicBackgroundOptionsPicker: View {
     }
 }
 
+/// 漫画阅读侧滑返回选项行，阅读器设置面板与「我的 → 漫画阅读」设置页共用。
+/// 两侧文本均强制单行与自适应轻缩放，避免长文案折成两行越过底部分割线。
+struct ComicPopGesturePickerRow: View {
+    @Binding var selection: Int
+    var usesChromeFont: Bool = false
+    var titleColor: Color = .primary
+    var valueColor: Color = .secondary
+
+    private var currentMode: ReaderPopGestureMode {
+        ReaderPopGestureMode(rawValue: selection) ?? .guarded
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            titleLabel
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .layoutPriority(1)
+            Spacer(minLength: 6)
+            Menu {
+                Picker("阅读时侧滑返回", selection: $selection) {
+                    ForEach(ReaderPopGestureMode.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    valueLabel
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(valueColor)
+            }
+            .accessibilityLabel("阅读时侧滑返回方式")
+            .accessibilityValue(currentMode.title)
+        }
+    }
+
+    @ViewBuilder
+    private var titleLabel: some View {
+        if usesChromeFont {
+            Text("阅读时侧滑返回")
+                .appChromeFont(size: 15, weight: .medium)
+                .foregroundStyle(titleColor)
+        } else {
+            Text("阅读时侧滑返回")
+                .foregroundStyle(titleColor)
+        }
+    }
+
+    @ViewBuilder
+    private var valueLabel: some View {
+        if usesChromeFont {
+            Text(currentMode.title)
+                .appChromeFont(size: 15, weight: .regular)
+        } else {
+            Text(currentMode.title)
+        }
+    }
+}
+
 /// 漫画阅读设置面板（选项与「我的 → 漫画阅读」设置页一致）：侧滑返回、进度信息、漫画背景、滚动。
 @MainActor struct ComicReaderSettingsPanel: View {
     @ObservedObject var settings: ComicReaderSettings
@@ -153,22 +216,14 @@ struct ComicBackgroundOptionsPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Text("阅读时侧滑返回方式")
-                    .appChromeFont(size: 15, weight: .medium)
-                    .foregroundStyle(primaryText)
-                Spacer(minLength: 8)
-                Picker("阅读时侧滑返回方式", selection: $popGestureType) {
-                    ForEach(ReaderPopGestureMode.allCases) { mode in
-                        Text(mode.title).tag(mode.rawValue)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .tint(accent)
-            }
+            ComicPopGesturePickerRow(
+                selection: $popGestureType,
+                usesChromeFont: true,
+                titleColor: primaryText,
+                valueColor: accent
+            )
             .padding(.horizontal, AppSpacing.large)
-            .padding(.vertical, 6)
+            .padding(.vertical, 10)
             .frame(minHeight: 44)
 
             ReaderSettingsDivider()

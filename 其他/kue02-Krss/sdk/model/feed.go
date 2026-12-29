@@ -29,7 +29,10 @@ type Feed struct {
 	// 老数据是列默认值 'rss' ⇒ 行为零变化。
 	SourceType string
 	// MCPConfig：仅 SourceType = 'mcp' 时有值，存 mcp_config JSON（连接 id + 工具/资源 + 参数 + 字段映射）。
-	MCPConfig    *string
+	MCPConfig *string
+	// SyncFields：仅同步源插件托管订阅（SourceType = 'plugin'）使用；插件声明的额外字段 id → 原始文本值。
+	// 宿主不解析内容，只原样存储、编辑回显并在回写时透传。
+	SyncFields   map[string]string
 	ETag         *string
 	LastModified *string
 	ErrorMessage *string
@@ -49,9 +52,17 @@ type Feed struct {
 const (
 	FeedSourceRSS = "rss"
 	FeedSourceMCP = "mcp"
+	// FeedSourcePlugin 由同步源插件（sync.source）托管：订阅读写以远端为准，
+	// 本地仅做展示设置；刷新不走 RSS 抓取，由 SyncSourceService 统一拉取。
+	FeedSourcePlugin = "plugin"
 )
 
 // IsMCP 这条订阅是否走 MCP 取数（抓取分叉判据）。
 func (f Feed) IsMCP() bool {
 	return f.SourceType == FeedSourceMCP
+}
+
+// IsPluginSource 这条订阅是否由同步源插件托管（只读保护 / 刷新分叉判据）。
+func (f Feed) IsPluginSource() bool {
+	return f.SourceType == FeedSourcePlugin
 }

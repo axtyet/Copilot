@@ -67,6 +67,12 @@ func edited(sub profile.Subscription, req api.SubscriptionSet) (profile.Subscrip
 		}
 		sub.UpdateVia = v
 	}
+	if req.RulesAndGroups != nil {
+		sub.RulesAndGroups = *req.RulesAndGroups
+	}
+	if req.SkipGroups != nil {
+		sub.SkipGroups = cleanNames(*req.SkipGroups)
+	}
 	return sub, nil
 }
 
@@ -179,6 +185,7 @@ func nodeRefs(p *profile.Profile, n string) []string {
 	if v, ok := p.Via[n]; ok && v != "" {
 		where = append(where, "via "+v)
 	}
+	where = append(where, chainRefs(p, n)...)
 	for _, k := range slices.Sorted(maps.Keys(p.Via)) {
 		if p.Via[k] == n {
 			where = append(where, "via of "+k)
@@ -189,9 +196,12 @@ func nodeRefs(p *profile.Profile, n string) []string {
 
 // renameRefs points p's references to renamed nodes at their new names:
 // group members, rule policies (sub-rule tables' too), listeners'
-// policies, the global policy, nicknames, network policies, and chains
-// (via) on either side.
+// policies, the global policy, nicknames, network policies, via on either
+// side, and chained lines' entries and exits. An unnamed chain is named
+// after its hops: renamed gets its new name too, and its references
+// follow.
 func renameRefs(p *profile.Profile, renamed map[string]string) {
+	renameChainHops(p, renamed)
 	for i := range p.Groups {
 		for j, m := range p.Groups[i].Proxies {
 			if n, ok := renamed[m]; ok {
@@ -347,6 +357,8 @@ func (s *Service) SetSubscription(req api.SubscriptionSet) (api.Change, error) {
 		}
 		after.Name = newName
 		renameSubRefs(p, req.Name, newName)
+		// Its rules and groups keep their place and switch.
+		s.renameSubModule(req.Name, newName)
 	}
 	p.Subscriptions[i] = after
 	if p.Nicknames != nil {
@@ -375,6 +387,7 @@ func (s *Service) SetSubscription(req api.SubscriptionSet) (api.Change, error) {
 	ch, err := s.apply(p, req.DryRun, sm)
 	if newName != "" && (err != nil || req.DryRun) {
 		delete(s.subs, newName) // not renamed (after all)
+		s.renameSubModule(newName, req.Name)
 	}
 	if err != nil {
 		return ch, err
@@ -387,29 +400,50 @@ func (s *Service) SetSubscription(req api.SubscriptionSet) (api.Change, error) {
 		delete(s.subs, req.Name)
 	}
 	if !req.DryRun {
-		// Selections are the person's picks: they follow the new names
-		// too. The reload captured them under the old names, so move them
-		// now, live, without another reload.
-		moved := false
-		for g, m := range s.st.Selected {
-			n, ok := renamed[m]
-			if !ok {
-				continue
-			}
-			s.st.Selected[g], moved = n, true
-			if s.core.Running() {
-				_ = s.core.Select(g, n)
-			}
-			if s.wantSel != nil {
-				s.wantSel[g] = n
-			}
-		}
-		if moved {
-			s.saveState()
-		}
+		s.renameSelections(renamed)
 	}
 	ch.Warnings = append(ch.Warnings, lost...)
+	if after.RulesAndGroups && !before.RulesAndGroups {
+		if c := s.loadSub(after.Name); c.Routing == nil && len(c.Nodes) > 0 {
+			ch.Warnings = append(ch.Warnings, fmt.Sprintf("subscription %s's last download had no rules or policy groups: they come with an update that brings a Clash config (`linker sub update --name %s`)", after.Name, after.Name))
+		}
+	}
 	return ch, nil
+}
+
+// cleanNames trims names and drops empty and repeated ones.
+func cleanNames(names []string) []string {
+	var out []string
+	for _, n := range names {
+		if n = strings.TrimSpace(n); n != "" && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// renameSelections moves selections of renamed lines to their new names.
+// Selections are the person's picks: they follow the new names too. The
+// reload captured them under the old names, so move them now, live,
+// without another reload. Callers hold s.mu.
+func (s *Service) renameSelections(renamed map[string]string) {
+	moved := false
+	for g, m := range s.st.Selected {
+		n, ok := renamed[m]
+		if !ok {
+			continue
+		}
+		s.st.Selected[g], moved = n, true
+		if s.core.Running() {
+			_ = s.core.Select(g, n)
+		}
+		if s.wantSel != nil {
+			s.wantSel[g] = n
+		}
+	}
+	if moved {
+		s.saveState()
+	}
 }
 
 // checkSubName: name can be a subscription's new name in p.

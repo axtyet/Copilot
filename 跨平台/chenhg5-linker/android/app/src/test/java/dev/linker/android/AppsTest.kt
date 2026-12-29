@@ -32,6 +32,8 @@ class AppsTest {
         assertEquals(RouteKind.Direct, routeKind("direct"))
         assertEquals(RouteKind.Country("US"), routeKind("US"))
         assertEquals(RouteKind.Line("Tokyo 01"), routeKind("node:Tokyo 01"))
+        assertEquals(RouteKind.Block, routeKind("reject"))
+        assertEquals(RouteKind.Off, routeKind("off"))
         assertEquals(RouteKind.Custom, routeKind("custom"))
     }
 }

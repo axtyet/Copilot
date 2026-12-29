@@ -33,6 +33,9 @@ const (
 	AreaSidebar            Area = "sidebar"
 	AreaViews              Area = "views"
 	AreaSettingsSection    Area = "settings.section"
+	// AreaFeedEdit 订阅编辑弹窗（三期）内的统一形状贡献位置：插件在编辑某个订阅的弹窗里
+	// 挂入口（动作 / 模态框 / 数据源），与旧轨富面板（Contribution.Page）并存互不转换。
+	AreaFeedEdit Area = "feed.edit"
 )
 
 // Areas 全部 area（目录）。
@@ -46,6 +49,7 @@ var Areas = []Area{
 	AreaSidebar,
 	AreaViews,
 	AreaSettingsSection,
+	AreaFeedEdit,
 }
 
 // IsSupportedArea 该位置在不在目录里。
@@ -71,6 +75,7 @@ var unifiedAreas = map[Area]bool{
 	AreaEntryDetailFooter:  true,
 	AreaEntryListActions:   true,
 	AreaSidebar:            true,
+	AreaFeedEdit:           true,
 }
 
 // IsUnifiedArea 该 area 是否由统一形状的插槽渲染。

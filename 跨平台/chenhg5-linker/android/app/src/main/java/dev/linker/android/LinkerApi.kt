@@ -53,15 +53,26 @@ class LinkerApi(private val manager: Manager) {
     /** GET /v1/nodes, for where nodes come from and their kinds (parseSources, parseNodeKinds). */
     suspend fun nodes(): JSONObject = call("GET", "/v1/nodes")
 
-    /** The request history, newest first; state is active, closed or failed. */
-    suspend fun requests(state: String? = null, q: String? = null, limit: Int = 200): List<Request> {
-        val params = buildList {
-            state?.let { add("state=$it") }
-            q?.takeIf { it.isNotBlank() }?.let { add("q=" + java.net.URLEncoder.encode(it, "UTF-8")) }
-            add("limit=$limit")
-        }
-        return parseRequests(call("GET", "/v1/requests?" + params.joinToString("&")))
+    private fun requestQuery(state: String?, q: String?) = buildList {
+        state?.let { add("state=$it") }
+        q?.takeIf { it.isNotBlank() }?.let { add("q=" + java.net.URLEncoder.encode(it, "UTF-8")) }
     }
+
+    /**
+     * The request history, newest first; state is active, closed or failed.
+     * [app]: only that app's ([Request.appKey], "" for the unknown ones),
+     * out of the whole history. The daemon's own filter matches parts of a
+     * name, so it is applied here.
+     */
+    suspend fun requests(state: String? = null, q: String? = null, app: String? = null): List<Request> {
+        val limit = if (app == null) 200 else 1000 // 1000: everything
+        val all = parseRequests(call("GET", "/v1/requests?" + (requestQuery(state, q) + "limit=$limit").joinToString("&")))
+        return if (app == null) all else all.filter { it.appKey == app }
+    }
+
+    /** The same requests summed by app; sort is speed or total. */
+    suspend fun requestApps(state: String?, q: String?, sort: String): List<RequestApp> =
+        parseRequestApps(call("GET", "/v1/requests/apps?" + (requestQuery(state, q) + "sort=$sort").joinToString("&")))
 
     /** Closes one connection, or every connection when id is null. */
     suspend fun closeConnection(id: String?) =
@@ -119,6 +130,28 @@ class LinkerApi(private val manager: Manager) {
     suspend fun routeApp(pkg: String, via: String) =
         call("POST", "/v1/apps/route", JSONObject().put("name", pkg).put("matches", JSONArray(listOf(pkg))).put("via", via))
 
+    /** How a site goes now: its own rule and a temporary one. */
+    suspend fun siteRoute(site: String): SiteRoute = siteRoute(site, call("GET", "/v1/sites"), call("GET", "/v1/temporary"))
+
+    /**
+     * How a site goes from now on (POST /v1/sites/route): off, proxy, auto,
+     * direct, reject, a country code or node:<name>; for good or for a
+     * while. A choice for good also ends a temporary one, which would go
+     * before it.
+     */
+    suspend fun routeSite(site: String, via: String, lasting: RouteDuration) {
+        val body = JSONObject().put("domain", site).put("via", via)
+        lasting.limit()?.let { (key, value) -> body.put(key, value) }
+        call("POST", "/v1/sites/route", body)
+        if (lasting == RouteDuration.Always) siteRoute(site).temporary?.let { endTemporary(it.id) }
+    }
+
+    suspend fun endTemporary(id: String) = call("POST", "/v1/temporary/remove", JSONObject().put("id", id))
+
+    /** Lets a temporary rule last an hour longer. */
+    suspend fun extendTemporary(rule: TempRoute) =
+        call("POST", "/v1/temporary/extend", JSONObject().put("id", rule.id).put("until", rule.expires.plusHours(1).toInstant().toString()))
+
     /** Data used per day and month (GET /v1/stats). */
     suspend fun usage(days: Int = 31): Usage = Usage.parse(call("GET", "/v1/stats?days=$days"))
 
@@ -130,18 +163,55 @@ class LinkerApi(private val manager: Manager) {
     suspend fun setAccent(accent: String) =
         call("PATCH", "/v1/settings", JSONObject().put("accent", accent))
 
+    /** Whether a newer version of the app is out (GET /v1/update); [check] asks GitHub now. */
+    suspend fun update(check: Boolean = false): Update = Update.parse(call("GET", "/v1/update" + if (check) "?force=1" else ""))
+
+    /** Whether Linker looks for new versions by itself. */
+    suspend fun setUpdateReminders(on: Boolean) =
+        call("PATCH", "/v1/settings", JSONObject().put("update_reminders", on))
+
+    /** Whether Linker tells about subscriptions with a problem. */
+    suspend fun subscriptionNotes(): Boolean =
+        call("GET", "/v1/notifications").optJSONObject("settings")?.optBoolean("subscription") == true
+
+    suspend fun setSubscriptionNotes(on: Boolean) =
+        call("PATCH", "/v1/notifications", JSONObject().put("settings", JSONObject().put("subscription", on)))
+
     /** Tests latency of the named nodes (or a group's members). */
     suspend fun test(names: List<String>) =
         call("POST", "/v1/test", JSONObject().put("names", JSONArray(names)))
 
-    /** The rules in match order (read only). */
+    /** The rules in match order. */
     suspend fun rules(): RuleList = parseRuleList(call("GET", "/v1/rules"))
+
+    /** What a rule can be made of. */
+    suspend fun ruleTypes(): RuleTypes = RuleTypes.parse(call("GET", "/v1/rules/types"))
+
+    /** Whether a rule is valid, saving nothing; [index]: in place of that rule. */
+    suspend fun checkRule(line: String, index: Int?): RuleCheck =
+        RuleCheck.parse(call("POST", "/v1/rules/check", JSONObject().put("rule", line).also { o -> index?.let { o.put("index", it) } }))
+
+    /** Adds a rule at the top (after the device rules) or before the final rule. */
+    suspend fun addRule(line: String, top: Boolean) =
+        call("POST", "/v1/rules/add", JSONObject().put("rule", line).put("position", if (top) 0 else -1))
+
+    suspend fun updateRule(index: Int, line: String) =
+        call("POST", "/v1/rules/update", JSONObject().put("index", index).put("rule", line))
+
+    suspend fun moveRule(from: Int, to: Int) =
+        call("POST", "/v1/rules/move", JSONObject().put("from", from).put("to", to))
+
+    suspend fun removeRule(index: Int) = call("POST", "/v1/rules/remove", JSONObject().put("index", index))
 
     /** The subscription overrides in the order they apply (read only; never with secrets). */
     suspend fun overrides(): List<Override> = parseOverrides(call("GET", "/v1/overrides"))
 
-    /** The modules in the order they apply (read only; addresses masked). */
+    /** The modules in the order they apply (addresses masked). */
     suspend fun modules(): List<Module> = parseModules(call("GET", "/v1/modules"))
+
+    /** Turns a module on or off. */
+    suspend fun setModule(name: String, on: Boolean) =
+        call("POST", if (on) "/v1/modules/enable" else "/v1/modules/disable", JSONObject().put("name", name))
 
     /** Tests latency of every member of a group. */
     suspend fun testGroup(group: String) =

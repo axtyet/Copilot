@@ -31,6 +31,9 @@ struct CloudBackupPage: View {
     @State private var preparedRestore: PreparedLocalBackupRestore?
     @State private var pendingConfigImportURL: ConfigImportSheetItem?
     @State private var isChildPageActive = false
+    @State private var webDAVRouteID: UUID?
+    @State private var paywallFeature: PremiumFeature?
+    @State private var webDAVAccessTask: Task<Void, Never>?
     @State private var restoreReportAlert: LocalBackupRestoreReport?
     @State private var hubNoticeMessage: String?
 
@@ -48,7 +51,7 @@ struct CloudBackupPage: View {
     }
 
     private var showsWebDAVProBadge: Bool {
-        !container.entitlementStore.isUnlocked(.backupExport)
+        !container.entitlementStore.isUnlocked(.webDAVAutoSync)
     }
 
     private var coordinator: LocalBackupCoordinator {
@@ -71,6 +74,22 @@ struct CloudBackupPage: View {
         .onAppear {
             loadCredentialsIfNeeded()
             triggerWebDAVAutoSyncOnceIfNeeded()
+        }
+        .onDisappear {
+            webDAVAccessTask?.cancel()
+            webDAVAccessTask = nil
+        }
+        .compatibleNavigationDestination(item: $webDAVRouteID) { _ in
+            WebDAVBackupDetailView(
+                viewModel: viewModel,
+                credentialState: $webDAVCredentialState,
+                isActive: $isChildPageActive
+            )
+        }
+        .premiumPaywallSheet(feature: $paywallFeature) { unlocked in
+            if unlocked == .webDAVAutoSync {
+                webDAVRouteID = UUID()
+            }
         }
         .onChangeCompat(of: webDAVEndpoint) { endpoint in
             handleWebDAVTargetFieldChange(endpoint: endpoint, username: webDAVUsername, isEndpoint: true)
@@ -223,22 +242,19 @@ struct CloudBackupPage: View {
             }
             .accessibilityIdentifier("backup.hub.icloud")
 
-            NavigationLink {
-                WebDAVBackupDetailView(
-                    viewModel: viewModel,
-                    credentialState: $webDAVCredentialState,
-                    isActive: $isChildPageActive
-                )
+            Button {
+                openWebDAVBackup()
             } label: {
                 BackupHubNavigationRow(
                     systemImage: "externaldrive",
                     title: String(localized: "WebDAV 备份"),
                     subtitle: webDAVSummaryText,
                     showsProBadge: showsWebDAVProBadge,
-                    showsDisclosureIndicator: false,
+                    showsDisclosureIndicator: true,
                     subtitleIsWarning: !viewModel.webDAVRetryQueue.isEmpty
                 )
             }
+            .buttonStyle(AppRowHighlightButtonStyle())
             .accessibilityIdentifier("backup.hub.webdav")
         } header: {
             Text("云端备份")
@@ -313,9 +329,36 @@ struct CloudBackupPage: View {
         )
     }
 
+    private func openWebDAVBackup() {
+        webDAVAccessTask?.cancel()
+        let gate = container.premiumGate
+        if gate.allows(.webDAVAutoSync) {
+            webDAVRouteID = UUID()
+            return
+        }
+        if gate.resolvedAccess(to: .webDAVAutoSync) == false {
+            paywallFeature = .webDAVAutoSync
+            return
+        }
+        webDAVAccessTask = Task { @MainActor in
+            defer { webDAVAccessTask = nil }
+            do {
+                try await gate.requireResolved(.webDAVAutoSync)
+                webDAVRouteID = UUID()
+            } catch is CancellationError {
+                return
+            } catch let required as PremiumRequiredError {
+                paywallFeature = required.feature
+            } catch {
+                hubNoticeMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func triggerWebDAVAutoSyncOnceIfNeeded() {
         guard !didCheckWebDAVAutoSync else { return }
         didCheckWebDAVAutoSync = true
+        guard container.premiumGate.allows(.webDAVAutoSync) else { return }
         let initialConfiguration = webDAVCredentialState.configuration(
             endpoint: webDAVEndpoint,
             username: webDAVUsername

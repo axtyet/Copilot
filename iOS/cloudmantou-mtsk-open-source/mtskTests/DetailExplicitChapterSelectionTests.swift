@@ -437,7 +437,7 @@ private struct ExplicitSelectionRunner: SourceActionRunning {
     func runChapterContent(source: NormalizedBookSource, inputURL: String, maxPageCount: Int, nextChapterURL: String?, chapterTitle: String?, book: [String: String]) async throws -> (ChapterContentModel, SourceRunReport) {
         if let failure, await failure.blocks(inputURL) { throw ReaderError.networkFailure("timeout") }
         let matched = chapters.first { $0.url == inputURL }
-        let body = "\(matched?.title ?? "未知")正文内容，用于验证详情显式选章与默认续读路径。"
+        let body = "\(matched?.title ?? "未知")正文内容，用于验证详情显式选章与默认续读路径。" + String(repeating: "章节内可正常阅读的测试文字。", count: 15)
         let content = ChapterContentModel(
             sourceID: source.alias,
             title: matched?.title,

@@ -26,6 +26,74 @@ void main() {
   final heading = _key('workspace-page-heading');
 
   testWidgets(
+    'desktop content follows the surface when switching palettes',
+    (tester) async {
+      for (final theme in [
+        BiliTheme.light(),
+        BiliTheme.dark(neutral: true),
+        BiliTheme.dark(),
+      ]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: const BiliAppShell(location: '/', child: SizedBox.expand()),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final clip = tester.widget<ClipRRect>(_key('workspace-content-clip'));
+        final content = clip.child as ColoredBox;
+        expect(content.color, theme.colorScheme.surface);
+      }
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+      TargetPlatform.linux,
+    }),
+  );
+
+  testWidgets('integrated search field and popup follow the dark palette', (
+    tester,
+  ) async {
+    for (final neutral in [false, true, false]) {
+      final theme = BiliTheme.dark(neutral: neutral);
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: theme,
+            home: const BiliAppShell(location: '/', child: SizedBox.expand()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final decoration = tester.widget<TextField>(search).decoration;
+      expect(
+        decoration?.fillColor,
+        neutral ? const Color(0xFF242424) : theme.colorScheme.surface,
+      );
+      expect(
+        decoration?.enabledBorder?.borderSide.color,
+        neutral ? const Color(0xFF808080) : theme.colorScheme.outlineVariant,
+      );
+      expect(
+        decoration?.focusedBorder?.borderSide.color,
+        theme.colorScheme.primary,
+      );
+      await tester.tap(search);
+      await tester.pumpAndSettle();
+      final popup = tester.widget<Material>(
+        find.ancestor(of: panel, matching: find.byType(Material)).first,
+      );
+      expect(
+        popup.color,
+        neutral ? const Color(0xFF2C2C2C) : theme.colorScheme.surface,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets(
     'wide tabs follow the leading controls by default and titles stay centered',
     (tester) async {
       tester.view.devicePixelRatio = 1;

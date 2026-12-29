@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.annotation.DrawableRes
 import dev.linker.android.R
 
 // The one-row toolbar of the desktop's filter pages (LNK-65,
@@ -74,8 +75,11 @@ fun SearchField(query: String, onQuery: (String) -> Unit, placeholder: String, o
     )
 }
 
-/** One choice in a FilterMenu: checked when it is the one in use. */
-data class MenuChoice(val label: String, val checked: Boolean, val onClick: () -> Unit)
+/**
+ * One choice in a menu: checked when it is the one in use. With an icon it
+ * is something to do instead ("Paste links"), and never checked.
+ */
+data class MenuChoice(val label: String, val checked: Boolean = false, @param:DrawableRes val icon: Int? = null, val onClick: () -> Unit)
 
 /** A titled set of choices in a FilterMenu ("Sort": default, fastest first). */
 data class MenuSection(val title: String?, val choices: List<MenuChoice>)
@@ -95,38 +99,56 @@ fun FilterMenu(sections: List<MenuSection>, filtered: Boolean) {
                 Icon(painterResource(R.drawable.lc_sliders_horizontal), contentDescription = null, modifier = Modifier.size(22.dp))
             }
         }
-        // The desktop's filter popover: the panel, a hairline ring, small
-        // uppercase section labels, the chosen option ticked in the accent.
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            shape = RoundedCornerShape(14.dp),
-            containerColor = colors.panel,
-            tonalElevation = 0.dp,
-            shadowElevation = 6.dp,
-            border = BorderStroke(1.dp, colors.line),
-        ) {
-            sections.forEachIndexed { i, s ->
-                if (i > 0) HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.line)
-                s.title?.let {
-                    SectionLabel(it, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp))
-                }
-                for (c in s.choices) {
-                    DropdownMenuItem(
-                        text = { Text(c.label, style = MaterialTheme.typography.bodyMedium, color = if (c.checked) colors.fg else colors.fg.copy(alpha = 0.8f)) },
-                        leadingIcon = {
-                            if (c.checked) {
-                                Icon(painterResource(R.drawable.lc_check), contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
-                            } else {
-                                Spacer(Modifier.size(18.dp))
-                            }
-                        },
-                        onClick = {
-                            c.onClick()
-                            open = false
-                        },
-                    )
-                }
+        Menu(open, { open = false }, sections)
+    }
+}
+
+/** The + of a page's title row: the ways to add something, in a menu. */
+@Composable
+fun AddMenu(description: String, choices: List<MenuChoice>, enabled: Boolean = true) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconAction(description, R.drawable.lc_plus, enabled = enabled, onClick = { open = true })
+        Menu(open, { open = false }, listOf(MenuSection(null, choices)))
+    }
+}
+
+/**
+ * The desktop's filter popover: the panel, a hairline ring, small
+ * uppercase section labels, the chosen option ticked in the accent.
+ */
+@Composable
+private fun Menu(open: Boolean, onDismiss: () -> Unit, sections: List<MenuSection>) {
+    val colors = linkerColors
+    DropdownMenu(
+        expanded = open,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(14.dp),
+        containerColor = colors.panel,
+        tonalElevation = 0.dp,
+        shadowElevation = 6.dp,
+        border = BorderStroke(1.dp, colors.line),
+    ) {
+        sections.forEachIndexed { i, s ->
+            if (i > 0) HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.line)
+            s.title?.let {
+                SectionLabel(it, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp))
+            }
+            for (c in s.choices) {
+                DropdownMenuItem(
+                    text = { Text(c.label, style = MaterialTheme.typography.bodyMedium, color = if (c.checked) colors.fg else colors.fg.copy(alpha = 0.8f)) },
+                    leadingIcon = {
+                        when {
+                            c.icon != null -> Icon(painterResource(c.icon), contentDescription = null, tint = colors.muted, modifier = Modifier.size(18.dp))
+                            c.checked -> Icon(painterResource(R.drawable.lc_check), contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                            else -> Spacer(Modifier.size(18.dp))
+                        }
+                    },
+                    onClick = {
+                        c.onClick()
+                        onDismiss()
+                    },
+                )
             }
         }
     }

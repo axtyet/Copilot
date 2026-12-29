@@ -59,8 +59,9 @@ enum DownloadEngineError: LocalizedError, Equatable {
     case badStatus(Int)
     case notMedia
     case emptyPlaylist
+    case emptyAudioPlaylist
     case encrypted
-    case multipleInitSegments
+    case byteRangeMismatch
     case cancelled
     case diskFull
 
@@ -69,8 +70,9 @@ enum DownloadEngineError: LocalizedError, Equatable {
         case .badStatus(let code): String(localized: "服务器返回 \(String(describing: code))")
         case .notMedia: String(localized: "这个地址不是视频，可能规则给错了")
         case .emptyPlaylist: String(localized: "播放列表是空的")
+        case .emptyAudioPlaylist: String(localized: "这一集的音轨是空的，下不了")
         case .encrypted: String(localized: "这一集是加密的，下不了")
-        case .multipleInitSegments: String(localized: "这一集有多个初始化段，下不了")
+        case .byteRangeMismatch: String(localized: "服务器返回的分段和列表对不上")
         case .cancelled: String(localized: "已取消")
         case .diskFull: String(localized: "存储空间不够")
         }
@@ -276,26 +278,54 @@ final class DownloadEngine: Sendable {
                 cancellation: cancellation
             )
         }
-        var baseURL = playlistURL
+        var videoText = text
+        var videoBaseURL = playlistURL
+        var bandwidth = 0
+        var audioURL: URL?
 
         if text.contains("#EXT-X-STREAM-INF") {
-            guard let variant = HLSPlaylist.bestVariant(from: text, baseURL: playlistURL) else {
+            let master = HLSPlaylist.parseMasterPlaylist(from: text, baseURL: playlistURL)
+            guard let variant = master.bestVariant else {
                 throw DownloadEngineError.emptyPlaylist
             }
-            text = try await fetchText(
-                variant,
+            videoText = try await fetchText(
+                variant.url,
                 referer: referer,
                 userAgent: userAgent,
                 cookieForURL: cookieForURL,
                 cancellation: cancellation
             )
-            baseURL = variant
+            videoBaseURL = variant.url
+            bandwidth = variant.bandwidth
+            audioURL = master.audioURL(forGroup: variant.audioGroup)
         }
 
         if cancellation.isCancelled { throw DownloadEngineError.cancelled }
 
-        let plan = try HLSPlaylist.localPlan(from: text, baseURL: baseURL, prefix: baseName)
-        guard !plan.segmentURLs.isEmpty else { throw DownloadEngineError.emptyPlaylist }
+        let videoPlan = try HLSPlaylist.localPlan(from: videoText, baseURL: videoBaseURL, prefix: baseName)
+        guard !videoPlan.segmentURLs.isEmpty else { throw DownloadEngineError.emptyPlaylist }
+
+        var audioPlan: HLSPlaylist.LocalPlan?
+        if let audioURL {
+            let audioText = try await fetchText(
+                audioURL,
+                referer: referer,
+                userAgent: userAgent,
+                cookieForURL: cookieForURL,
+                cancellation: cancellation
+            )
+            if cancellation.isCancelled { throw DownloadEngineError.cancelled }
+            let plan = try HLSPlaylist.localPlan(
+                from: audioText,
+                baseURL: audioURL,
+                prefix: "\(baseName)-audio"
+            )
+            guard !plan.segmentURLs.isEmpty else { throw DownloadEngineError.emptyAudioPlaylist }
+            audioPlan = plan
+        }
+
+        var plans = [videoPlan]
+        if let audioPlan { plans.append(audioPlan) }
 
         var existingSizes: [String: Int64] = [:]
         if let entries = try? FileManager.default.contentsOfDirectory(
@@ -309,19 +339,22 @@ final class DownloadEngine: Sendable {
             }
         }
 
-        var initName: String?
         var receivedBytes: Int64 = 0
-        if let initURL = plan.initURL {
-            let name = "\(baseName)-init.mp4"
-            if let existingInitSize = existingSizes[name], existingInitSize > 0 {
-                receivedBytes += existingInitSize
-            } else {
+        for plan in plans {
+            for initSegment in plan.initSegments {
+                let name = initSegment.fileName
+                if let existingSize = existingSizes[name], existingSize > 0,
+                   initSegment.byteRange.map({ existingSize == $0.length }) ?? true {
+                    receivedBytes += existingSize
+                    continue
+                }
                 let target = directory.appending(path: name)
                 let downloadedInitSize = try await fetchSegmentToFile(
-                    initURL,
+                    initSegment.url,
                     referer: referer,
                     userAgent: userAgent,
                     cookieForURL: cookieForURL,
+                    byteRange: initSegment.byteRange,
                     target: target,
                     cancellation: cancellation
                 )
@@ -329,16 +362,25 @@ final class DownloadEngine: Sendable {
                     receivedBytes += downloadedInitSize
                 }
             }
-            initName = name
         }
 
-        let total = plan.segmentURLs.count
+        var segmentURLs: [URL] = []
+        var segmentNames: [String] = []
+        var segmentRanges: [HLSByteRange?] = []
+        for plan in plans {
+            segmentURLs.append(contentsOf: plan.segmentURLs)
+            segmentNames.append(contentsOf: plan.segmentFileNames)
+            segmentRanges.append(contentsOf: plan.segmentByteRanges)
+        }
+
+        let total = segmentURLs.count
         var existingNames = Set<String>()
-        for name in plan.segmentFileNames {
-            if let size = existingSizes[name], size > 0 {
-                existingNames.insert(name)
-                receivedBytes += size
-            }
+        for index in segmentNames.indices {
+            let name = segmentNames[index]
+            guard let size = existingSizes[name], size > 0 else { continue }
+            if let range = segmentRanges[index], size != range.length { continue }
+            existingNames.insert(name)
+            receivedBytes += size
         }
         var completed = existingNames.count
         if !existingNames.isEmpty, total > 0 {
@@ -350,18 +392,22 @@ final class DownloadEngine: Sendable {
             ))
         }
 
-        let pendingSegments = zip(plan.segmentURLs, plan.segmentFileNames).filter { _, name in
-            !existingNames.contains(name)
+        var pendingIndices: [Int] = []
+        for index in segmentURLs.indices where !existingNames.contains(segmentNames[index]) {
+            pendingIndices.append(index)
         }
 
         let limit = max(1, segmentConcurrency)
         var lastProgressUptime: TimeInterval = !existingNames.isEmpty ? ProcessInfo.processInfo.systemUptime : 0
         try await withThrowingTaskGroup(of: Int64.self) { group in
-            var iterator = pendingSegments.makeIterator()
+            var iterator = pendingIndices.makeIterator()
             var running = 0
 
             func addNext() -> Bool {
-                guard let (segmentURL, name) = iterator.next() else { return false }
+                guard let index = iterator.next() else { return false }
+                let segmentURL = segmentURLs[index]
+                let name = segmentNames[index]
+                let byteRange = segmentRanges[index]
                 let target = directory.appending(path: name)
                 group.addTask {
                     if cancellation.isCancelled { throw DownloadEngineError.cancelled }
@@ -370,6 +416,7 @@ final class DownloadEngine: Sendable {
                         referer: referer,
                         userAgent: userAgent,
                         cookieForURL: cookieForURL,
+                        byteRange: byteRange,
                         target: target,
                         cancellation: cancellation
                     )
@@ -401,14 +448,30 @@ final class DownloadEngine: Sendable {
             }
         }
 
-        let playlistName = "\(baseName).m3u8"
-        let localText = plan.render(initName: initName)
-        try localText.write(
-            to: directory.appending(path: playlistName),
-            atomically: true,
-            encoding: .utf8
-        )
-        return directory.appending(path: playlistName)
+        let outputURL = directory.appending(path: "\(baseName).m3u8")
+        if let audioPlan {
+            let videoPlaylistName = "\(baseName)-video.m3u8"
+            let audioPlaylistName = "\(baseName)-audio.m3u8"
+            try videoPlan.render().write(
+                to: directory.appending(path: videoPlaylistName),
+                atomically: true,
+                encoding: .utf8
+            )
+            try audioPlan.render().write(
+                to: directory.appending(path: audioPlaylistName),
+                atomically: true,
+                encoding: .utf8
+            )
+            let masterText = HLSPlaylist.buildLocalMasterPlaylist(
+                bandwidth: bandwidth,
+                videoURI: videoPlaylistName,
+                audioURI: audioPlaylistName
+            )
+            try masterText.write(to: outputURL, atomically: true, encoding: .utf8)
+        } else {
+            try videoPlan.render().write(to: outputURL, atomically: true, encoding: .utf8)
+        }
+        return outputURL
     }
 
     // MARK: - 直链
@@ -524,6 +587,7 @@ final class DownloadEngine: Sendable {
             resumeSaveURL: resumeSaveURL,
             targetURL: target,
             expectedBytes: expectedBytes,
+            expectedRange: nil,
             cancellation: cancellation,
             onProgress: onProgress
         )
@@ -534,6 +598,7 @@ final class DownloadEngine: Sendable {
         referer: String?,
         userAgent: String?,
         cookieForURL: (@Sendable (URL) -> String?)?,
+        byteRange: HLSByteRange? = nil,
         target: URL,
         cancellation: CancellationFlag
     ) async throws -> Int64 {
@@ -548,6 +613,7 @@ final class DownloadEngine: Sendable {
                     referer: referer,
                     userAgent: userAgent,
                     cookieForURL: cookieForURL,
+                    byteRange: byteRange,
                     target: target,
                     cancellation: cancellation
                 )
@@ -571,6 +637,7 @@ final class DownloadEngine: Sendable {
         referer: String?,
         userAgent: String?,
         cookieForURL: (@Sendable (URL) -> String?)?,
+        byteRange: HLSByteRange?,
         target: URL,
         cancellation: CancellationFlag
     ) async throws -> Int64 {
@@ -582,6 +649,10 @@ final class DownloadEngine: Sendable {
         apply(headers: request, referer: referer, userAgent: userAgent)
         if let referer, !referer.isEmpty { request.setValue(referer, forHTTPHeaderField: "Referer") }
         if let userAgent, !userAgent.isEmpty { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
+        if let byteRange {
+            request.setValue(byteRange.headerValue, forHTTPHeaderField: "Range")
+            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        }
         applyCookie(to: &request, url: url, cookieForURL: cookieForURL)
 
         let attemptCancellation = CancellationFlag()
@@ -607,7 +678,8 @@ final class DownloadEngine: Sendable {
                 resumeData: nil,
                 resumeSaveURL: nil,
                 targetURL: target,
-                expectedBytes: -1,
+                expectedBytes: byteRange?.length ?? -1,
+                expectedRange: byteRange,
                 cancellation: attemptCancellation,
                 onProgress: nil
             )
@@ -735,6 +807,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         let targetURL: URL
         let resumeSaveURL: URL?
         let expectedBytes: Int64
+        let expectedRange: HLSByteRange?
         let onProgress: (@Sendable (DownloadProgress) -> Void)?
         let cancellation: CancellationFlag
         var cancelToken: UUID?
@@ -752,6 +825,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             targetURL: URL,
             resumeSaveURL: URL?,
             expectedBytes: Int64,
+            expectedRange: HLSByteRange?,
             onProgress: (@Sendable (DownloadProgress) -> Void)?,
             cancellation: CancellationFlag
         ) {
@@ -759,6 +833,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             self.targetURL = targetURL
             self.resumeSaveURL = resumeSaveURL
             self.expectedBytes = expectedBytes
+            self.expectedRange = expectedRange
             self.onProgress = onProgress
             self.cancellation = cancellation
         }
@@ -860,6 +935,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         resumeSaveURL: URL?,
         targetURL: URL,
         expectedBytes: Int64,
+        expectedRange: HLSByteRange? = nil,
         cancellation: CancellationFlag,
         onProgress: (@Sendable (DownloadProgress) -> Void)?
     ) async throws -> Int64 {
@@ -881,6 +957,7 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             targetURL: targetURL,
             resumeSaveURL: resumeSaveURL,
             expectedBytes: expectedBytes,
+            expectedRange: expectedRange,
             onProgress: onProgress,
             cancellation: cancellation
         )
@@ -1116,7 +1193,21 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             stateLock.withLock { entry.finishOutcome = .failure(DownloadEngineError.cancelled) }
             return
         }
+        if let expectedRange = entry.expectedRange {
+            let http = downloadTask.response as? HTTPURLResponse
+            let contentRangeHeader = http?.value(forHTTPHeaderField: "Content-Range")
+            if http?.statusCode != 206 || !Self.contentRange(contentRangeHeader, matches: expectedRange) {
+                try? FileManager.default.removeItem(at: location)
+                stateLock.withLock { entry.finishOutcome = .failure(DownloadEngineError.byteRangeMismatch) }
+                return
+            }
+        }
         let size = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? Int64) ?? 0
+        if let expectedRange = entry.expectedRange, size != expectedRange.length {
+            try? FileManager.default.removeItem(at: location)
+            stateLock.withLock { entry.finishOutcome = .failure(DownloadEngineError.byteRangeMismatch) }
+            return
+        }
         do {
             try? FileManager.default.removeItem(at: entry.targetURL)
             try FileManager.default.moveItem(at: location, to: entry.targetURL)
@@ -1124,6 +1215,19 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
         } catch {
             stateLock.withLock { entry.finishOutcome = .failure(error) }
         }
+    }
+
+    private static func contentRange(_ header: String?, matches range: HLSByteRange) -> Bool {
+        guard let header else { return false }
+        let trimmed = header.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: " ", maxSplits: 1)
+        guard parts.count == 2, parts[0].lowercased() == "bytes" else { return false }
+        guard let boundsPart = parts[1].split(separator: "/", maxSplits: 1).first else { return false }
+        let bounds = boundsPart.split(separator: "-", maxSplits: 1)
+        guard bounds.count == 2,
+              let start = Int64(bounds[0].trimmingCharacters(in: .whitespaces)),
+              let end = Int64(bounds[1].trimmingCharacters(in: .whitespaces)) else { return false }
+        return start == range.offset && end == range.end
     }
 
     func urlSession(

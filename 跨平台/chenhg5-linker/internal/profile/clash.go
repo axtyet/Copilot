@@ -521,10 +521,11 @@ func clashGroup(g map[string]any) (Group, []ImportWarning) {
 		grp.Interval = fmt.Sprintf("%ds", iv)
 	}
 	if grp.Type != GroupLoadBalance && grp.Type != GroupSmart {
-		grp.Tolerance = clashInt(g["tolerance"])
+		// The core takes 0 to 65535 ms.
+		grp.Tolerance = min(max(clashInt(g["tolerance"]), 0), 65535)
 	}
 	if grp.Type == GroupFallback || grp.Type == GroupSmart {
-		grp.Timeout = clashInt(g["timeout"]) // milliseconds, as Linker's
+		grp.Timeout = max(clashInt(g["timeout"]), 0) // milliseconds, as Linker's
 	}
 	if f, ok := g["filter"].(string); ok && f != "" {
 		grp.Filter = f

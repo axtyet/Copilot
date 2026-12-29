@@ -45,6 +45,10 @@ type PluginService interface {
 	Uninstall(ctx context.Context, id string) ([]plugin.CatalogItem, error)
 	// GetSettings 读插件设置（secret 掩码）。
 	GetSettings(ctx context.Context, id string) (PluginSettingsResult, error)
+	// PluginSetting 读单个插件设置键的裸值（不做掩码、不做前缀补全）：
+	// 内置插件读 settings 表 `plugin.<id>.<key>`；外部插件直接读磁盘 settings.json。
+	// 停用插件也能读。不存在 / 坏 JSON / 键缺失 ⇒ ("", false)。
+	PluginSetting(ctx context.Context, pluginID, key string) (string, bool)
 	// PutSettings 写插件设置；值为掩码 = 不改这一项。
 	PutSettings(ctx context.Context, id string, values map[string]string) (PluginSettingsResult, error)
 	// TestAction 让动作自己发一条测试（Bark「发送测试推送」）。
@@ -112,6 +116,9 @@ type pluginService struct {
 	sitesProvider func() SiteCredentialService
 	// grants 插件授权（K0 · F3，迁移 51 的 plugin_grants 表）。nil = 退回「声明即放行」的旧行为。
 	grants repository.PluginGrantRepository
+	// netHosts 插件用户显式放行主机（迁移 82 的 plugin_net_user_hosts 表）。
+	// nil = 该部署没接这块（读写回 ErrPluginNetHostStoreUnavailable）。
+	netHosts repository.PluginNetHostRepository
 	// tasks 异步任务调度器（P4-3）。nil = 该部署不接任务存储。
 	tasks *TaskManager
 	// providers Provider 注册表宿主侧（P4-4）。nil = 只读清单、不落选择。
@@ -247,7 +254,11 @@ func (s *pluginService) PluginNet(ctx context.Context, pluginID string, req Plug
 
 // newPluginNetService 代抓服务的统一构造（构造函数与懒建走同一份配置）。
 func (s *pluginService) newPluginNetService() *PluginNetService {
-	netOpts := []PluginNetOption{WithPluginNetAuthorizer(s.authorizePluginNet)}
+	netOpts := []PluginNetOption{
+		WithPluginNetAuthorizer(s.authorizePluginNet),
+		WithPluginNetUserHostsProvider(s.listUserHostsForNet),
+		WithPluginNetPermissionProbe(s.permissionGranted),
+	}
 	if s.netClientFactory != nil {
 		netOpts = append(netOpts, WithPluginNetClientFactory(s.netClientFactory))
 	}
@@ -264,6 +275,90 @@ func (s *pluginService) PluginCredentials(ctx context.Context, pluginID string) 
 		return nil, err
 	}
 	return s.siteCredentialValues(ctx, meta)
+}
+
+// PluginNetHostsResult 插件网络代抓的主机允许集：声明主机（manifest 后缀）+ 用户显式主机（完整 origin）。
+type PluginNetHostsResult struct {
+	DeclaredHosts []string `json:"declaredHosts"`
+	UserHosts     []string `json:"userHosts"`
+}
+
+// NetHosts 返回某插件的声明主机与用户显式放行主机（GET /api/plugins/:id/net/hosts）。
+// 仓储未接时用户主机返回空列表（读路径不 500）。
+func (s *pluginService) NetHosts(ctx context.Context, pluginID string) (PluginNetHostsResult, error) {
+	meta, err := s.pluginMeta(ctx, pluginID)
+	if err != nil {
+		return PluginNetHostsResult{}, err
+	}
+	result := PluginNetHostsResult{DeclaredHosts: plugin.NormalizeHosts(netDeclaredHosts(meta))}
+	if s.netHosts != nil {
+		hosts, err := s.netHosts.List(ctx, pluginID)
+		if err != nil {
+			return PluginNetHostsResult{}, err
+		}
+		result.UserHosts = hosts
+	}
+	return result, nil
+}
+
+// AddNetHost 给插件新增一条用户显式放行 origin（受控私网）。
+// 插件不存在 / 未声明 network 权限 → 400；origin 非法 → 400；到上限 50 → 409。
+func (s *pluginService) AddNetHost(ctx context.Context, pluginID, rawOrigin string) (PluginNetHostsResult, error) {
+	meta, err := s.pluginMeta(ctx, pluginID)
+	if err != nil {
+		// 计划 §2.5：新增主机时插件不存在也按 400 处理（与“未声明 network 权限”一致）。
+		if errors.Is(err, ErrPluginNotFound) {
+			return PluginNetHostsResult{}, fmt.Errorf("%w: plugin not found", ErrInvalid)
+		}
+		return PluginNetHostsResult{}, err
+	}
+	if !plugin.DeclaresPermission(meta, plugin.PermissionNetwork) {
+		return PluginNetHostsResult{}, ErrInvalid
+	}
+	origin, err := NormalizePluginNetOrigin(rawOrigin)
+	if err != nil {
+		return PluginNetHostsResult{}, err
+	}
+	if s.netHosts == nil {
+		return PluginNetHostsResult{}, ErrPluginNetHostStoreUnavailable
+	}
+	count, err := s.netHosts.Count(ctx, pluginID)
+	if err != nil {
+		return PluginNetHostsResult{}, err
+	}
+	if count >= repository.MaxPluginNetUserHosts {
+		return PluginNetHostsResult{}, ErrPluginNetHostQuota
+	}
+	if err := s.netHosts.Add(ctx, pluginID, origin); err != nil {
+		return PluginNetHostsResult{}, err
+	}
+	return s.NetHosts(ctx, pluginID)
+}
+
+// RemoveNetHost 删除一条用户显式放行 origin；不存在视为幂等成功（返回最新允许集）。
+func (s *pluginService) RemoveNetHost(ctx context.Context, pluginID, rawOrigin string) (PluginNetHostsResult, error) {
+	if _, err := s.pluginMeta(ctx, pluginID); err != nil {
+		return PluginNetHostsResult{}, err
+	}
+	origin, err := NormalizePluginNetOrigin(rawOrigin)
+	if err != nil {
+		return PluginNetHostsResult{}, err
+	}
+	if s.netHosts == nil {
+		return PluginNetHostsResult{}, ErrPluginNetHostStoreUnavailable
+	}
+	if err := s.netHosts.Remove(ctx, pluginID, origin); err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return PluginNetHostsResult{}, err
+	}
+	return s.NetHosts(ctx, pluginID)
+}
+
+// netDeclaredHosts 取 manifest 声明的 network.hosts 原始切片（未归一化，交给 NormalizeHosts）。
+func netDeclaredHosts(meta plugin.Meta) []string {
+	if meta.Network == nil {
+		return nil
+	}
+	return meta.Network.Hosts
 }
 
 // PutPluginCredentials 写一个站点凭证，仅限该插件 manifest.credentialSites 声明过的站点；
@@ -662,6 +757,12 @@ func (s *pluginService) Uninstall(ctx context.Context, id string) ([]plugin.Cata
 			return nil, err
 		}
 	}
+	// ③'' 清该插件的用户显式放行主机（迁移 82）：卸载后不留受控私网放行残留。
+	if s.netHosts != nil {
+		if _, err := s.netHosts.DeleteAll(ctx, id); err != nil {
+			return nil, err
+		}
+	}
 	// 清该插件的异步任务记录（审查 F1 P2-1：重装同名插件不应看到旧任务）。
 	if s.tasks != nil {
 		if err := s.tasks.DeletePluginTasks(ctx, id); err != nil {
@@ -751,6 +852,26 @@ func (s *pluginService) GetSettings(ctx context.Context, id string) (PluginSetti
 		values[key] = setting.Value
 	}
 	return PluginSettingsResult{Values: values}, nil
+}
+
+// PluginSetting 读单个裸键设置（不掩码、不补前缀），供同步源新增订阅路由等宿主通用能力判断开关。
+// 内置插件读 settings 表 `plugin.<id>.<key>`；外部插件直接读磁盘 settings.json（停用也能读）。
+func (s *pluginService) PluginSetting(ctx context.Context, pluginID, key string) (string, bool) {
+	pluginID = strings.TrimSpace(pluginID)
+	key = strings.TrimSpace(key)
+	if pluginID == "" || key == "" {
+		return "", false
+	}
+	if s.isExternal(pluginID) {
+		values := s.host.readSettingsFile(pluginID)
+		v, ok := values[key]
+		return v, ok
+	}
+	setting, err := s.settings.Get(ctx, settingsPrefix(pluginID)+key)
+	if err != nil || setting == nil {
+		return "", false
+	}
+	return setting.Value, true
 }
 
 // remoteSecretKeys 该插件 secret 字段的**裸键**（外部插件的设置值不带 plugin.<id>. 前缀）。
@@ -1151,7 +1272,7 @@ func isSettingsSurface(surface plugin.Surface) bool {
 // invokeKindHostOps 是 hostOps 结果渲染方式的 Kind（v2 §4.2）。
 const invokeKindHostOps = "hostOps"
 
-// hostOp 是插件 hostOps 结果里的一条写操作（v2 §4.3.1 白名单：feed.updateUrl / feed.merge）。
+// hostOp 是插件 hostOps 结果里的一条写操作（白名单：feed.updateUrl / feed.merge）。
 // 字段形状与前端 HostOp 类型、插件返回 JSON 对齐。
 type hostOp struct {
 	Op           string `json:"op"`
@@ -1169,13 +1290,10 @@ type hostOpsReceipt struct {
 }
 
 // executeHostOps 在宿主侧执行插件返回的 hostOps 写操作（feed.updateUrl / feed.merge）。
-// 权限门取命中 Contribution 的 RequirePermissions（动作级，§3.4/§4.3.1）：未声明 feeds:write 直接拒绝
-// （§九-6 负例）；写能力必须由宿主 feed-service 执行，插件进程只出 JSON、绝不直接写库。
+// 权限门取命中 Contribution 的 RequirePermissions（动作级，§3.4/§4.3.1）：未声明 feeds:write 直接拒绝；
+// 写能力必须由宿主 feed-service 执行，插件进程只出 JSON、绝不直接写库。
 // 返回的 InvokeResult 仍是 Kind=hostOps，但 Payload 换成执行回执 {ok,applied,errors}。
 func (s *pluginService) executeHostOps(ctx context.Context, contribution plugin.Contribution, result plugin.InvokeResult) (plugin.InvokeResult, error) {
-	if !hasPermission(contribution.RequirePermissions, permFeedsWrite) {
-		return plugin.InvokeResult{}, fmt.Errorf("%w: 动作 %s 未声明 %s", ErrPluginHostOpsForbidden, contribution.Action, permFeedsWrite)
-	}
 	if s.feedHost == nil {
 		return plugin.InvokeResult{}, ErrPluginHostOpsUnavailable
 	}
@@ -1186,6 +1304,9 @@ func (s *pluginService) executeHostOps(ctx context.Context, contribution plugin.
 		if err := json.Unmarshal(result.Payload, &payload); err != nil {
 			return plugin.InvokeResult{}, fmt.Errorf("%w: hostOps 载荷解析失败: %v", ErrInvalid, err)
 		}
+	}
+	if !hasPermission(contribution.RequirePermissions, permFeedsWrite) {
+		return plugin.InvokeResult{}, fmt.Errorf("%w: 动作 %s 未声明 %s", ErrPluginHostOpsForbidden, contribution.Action, permFeedsWrite)
 	}
 	applied := 0
 	errs := make([]string, 0)
@@ -1221,7 +1342,9 @@ func (s *pluginService) executeHostOps(ctx context.Context, contribution plugin.
 	if !ok {
 		level = "error"
 	}
-	return plugin.InvokeResult{Kind: invokeKindHostOps, Payload: raw, Level: level, Refresh: []string{"feeds"}}, nil
+	return plugin.InvokeResult{
+		Kind: invokeKindHostOps, Payload: raw, Message: result.Message, Level: level, Refresh: []string{"feeds"},
+	}, nil
 }
 
 // hasPermission 判断权限切片里是否含某权限（去空白，大小写敏感）。

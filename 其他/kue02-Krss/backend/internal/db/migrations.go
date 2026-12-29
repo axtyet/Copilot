@@ -1386,6 +1386,309 @@ func runMigrations(db *sql.DB) error {
 		return fmt.Errorf("migrate favorite cookie accounts: %w", err)
 	}
 
+	// Migration 81: 同步源通用设施（sync.source，插件化 Miniflux 地基）。
+	// 四张表：游标/状态、远端 feed ↔ 本地 feed 映射、远端 entry ↔ 本地 entry 映射、用户状态回写 outbox。
+	// 映射表对 feeds/entries 声明 ON DELETE CASCADE：删除订阅 / 清理条目缓存时映射与 outbox 自动联动清理，
+	// 不留悬挂行。全部 CREATE TABLE IF NOT EXISTS，幂等。
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS plugin_sync_state (
+			plugin_id       TEXT PRIMARY KEY,
+			cursor          TEXT NOT NULL DEFAULT '',
+			last_sync_at    TEXT NOT NULL DEFAULT '',
+			last_attempt_at TEXT NOT NULL DEFAULT '',
+			last_error      TEXT NOT NULL DEFAULT '',
+			last_warning    TEXT NOT NULL DEFAULT '',
+			updated_at      TEXT NOT NULL DEFAULT ''
+		)
+	`); err != nil {
+		return fmt.Errorf("create plugin_sync_state table: %w", err)
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS plugin_sync_feeds (
+			plugin_id       TEXT NOT NULL,
+			remote_feed_key TEXT NOT NULL,
+			feed_id         INTEGER NOT NULL,
+			created_at      TEXT NOT NULL,
+			PRIMARY KEY (plugin_id, remote_feed_key),
+			UNIQUE (feed_id),
+			FOREIGN KEY (feed_id) REFERENCES feeds(id) ON DELETE CASCADE
+		)
+	`); err != nil {
+		return fmt.Errorf("create plugin_sync_feeds table: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_plugin_sync_feeds_plugin ON plugin_sync_feeds(plugin_id)`); err != nil {
+		return fmt.Errorf("create plugin_sync_feeds index: %w", err)
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS plugin_sync_entries (
+			plugin_id        TEXT NOT NULL,
+			remote_entry_key TEXT NOT NULL,
+			entry_id         INTEGER NOT NULL,
+			feed_id          INTEGER NOT NULL,
+			created_at       TEXT NOT NULL,
+			remote_read      INTEGER NOT NULL DEFAULT 0,
+			remote_starred   INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (plugin_id, remote_entry_key),
+			FOREIGN KEY (entry_id) REFERENCES entries(id) ON DELETE CASCADE,
+			FOREIGN KEY (feed_id) REFERENCES feeds(id) ON DELETE CASCADE
+		)
+	`); err != nil {
+		return fmt.Errorf("create plugin_sync_entries table: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_plugin_sync_entries_plugin_feed ON plugin_sync_entries(plugin_id, feed_id)`); err != nil {
+		return fmt.Errorf("create plugin_sync_entries index: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_plugin_sync_entries_plugin_entry ON plugin_sync_entries(plugin_id, entry_id)`); err != nil {
+		return fmt.Errorf("create plugin_sync_entries entry index: %w", err)
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS plugin_sync_outbox (
+			plugin_id  TEXT NOT NULL,
+			entry_id   INTEGER NOT NULL,
+			action     TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			attempts   INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (plugin_id, entry_id),
+			FOREIGN KEY (entry_id) REFERENCES entries(id) ON DELETE CASCADE
+		)
+	`); err != nil {
+		return fmt.Errorf("create plugin_sync_outbox table: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_plugin_sync_outbox_plugin ON plugin_sync_outbox(plugin_id)`); err != nil {
+		return fmt.Errorf("create plugin_sync_outbox index: %w", err)
+	}
+
+	// Migration 82: 插件网络代抓的「用户显式放行主机」（受控私网）。
+	// manifest.network.hosts 是插件声明的主机后缀；这张表存用户在插件页显式新增的完整 origin
+	// （scheme://host[:port]），仅用于放行解析到 loopback / 私网 / 链路本地 / ULA 的目标；
+	// 云元数据地址永远不在放行范围内。卸载插件时按 plugin_id 级联清理。
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS plugin_net_user_hosts (
+			plugin_id  TEXT NOT NULL,
+			origin     TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (plugin_id, origin)
+		)
+	`); err != nil {
+		return fmt.Errorf("create plugin_net_user_hosts table: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_plugin_net_user_hosts_plugin ON plugin_net_user_hosts(plugin_id)`); err != nil {
+		return fmt.Errorf("create plugin_net_user_hosts index: %w", err)
+	}
+
+	// Migration 83: outbox 拆成 status / star 两维度独立排队。
+	// 旧 PK (plugin_id, entry_id) 让同一条目先已读再星标（或反向）互相覆盖，未发出的维度永远不回写；
+	// 新表 PK (plugin_id, entry_id, kind)，kind ∈ status|star，action 在 kind 内 last-wins。
+	// 事务内重建表并保留旧库已有行（按 action 归 kind），级联删除约束保留；检测到 kind 列已存在则跳过，幂等。
+	if err := migrateOutboxSplitKind(db); err != nil {
+		return fmt.Errorf("migrate outbox split kind: %w", err)
+	}
+
+	// Migration 84: feeds 增 sync_fields 列（同步源托管订阅的额外字段 id → 原始文本值，JSON）。
+	// 旧行 NULL ⇒ 仓储层读成 nil；宿主不解析内容，只原样透传。幂等。
+	if err := addColumnIfMissing(db, "feeds", "sync_fields", "ALTER TABLE feeds ADD COLUMN sync_fields TEXT"); err != nil {
+		return fmt.Errorf("add feeds.sync_fields column: %w", err)
+	}
+
+	// Migration 85: 同步条目映射改为通用多对一（同一本地 entry 可被同一插件多个远端 entry key 映射）。
+	// 重建 plugin_sync_entries：去掉 UNIQUE(entry_id)，新增 remote_read/remote_starred（各别名最近一次已知远端状态，
+	// 从 entries.read/starred 回填），保留级联外键，补 (plugin_id, entry_id) 索引。
+	// 检测到 remote_read 列已存在则整体跳过（幂等）；清空游标只发生在真正重建的那一次。
+	if err := migrateSyncEntriesMultiAlias(db); err != nil {
+		return fmt.Errorf("migrate sync entries multi alias: %w", err)
+	}
+
+	// Migration 86: 同步源脱离记录（本地托管订阅转换为本地 RSS 后的 durable exclusion）。
+	// 记录 plugin_id + remote_feed_key + feed_id：对账时同 remote key 直接忽略、同 URL 不接管、
+	// 远端缺失不删除本地订阅；local feed 删除时随外键级联清理。幂等（CREATE TABLE IF NOT EXISTS）。
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS plugin_sync_detached_feeds (
+			plugin_id       TEXT NOT NULL,
+			remote_feed_key TEXT NOT NULL,
+			feed_id         INTEGER NOT NULL,
+			detached_at     TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (plugin_id, remote_feed_key),
+			UNIQUE (feed_id),
+			FOREIGN KEY (feed_id) REFERENCES feeds(id) ON DELETE CASCADE
+		)
+	`); err != nil {
+		return fmt.Errorf("create plugin_sync_detached_feeds table: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_plugin_sync_detached_feeds_plugin ON plugin_sync_detached_feeds(plugin_id)`); err != nil {
+		return fmt.Errorf("create plugin_sync_detached_feeds index: %w", err)
+	}
+
+	// Migration 87: 轻量订阅元数据同步的独立状态列（last_feeds_sync_at / last_feeds_error）。
+	// 与整轮 pull 的 last_sync_at / last_error / cursor / last_attempt_at 完全独立：
+	// 轻量同步成功只推进 last_feeds_sync_at，失败只写 last_feeds_error，不污染主同步状态。幂等。
+	if err := addColumnIfMissing(db, "plugin_sync_state", "last_feeds_sync_at", "ALTER TABLE plugin_sync_state ADD COLUMN last_feeds_sync_at TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("add plugin_sync_state.last_feeds_sync_at column: %w", err)
+	}
+	if err := addColumnIfMissing(db, "plugin_sync_state", "last_feeds_error", "ALTER TABLE plugin_sync_state ADD COLUMN last_feeds_error TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("add plugin_sync_state.last_feeds_error column: %w", err)
+	}
+
+	return nil
+}
+
+// migrateSyncEntriesMultiAlias 重建 plugin_sync_entries 支持多对一映射（见 Migration 85 注释）。
+// 已迁移库（remote_read 列存在）直接返回；旧库在事务内重建并回填远端状态，同时一次性清空同步游标，
+// 让下次同步对当前数据做首轮全量拉取，补建历史被跳过的重复映射。
+func migrateSyncEntriesMultiAlias(db *sql.DB) error {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('plugin_sync_entries')`)
+	if err != nil {
+		return fmt.Errorf("inspect sync entries columns: %w", err)
+	}
+	hasRemoteState := false
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan sync entries column: %w", err)
+		}
+		if name == "remote_read" {
+			hasRemoteState = true
+		}
+	}
+	rows.Close()
+	if hasRemoteState {
+		return nil
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin sync entries multi-alias migration: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`
+		CREATE TABLE plugin_sync_entries_new (
+			plugin_id        TEXT NOT NULL,
+			remote_entry_key TEXT NOT NULL,
+			entry_id         INTEGER NOT NULL,
+			feed_id          INTEGER NOT NULL,
+			created_at       TEXT NOT NULL,
+			remote_read      INTEGER NOT NULL DEFAULT 0,
+			remote_starred   INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (plugin_id, remote_entry_key),
+			FOREIGN KEY (entry_id) REFERENCES entries(id) ON DELETE CASCADE,
+			FOREIGN KEY (feed_id) REFERENCES feeds(id) ON DELETE CASCADE
+		)
+	`); err != nil {
+		return fmt.Errorf("create sync_entries_new table: %w", err)
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO plugin_sync_entries_new
+			(plugin_id, remote_entry_key, entry_id, feed_id, created_at, remote_read, remote_starred)
+		SELECT m.plugin_id, m.remote_entry_key, m.entry_id, m.feed_id, m.created_at,
+			COALESCE(e.read, 0), COALESCE(e.starred, 0)
+		FROM plugin_sync_entries m
+		LEFT JOIN entries e ON e.id = m.entry_id
+	`); err != nil {
+		return fmt.Errorf("copy sync entries rows: %w", err)
+	}
+	// 旧表索引随表删除；先显式 DROP 已知索引，避免重建后的索引名冲突。
+	if _, err := tx.Exec(`DROP INDEX IF EXISTS idx_plugin_sync_entries_plugin_feed`); err != nil {
+		return fmt.Errorf("drop old sync_entries feed index: %w", err)
+	}
+	if _, err := tx.Exec(`DROP INDEX IF EXISTS idx_plugin_sync_entries_plugin_entry`); err != nil {
+		return fmt.Errorf("drop old sync_entries entry index: %w", err)
+	}
+	if _, err := tx.Exec(`DROP TABLE plugin_sync_entries`); err != nil {
+		return fmt.Errorf("drop old sync_entries table: %w", err)
+	}
+	if _, err := tx.Exec(`ALTER TABLE plugin_sync_entries_new RENAME TO plugin_sync_entries`); err != nil {
+		return fmt.Errorf("rename sync_entries_new: %w", err)
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_plugin_sync_entries_plugin_feed ON plugin_sync_entries(plugin_id, feed_id)`); err != nil {
+		return fmt.Errorf("recreate sync_entries feed index: %w", err)
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_plugin_sync_entries_plugin_entry ON plugin_sync_entries(plugin_id, entry_id)`); err != nil {
+		return fmt.Errorf("recreate sync_entries entry index: %w", err)
+	}
+	// 一次性清空游标：让下次同步做首轮全量拉取，补建历史被唯一约束跳过的重复 key 映射并自愈。
+	// 仅在本次真正重建表的分支执行；已迁移库重复 Migrate/重启不会再清空游标。
+	if _, err := tx.Exec(`UPDATE plugin_sync_state SET cursor = ''`); err != nil {
+		return fmt.Errorf("reset sync state cursor: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit sync entries multi-alias migration: %w", err)
+	}
+	return nil
+}
+
+// migrateOutboxSplitKind 重建 plugin_sync_outbox：新增 kind 维度列与三元组主键。
+// 已有行按 action 归 kind（read/unread→status，star/unstar→star）；检测到 kind 列已存在直接跳过。
+func migrateOutboxSplitKind(db *sql.DB) error {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('plugin_sync_outbox')`)
+	if err != nil {
+		return fmt.Errorf("inspect outbox columns: %w", err)
+	}
+	hasKind := false
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan outbox column: %w", err)
+		}
+		if name == "kind" {
+			hasKind = true
+		}
+	}
+	rows.Close()
+	if hasKind {
+		return nil
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin outbox kind migration: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`
+		CREATE TABLE plugin_sync_outbox_new (
+			plugin_id  TEXT NOT NULL,
+			entry_id   INTEGER NOT NULL,
+			kind       TEXT NOT NULL,
+			action     TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			attempts   INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (plugin_id, entry_id, kind),
+			FOREIGN KEY (entry_id) REFERENCES entries(id) ON DELETE CASCADE
+		)
+	`); err != nil {
+		return fmt.Errorf("create outbox_new table: %w", err)
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO plugin_sync_outbox_new (plugin_id, entry_id, kind, action, created_at, updated_at, attempts, last_error)
+		SELECT plugin_id, entry_id,
+			CASE WHEN action IN ('star', 'unstar') THEN 'star' ELSE 'status' END,
+			action, created_at, updated_at, attempts, last_error
+		FROM plugin_sync_outbox
+	`); err != nil {
+		return fmt.Errorf("copy outbox rows: %w", err)
+	}
+	// 旧表删除时其索引一并移除；先显式 DROP 旧索引，避免重建后的索引名冲突。
+	if _, err := tx.Exec(`DROP INDEX IF EXISTS idx_plugin_sync_outbox_plugin`); err != nil {
+		return fmt.Errorf("drop old outbox index: %w", err)
+	}
+	if _, err := tx.Exec(`DROP TABLE plugin_sync_outbox`); err != nil {
+		return fmt.Errorf("drop old outbox table: %w", err)
+	}
+	if _, err := tx.Exec(`ALTER TABLE plugin_sync_outbox_new RENAME TO plugin_sync_outbox`); err != nil {
+		return fmt.Errorf("rename outbox_new: %w", err)
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_plugin_sync_outbox_plugin ON plugin_sync_outbox(plugin_id)`); err != nil {
+		return fmt.Errorf("recreate outbox index: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit outbox kind migration: %w", err)
+	}
 	return nil
 }
 

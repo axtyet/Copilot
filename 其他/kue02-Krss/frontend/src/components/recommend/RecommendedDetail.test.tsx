@@ -20,21 +20,35 @@ vi.mock("@/hooks/useFeeds", () => ({
 }));
 
 vi.mock("@/components/video", () => ({
-  VideoDetail: (props: { entryId: string; readDecisionView?: string }) => (
+  VideoDetail: (props: {
+    entryId: string;
+    readDecisionView?: string;
+    pageActive?: boolean;
+    arrivedBySwitch?: boolean;
+  }) => (
     <div
       data-testid="video-detail"
       data-entry-id={props.entryId}
       data-read-decision-view={props.readDecisionView}
+      data-page-active={String(props.pageActive)}
+      data-arrived-switch={String(props.arrivedBySwitch)}
     />
   ),
 }));
 
 vi.mock("@/components/podcast", () => ({
-  PodcastDetail: (props: { entryId: string; readDecisionView?: string }) => (
+  PodcastDetail: (props: {
+    entryId: string;
+    readDecisionView?: string;
+    pageActive?: boolean;
+    arrivedBySwitch?: boolean;
+  }) => (
     <div
       data-testid="podcast-detail"
       data-entry-id={props.entryId}
       data-read-decision-view={props.readDecisionView}
+      data-page-active={String(props.pageActive)}
+      data-arrived-switch={String(props.arrivedBySwitch)}
     />
   ),
 }));
@@ -44,12 +58,16 @@ vi.mock("@/components/entry-content/EntryContent", () => ({
     entryId: string;
     contentType?: string;
     readDecisionView?: string;
+    pageActive?: boolean;
+    arrivedBySwitch?: boolean;
   }) => (
     <div
       data-testid="entry-content-detail"
       data-entry-id={props.entryId}
       data-content-type={props.contentType}
       data-read-decision-view={props.readDecisionView}
+      data-page-active={String(props.pageActive)}
+      data-arrived-switch={String(props.arrivedBySwitch)}
     />
   ),
 }));
@@ -156,4 +174,35 @@ describe("RecommendedDetail —— 按条目所属订阅类型复用对应视图
       unmount();
     }
   });
+});
+
+describe("RecommendedDetail —— Pager 邻页状态透传", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    readDecisionState.recommended = "clickOnly";
+  });
+
+  it.each(["video", "podcast", "article"] as const)(
+    "%s 条目把 pageActive / arrivedBySwitch 透传给具体详情组件",
+    async (kind) => {
+      setup(kind);
+      render(
+        <RecommendedDetail
+          entryId="e1"
+          pageActive={false}
+          arrivedBySwitch
+          onBack={() => undefined}
+        />,
+      );
+      const detail = await screen.findByTestId(
+        kind === "video"
+          ? "video-detail"
+          : kind === "podcast"
+            ? "podcast-detail"
+            : "entry-content-detail",
+      );
+      expect(detail.getAttribute("data-page-active")).toBe("false");
+      expect(detail.getAttribute("data-arrived-switch")).toBe("true");
+    },
+  );
 });

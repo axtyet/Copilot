@@ -40,7 +40,7 @@ Linker brings desktop controls and agent automation to the same proxy engine. Se
 | **Let an agent help** | Use the same engine through the CLI, local HTTP API, MCP server and installable skill, with structured output and dry-run support. Or ask the [built-in AI assistant](docs/assistant.md) with your own API key: it explains routes and suggests changes you apply. |
 | **Separate browser profiles** | An optional Dia/Chromium extension pins an independent profile to a node and checks a website before opening it. |
 
-**Protocols:** VLESS (REALITY / Vision), VMess, Shadowsocks (including 2022 and supported plugins), Trojan, Hysteria2, TUIC, SOCKS5 and HTTP(S). Transports include WebSocket, gRPC, HTTP/2 and HTTPUpgrade, with uTLS fingerprints. See the [profile reference](docs/profile.md) for configuration details and limitations.
+**Protocols:** VLESS (REALITY / Vision), VMess, Shadowsocks (including 2022 and supported plugins), Trojan, Hysteria2, TUIC, Mieru, SOCKS5 and HTTP(S), and any of SOCKS5, HTTP, SSH or Shadowsocks over a DNS tunnel (DNSTT, for networks where only DNS works; `slipnet://` links import). Transports include WebSocket, gRPC, HTTP/2 and HTTPUpgrade, with uTLS fingerprints. See the [profile reference](docs/profile.md) for configuration details and limitations.
 
 ## Download
 
@@ -58,7 +58,7 @@ It prints the commit and workflow run the file came from; an error means the fil
 | **Linux · x64 / ARM64 (Fedora)** | `Linker_<version>_linux_<arch>.rpm` | `sudo dnf install ./Linker_<version>_linux_<arch>.rpm`. Includes the `linker` CLI; updates come as new packages. Enhanced mode is not yet verified on Fedora (see below). |
 | **Linux · x64 / ARM64 (any distribution)** | `Linker_<version>_linux_<arch>.AppImage` | `chmod +x` it and run it; it updates itself. Use the CLI archive for `linker` on your `PATH`. |
 | **OpenWrt routers · arm64 / armv7 / x86-64** | `linker_<version>_openwrt_<arch>.ipk` (OpenWrt 24.10 and older) or `.apk` (25.12 and later) | `opkg install` or `apk add` it on the router: it proxies the whole LAN. See [Linker on OpenWrt](docs/openwrt.md). |
-| **Android · phones and tablets (8.0 or newer)** | `Linker_<version>_android_arm64-v8a.apk` | Download it on the phone and open it to install (allow installs from your browser or file manager when asked). `_android_universal.apk` runs on any device. Linker runs as a VPN; newer APKs install over older ones and keep your lines. See [Linker for Android](android/README.md). |
+| **Android · phones and tablets (8.0 or newer)** | [`Linker_<version>_android_arm64-v8a.apk`](https://github.com/chenhg5/linker/releases?q=%22Linker+for+Android%22&expanded=true) | Download it on the phone and open it to install (allow installs from your browser or file manager when asked). `_android_universal.apk` also runs on Intel (x86_64) devices. Linker runs as a VPN; newer APKs install over older ones and keep your lines. See [Linker for Android](android/README.md). |
 | **iPhone and iPad** | TestFlight (beta) | Not on the App Store yet. Ask for a TestFlight invitation in the [Telegram group](https://t.me/+drzztMGCujJkYjY1). |
 | **Linux server (no desktop) · x64 / ARM64** | `linker_<version>_linux_<arch>.tar.gz` | `sudo ./linker-linux-<arch> server install`: a systemd service you manage from a browser. See [Linker on a Linux server](docs/linux-server.md). |
 | **CLI · macOS / Windows / Linux** | `linker_<version>_<os>_<arch>` archives | Extract the binary and put it on your `PATH`. It does not update with the app: when it is much older than the app, commands say so on stderr. |
@@ -174,6 +174,7 @@ This is **best-effort session guarding, not a zero-leak firewall**. Manually ope
 | [Terminology](docs/terminology.md) | The words the app uses, in English, Simplified and Traditional Chinese, Russian and Persian. |
 | [Browser extension](browser-extension/README.md) | Install, configure and test the launcher. |
 | [Architecture](docs/research-architecture.md) | Design and engineering background. |
+| [Versioning and releases](docs/versioning.md) | Version lines, what each number means, compatibility promises and the release checklist. |
 | [Changelog](CHANGELOG.md) | Release contents and compatibility notes. |
 
 <details>

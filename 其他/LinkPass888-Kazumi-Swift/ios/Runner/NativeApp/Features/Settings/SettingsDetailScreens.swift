@@ -1215,6 +1215,7 @@ private struct UpdateScheduleSheet: View {
                     }
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("通知排程")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable {

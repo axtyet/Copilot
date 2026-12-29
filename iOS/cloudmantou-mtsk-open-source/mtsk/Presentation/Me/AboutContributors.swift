@@ -35,7 +35,7 @@ struct AboutHero<Content: View>: View {
                         let dark = scheme == .dark
                         let width = geo.size.width
                         ZStack {
-                            Image(dark ? "ReaderPaperYelanInk" : "ReaderPaperYelanDay")
+                            Image(dark ? "ReaderPaperYelanNight" : "ReaderPaperYelanDay")
                                 .resizable().scaledToFill()
                                 .frame(width: width, height: geo.size.height, alignment: .center)
                                 .clipped().opacity(profile ? 0.46 : 0.76)

@@ -221,6 +221,21 @@ export function formatClockTime(ms: number): string {
 }
 
 /**
+ * 「日期 + 时刻」合成一段（如「12月24日 10:05」）。
+ * 推荐视图混排里的通知卡没有日期分段头，顶行时间要自带日期：
+ * 中文按阿拉伯数字月日 + HH:MM（与通知原生视图「日期分段 + 卡内 HH:MM」同口径），
+ * 其它语言用本地化的短月日 + HH:MM；locale 缺省按中文处理。
+ */
+export function formatDateTimeCompact(ms: number, locale?: string): string {
+  const date = new Date(ms);
+  const isZh = !locale || locale.toLowerCase().startsWith("zh");
+  const day = isZh
+    ? `${date.getMonth() + 1}月${date.getDate()}日`
+    : date.toLocaleDateString(locale, { month: "short", day: "numeric" });
+  return `${day} ${formatClockTime(ms)}`;
+}
+
+/**
  * 日期分隔 / 每天粒度的标注（用户 9-24）：要能一眼读出「几月几号」，所以带上星期；
  * 格式按用户 9-25 的要求用阿拉伯数字「9月7日 周一」（不要「九月六日」这种中文数字）；
  * 今天/昨天在最前面带相对词（「今天 · 9月25日 周五」），吸顶时既知道哪天也知道几号。

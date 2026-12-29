@@ -20,7 +20,7 @@ import type { ProxyDomainMemoryItem } from "@/types/api";
 import { cn } from "@/lib/utils";
 import { showToast } from "@/stores/toast-store";
 import { Button, Input } from "@heroui/react";
-import { ChevronRight, Globe, Network, ShieldCheck } from "lucide-react";
+import { ChevronRight, Globe, Network, Server, ShieldCheck } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -276,20 +276,19 @@ export function NetworkSettings() {
 
   return (
     <div className="space-y-5">
-      {/* 网络栈：IP 协议优先级 */}
+      {/* 网络栈：IP 协议优先级（标题与选择器同一行） */}
       <SectionCard
         icon={<Globe className="size-4" />}
         title={t("settings.ip_stack")}
         description={t("settings.ip_stack_description")}
-      >
-        <div className="px-1 py-2.5">
+        action={
           <SegmentedControl
             value={settings.ipStack}
             onValueChange={handleIPStackChange}
             options={ipStackOptions}
           />
-        </div>
-      </SectionCard>
+        }
+      />
 
       {/* 代理总开关 + 模式 + 智能档记忆 */}
       <SectionCard
@@ -421,6 +420,9 @@ export function NetworkSettings() {
                 configExpanded && "rotate-90",
               )}
             />
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-[var(--radius)] bg-primary/10 text-primary">
+              <Server className="size-4" aria-hidden="true" />
+            </span>
             <span className="shrink-0 text-sm font-semibold text-foreground">
               {t("settings.proxy_config_title")}
             </span>

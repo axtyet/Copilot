@@ -117,8 +117,67 @@ public final class ModulePluginLoader: ObservableObject {
     private var loadedDependencyHandles: [String: UnsafeMutableRawPointer] = [:]
     /// 按需懒加载插件（首屏不阻塞主线程，首次进入对应模块/详情页时再加载）
     private static let lazyOnDemandPluginIDs: Set<String> = ["tvbox-runtime"]
+    /// 延迟加载插件的附加元信息侧表（不改动 GnoixPluginManifest 结构体布局，保持 ABI 兼容）
+    private struct DeferredPluginMeta {
+        let lazyLoad: Bool
+        let targetModuleID: String?
+        let loadingTitle: String?
+    }
+    private var deferredPluginMetaByID: [String: DeferredPluginMeta] = [:]
     private var deferredPlugins: [String: (manifest: GnoixPluginManifest, directory: URL, source: GnoixPluginRecord.Source)] = [:]
+    /// 冷启动轻量预判需要异步重签的常规外部插件 ID（首帧显示后立即后台并发预热，区别于按需懒加载的 tvbox-runtime）
+    private var eagerBackgroundPluginIDs: Set<String> = []
     private var deferredLoadTasks: [String: Task<Bool, Never>] = [:]
+
+    /// 判断插件是否应按需延迟加载（优先读 manifest 可选字段，其次兼容历史 tvbox-runtime）
+    private func isLazyOnDemandPlugin(id: String) -> Bool {
+        if let meta = deferredPluginMetaByID[id] {
+            return meta.lazyLoad
+        }
+        return Self.lazyOnDemandPluginIDs.contains(id)
+    }
+
+    /// 返回指定模块所依赖且当前仍待加载的延迟插件 ID（无则返回 nil）
+    public func pendingDeferredPluginID(forModuleID moduleID: String) -> String? {
+        for (pluginID, _) in deferredPlugins {
+            let target = deferredPluginMetaByID[pluginID]?.targetModuleID
+                ?? (pluginID == "tvbox-runtime" ? GnoixBuiltinModuleID.yingmu : nil)
+            if target == moduleID, isDeferredPluginPending(id: pluginID) {
+                return pluginID
+            }
+        }
+        for (pluginID, _) in deferredLoadTasks {
+            let target = deferredPluginMetaByID[pluginID]?.targetModuleID
+                ?? (pluginID == "tvbox-runtime" ? GnoixBuiltinModuleID.yingmu : nil)
+            if target == moduleID, isDeferredPluginPending(id: pluginID) {
+                return pluginID
+            }
+        }
+        return nil
+    }
+
+    /// 延迟插件加载等待文案
+    public func deferredLoadingTitle(forPluginID id: String) -> String {
+        if let title = deferredPluginMetaByID[id]?.loadingTitle, !title.isEmpty {
+            return title
+        }
+        if id == "tvbox-runtime" {
+            return "正在准备影核运行时…"
+        }
+        if let name = deferredPlugins[id]?.manifest.name ?? records.first(where: { $0.id == id })?.name, !name.isEmpty {
+            return "正在准备 \(name)…"
+        }
+        return "正在准备运行时组件…"
+    }
+
+    /// 触发指定模块依赖的延迟插件在后台异步加载
+    public func ensureDeferredPluginsLoaded(forModuleID moduleID: String) {
+        if let pluginID = pendingDeferredPluginID(forModuleID: moduleID) {
+            Task { [weak self] in
+                _ = await self?.ensureDeferredPluginLoadedAsync(id: pluginID)
+            }
+        }
+    }
 
     /// 查询指定延迟插件是否仍待加载或正在后台加载中
     public func isDeferredPluginPending(id: String) -> Bool {
@@ -552,6 +611,18 @@ public final class ModulePluginLoader: ObservableObject {
             let url = directory.appendingPathComponent(name)
             guard let data = try? Data(contentsOf: url) else { continue }
             if let m = try? JSONDecoder().decode(GnoixPluginManifest.self, from: data) {
+                if let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    let lazyFlag = raw["lazyLoad"] as? Bool
+                    let targetMod = raw["deferredForModuleID"] as? String
+                    let loadingText = raw["deferredLoadingTitle"] as? String
+                    if lazyFlag != nil || targetMod != nil || loadingText != nil {
+                        deferredPluginMetaByID[m.id] = DeferredPluginMeta(
+                            lazyLoad: lazyFlag ?? Self.lazyOnDemandPluginIDs.contains(m.id),
+                            targetModuleID: targetMod,
+                            loadingTitle: loadingText
+                        )
+                    }
+                }
                 return m
             }
         }
@@ -585,15 +656,24 @@ public final class ModulePluginLoader: ObservableObject {
         var outcomes: [GnoixPluginLoadOutcome] = []
         var newRecords: [GnoixPluginRecord] = []
         deferredPlugins.removeAll()
+        eagerBackgroundPluginIDs.removeAll()
 
         for item in discovered.sorted(by: { $0.manifest.id < $1.manifest.id }) {
             let enabled = isPluginEnabled(id: item.manifest.id)
             let outcome: GnoixPluginLoadOutcome
             if !enabled {
                 outcome = .skipped("已禁用")
-            } else if Self.lazyOnDemandPluginIDs.contains(item.manifest.id), loadedHandles[item.manifest.id] == nil {
+            } else if isLazyOnDemandPlugin(id: item.manifest.id), loadedHandles[item.manifest.id] == nil {
                 deferredPlugins[item.manifest.id] = (item.manifest, item.directory, item.source)
                 outcome = .skipped("后台准备中")
+            } else if item.source == .installed,
+                      !requiresBundleEmbedToLoadPlugins,
+                      loadedHandles[item.manifest.id] == nil,
+                      needsAsyncResignOnColdLaunch(manifest: item.manifest, directory: item.directory) {
+                // 避免首帧前在主线程执行全文件 SHA256 与 ZSign 递归重签，转交后台异步加载管线并在首帧后立即预热
+                deferredPlugins[item.manifest.id] = (item.manifest, item.directory, item.source)
+                eagerBackgroundPluginIDs.insert(item.manifest.id)
+                outcome = .skipped("后台重签加载中")
             } else {
                 outcome = load(manifest: item.manifest, directory: item.directory)
             }
@@ -628,6 +708,40 @@ public final class ModulePluginLoader: ObservableObject {
                 _ = await self?.ensureDeferredPluginLoadedAsync(id: id)
             }
         }
+    }
+
+    /// 首帧显示后立即后台预热因证书轮换/首次安装而延后重签的常规外部插件（不影响 tvbox-runtime 等纯按需插件）
+    public func preloadEagerDeferredPluginsInBackground() {
+        let pendingIDs = Array(eagerBackgroundPluginIDs)
+        guard !pendingIDs.isEmpty else { return }
+        eagerBackgroundPluginIDs.removeAll()
+        for id in pendingIDs {
+            Task { [weak self] in
+                _ = await self?.ensureDeferredPluginLoadedAsync(id: id)
+            }
+        }
+    }
+
+    /// 冷启动极轻量预判：仅读取 `.gnoix_sign_stamp` 前缀字段（版本/证书哈希/宿主 BundleID/插件 ID 与版本），
+    /// 不对大二进制计算全文件 SHA256 也不调用 ZSign。若缺少戳记或任一元数据不匹配，则返回 true 交由后台异步重签。
+    private func needsAsyncResignOnColdLaunch(manifest: GnoixPluginManifest, directory: URL) -> Bool {
+        let stampURL = directory.appendingPathComponent(Self.signStampFilename)
+        guard let saved = try? String(contentsOf: stampURL, encoding: .utf8) else {
+            return true
+        }
+        let parts = saved.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "|", omittingEmptySubsequences: false)
+        guard parts.count >= 6, parts[0] == "v6" else {
+            return true
+        }
+        guard let cred = resolvePluginSigningCredentials() else {
+            return true
+        }
+        let certHash = SHA256.hash(data: cred.p12Data).compactMap { String(format: "%02x", $0) }.joined()
+        let hostBundleId = Bundle.main.bundleIdentifier ?? "cn.oily.gnoix"
+        return String(parts[1]) != certHash
+            || String(parts[2]) != hostBundleId
+            || String(parts[3]) != manifest.id
+            || String(parts[4]) != manifest.version
     }
 
     /// 兼容旧同步签名：绝不阻塞主线程，若尚未加载则触发后台异步加载并立即返回当前是否已就绪

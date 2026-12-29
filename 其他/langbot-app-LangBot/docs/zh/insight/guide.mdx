@@ -1,0 +1,58 @@
+---
+title: "LangBot 文档"
+description: "让 AI 在对话里干活。把 AI 助手接进微信、QQ、飞书、钉钉、Slack、Discord 等聊天软件，照看社群、分担团队杂事、回答客户问题。开源，支持自部署或在线使用。"
+---
+
+让 AI 在对话里干活。LangBot 把 AI 助手接进微信、QQ、飞书、钉钉、Slack、Discord 等聊天软件，帮你照看社群、分担团队杂事、回答客户问题。它是开源软件，可以自己部署，也可以直接在线用。
+
+![LangBot Web 管理后台，包含工作流画布、模型配置、监控统计和对话调试](/images/zh/insight/dashboard-overview.png)
+
+## 从这里开始
+
+选聊天软件、选一个 AI、发条消息试试，三步就能跑起来：
+
+| 方式 | 适合谁 | 入口 |
+|---|---|---|
+| 在线使用（推荐） | 不想写代码、不想买服务器，免费版直接用 LangBot Models | [前往 LangBot Cloud](https://cloud.langbot.app) |
+| 自己部署 | 想跑在自己电脑或服务器上，支持一行命令和 Docker | [查看安装指南](/zh/deploy/langbot/one-line) |
+| 让 AI 帮我部署 | 平时用 Claude Code、Codex、Cursor 等编程助手 | [复制给 AI 的提示词](#让-ai-帮你部署和使用) |
+
+## 按目标找文档
+
+- 把 AI 接进我们的群或团队聊天：[配置聊天平台](/zh/usage/platforms/readme)
+- 选一个模型：[配置模型](/zh/usage/models/readme)
+- 用我们自己的资料回答：[使用知识库](/zh/usage/knowledge/readme)
+- 让它定时或按事件做事：[使用工作流](/zh/usage/workflows)
+- 已经有 Dify / n8n / Coze 应用：[查看集成指南](/zh/recipes)
+- 加插件、MCP、Skills：[插件与扩展](/zh/plugin/plugin-intro) · [MCP](/zh/usage/mcp/readme) · [Skills](/zh/usage/skills/readme)
+- 开发插件或参与开发：[插件开发教程](/zh/plugin/dev/tutor) · [核心开发环境](/zh/develop/dev-config)
+
+## 工作流
+
+4.12 新增了工作流（Beta），适合把定时提醒、报名登记、告警转发这类固定步骤搭在画布上自动跑，详见[工作流文档](/zh/usage/workflows)。
+
+<div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "12px" }}>
+<img src="/images/workflows/wf-07-assistant-drafting.png" alt="助手正在搭建工作流" />
+<img src="/images/workflows/wf-02-canvas.png" alt="工作流画布" />
+<img src="/images/workflows/wf-08-test-run.png" alt="试运行" />
+</div>
+
+## 工作区助手
+
+进入工作区后，可以直接在右下角向工作区助手描述目标，它会查看现有的模型、机器人和处理器，需要时从扩展市场安装插件，逐步把机器人创建好并接上。涉及密钥填写和平台扫码的步骤会在配置页完成，最后记得在真实的聊天软件里发一条消息验证回复效果。确认操作、附件和会话记录等细节见[工作区助手](/zh/usage/workspace-assistant)。
+
+## 让 AI 帮你部署和使用
+
+<Tip title="让 AI Agent 帮你部署和使用">
+把下面的提示词复制给你的 AI 助手，它会先读官方文档，再按你的目标和环境操作。
+
+```text
+请先阅读 https://langbot.app/llms.txt ，按照其中的官方指引帮助我部署和使用 LangBot，安装 LangBot CLI，并通过 CLI 配置和管理实例。结合我的目标和环境执行，优先复用已有实例，最后验证目标聊天平台上的真实消息回复。请用中文与我沟通。
+```
+</Tip>
+
+遇到问题时，可以先看[故障排除](/zh/insight/troubleshooting)，或到[社区](/zh/insight/community)交流。
+
+<Info>
+这是 4.0 文档，3.0 文档请访问 [https://v3.langbot.app/docs](https://v3.langbot.app/docs)。
+</Info>

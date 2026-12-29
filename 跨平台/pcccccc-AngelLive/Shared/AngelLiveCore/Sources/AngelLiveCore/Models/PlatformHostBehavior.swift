@@ -74,8 +74,118 @@ public enum PlatformHostBehavior {
     }
 
     static func declaresOnDemand(_ manifest: LiveParsePluginManifest) -> Bool {
-        manifest.hostBehavior?.selectsShortDramaEpisodes == true
-            || VodPluginPolicy.isLongVideoSupported(manifest) || VodPluginPolicy.declaresVodContent(manifest)
+        presentationKind(for: manifest).isOnDemand
+    }
+
+    public static func presentationKind(for manifest: LiveParsePluginManifest) -> PlatformContentPresentationKind {
+        presentationKind(for: manifest.hostBehavior)
+    }
+
+    public static func presentationKind(for hostBehavior: ManifestHostBehavior?) -> PlatformContentPresentationKind {
+        guard let hostBehavior else { return .live }
+        if hostBehavior.selectsShortDramaEpisodes {
+            return .shortDrama
+        }
+        if hostBehavior.contentKind == "longVideo",
+           hostBehavior.episodeSelection == nil || hostBehavior.episodeSelection == "qualityList" {
+            return .longVideo
+        }
+        if hostBehavior.contentKind == "vod" {
+            return .vod
+        }
+        return .live
+    }
+
+    public static func presentationKind(for liveType: LiveType) -> PlatformContentPresentationKind {
+        guard !DirectStreamPlatformIdentity.isDirectStream(liveType),
+              !PlaylistPlatformIdentity.isPlaylist(liveType) else {
+            return .live
+        }
+        return presentationKind(for: behavior(for: liveType))
+    }
+
+    public static func contentCategory(for liveType: LiveType) -> FavoriteContentCategory {
+        presentationKind(for: liveType).favoriteCategory
+    }
+
+    public static func isOnDemand(_ liveType: LiveType) -> Bool {
+        presentationKind(for: liveType).isOnDemand
+    }
+
+    /// 仅当 `liveType` 明确属于当前已安装插件或宿主原生来源时返回权威归类；
+    /// 未安装/未知来源返回 nil，避免覆盖远端或本地持久化的历史分类。
+    public static func installedPluginContentCategory(for liveType: LiveType) -> FavoriteContentCategory? {
+        if DirectStreamPlatformIdentity.isDirectStream(liveType)
+            || PlaylistPlatformIdentity.isPlaylist(liveType) {
+            return .live
+        }
+        guard let platform = SandboxPluginCatalog.platform(for: liveType), !platform.isHostProvided else {
+            return nil
+        }
+        return presentationKind(for: effectiveBehavior(platform)).favoriteCategory
+    }
+
+    /// 两级收藏内容归类：
+    /// 1. 若对应插件当前已安装（或为原生直链/播放列表），始终以已选版本 manifest 为权威真相；
+    /// 2. 若插件已卸载或新设备尚未安装，回退读取持久化 `room.contentCategory`；
+    /// 3. 均不可判定时兜底 `.live`。
+    public static func resolvedContentCategory(for room: LiveModel) -> FavoriteContentCategory {
+        if let authoritative = installedPluginContentCategory(for: room.liveType) {
+            return authoritative
+        }
+        return room.contentCategory ?? .live
+    }
+
+    static func resolvedContentCategory(
+        for room: LiveModel,
+        installedBehaviorForLiveType: (LiveType) -> ManifestHostBehavior??
+    ) -> FavoriteContentCategory {
+        if DirectStreamPlatformIdentity.isDirectStream(room.liveType)
+            || PlaylistPlatformIdentity.isPlaylist(room.liveType) {
+            return .live
+        }
+        if let installedBehavior = installedBehaviorForLiveType(room.liveType) {
+            return presentationKind(for: installedBehavior).favoriteCategory
+        }
+        return room.contentCategory ?? .live
+    }
+
+    public static var hasInstalledShortDramaPlugin: Bool {
+        installedOnDemandCapabilities.contains(.shortDrama)
+    }
+
+    public static var hasInstalledLongVideoPlugin: Bool {
+        installedOnDemandCapabilities.contains(.longVideo)
+    }
+
+    public static var hasInstalledOnDemandPlugin: Bool {
+        !installedOnDemandCapabilities.isEmpty
+    }
+
+    public static var installedOnDemandCapabilities: OnDemandCapabilities {
+        installedOnDemandCapabilities(in: SandboxPluginCatalog.installedPluginMap())
+    }
+
+    /// 只遍历沙盒安装目录。选中版本未声明 hostBehavior 代表直播，不能沿用其他版本的声明。
+    static func installedOnDemandCapabilities(
+        in plugins: [String: SandboxPluginMetadata],
+        selectedKind: (String) -> PlatformContentPresentationKind? = { id in
+            guard let selected = try? LiveParsePlugins.shared.resolveManifest(pluginId: id) else { return nil }
+            return presentationKind(for: selected.manifest)
+        }
+    ) -> OnDemandCapabilities {
+        var result: OnDemandCapabilities = []
+        for metadata in plugins.values {
+            let types = metadata.liveTypes.isEmpty ? [metadata.pluginId] : metadata.liveTypes
+            guard types.contains(where: { raw in
+                guard let type = LiveType(rawValue: raw) else { return false }
+                return !DirectStreamPlatformIdentity.isDirectStream(type) && !PlaylistPlatformIdentity.isPlaylist(type)
+            }) else { continue }
+            let kind = selectedKind(metadata.pluginId) ?? presentationKind(for: metadata.hostBehavior)
+            result.formUnion(OnDemandCapabilities(kind.favoriteCategory))
+            if result == [.shortDrama, .longVideo] { break }
+        }
+        return result
     }
 
     public static func externalRoomURL(for liveType: LiveType, roomId: String, userId: String) -> URL? {
@@ -229,9 +339,15 @@ public enum PlatformHostBehavior {
         return compiled
     }
 
+    private static func effectiveBehavior(_ platform: LiveParseJSPlatform) -> ManifestHostBehavior? {
+        guard let selected = try? LiveParsePlugins.shared.resolveManifest(pluginId: platform.pluginId) else {
+            return platform.hostBehavior
+        }
+        return selected.manifest.hostBehavior
+    }
+
     private static func behavior(for liveType: LiveType) -> ManifestHostBehavior? {
         guard let platform = SandboxPluginCatalog.platform(for: liveType), !platform.isHostProvided else { return nil }
-        let selected = try? LiveParsePlugins.shared.resolveManifest(pluginId: platform.pluginId)
-        return selected?.manifest.hostBehavior ?? platform.hostBehavior
+        return effectiveBehavior(platform)
     }
 }

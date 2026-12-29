@@ -1658,6 +1658,133 @@ void main() {
     },
   );
 
+  testWidgets(
+    'desktop mini player shares the danmaku toggle and waits for video frames',
+    (tester) async {
+      final engine = _FakeEngine();
+      final session = _session(engine);
+      final window = _MiniWindowService(desktop: true);
+      addTearDown(session.close);
+      var settings = AppSettings(danmakuEnabled: false);
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) => _app(
+            session,
+            window,
+            settings,
+            onToggleComments: () => setState(() {
+              settings = settings.copyWith(
+                danmakuEnabled: !settings.danmakuEnabled,
+              );
+            }),
+          ),
+        ),
+      );
+      await _pumpFrames(tester);
+      await _showControls(tester);
+      await session.pause();
+      window.onMiniPlayerRequested?.call();
+      await _pumpFrames(tester);
+      final overlay = find.byType(DanmakuOverlay);
+      expect(overlay, findsNothing);
+      await tester.tap(findMaterialTooltip('开启弹幕'));
+      await _pumpFrames(tester);
+      expect(session.danmakuEnabled, isTrue);
+      expect(
+        tester.widget<DanmakuOverlay>(overlay).controller,
+        same(session.danmaku),
+      );
+      expect(findMaterialTooltip('关闭弹幕').hitTestable(), findsOneWidget);
+      engine.frameReady.value = false;
+      await tester.pump();
+      expect(overlay, findsNothing);
+      engine.frameReady.value = true;
+      await tester.pump();
+      expect(overlay, findsOneWidget);
+      final mini = find.byKey(const ValueKey('mini-player'));
+      await tester.tap(mini);
+      await _pumpSurfaceTap(tester);
+      expect(findMaterialTooltip('关闭弹幕'), findsNothing);
+      expect(overlay, findsOneWidget);
+      await tester.tap(mini);
+      await _pumpSurfaceTap(tester);
+      await tester.tap(findMaterialTooltip('关闭弹幕'));
+      await _pumpFrames(tester);
+      expect(overlay, findsNothing);
+      await tester.tap(findMaterialTooltip('还原播放页'));
+      await _pumpFrames(tester);
+      expect(findMaterialTooltip('开启弹幕'), findsOneWidget);
+      expect(overlay, findsNothing);
+      expect(session.danmakuEnabled, isFalse);
+      expect(session.snapshots.value.desiredPlaying, isFalse);
+      expect(engine.opens, 1);
+      expect(engine.maxSurfaces, 1);
+    },
+  );
+
+  testWidgets(
+    'desktop mini player scales only danmaku and preserves active comments',
+    (tester) async {
+      tester.view.devicePixelRatio = 2;
+      tester.view.physicalSize = const Size(1600, 900);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final engine = _FakeEngine();
+      final session = _session(engine);
+      final window = _MiniWindowService(desktop: true);
+      addTearDown(session.close);
+      await tester.pumpWidget(
+        _app(session, window, AppSettings(danmakuFontScale: 1.2)),
+      );
+      await _pumpFrames(tester);
+      await _showControls(tester);
+      await session.pause();
+      session.danmaku.replaceEvents(const [
+        DanmakuEvent(id: 'active', at: Duration.zero, text: 'active'),
+      ]);
+      session.danmaku.seekConfirmed(const Duration(seconds: 4));
+      await _pumpFrames(tester);
+      final comment = session.danmaku.frame().single.event;
+      final layouts = session.danmaku.textLayoutBuildCount;
+      window.onMiniPlayerRequested?.call();
+      await _pumpFrames(tester);
+
+      Offset paintedUnit(Finder finder) {
+        final box = tester.renderObject<RenderBox>(finder);
+        return box.localToGlobal(const Offset(1, 1)) -
+            box.localToGlobal(Offset.zero);
+      }
+
+      final overlay = find.byType(DanmakuOverlay);
+      for (final (size, scale) in [
+        (const Size(800, 450), 1.0),
+        (const Size(640, 360), 1.0),
+        (const Size(400, 225), .625),
+        (const Size(800, 270), .75),
+        (const Size(320, 480), .5),
+        (const Size(240, 135), .5),
+        (const Size(800, 450), 1.0),
+        (const Size(400, 225), .625),
+      ]) {
+        tester.view.physicalSize = size * tester.view.devicePixelRatio;
+        await _pumpFrames(tester);
+        expect(tester.getSize(overlay), size / scale);
+        expect(paintedUnit(overlay), Offset(scale, scale));
+        expect(paintedUnit(find.byType(VideoSurface)), const Offset(1, 1));
+        expect(findMaterialTooltip('关闭弹幕').hitTestable(), findsOneWidget);
+        expect(session.danmaku.frame().single.event, same(comment));
+        expect(session.danmaku.textLayoutBuildCount, layouts);
+        expect(tester.takeException(), isNull);
+      }
+      await tester.tap(findMaterialTooltip('还原播放页'));
+      await _pumpFrames(tester);
+      expect(paintedUnit(overlay), const Offset(1, 1));
+      expect(session.danmaku.frame().single.event, same(comment));
+      expect(engine.opens, 1);
+      expect(engine.maxSurfaces, 1);
+    },
+  );
+
   for (final desktop in [true, false]) {
     testWidgets(
       'mini player preserves session, pause intent and one surface desktop=$desktop',
@@ -1682,6 +1809,9 @@ void main() {
         if (desktop) {
           await tester.tap(find.byKey(const ValueKey('mini-player')));
           await _pumpSurfaceTap(tester);
+        } else {
+          expect(find.byType(DanmakuOverlay), findsNothing);
+          expect(findMaterialTooltip('关闭弹幕'), findsNothing);
         }
         final seeks = engine.seeks;
         await tester.drag(find.byType(Slider), const Offset(40, 0));
@@ -4964,6 +5094,144 @@ void main() {
       await _pumpFrames(tester);
     },
   );
+
+  testWidgets(
+    'macOS playback window keeps navigation while loading and after failed detail',
+    (tester) async {
+      final pending = Completer<VideoDetail>();
+      final id = _detail.summary.id;
+      var backs = 0, homes = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (_, _) => null,
+          overrides: [
+            videoDetailProvider(id).overrideWith(
+              (_) => pending.isCompleted ? _detail : pending.future,
+            ),
+            relatedVideosProvider(id).overrideWith((_) => const []),
+            videoTagsProvider(id).overrideWith((_) => const []),
+          ],
+          child: InputTestApp(
+            home: Scaffold(
+              body: PlaybackNavigation(
+                replacesWindowButtons: true,
+                onBack: () => backs++,
+                onHome: () => homes++,
+                child: VideoScreen(
+                  id: id,
+                  playerBuilder: (_, _, _) => const Text('ready'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final back = find.byKey(const ValueKey('player-back'));
+      final home = find.byKey(const ValueKey('player-home'));
+      expect(find.text('正在加载视频详情…'), findsOneWidget);
+      await tester.tap(home);
+      expect(homes, 1);
+      pending.completeError(StateError('offline'));
+      await tester.pumpAndSettle();
+      expect(find.text('视频详情加载失败'), findsOneWidget);
+      await tester.tap(back);
+      expect(backs, 1);
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(find.text('ready'), findsOneWidget);
+      expect(back, findsNothing);
+      expect(home, findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
+  for (final casting in [false, true]) {
+    testWidgets(
+      'macOS playback window waits for fullscreen exit before Home (casting=$casting)',
+      (tester) async {
+        final engine = _FakeEngine();
+        final session = _session(engine);
+        addTearDown(session.close);
+        final exit = Completer<void>();
+        final window = _DelayedWindow(exitGate: exit)..gate.complete();
+        final devices = FakeCastDevices()..found = [castDevice('a')];
+        var backs = 0, homes = 0;
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              playbackSessionProvider.overrideWithValue(session),
+              settingsRepositoryProvider.overrideWithValue(_Settings()),
+              castMediaRepositoryProvider.overrideWithValue(FakeCastMedia()),
+              castDeviceRepositoryFactoryProvider.overrideWithValue(
+                () => devices,
+              ),
+            ],
+            child: InputTestApp(
+              home: Scaffold(
+                body: PlaybackNavigation(
+                  replacesWindowButtons: true,
+                  onBack: () => backs++,
+                  onHome: () => homes++,
+                  child: PlaybackPanel(
+                    detail: _detail,
+                    part: _part,
+                    settings: AppSettings(
+                      playerControlsMode: PlayerControlsMode.click,
+                    ),
+                    onToggleComments: () {},
+                    window: window,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await _pumpFrames(tester);
+        final back = find.byKey(const ValueKey('player-back')).hitTestable();
+        final home = find.byKey(const ValueKey('player-home')).hitTestable();
+        expect(back, findsNothing);
+        expect(home, findsNothing);
+        await _showControls(tester);
+        final opens = engine.opens;
+        if (casting) {
+          await tester.tap(findMaterialTooltip('投屏'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('客厅电视 a'));
+          await tester.pumpAndSettle();
+          expect(session.isCastingRemotely, isTrue);
+        }
+        final fullscreen = findMaterialTooltip(casting ? '全屏' : '全屏（F）');
+        expect(tester.getCenter(back).dx, lessThan(tester.getCenter(home).dx));
+        await tester.tap(back);
+        await tester.pump();
+        expect(backs, 1);
+        await tester.tap(fullscreen);
+        await _pumpFrames(tester);
+        expect(window.fullScreen, isTrue);
+        await tester.tap(home);
+        await _pumpFrames(tester);
+        expect(window.exitCalls, 1);
+        expect(homes, 0);
+        exit.complete();
+        await _pumpFrames(tester);
+        expect(window.fullScreen, isFalse);
+        expect(homes, 1);
+        await tester.tap(fullscreen);
+        await _pumpFrames(tester);
+        await tester.tap(back);
+        await _pumpFrames(tester);
+        expect(window.fullScreen, isFalse);
+        expect(backs, 1);
+        expect(homes, 1);
+        expect(engine.opens, opens);
+        expect(engine.maxSurfaces, 1);
+        expect(session.isCastingRemotely, casting);
+        await tester.pumpWidget(const SizedBox());
+        await _pumpFrames(tester);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
+  }
 
   testWidgets(
     'Android small window retains top navigation and fullscreen actions',

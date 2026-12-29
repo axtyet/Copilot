@@ -22,7 +22,8 @@ export type AreaName =
   | "entry.contextmenu"
   | "entry.detail.footer"
   | "entry.list.actions"
-  | "sidebar";
+  | "sidebar"
+  | "feed.edit";
 
 export const UNIFIED_AREAS: readonly AreaName[] = [
   "settings.appearance",
@@ -32,6 +33,7 @@ export const UNIFIED_AREAS: readonly AreaName[] = [
   "entry.detail.footer",
   "entry.list.actions",
   "sidebar",
+  "feed.edit",
 ];
 
 export function isUnifiedArea(value: string): value is AreaName {

@@ -103,6 +103,16 @@ func TestInstallPackage_RejectsUnknownPermissionWord(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestInstallPackage_RejectsUnknownManifestIcon(t *testing.T) {
+	svc, _, _ := newUploadTestService(t, t.TempDir())
+	payload := buildPluginZip(t, map[string]string{
+		"plugin.json":   `{"id":"bad-icon-pack","name":"怪图标","version":"0.1.0","transport":"http","entrypoint":"./bad-icon-pack","icon":"not-a-brand-icon"}`,
+		"bad-icon-pack": "#!/bin/sh\n",
+	})
+	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "bad-icon.zip", bytes.NewReader(payload), int64(len(payload)), true)
+	require.ErrorIs(t, err, service.ErrPluginPackageInvalid, "manifest 里的未知图标名必须拒收")
+}
+
 func TestInstallPackage_RejectsIncompatibleHostVersion(t *testing.T) {
 	svc, _, _ := newUploadTestService(t, t.TempDir())
 	// 声明的最低宿主版本高于当前宿主：直接拒收，不落盘。

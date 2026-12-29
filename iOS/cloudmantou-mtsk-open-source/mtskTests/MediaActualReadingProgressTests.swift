@@ -158,8 +158,8 @@ final class MediaActualReadingProgressTests: XCTestCase {
         XCTAssertEqual(LastActualReadingStore.shared.latest?.bookID, bookB)
         XCTAssertEqual(LastActualReadingStore.shared.latest?.lastReadAt, t2)
 
-        let entryA = await repo.fetch(bookID: bookA)
-        let entryB = await repo.fetch(bookID: bookB)
+        let entryA = try await repo.fetch(bookID: bookA)
+        let entryB = try await repo.fetch(bookID: bookB)
         XCTAssertEqual(entryA?.chapterURL, episodeA.url)
         XCTAssertEqual(entryA?.offset, 42)
         XCTAssertEqual(entryA?.updatedAt, t1)
@@ -294,8 +294,8 @@ final class MediaActualReadingProgressTests: XCTestCase {
         XCTAssertEqual(LastActualReadingStore.shared.latest?.bookID, bookB)
         XCTAssertEqual(LastActualReadingStore.shared.latest?.lastReadAt, t2)
 
-        let entryA = await repo.fetch(bookID: bookA)
-        let entryB = await repo.fetch(bookID: bookB)
+        let entryA = try await repo.fetch(bookID: bookA)
+        let entryB = try await repo.fetch(bookID: bookB)
         XCTAssertEqual(entryA?.chapterURL, chapterA.url)
         XCTAssertEqual(entryA?.updatedAt, t1)
         XCTAssertEqual(entryA?.locator?.updatedAt, t1)

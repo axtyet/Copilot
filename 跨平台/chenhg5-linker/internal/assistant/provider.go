@@ -94,6 +94,13 @@ type providerConfig struct {
 	Key     string
 	BaseURL string
 	HTTP    *http.Client
+	// API is the openai provider's request format (APIAuto when "");
+	// Reasoning its reasoning effort ("": the service's default).
+	API, Reasoning string
+	// Learned says the service sent this model to the Responses API
+	// before; Learn remembers that it did (APIAuto).
+	Learned func(model string) bool
+	Learn   func(model string)
 }
 
 func newProvider(c providerConfig) provider {

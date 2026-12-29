@@ -1,5 +1,6 @@
 import {
   Fragment,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -39,6 +40,8 @@ import {
   useOriginalSiteMatch,
 } from "@/plugins/useOriginalSiteMatch";
 import { useBottomScrollBlank } from "@/components/entry-list/useBottomScrollBlank";
+import { MobileEntryEdgePeek } from "@/components/mobile/MobileEntryEdgePeek";
+import { useMobileEntryPager } from "@/components/mobile/mobile-entry-pager-context";
 import { PodcastPlayerPanel } from "./PodcastPlayerPanel";
 import { PodcastTranscriptPanel } from "./PodcastTranscriptPanel";
 import type { Feed, ListViewType } from "@/types/api";
@@ -47,6 +50,10 @@ interface PodcastDetailProps {
   entryId: string;
   onBack: () => void;
   isMobile?: boolean;
+  /** 是否当前激活页（pager 邻页为 false：不自动标已读、不挂页边预览） */
+  pageActive?: boolean;
+  /** 是否由滑动切篇进入（与 EntryContent 同签名；播客详情暂不区分 5 秒倒计时） */
+  arrivedBySwitch?: boolean;
   onSelectFeedFromEntry?: (feedId: string) => void;
   /** 已读判定解析视图（默认 podcast；推荐流打开时传 recommended） */
   readDecisionView?: ListViewType;
@@ -61,6 +68,7 @@ export function PodcastDetail({
   entryId,
   onBack,
   isMobile = false,
+  pageActive = true,
   onSelectFeedFromEntry,
   readDecisionView,
 }: PodcastDetailProps) {
@@ -103,6 +111,9 @@ export function PodcastDetail({
   const autoSummary = entry?.autoSummary
     ? true
     : (feed?.autoSummary ?? aiSettings?.autoSummary ?? false);
+  // 邻页（pageActive=false）只预热内容，不触发 AI 自动翻译 / 摘要；成为当前页后再补跑。
+  const autoTranslateActive = pageActive && autoTranslate;
+  const autoSummaryActive = pageActive && autoSummary;
   const {
     isReadableLoading,
     readableContent,
@@ -120,7 +131,7 @@ export function PodcastDetail({
     entry,
     isReadableActive,
     readableContent,
-    autoSummary,
+    autoSummary: autoSummaryActive,
     targetLanguage,
   });
   const {
@@ -135,7 +146,7 @@ export function PodcastDetail({
     entry,
     isReadableActive,
     readableContent,
-    autoTranslate,
+    autoTranslate: autoTranslateActive,
     targetLanguage,
   });
 
@@ -145,17 +156,25 @@ export function PodcastDetail({
     setBodyTab("description");
   }, [entryId]);
 
-  // 打开详情即标已读——仅在「点开才标已读」档适用。
+  // 打开详情即标已读——仅在「点开才标已读」档适用；邻页未激活时不处理。
+  const pager = useMobileEntryPager();
   const autoReadRef = useRef<string | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const detailScrollRef = useRef<HTMLDivElement>(null);
+  const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null);
+  const setDetailScrollNode = useCallback((node: HTMLDivElement | null) => {
+    detailScrollRef.current = node;
+    setScrollNode(node);
+  }, []);
   useEffect(() => {
+    if (!pageActive) return;
     if (!entry) return;
     if (entry.read) return;
     if (autoReadRef.current === entry.id) return;
     autoReadRef.current = entry.id;
     if (!markReadOnOpen) return;
     markAsRead({ id: entry.id, read: true, skipInvalidate: true });
-  }, [entry, markAsRead, markReadOnOpen]);
+  }, [entry, markAsRead, markReadOnOpen, pageActive]);
 
   const description = useMemo(() => {
     const raw = combinedTranslatedContent || baseContent || entry?.content || "";
@@ -243,6 +262,7 @@ export function PodcastDetail({
 
   return (
     <div
+      ref={rootRef}
       className={cn(
         "flex h-full min-h-0 flex-col",
         contentPanelBackground ? "bg-card" : "bg-background",
@@ -299,7 +319,7 @@ export function PodcastDetail({
         </header>
       )}
 
-      <div ref={detailScrollRef} className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={setDetailScrollNode} className="min-h-0 flex-1 overflow-y-auto">
         {isLoading ? (
           <div className="flex h-full items-center justify-center py-16">
             <div className="size-6 animate-spin rounded-full border-2 border-muted-foreground/20 border-t-muted-foreground/60" />
@@ -434,6 +454,13 @@ export function PodcastDetail({
           />
         )}
       </div>
+      {isMobile && pageActive && !showOriginalSite && !pager?.switching && (
+        <MobileEntryEdgePeek
+          entryId={entryId}
+          scrollNode={scrollNode}
+          rootRef={rootRef}
+        />
+      )}
     </div>
   );
 }

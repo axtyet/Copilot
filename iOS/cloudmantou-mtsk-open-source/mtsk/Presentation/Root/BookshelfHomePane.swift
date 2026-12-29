@@ -1005,7 +1005,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
         }
         .padding(.horizontal, AppSpacing.standard)
         .padding(.vertical, 9)
-        .background(isInk ? InkPaper.fill : Color(.secondarySystemGroupedBackground))
+        .background(InkPaper.fill)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("bookshelf.activeGroup.banner")
     }

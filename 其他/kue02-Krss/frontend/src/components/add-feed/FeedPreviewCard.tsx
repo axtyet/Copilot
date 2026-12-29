@@ -15,13 +15,16 @@ import {
   VideoIcon,
 } from "@/components/ui/icons";
 import { ViewPreviewEntries } from "./ViewPreviewEntries";
-import type { FeedPreview, Folder, ContentType } from "@/types/api";
+import type { FeedPreview, Folder, ContentType, SyncSourceAddPolicy } from "@/types/api";
 import type { SubscribeOptions } from "@/hooks/useAddFeed";
+import { isNestedFolderName } from "@/hooks/useAddFeed";
 
 interface FeedPreviewCardProps {
   feed: FeedPreview;
   folders: Folder[];
   contentType: ContentType;
+  /** 当前新增订阅路由策略（同步源接管 / 嵌套约束）；未加载时为 undefined */
+  addPolicy?: SyncSourceAddPolicy;
   /** 切换视图：卡片内部的选择器改的就是它 */
   onContentTypeChange: (type: ContentType) => void;
   onSubscribe: (url: string, options: SubscribeOptions) => void;
@@ -194,6 +197,7 @@ export function FeedPreviewCard({
   feed,
   folders,
   contentType,
+  addPolicy,
   onContentTypeChange,
   onSubscribe,
   isLoading = false,
@@ -207,6 +211,11 @@ export function FeedPreviewCard({
   const [r18, setR18] = useState(false);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  // 同步源不允许嵌套文件夹：选中 / 输入的目标是嵌套目录时阻止提交并标注
+  const nestedRestricted =
+    Boolean(addPolicy?.active) && addPolicy?.allowNestedFolders === false;
+  const inputIsNested = isNestedFolderName(folderInput);
 
   const filteredFolders = useMemo(() => {
     const byId = new Map(folders.map((folder) => [folder.id, folder]));
@@ -243,7 +252,12 @@ export function FeedPreviewCard({
     return !selectedFolder;
   }, [folderInput, selectedFolder]);
 
+  const selectedFolderIsNested = Boolean(selectedFolder?.parentId);
+  const nestedBlocked =
+    nestedRestricted && (inputIsNested || selectedFolderIsNested);
+
   const handleSubscribe = useCallback(() => {
+    if (nestedBlocked) return;
     const targetFolderType = selectedFolder
       ? selectedFolder.type
       : folderInput.trim()
@@ -261,6 +275,7 @@ export function FeedPreviewCard({
     folderInput,
     selectedFolder,
     contentType,
+    nestedBlocked,
     onSubscribe,
     r18,
   ]);
@@ -439,7 +454,7 @@ export function FeedPreviewCard({
         <button
           type="button"
           onClick={handleSubscribe}
-          disabled={isLoading}
+          disabled={isLoading || nestedBlocked}
           className={cn(
             "inline-flex items-center gap-2 rounded-[var(--radius)] px-4 py-2",
             "bg-primary text-primary-foreground text-sm font-medium",
@@ -530,8 +545,16 @@ export function FeedPreviewCard({
                 "w-full rounded-field border border-border bg-background px-3 py-2 text-sm",
                 "placeholder:text-muted-foreground/60",
                 "focus:border-primary/50 focus:outline-none focus:ring-2 focus:ring-primary/20",
+                nestedBlocked && "border-destructive/50",
               )}
             />
+            {nestedBlocked && (
+              <p className="mt-1 text-[11px] text-destructive">
+                {t("add_feed.sync_nested_folder_unsupported", {
+                  plugin: addPolicy?.pluginName ?? "",
+                })}
+              </p>
+            )}
             {showFolderDropdown &&
               (filteredFolders.length > 0 || isNewFolder) && (
                 <div
@@ -541,10 +564,12 @@ export function FeedPreviewCard({
                   {isNewFolder && (
                     <button
                       type="button"
+                      disabled={nestedRestricted && inputIsNested}
                       onClick={() => handleFolderSelect(folderInput.trim())}
                       className={cn(
                         "w-full px-3 py-2 text-left text-sm hover:bg-secondary",
                         "flex items-center gap-2 text-primary",
+                        "disabled:cursor-not-allowed disabled:opacity-40",
                       )}
                     >
                       <svg
@@ -565,17 +590,26 @@ export function FeedPreviewCard({
                       })}
                     </button>
                   )}
-                  {filteredFolders.map(({ folder, path }) => (
-                    <button
-                      key={folder.id}
-                      type="button"
-                      onClick={() => handleFolderSelect(path)}
-                      className="w-full px-3 py-2 text-left text-sm hover:bg-secondary flex items-center gap-2"
-                    >
-                      {getTypeIcon(folder.type)}
-                      <span>{path}</span>
-                    </button>
-                  ))}
+                  {filteredFolders.map(({ folder, path }) => {
+                    const folderNested = Boolean(folder.parentId);
+                    const optionDisabled = nestedRestricted && folderNested;
+                    return (
+                      <button
+                        key={folder.id}
+                        type="button"
+                        disabled={optionDisabled}
+                        onClick={() => handleFolderSelect(path)}
+                        className={cn(
+                          "w-full px-3 py-2 text-left text-sm hover:bg-secondary flex items-center gap-2",
+                          optionDisabled &&
+                            "cursor-not-allowed text-muted-foreground/50 hover:bg-transparent",
+                        )}
+                      >
+                        {getTypeIcon(folder.type)}
+                        <span>{path}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
           </div>

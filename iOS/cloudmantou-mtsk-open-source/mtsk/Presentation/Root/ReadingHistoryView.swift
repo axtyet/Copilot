@@ -28,7 +28,7 @@ struct ReadingHistoryView: View {
                 VStack(spacing: AppSpacing.compact) {
                     ProgressView()
                     Text("正在整理阅读足迹…")
-                        .appFont(size: 14)
+                        .font(.subheadline)
                         .foregroundStyle(InkPaper.inkSecondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -123,11 +123,11 @@ struct ReadingHistoryView: View {
                             } header: {
                                 HStack {
                                     Text(section.title)
-                                        .appFont(size: 13.5, weight: .semibold)
+                                        .font(.footnote.weight(.semibold))
                                         .foregroundStyle(InkPaper.inkSecondary)
                                     Spacer()
                                     Text("\(section.items.count) 本")
-                                        .appFont(size: 12)
+                                        .font(.caption)
                                         .foregroundStyle(InkPaper.inkTertiary)
                                 }
                             }
@@ -135,15 +135,15 @@ struct ReadingHistoryView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .appReadableListWidth()
                 .refreshable {
                     await viewModel.load()
                 }
             }
         }
-        .inkScrollBackground()
+        .appSettingsSurface()
         .navigationTitle("阅读足迹")
         .navigationBarTitleDisplayMode(.inline)
+        .hidesNavigationBarCompat(false)
         .immersiveNavigationBarCompat()
         .searchable(text: $viewModel.searchQuery, prompt: Text("搜索书名、作者或章节"))
         .toolbar {

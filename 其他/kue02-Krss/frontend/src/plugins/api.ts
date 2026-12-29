@@ -34,13 +34,15 @@ import {
  * 后端 Go 侧的空 slice 会序列化成 `null`（`sections: null`），
  * 前端一律按「空数组」处理，别让页面里的 `.map/.length` 踩空。
  */
-function normalize(item: PluginMeta): PluginMeta {
+export function normalize(item: PluginMeta): PluginMeta {
   return {
     ...item,
     actions: item.actions ?? [],
     sections: item.sections ?? [],
     schema: item.schema ?? item.settings,
     lastError: item.lastError ?? "",
+    // 同步源能力声明原样透传（manifest 的 sync 段；旧后端 / 旧插件缺省 undefined）
+    sync: item.sync,
   };
 }
 
@@ -637,4 +639,169 @@ export function selectProvider(
     `/api/plugins/providers/${encodeURIComponent(kind)}`,
     { method: "PUT", body: JSON.stringify({ pluginId, id }) },
   );
+}
+
+// ---- 同步源状态（总计划 §2.3 / §2.4） ----
+
+/** `GET /api/sync-source/status` 的回包（后端 nil 安全，缺省给空串 / false）。 */
+export interface SyncSourceStatus {
+  configured: boolean;
+  pluginId: string;
+  providerId: string;
+  label: string;
+  enabled: boolean;
+  /** 未配置 / 未启用 / 未授权时后端给出的明确原因；为空 = 无问题 */
+  reason: string;
+  syncing: boolean;
+  lastSyncAt: string;
+  lastAttemptAt: string;
+  lastError: string;
+  lastWarning: string;
+  pendingChanges: number;
+  /** 最近一次轻量订阅元数据同步的时间戳（ISO 字符串；旧后端缺省空串） */
+  lastFeedsSyncAt: string;
+}
+
+/** 拉取当前生效同步源的状态（未配置也回 200 结构，前端据此给引导）。 */
+export function fetchSyncSourceStatus(): Promise<SyncSourceStatus> {
+  return request<SyncSourceStatus>("/api/sync-source/status").then((data) => ({
+    configured: Boolean(data?.configured),
+    pluginId: data?.pluginId ?? "",
+    providerId: data?.providerId ?? "",
+    label: data?.label ?? "",
+    enabled: Boolean(data?.enabled),
+    reason: data?.reason ?? "",
+    syncing: Boolean(data?.syncing),
+    lastSyncAt: data?.lastSyncAt ?? "",
+    lastAttemptAt: data?.lastAttemptAt ?? "",
+    lastError: data?.lastError ?? "",
+    lastWarning: data?.lastWarning ?? "",
+    pendingChanges: Number(data?.pendingChanges ?? 0),
+    lastFeedsSyncAt: data?.lastFeedsSyncAt ?? "",
+  }));
+}
+
+/** 手动触发一轮同步；已在跑时后端回 `{ started: false }`，前端提示正在同步。 */
+export function triggerSyncSourceSync(): Promise<{ started: boolean }> {
+  return request<{ started: boolean }>("/api/sync-source/sync", {
+    method: "POST",
+  }).then((data) => ({ started: Boolean(data?.started) }));
+}
+
+/**
+ * 轻量订阅元数据同步（规则 / 额外字段等托管订阅的附属元数据）。
+ *
+ * 与整轮 `POST /api/sync-source/sync` 不同：后端在自身短超时（约 8s）内立即返回；
+ * 已有整轮 / 转换 / outbox 在跑、刚同步过处于 cooldown、或插件不支持轻量能力时，
+ * 后端 200 返回 `synced:false` 与 `reason`（busy / cooldown / unsupported / in_progress …），
+ * 这属于正常响应，前端照常刷新本地缓存即可，不要弹错误提示。
+ */
+export interface SyncSourceFeedsSyncResult {
+  synced: boolean;
+  lastFeedsSyncAt: string;
+  /** 后端给出的未触发 / 跳过原因；空串 = 无 */
+  reason: string;
+}
+
+/** 轻量元数据同步请求超时：后端自身约 8s 短超时返回，前端兜底取同档，别 1.5s 就 abort。 */
+const SYNC_FEEDS_REQUEST_TIMEOUT_MS = 8_000;
+
+/** 触发一次轻量订阅元数据同步（不等整轮同步跑完）。 */
+export function triggerSyncSourceFeedsSync(): Promise<SyncSourceFeedsSyncResult> {
+  return request<{
+    synced?: boolean;
+    lastFeedsSyncAt?: string;
+    reason?: string;
+  }>("/api/sync-source/sync-feeds", {
+    method: "POST",
+    timeoutMs: SYNC_FEEDS_REQUEST_TIMEOUT_MS,
+  }).then((data) => ({
+    synced: Boolean(data?.synced),
+    lastFeedsSyncAt: data?.lastFeedsSyncAt ?? "",
+    reason: data?.reason ?? "",
+  }));
+}
+
+// ---- 宿主原生同步源订阅转换（单条 / 按插件批量 / 托管计数） ----
+
+/** `GET /api/sync-source/managed-counts`：各同步源插件当前托管的订阅数量。 */
+export function fetchSyncSourceManagedCounts(): Promise<Record<string, number>> {
+  return request<{ counts?: Record<string, number> | null }>(
+    "/api/sync-source/managed-counts",
+  ).then((data) => data?.counts ?? {});
+}
+
+/** 宿主原生单条转换：把一条同步源托管订阅脱离为本地 RSS（仅本地事务，不改远端）。 */
+export function convertFeedToLocal(feedId: string): Promise<void> {
+  return request<void>(
+    `/api/sync-source/feeds/${encodeURIComponent(feedId)}/convert-to-local`,
+    { method: "POST" },
+  );
+}
+
+export interface ConvertAllToLocalResult {
+  pluginId: string;
+  converted: number;
+  feedIds: string[];
+}
+
+/** 宿主原生批量转换：一次事务把某同步源插件托管的全部订阅脱离为本地 RSS。 */
+export function convertAllSyncSourceFeedsToLocal(
+  pluginId: string,
+): Promise<ConvertAllToLocalResult> {
+  return request<ConvertAllToLocalResult>(
+    `/api/sync-source/plugins/${encodeURIComponent(pluginId)}/convert-all-to-local`,
+    { method: "POST" },
+  ).then((data) => ({
+    pluginId: data?.pluginId ?? pluginId,
+    converted: Number(data?.converted ?? 0),
+    feedIds: Array.isArray(data?.feedIds) ? data.feedIds : [],
+  }));
+}
+
+// ---- 插件网络自定义主机（总计划 §2.5） ----
+
+/** `GET /api/plugins/:id/net/hosts` 的回包：声明主机 + 用户显式授权的精确 origin。 */
+export interface PluginNetHosts {
+  declaredHosts: string[];
+  userHosts: string[];
+}
+
+function normalizeNetHosts(
+  data: Partial<PluginNetHosts> | null | undefined,
+): PluginNetHosts {
+  return {
+    declaredHosts: data?.declaredHosts ?? [],
+    userHosts: data?.userHosts ?? [],
+  };
+}
+
+/** 读取某插件的出网主机授权（声明 + 用户自定义 origin）。 */
+export function fetchPluginNetHosts(id: string): Promise<PluginNetHosts> {
+  return request<PluginNetHosts>(
+    `/api/plugins/${encodeURIComponent(id)}/net/hosts`,
+  ).then(normalizeNetHosts);
+}
+
+/** 新增一条用户显式授权的精确 origin；校验失败后端 400。 */
+export function addPluginNetHost(
+  id: string,
+  origin: string,
+): Promise<PluginNetHosts> {
+  return request<PluginNetHosts>(
+    `/api/plugins/${encodeURIComponent(id)}/net/hosts`,
+    { method: "POST", body: JSON.stringify({ origin }) },
+  ).then(normalizeNetHosts);
+}
+
+/** 删除一条用户自定义 origin；`?origin=` 走 URL 编码。 */
+export function removePluginNetHost(
+  id: string,
+  origin: string,
+): Promise<PluginNetHosts> {
+  const query = new URLSearchParams({ origin }).toString();
+  return request<PluginNetHosts>(
+    `/api/plugins/${encodeURIComponent(id)}/net/hosts?${query}`,
+    { method: "DELETE" },
+  ).then(normalizeNetHosts);
 }

@@ -120,4 +120,54 @@ enum BookshelfDrawerPolicy {
         let flicked = current <= width * (1 - flickMinimumTravelFraction) && projected <= width * (1 - flickProjectedFraction)
         return dragged || flicked ? 0 : width
     }
+
+    /// 供 UIKit 弹簧动画使用的物理参数（等价于 SwiftUI `.spring(response:dampingFraction:)`）。
+    struct SpringPhysics: Equatable, Sendable {
+        let stiffness: CGFloat
+        let damping: CGFloat
+        let normalizedInitialVelocity: CGFloat
+    }
+
+    /// 由响应时间、阻尼比与当前/目标偏移及手势速度换算 `UISpringTimingParameters` 所需的刚度、阻尼与归一化初速度。
+    ///
+    /// - 单位质量 `m = 1` 下，无阻尼角频率 `ω = 2π / response`，刚度 `k = ω²`，阻尼 `c = 2ζω`。
+    /// - 归一化初速度定义为 `velocityX / (target - current)`，并限幅到 `[-18, 18]`，避免极速甩动产生过冲尖峰。
+    static func springPhysics(
+        response: Double,
+        dampingFraction: Double,
+        currentOffset: CGFloat,
+        targetOffset: CGFloat,
+        velocityX: CGFloat
+    ) -> SpringPhysics {
+        let clampedResponse = max(response, 0.12)
+        let clampedDamping = min(max(dampingFraction, 0.5), 1.2)
+        let omega = 2.0 * Double.pi / clampedResponse
+        let stiffness = CGFloat(omega * omega)
+        let damping = CGFloat(2.0 * clampedDamping * omega)
+        let remaining = targetOffset - currentOffset
+        let normalizedVelocity: CGFloat
+        if abs(remaining) > 1 {
+            let raw = velocityX / remaining
+            normalizedVelocity = min(max(raw, -18), 18)
+        } else {
+            normalizedVelocity = 0
+        }
+        return SpringPhysics(
+            stiffness: stiffness,
+            damping: damping,
+            normalizedInitialVelocity: normalizedVelocity
+        )
+    }
+
+    /// 推挤页面的显式阴影路径矩形：从局部 `x = leadingInset` 起步，仅在主页右侧与底边生成阴影，
+    /// 配合正向水平偏移可确保投影不向左越过页面左缘（`x <= 0`），避免玻璃抽屉右缘透出黑线。
+    static func contentShadowRect(in bounds: CGRect, leadingInset: CGFloat = 24) -> CGRect? {
+        guard bounds.width > leadingInset, bounds.height > 0 else { return nil }
+        return CGRect(
+            x: leadingInset,
+            y: 0,
+            width: bounds.width - leadingInset,
+            height: bounds.height
+        )
+    }
 }

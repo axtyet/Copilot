@@ -15,6 +15,12 @@ import {
 import { useVideoPlayerStore } from "@/stores/video-player-store";
 import type { Entry } from "@/types/api";
 
+// 封面鉴权/并发调度在 use-authed-image 单测里覆盖；组件测试收成 identity，
+// 避免 jsdom 里 `new Image()` 不触发 onload 导致 poster 为空。
+vi.mock("@/lib/use-authed-image", () => ({
+  useAuthedImageUrl: (src?: string) => src,
+}));
+
 // 真实 @videojs/react 在 jsdom 里首次 import + 挂载约 2~8s（冷启动 / 整包并发时更慢），
 // 这里给足超时；跑的是真的 Video.js 皮肤，不是桩。
 const VIDEO_TEST_TIMEOUT = 30000;

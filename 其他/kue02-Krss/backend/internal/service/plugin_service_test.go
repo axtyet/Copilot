@@ -213,6 +213,58 @@ func TestPutSettings_PlainTextField(t *testing.T) {
 	require.Equal(t, "hello", values.Values["note"])
 }
 
+// TestPluginLifecycle_SettingsAndActionStatePreservedAcrossDisableEnable 通用插件生命周期（任意插件 id）：
+// 停用只撤销该插件的动作/贡献等行为，不删除声明的设置值；重新启用后按原值恢复。
+func TestPluginLifecycle_SettingsAndActionStatePreservedAcrossDisableEnable(t *testing.T) {
+	reg := plugin.NewRegistry()
+	fakeReg := newFakePluginRepo()
+	settingRepo := newSettingsStub()
+	p := fakePluginWithAction{
+		meta: plugin.Meta{ID: "notes-helper", Name: "Notes Helper", Builtin: true},
+		sections: []plugin.SettingsSection{{
+			ID: "general", Title: "General",
+			Fields: []plugin.Field{{Key: "note", Type: "text"}},
+		}},
+		action: fakeAction{
+			id: "log", label: "记录",
+			fields: []plugin.Field{{Key: "note", Type: "text"}},
+		},
+	}
+	require.NoError(t, reg.Register(p))
+	svc := service.NewPluginService(reg, fakeReg, settingRepo)
+	ctx := context.Background()
+
+	_, err := svc.PutSettings(ctx, "notes-helper", map[string]string{"note": "停用前的设置值"})
+	require.NoError(t, err)
+
+	_, err = svc.SetEnabled(ctx, "notes-helper", false)
+	require.NoError(t, err)
+	require.False(t, reg.Enabled("notes-helper"), "停用后注册表启停位为 false")
+	items, err := svc.Catalog(ctx)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.False(t, items[0].Enabled)
+	require.Len(t, items[0].Actions, 1)
+	require.False(t, items[0].Actions[0].Enabled, "停用后动作不可被规则/界面使用")
+	got, err := svc.GetSettings(ctx, "notes-helper")
+	require.NoError(t, err)
+	require.Equal(t, "停用前的设置值", got.Values["note"], "停用不删除插件声明设置")
+	require.NotNil(t, settingRepo.data["plugin.notes-helper.note"], "设置值仍在存储中")
+	// 未声明为 secret 的明文设置不会被额外改写成掩码（占位），值本身未被清空。
+
+	_, err = svc.SetEnabled(ctx, "notes-helper", true)
+	require.NoError(t, err)
+	require.True(t, reg.Enabled("notes-helper"))
+	items, err = svc.Catalog(ctx)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.True(t, items[0].Enabled)
+	require.True(t, items[0].Actions[0].Enabled, "重新启用后动作恢复可用")
+	got, err = svc.GetSettings(ctx, "notes-helper")
+	require.NoError(t, err)
+	require.Equal(t, "停用前的设置值", got.Values["note"], "重新启用后设置值原样恢复")
+}
+
 func TestTestAction_DisabledPlugin(t *testing.T) {
 	reg := plugin.NewRegistry()
 	fakeReg := newFakePluginRepo()

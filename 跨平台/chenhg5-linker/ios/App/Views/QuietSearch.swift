@@ -7,6 +7,12 @@ extension View {
     func quietSearch(text: Binding<String>, prompt: String) -> some View {
         modifier(QuietSearch(text: text, prompt: prompt))
     }
+
+    /// The same search field, opened by the page's own control (a row of its
+    /// menu) instead of a button here.
+    func quietSearch(text: Binding<String>, isOpen: Binding<Bool>, prompt: String) -> some View {
+        modifier(SearchField(text: text, open: isOpen, prompt: prompt))
+    }
 }
 
 private struct QuietSearch: ViewModifier {
@@ -15,13 +21,7 @@ private struct QuietSearch: ViewModifier {
     @State private var open = false
 
     func body(content: Content) -> some View {
-        Group {
-            if open || !text.isEmpty {
-                content.searchable(text: $text, isPresented: $open, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
-            } else {
-                content
-            }
-        }
+        content.modifier(SearchField(text: $text, open: $open, prompt: prompt))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -31,6 +31,20 @@ private struct QuietSearch: ViewModifier {
                 }
                 .accessibilityLabel(Text(Words.ui("phone.search")))
             }
+        }
+    }
+}
+
+private struct SearchField: ViewModifier {
+    @Binding var text: String
+    @Binding var open: Bool
+    let prompt: String
+
+    func body(content: Content) -> some View {
+        if open || !text.isEmpty {
+            content.searchable(text: $text, isPresented: $open, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
+        } else {
+            content
         }
     }
 }

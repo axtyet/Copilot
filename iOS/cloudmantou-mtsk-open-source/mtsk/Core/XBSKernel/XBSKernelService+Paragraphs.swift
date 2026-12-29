@@ -68,18 +68,36 @@ struct XBSParagraphChapter: Sendable {
                     }
                 }
             }
-            return result.filter { $0.count == nil || $0.count! > 0 }.sorted { $0.index < $1.index }
+            return uniqueEntries(result).sorted { $0.index < $1.index }
         }
         var result: [Count] = []
         for token in trimmed.split(separator: ",") {
             let raw = token.trimmingCharacters(in: .whitespacesAndNewlines)
-            let parts = raw.split(separator: ":", maxSplits: 1)
-            let pair = parts.count == 2 ? parts : raw.split(separator: "=", maxSplits: 1)
-            guard let index = Int(pair[0].trimmingCharacters(in: .whitespacesAndNewlines)), index >= 0 else { continue }
+            let pair = raw.split(maxSplits: 1, omittingEmptySubsequences: false) { $0 == ":" || $0 == "=" }
+            guard let first = pair.first, let index = Int(first.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  index >= 0 else { continue }
             let count = pair.count == 2 ? countValue(String(pair[1])) : nil
             result.append(Count(index: index, count: count))
         }
-        return result.filter { $0.count == nil || $0.count! > 0 }
+        return uniqueEntries(result)
+    }
+
+    /// 同一段只生成一个气泡。保留首次出现的顺序和最大的有效计数，避免重复累加。
+    private static func uniqueEntries(_ entries: [Count]) -> [Count] {
+        var positions: [Int: Int] = [:]
+        var result: [Count] = []
+        for entry in entries {
+            if let count = entry.count, count <= 0 { continue }
+            if let position = positions[entry.index] {
+                if let count = entry.count, count > (result[position].count ?? 0) {
+                    result[position] = entry
+                }
+            } else {
+                positions[entry.index] = result.count
+                result.append(entry)
+            }
+        }
+        return result
     }
 
     static func indexes(_ string: String) -> Set<Int> {

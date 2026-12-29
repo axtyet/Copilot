@@ -68,10 +68,36 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** A country the lines exit in, for the route menu: its code, flag, name and how many lines. */
-private data class Country(val code: String, val flag: String, val name: String, val lines: Int)
+internal data class Country(val code: String, val flag: String, val name: String, val lines: Int)
 
 /** A line for the route menu. */
-private data class LineChoice(val node: String, val flag: String, val label: String, val place: String)
+internal data class LineChoice(val node: String, val flag: String, val label: String, val place: String)
+
+/** What a route menu offers: the countries the lines exit in, then the lines. */
+internal class RouteOptions(val countries: List<Country>, val lines: List<LineChoice>, private val lang: String) {
+    @Composable
+    fun text(route: String): String = when (val k = routeKind(route)) {
+        RouteKind.Follow -> stringResource(R.string.apps_follow)
+        RouteKind.Fastest -> stringResource(R.string.apps_fastest)
+        RouteKind.Direct -> stringResource(R.string.apps_direct)
+        RouteKind.Block -> stringResource(R.string.sites_r_reject)
+        RouteKind.Off -> stringResource(R.string.sites_r_off)
+        is RouteKind.Country -> "${flagOf(k.code)} ${countryName(k.code, lang)}"
+        is RouteKind.Line -> lines.firstOrNull { it.node == k.node }?.let { "${it.flag} ${it.label}".trim() } ?: k.node
+        RouteKind.Custom -> stringResource(R.string.apps_country)
+    }
+}
+
+@Composable
+internal fun routeOptions(state: AppState): RouteOptions {
+    val lang = remember { linkerLang() }
+    val rows = state.status?.let { s -> lineRows(s, state.regions, state.sources, lang, stringResource(R.string.lines_manual), stringResource(R.string.pol_src_chain)) }.orEmpty()
+    val countries = rows.filter { it.region != dev.linker.android.UNKNOWN_REGION }
+        .groupBy { it.region }
+        .map { (code, ls) -> Country(code, ls.first().flag, countryName(code, lang), ls.size) }
+        .sortedByDescending { it.lines }
+    return RouteOptions(countries, rows.map { LineChoice(it.name, it.flag, it.title, it.place) }, lang)
+}
 
 /**
  * Apps: how each app's traffic goes, as the desktop's Apps page
@@ -105,23 +131,7 @@ fun AppsScreen(state: AppState, labels: AppLabels) {
     val rows = remember(seen, installed) { appRows(seen, installed.orEmpty(), { labels.label(it) }, context.packageName) }
     val shown = searchApps(rows, query)
 
-    // What the route menu offers: the countries the lines exit in, then the lines.
-    val lines = status?.let { s -> lineRows(s, state.regions, state.sources, lang, stringResource(R.string.lines_manual)) }.orEmpty()
-    val countries = lines.filter { it.region != dev.linker.android.UNKNOWN_REGION }
-        .groupBy { it.region }
-        .map { (code, ls) -> Country(code, ls.first().flag, countryName(code, lang), ls.size) }
-        .sortedByDescending { it.lines }
-    val lineChoices = lines.map { LineChoice(it.name, it.flag, it.title, it.place) }
-
-    @Composable
-    fun routeText(route: String): String = when (val k = routeKind(route)) {
-        RouteKind.Follow -> stringResource(R.string.apps_follow)
-        RouteKind.Fastest -> stringResource(R.string.apps_fastest)
-        RouteKind.Direct -> stringResource(R.string.apps_direct)
-        is RouteKind.Country -> "${flagOf(k.code)} ${countryName(k.code, lang)}"
-        is RouteKind.Line -> lineChoices.firstOrNull { it.node == k.node }?.let { "${it.flag} ${it.label}".trim() } ?: k.node
-        RouteKind.Custom -> stringResource(R.string.apps_country)
-    }
+    val options = routeOptions(state)
 
     // Pull down to read the apps again.
     Refreshable(refreshing, { scope.launch { refreshing = true; seen = state.apps(); refreshing = false } }) {
@@ -174,7 +184,7 @@ fun AppsScreen(state: AppState, labels: AppLabels) {
             }
             itemsIndexed(shown, key = { _, r -> r.pkg }) { i, r ->
                 Column(Modifier.padding(horizontal = PageGutter).cardItem(i == 0, i == shown.lastIndex, c.panel, c.line)) {
-                    AppItem(r, labels, routeText(r.route), now = r.via?.let { v ->
+                    AppItem(r, labels, options.text(r.route), now = r.via?.let { v ->
                         if (v == "DIRECT") stringResource(R.string.apps_via_direct)
                         else placeOf(v, lang, state.regions[v]?.country, state.regions[v]?.city).place.ifEmpty { status?.label(v) ?: v }
                     }) { open = r }
@@ -192,7 +202,7 @@ fun AppsScreen(state: AppState, labels: AppLabels) {
         )
         val countryText = { place: String -> context.getString(R.string.apps_set_country, app.label, place) }
         val haptic = rememberHaptic()
-        RouteSheet(app, labels, countries, lineChoices, onDismiss = { open = null }) { via, place ->
+        RouteSheet(app.label, app.pkg, { AppIconImage(app.pkg, app.label, labels, 32.dp) }, app.route, options, onDismiss = { open = null }) { via, place ->
             haptic()
             open = null
             scope.launch {
@@ -267,37 +277,62 @@ internal fun AppIconImage(pkg: String, label: String, labels: AppLabels, size: a
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RouteSheet(
-    app: AppRow,
-    labels: AppLabels,
-    countries: List<Country>,
-    lines: List<LineChoice>,
+internal fun RouteSheet(
+    title: String,
+    subtitle: String,
+    icon: @Composable () -> Unit,
+    route: String,
+    options: RouteOptions,
     onDismiss: () -> Unit,
+    /** A site can also have no rule of its own, or be blocked. */
+    site: Boolean = false,
+    /** Shown above the choices. */
+    top: (@Composable () -> Unit)? = null,
     onPick: (via: String, place: String?) -> Unit,
 ) {
-    val c = linkerColors
-    val current = routeKind(app.route)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.panel,
+        containerColor = linkerColors.panel,
         tonalElevation = 0.dp,
     ) {
-        LazyColumn(Modifier.navigationBarsPadding(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        RouteChoices(title, subtitle, icon, route, options, site, top, onPick)
+    }
+}
+
+@Composable
+internal fun RouteChoices(
+    title: String,
+    subtitle: String,
+    icon: @Composable () -> Unit,
+    route: String,
+    options: RouteOptions,
+    site: Boolean,
+    top: (@Composable () -> Unit)?,
+    onPick: (via: String, place: String?) -> Unit,
+) {
+    val c = linkerColors
+    val current = routeKind(route)
+    val countries = options.countries
+    val lines = options.lines
+    LazyColumn(Modifier.navigationBarsPadding(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AppIconImage(app.pkg, app.label, labels, 32.dp)
+                    icon()
                     Column {
-                        Text(app.label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(app.pkg, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
+            top?.let { item { it() } }
             item {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp).selectableGroup()) {
-                    Choice(stringResource(R.string.apps_follow), null, current == RouteKind.Follow) { onPick("follow", null) }
+                    if (site) Choice(stringResource(R.string.sites_r_off), null, current == RouteKind.Off) { onPick("off", null) }
+                    Choice(stringResource(R.string.apps_follow), null, current == RouteKind.Follow) { onPick(if (site) "proxy" else "follow", null) }
                     Choice(stringResource(R.string.apps_fastest), null, current == RouteKind.Fastest, enabled = countries.isNotEmpty() || lines.isNotEmpty()) { onPick("auto", null) }
                     Choice(stringResource(R.string.apps_direct), null, current == RouteKind.Direct) { onPick("direct", null) }
+                    if (site) Choice(stringResource(R.string.sites_r_reject_long), null, current == RouteKind.Block) { onPick("reject", null) }
                 }
             }
             if (countries.isNotEmpty()) {
@@ -323,7 +358,6 @@ private fun RouteSheet(
                     }
                 }
             }
-        }
     }
 }
 

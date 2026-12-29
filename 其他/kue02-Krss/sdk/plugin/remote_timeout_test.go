@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,8 @@ import (
 type fakePlugin struct {
 	// delay 每个请求（含 /ready、设置、动作直调）先睡多久再答；0 = 不睡。
 	delay time.Duration
+	// capDelay 能力派发（/capabilities/<key>）先睡多久再答；0 = 跟 delay 一样。
+	capDelay time.Duration
 	// streamOverLimit 动作直调改流式写「超过 96MiB 上限」的响应体。
 	streamOverLimit bool
 }
@@ -35,10 +38,20 @@ func startFakePlugin(t *testing.T, p fakePlugin) string {
 
 	invokePath := ActionPath("act", ActionModeInvoke)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p.delay > 0 {
-			time.Sleep(p.delay)
+		delay := p.delay
+		if p.capDelay > 0 && strings.HasPrefix(r.URL.Path, "/capabilities/") {
+			delay = p.capDelay
+		}
+		if delay > 0 {
+			time.Sleep(delay)
 		}
 		switch r.URL.Path {
+		case CapabilityPath(CapabilityKeySyncSource):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"payload":null}`))
+		case CapabilityPath(PermissionThemeWrite):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"payload":null}`))
 		case "/ready":
 			w.WriteHeader(http.StatusOK)
 		case RouteSettings:
@@ -121,4 +134,19 @@ func TestInvokeAction_OverLimitStillErrors(t *testing.T) {
 	require.ErrorIs(t, err, errResponseTooLarge)
 	require.Contains(t, err.Error(), "响应超过上限")
 	require.Equal(t, InvokeResult{}, result, "超限时不能把截断后的半截数据当成功结果")
+}
+
+// TestDispatchCapability_SyncSourceUsesLongBudget sync.source 能力派发走 5 分钟长预算，
+// 其它能力仍走 15s 快预算（与动作直调同一档，插件卡死仍要能快速判出别的 RPC）。
+func TestDispatchCapability_SyncSourceUsesLongBudget(t *testing.T) {
+	socket := startFakePlugin(t, fakePlugin{delay: 20 * time.Millisecond, capDelay: 300 * time.Millisecond})
+	client := newRemoteClient(socket, "tok", 80*time.Millisecond, 5*time.Second)
+	defer client.Close()
+	p := &remotePlugin{client: client}
+
+	_, err := p.DispatchCapability(context.Background(), CapabilityRequest{Key: CapabilityKeySyncSource, Payload: []byte(`{"op":"pull"}`)})
+	require.NoError(t, err, "sync.source 必须走长预算：快速预算 80ms 不该把它掐掉")
+
+	_, err = p.DispatchCapability(context.Background(), CapabilityRequest{Key: PermissionThemeWrite})
+	require.ErrorIs(t, err, ErrTransport, "非 sync.source 能力必须仍走快预算")
 }

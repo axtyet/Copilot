@@ -42,3 +42,92 @@ enum PairingRecord {
         return nil
     }
 }
+
+import Foundation
+
+enum LegacySupport {
+    static let classicKeys: Set<String> = [
+        "HostID", "SystemBUID", "HostCertificate", "HostPrivateKey",
+        "RootCertificate", "RootPrivateKey", "DeviceCertificate",
+        "EscrowBag", "WiFiMACAddress", "UDID"
+    ]
+
+    enum ATCTransport: String { case plain, tls }
+    static func atcTransport(usesTLS: Bool) -> ATCTransport { usesTLS ? .tls : .plain }
+
+    static func normalizeProgress(percent: UInt64) -> Double {
+        min(max(Double(percent) / 100.0, 0), 1)
+    }
+
+    static func isMixedSelectorSet(_ selectors: Set<String>) -> Bool {
+        selectors.contains("c1f2") && selectors.contains("a775")
+    }
+
+    enum StagingCleanup: String { case removed, systemRemoved, failed }
+    static func stagingCleanup(removeSucceeded: Bool, stillExists: Bool) -> StagingCleanup {
+        if removeSucceeded { return .removed }
+        return stillExists ? .failed : .systemRemoved
+    }
+
+    static func keychainAccount(provider: String) -> String {
+        provider == "threeu" ? "device-authorization" : "device-authorization-\(provider)"
+    }
+
+    static func isLegacyOS(major: Int) -> Bool {
+        major == 15 || major == 16
+    }
+
+    static func classicPairingData(from data: Data) -> Data {
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let dict = plist as? [String: Any] else { return data }
+        let filtered = dict.filter { classicKeys.contains($0.key) }
+        guard filtered.count == classicKeys.count,
+              let merged = try? PropertyListSerialization.data(fromPropertyList: filtered, format: .xml, options: 0) else { return data }
+        return merged
+    }
+}
+
+import Foundation
+
+/// Cross-thread cancellation flag shared between the UI and the install engine.
+/// A tiny object is simpler and safer to pass through escaping contexts than
+/// an `@escaping () -> Bool` closure (the closure path crashed in Release).
+final class CancelToken {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var abortHandler: (() -> Void)?
+
+    /// Registers a one-shot abort action used to close the active transport so a
+    /// blocking FFI call returns immediately when the user cancels.
+    func setAbortHandler(_ handler: @escaping () -> Void) {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            handler()
+            return
+        }
+        abortHandler = handler
+        lock.unlock()
+    }
+
+    func clearAbortHandler() {
+        lock.lock()
+        abortHandler = nil
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let handler = abortHandler
+        abortHandler = nil
+        lock.unlock()
+        handler?()
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+}

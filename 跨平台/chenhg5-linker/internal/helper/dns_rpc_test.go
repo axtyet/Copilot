@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -104,5 +105,35 @@ func TestFilteredDNSRPCDoesNotReplaceMissingResolver(t *testing.T) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("missing core resolver was replaced: HTTP %d", response.StatusCode)
+	}
+}
+
+type directCore struct {
+	fakeCore
+	got string
+}
+
+func (c *directCore) LookupDirect(_ context.Context, name string) ([]netip.Addr, error) {
+	c.got = name
+	return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+}
+
+// The direct lookup (provider rule lists in enhanced mode) goes through
+// the Helper to its core.
+func TestFilteredDirectLookupRPC(t *testing.T) {
+	c := &directCore{}
+	server := httptest.NewServer(remote.Handler(&filtered{Core: c}))
+	defer server.Close()
+	response, err := http.Post(server.URL+"/dns-direct", "application/json", strings.NewReader(`{"Name":"lists.example.com"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var addrs []netip.Addr
+	if err := json.NewDecoder(response.Body).Decode(&addrs); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || len(addrs) != 1 || addrs[0].String() != "93.184.216.34" || c.got != "lists.example.com" {
+		t.Fatalf("HTTP %d, %v, asked %q", response.StatusCode, addrs, c.got)
 	}
 }

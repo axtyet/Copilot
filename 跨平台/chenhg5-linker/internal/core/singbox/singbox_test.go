@@ -114,6 +114,11 @@ proxies:
   - {name: SOCKS, type: socks, server: 10.0.0.1, port: 1080}
   - {name: HTTP, type: http, server: 10.0.0.2, port: 8080, username: u, password: p, tls: {enabled: true, sni: proxy.example.com}}
   - {name: REMOVED BY OVERRIDE, type: socks, server: 10.9.9.9, port: 1080}
+  - {name: DNSTT, type: socks, server: 127.0.0.1, port: 1080, username: u, password: p, dnstt: {domain: t.example.com, public_key: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}}
+  - {name: DNSTT SSH, type: ssh, server: 127.0.0.1, port: 22, username: u, password: p, dnstt: {domain: t.example.com, public_key: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef, resolver: "https://dns.google/dns-query"}}
+  - {name: DNSTT DoT, type: shadowsocks, server: tunnel.internal, port: 8388, method: aes-128-gcm, password: pw, dnstt: {domain: t.example.com, public_key: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef, resolver: "tls://1.1.1.1"}}
+  - {name: MIERU, type: mieru, server: m.example.com, port: 8964, ports: ["2000-2010"], username: alice, password: secret, mieru: {transport: TCP, multiplexing: MULTIPLEXING_HIGH, handshake_mode: HANDSHAKE_NO_WAIT}}
+  - {name: MIERU UDP, type: mieru, server: 9.9.9.9, port: 3000, ports: ["3001-3005"], username: bob, password: pw, mieru: {transport: UDP, mtu: 1300, traffic_pattern: "CAcaBAgBEAI="}}
 subscriptions:
   - {name: none yet, url: "https://example.com/sub"}
 rule_sets:
@@ -122,8 +127,9 @@ rule_sets:
   - {name: later, url: "https://example.com/later.list", format: list}
 groups:
   - {name: Proxy, type: select, proxies: [Auto, SS, VLESS, DIRECT, REJECT]}
-  - {name: Auto, type: url-test, proxies: [SS, VLESS, GRPC, TROJAN, HY2, TUIC, VMESS, XHTTP, XHTTP TLS], interval: 10m, tolerance: 80}
+  - {name: Auto, type: url-test, proxies: [SS, VLESS, GRPC, TROJAN, HY2, TUIC, VMESS, XHTTP, XHTTP TLS, MIERU, MIERU UDP], interval: 10m, tolerance: 80}
   - {name: Backup, type: fallback, proxies: [SOCKS, HTTP], interval: 1h, timeout: 3000}
+  - {name: Tunnels, type: url-test, proxies: [DNSTT, DNSTT SSH, DNSTT DoT]}
   - {name: Smart, type: smart, proxies: [SOCKS, HTTP], interval: 1h, timeout: 3000}
   - {name: Everything, type: url-test, include_all: true}
   - {name: Fastest, type: select, include_all: true, pick: speed}
@@ -131,7 +137,7 @@ groups:
   - {name: Auto US, type: url-test, country: US}
   - {name: Auto all, type: smart, include_all: true}
   - {name: Auto JP, type: smart, country: JP}
-  - {name: Spread, type: load-balance, proxies: [SS, TROJAN, Auto]}
+  - {name: Spread, type: load-balance, proxies: [SS, TROJAN, Auto, Double]}
   - {name: Sticky, type: load-balance, strategy: consistent-hashing, proxies: [VLESS, GRPC], url: "https://cp.cloudflare.com", interval: 3m}
   - {name: Deleted by override, type: select, proxies: [DIRECT]}
 via:
@@ -139,6 +145,10 @@ via:
   HTTP: Sticky
   Restored: SS # a block outbound takes no detour
   XHTTP TLS: SS # an XHTTP line dials its server through another line
+  MIERU UDP: SS # so does a mieru line
+chains: # chained lines: a copy of the exit that dials via the entry
+  - {entry: Backup, exit: HY2}
+  - {name: Double, entry: "Backup → HY2", exit: VMESS}
 listeners:
   - {name: work, type: mixed, listen: 127.0.0.1:17894, rules: work, limit: {down: 20, up: 0.5}}
   - {name: game, type: socks, listen: 0.0.0.0:17895, policy: Auto, users: [{username: u, password: p}]}
@@ -269,6 +279,21 @@ overrides:
 			profile.GeoRuleSetName("geosite-cn"): {Path: geoPath, Format: "binary"}}})
 	if err := c.Check(b); err != nil {
 		t.Fatalf("rich profile: %v\n%s", err, b)
+	}
+	var obs struct {
+		Outbounds []struct{ Tag, Type, Server, Detour string } `json:"outbounds"`
+	}
+	if err := json.Unmarshal(b, &obs); err != nil {
+		t.Fatal(err)
+	}
+	detour := map[string]string{}
+	for _, o := range obs.Outbounds {
+		detour[o.Tag] = o.Type + " " + o.Server + " via " + o.Detour
+	}
+	for tag, want := range map[string]string{"Backup → HY2": "hysteria2 h.example.com via Backup", "Double": "vmess v.example.com via Backup → HY2", "HY2": "hysteria2 h.example.com via "} {
+		if detour[tag] != want {
+			t.Errorf("chained line %q: %q, want %q", tag, detour[tag], want)
+		}
 	}
 	var limits struct {
 		L map[string]core.Limit `json:"linker_limits"`

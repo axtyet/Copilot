@@ -7,6 +7,8 @@ struct PluginHTTPItem: Hashable, Sendable, Identifiable {
     var author: String
     var lastUpdate: Int
     var antiCrawlerEnabled: Bool
+    var sourceName: String
+    var sourceURL: String
 
     var id: String { pluginNameKey(name) }
 
@@ -16,7 +18,9 @@ struct PluginHTTPItem: Hashable, Sendable, Identifiable {
         useNativePlayer: Bool,
         author: String,
         lastUpdate: Int,
-        antiCrawlerEnabled: Bool = false
+        antiCrawlerEnabled: Bool = false,
+        sourceName: String = "",
+        sourceURL: String = ""
     ) {
         self.name = name
         self.version = version
@@ -24,6 +28,8 @@ struct PluginHTTPItem: Hashable, Sendable, Identifiable {
         self.author = author
         self.lastUpdate = lastUpdate
         self.antiCrawlerEnabled = antiCrawlerEnabled
+        self.sourceName = sourceName
+        self.sourceURL = sourceURL
     }
 
     init(json: [String: JSONValue]) throws {

@@ -41,6 +41,8 @@ func boxContext(ctx context.Context, localDNS LocalDNS) context.Context {
 	outbound.Register[tailscaleDirectOptions](outbounds, core.TypeTailscaleDirect, newTailscaleDirect)
 	registerXHTTP(outbounds)
 	registerAnyTLS(outbounds)
+	registerDNSTT(outbounds)
+	registerMieru(outbounds)
 	// DIRECT, and the DNS servers that dial without a detour, follow the
 	// system's routes to other interfaces (routebind.go, #445).
 	outbound.Register[option.DirectOutboundOptions](outbounds, C.TypeDirect,

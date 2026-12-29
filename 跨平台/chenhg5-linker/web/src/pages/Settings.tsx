@@ -597,6 +597,19 @@ export default function Settings() {
               </Row>
             )
           )}
+          {s.menu_bar_speed_traffic !== undefined && !server && s.menu_bar_style !== "icon" && (
+            <Row find={words.menuSpeedTraffic} title={t("set.menuTraffic")} hint={t("set.menuTraffic.hint")}>
+              <Segmented
+                value={s.menu_bar_speed_traffic}
+                disabled={busy}
+                options={[
+                  { value: "all", label: t("set.menuTraffic.all") },
+                  { value: "proxied", label: t("set.menuTraffic.proxied") },
+                ]}
+                onChange={(v) => void save({ menu_bar_speed_traffic: v })}
+              />
+            </Row>
+          )}
           {clash?.supported && (
             <Row find={words.links} title={t("link.clash")} hint={t("link.clashHint")}>
               <Switch label={t("link.clash")} on={clash.on} disabled={clashBusy} onChange={setClash} />

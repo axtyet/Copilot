@@ -93,7 +93,8 @@ func (s *proxyService) FetchMediaStream(ctx context.Context, mediaURL, refererUR
 		}
 	}
 
-	resp, _, err := s.openStandardMediaResponse(ctx, mediaURL, refererURL, forwardRange)
+	// 流式路径保留既有 mediaResponseHeaderTimeout（不限整段 body）；图片短超时只在缓冲路径生效。
+	resp, _, err := s.openStandardMediaResponse(ctx, mediaURL, refererURL, forwardRange, mediaResponseHeaderTimeout)
 	if err != nil {
 		// 标准客户端失败（反爬 / Anubis 挑战页）：退回 azuretls 取整段，本地按 Range 切片。
 		logger.Debug("proxy stream standard client failed, falling back", "module", "service", "action", "fetch", "resource", "proxy", "result", "failed", "error", err)
@@ -339,7 +340,7 @@ func (s *proxyService) fetchMediaStreamFallback(ctx context.Context, mediaURL, r
 	if s.fallbackMedia != nil {
 		result, err = s.fallbackMedia(fctx, mediaURL, refererURL)
 	} else {
-		result, err = s.fetchImageWithRetry(fctx, mediaURL, refererURL, "", 0)
+		result, err = s.fetchImageWithRetry(fctx, mediaURL, refererURL, "", 0, proxyTimeout)
 	}
 	if err != nil {
 		// P2-4：兜底失败以前只 Debug，失败视频要 36–50s 才回 500 且日志里看不到。

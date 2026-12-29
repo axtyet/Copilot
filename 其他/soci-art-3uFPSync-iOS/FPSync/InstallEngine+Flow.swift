@@ -22,6 +22,72 @@ private struct DeviceInfo {
     var keyTypeSupportVersion: UInt64?
 }
 
+/// Closes the tunnel adapter when an AFC write makes no progress for `timeout`
+/// seconds. The FFI's global timeout only covers TCP connect, so without this
+/// a stalled `afc_file_write` blocks the upload stage forever.
+private final class UploadStallWatchdog {
+    private let lock = NSLock()
+    private let adapter: OpaquePointer
+    private let timeout: TimeInterval
+    private let group = DispatchGroup()
+    private var lastActivity = ProcessInfo.processInfo.systemUptime
+    private var sentBytes = 0
+    private var stopped = false
+    private var stalledAtBytes: Int?
+
+    init(adapter: OpaquePointer, timeout: TimeInterval) {
+        self.adapter = adapter
+        self.timeout = timeout
+    }
+
+    func start() {
+        group.enter()
+        let group = self.group
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            defer { group.leave() }
+            while true {
+                guard let self else { return }
+                self.lock.lock()
+                if self.stopped || self.stalledAtBytes != nil {
+                    self.lock.unlock()
+                    return
+                }
+                let idle = ProcessInfo.processInfo.systemUptime - self.lastActivity
+                let sent = self.sentBytes
+                if idle >= self.timeout {
+                    self.stalledAtBytes = sent
+                    self.lock.unlock()
+                    _ = adapter_close(self.adapter)
+                    return
+                }
+                self.lock.unlock()
+                usleep(100_000)
+            }
+        }
+    }
+
+    func noteProgress(_ sent: Int) {
+        lock.lock()
+        sentBytes = sent
+        lastActivity = ProcessInfo.processInfo.systemUptime
+        lock.unlock()
+    }
+
+    /// Stops watching and blocks until the watchdog thread exits.
+    func stop() {
+        lock.lock()
+        stopped = true
+        lock.unlock()
+        group.wait()
+    }
+
+    var stalledAt: Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stalledAtBytes
+    }
+}
+
 extension InstallEngine {
     static func flowRun(configuration: Configuration, source: InstallSource,
                         cancelToken: CancelToken,
@@ -47,6 +113,13 @@ extension InstallEngine {
                                             installed: false, message: message)))
         }
 
+        let uploadStallTimeout: TimeInterval = 10
+        var uploadWatchdog: UploadStallWatchdog?
+        var uploadTotalBytes = 0
+        var uploadPcapURL: URL?
+        defer { uploadWatchdog?.stop() }
+        defer { if let url = uploadPcapURL { try? FileManager.default.removeItem(at: url) } }
+
         do {
             idevice_set_global_timeout(60)
             guard isValidIPv4(configuration.peerIP) else {
@@ -64,7 +137,6 @@ extension InstallEngine {
             // iOS 17/18/26/27 so the existing RSD path cannot be affected.
             if LegacyTunnel.isLegacyOS,
                configuration.pairingKind.hasLockdown,
-               configuration.skipAuthorization,
                source != .reauthorize,
                LegacyTunnel.isReachable(host: configuration.peerIP, port: 62078) {
                 try runLegacyLoopbackInstall(configuration: configuration, source: source,
@@ -73,106 +145,117 @@ extension InstallEngine {
                 return
             }
 
-            var adapter: OpaquePointer? = nil
-            var handshake: OpaquePointer? = nil
-            var directHeartbeat: DirectHeartbeat? = nil
-            var tunnelDescription = ""
+            func openTunnel() throws -> (adapter: OpaquePointer, handshake: OpaquePointer,
+                                         heartbeat: DirectHeartbeat?, description: String) {
+                var adapter: OpaquePointer? = nil
+                var handshake: OpaquePointer? = nil
+                var directHeartbeat: DirectHeartbeat? = nil
+                var tunnelDescription = ""
 
-            // Classic/composite pairing file: try the VPN-free direct lockdown
-            // route first. It uses Wi-Fi or the Personal Hotspot bridge and
-            // needs no LocalDevVPN. RPPairing files skip this branch.
-            if configuration.pairingKind.hasLockdown {
-                stageEvent(.prepare, L("正在建立配对隧道…"))
-                log(LD("配对方式=直连（免 VPN）"))
-                do {
-                    let direct = try DirectTunnel.open(pairingData: configuration.pairingData, log: log)
-                    adapter = direct.adapter
-                    handshake = direct.handshake
-                    directHeartbeat = direct.heartbeat
-                    tunnelDescription = "直连（免 VPN）"
-                    log(LD("直连配对隧道与 RSD 握手已建立"))
-                } catch {
-                    log(String(format: LD("直连配对失败：%@"), error.localizedDescription))
-                    if !configuration.pairingKind.hasRPPairing {
-                        log(LD("直连失败且配对文件无 RPPairing，不回退"))
-                        throw InstallFailure(message: error.localizedDescription)
-                    }
-                    log(LD("直连失败，回退到远程配对 / 内置回环"))
-                }
-            }
-
-            if adapter == nil || handshake == nil {
-                var pairingFile: OpaquePointer? = nil
-                let parseErr = configuration.pairingData.withUnsafeBytes { buf in
-                    rp_pairing_file_from_bytes(buf.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                                               UInt(configuration.pairingData.count), &pairingFile)
-                }
-                if let parseErr { throw ffiFailure(parseErr) }
-                guard let pairingFile else { throw InstallFailure(message: L("配对文件句柄为空")) }
-                defer { rp_pairing_file_free(pairingFile) }
-
-                stageEvent(.prepare, L("正在建立配对隧道…"))
-                log(String(format: L("配对方式=远程配对 peer=%@ remotePairingPort=%d"), String(configuration.peerIP), Int(configuration.remotePairingPort)))
-
-                let portResolution = RemotePairingPortResolver.resolve(
-                    preferred: configuration.remotePairingPort,
-                    host: configuration.peerIP,
-                    timeout: 3)
-                let effectivePort = portResolution.port
-                log(String(format: L("配对端口解析：配置=%d 实际=%d 来源=%@ Wi-Fi=%@ 可达=%@"), Int(configuration.remotePairingPort), Int(effectivePort), String(portResolution.source), String(portResolution.hasWiFi ? L("已连接") : L("未连接")), String(portResolution.reachable ? L("是") : L("否"))))
-
-                var lastTunnelFailure: String?
-                for attempt in 1...3 {
-                    try checkCancelled()
-                    var newAdapter: OpaquePointer? = nil
-                    var newHandshake: OpaquePointer? = nil
-                    var tunnelErr: UnsafeMutablePointer<IdeviceFfiError>? = nil
-                    withSockaddr(ip: configuration.peerIP, port: effectivePort) { ptr, len in
-                        tunnelErr = "3uFPSync".withCString { host in
-                            tunnel_create_rppairing(ptr, len, host, pairingFile, nil, nil,
-                                                    &newAdapter, &newHandshake)
+                // Classic/composite pairing file: try the VPN-free direct lockdown
+                // route first. It uses Wi-Fi or the Personal Hotspot bridge and
+                // needs no LocalDevVPN. RPPairing files skip this branch.
+                if configuration.pairingKind.hasLockdown {
+                    stageEvent(.prepare, L("正在建立配对隧道…"))
+                    log(LD("配对方式=直连（免 VPN）"))
+                    do {
+                        let direct = try DirectTunnel.open(pairingData: configuration.pairingData, log: log)
+                        adapter = direct.adapter
+                        handshake = direct.handshake
+                        directHeartbeat = direct.heartbeat
+                        tunnelDescription = "直连（免 VPN）"
+                        log(LD("直连配对隧道与 RSD 握手已建立"))
+                    } catch {
+                        log(String(format: LD("直连配对失败：%@"), error.localizedDescription))
+                        if !configuration.pairingKind.hasRPPairing {
+                            log(LD("直连失败且配对文件无 RPPairing，不回退"))
+                            throw InstallFailure(message: error.localizedDescription)
                         }
+                        log(LD("直连失败，回退到远程配对 / 内置回环"))
                     }
-                    if let tunnelErr {
-                        lastTunnelFailure = AfcIO.describe(tunnelErr)
-                        idevice_error_free(tunnelErr)
-                        log(String(format: L("配对隧道连接失败（第 %d/3 次）：%@"), Int(attempt), String(lastTunnelFailure ?? "")))
-                    } else if let newAdapter, let newHandshake {
-                        adapter = newAdapter
-                        handshake = newHandshake
-                        break
-                    } else {
-                        lastTunnelFailure = L("配对隧道句柄为空")
-                        log(String(format: L("配对隧道连接失败（第 %d/3 次）：句柄为空"), Int(attempt)))
-                    }
-                    if attempt < 3 { usleep(800_000) }
                 }
+
+                if adapter == nil || handshake == nil {
+                    var pairingFile: OpaquePointer? = nil
+                    let parseErr = configuration.pairingData.withUnsafeBytes { buf in
+                        rp_pairing_file_from_bytes(buf.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                                   UInt(configuration.pairingData.count), &pairingFile)
+                    }
+                    if let parseErr { throw ffiFailure(parseErr) }
+                    guard let pairingFile else { throw InstallFailure(message: L("配对文件句柄为空")) }
+                    defer { rp_pairing_file_free(pairingFile) }
+
+                    stageEvent(.prepare, L("正在建立配对隧道…"))
+                    log(String(format: L("配对方式=远程配对 peer=%@ remotePairingPort=%d"), String(configuration.peerIP), Int(configuration.remotePairingPort)))
+
+                    let portResolution = RemotePairingPortResolver.resolve(
+                        preferred: configuration.remotePairingPort,
+                        host: configuration.peerIP,
+                        timeout: 3)
+                    let effectivePort = portResolution.port
+                    log(String(format: L("配对端口解析：配置=%d 实际=%d 来源=%@ Wi-Fi=%@ 可达=%@"), Int(configuration.remotePairingPort), Int(effectivePort), String(portResolution.source), String(portResolution.hasWiFi ? L("已连接") : L("未连接")), String(portResolution.reachable ? L("是") : L("否"))))
+
+                    var lastTunnelFailure: String?
+                    for attempt in 1...3 {
+                        try checkCancelled()
+                        var newAdapter: OpaquePointer? = nil
+                        var newHandshake: OpaquePointer? = nil
+                        var tunnelErr: UnsafeMutablePointer<IdeviceFfiError>? = nil
+                        withSockaddr(ip: configuration.peerIP, port: effectivePort) { ptr, len in
+                            tunnelErr = "3uFPSync".withCString { host in
+                                tunnel_create_rppairing(ptr, len, host, pairingFile, nil, nil,
+                                                        &newAdapter, &newHandshake)
+                            }
+                        }
+                        if let tunnelErr {
+                            lastTunnelFailure = AfcIO.describe(tunnelErr)
+                            idevice_error_free(tunnelErr)
+                            log(String(format: L("配对隧道连接失败（第 %d/3 次）：%@"), Int(attempt), String(lastTunnelFailure ?? "")))
+                        } else if let newAdapter, let newHandshake {
+                            adapter = newAdapter
+                            handshake = newHandshake
+                            break
+                        } else {
+                            lastTunnelFailure = L("配对隧道句柄为空")
+                            log(String(format: L("配对隧道连接失败（第 %d/3 次）：句柄为空"), Int(attempt)))
+                        }
+                        if attempt < 3 { usleep(800_000) }
+                    }
+                    guard let adapter, let handshake else {
+                        let raw = lastTunnelFailure ?? L("未知错误")
+                        if !portResolution.hasWiFi {
+                            throw InstallFailure(message: String(format: L("无法连接配对端口 %@:%d（%@）。当前未连接 Wi-Fi，iOS 在仅使用蜂窝数据时会关闭远程配对端口，请连接 Wi-Fi 后重试"), String(configuration.peerIP), Int(effectivePort), String(raw)))
+                        }
+                        if !portResolution.reachable {
+                            throw InstallFailure(message: String(format: L("无法连接配对端口 %@:%d（%@）。端口不可达，请确认内置回环或 LocalDevVPN 等外部回环已真正连通，并保持 Wi-Fi 连接"), String(configuration.peerIP), Int(effectivePort), String(raw)))
+                        }
+                        throw InstallFailure(message: String(format: L("配对隧道连接失败（端口 %d，已重试 3 次）：%@"), Int(effectivePort), String(raw)))
+                    }
+                    UserDefaults.standard.set(Int(effectivePort), forKey: "effectiveRemotePairingPort")
+                    tunnelDescription = "远程配对（回环）"
+                    log(String(format: L("配对隧道与 RSD 握手已建立（端口 %d）"), Int(effectivePort)))
+                }
+
                 guard let adapter, let handshake else {
-                    let raw = lastTunnelFailure ?? L("未知错误")
-                    if !portResolution.hasWiFi {
-                        throw InstallFailure(message: String(format: L("无法连接配对端口 %@:%d（%@）。当前未连接 Wi-Fi，iOS 在仅使用蜂窝数据时会关闭远程配对端口，请连接 Wi-Fi 后重试"), String(configuration.peerIP), Int(effectivePort), String(raw)))
-                    }
-                    if !portResolution.reachable {
-                        throw InstallFailure(message: String(format: L("无法连接配对端口 %@:%d（%@）。端口不可达，请确认内置回环或 LocalDevVPN 等外部回环已真正连通，并保持 Wi-Fi 连接"), String(configuration.peerIP), Int(effectivePort), String(raw)))
-                    }
-                    throw InstallFailure(message: String(format: L("配对隧道连接失败（端口 %d，已重试 3 次）：%@"), Int(effectivePort), String(raw)))
+                    throw InstallFailure(message: L("配对隧道句柄为空"))
                 }
-                UserDefaults.standard.set(Int(effectivePort), forKey: "effectiveRemotePairingPort")
-                tunnelDescription = "远程配对（回环）"
-                log(String(format: L("配对隧道与 RSD 握手已建立（端口 %d）"), Int(effectivePort)))
+                return (adapter, handshake, directHeartbeat, tunnelDescription)
             }
 
-            guard let adapter, let handshake else {
-                throw InstallFailure(message: L("配对隧道句柄为空"))
-            }
+            let firstTunnel = try openTunnel()
+            var currentAdapter = firstTunnel.adapter
+            var currentHandshake = firstTunnel.handshake
+            var currentHeartbeat = firstTunnel.heartbeat
+            let tunnelDescription = firstTunnel.description
+
             cancelToken.setAbortHandler {
-                _ = adapter_close(adapter)
+                _ = adapter_close(currentAdapter)
             }
             defer {
                 cancelToken.clearAbortHandler()
-                directHeartbeat?.stop()
-                rsd_handshake_free(handshake)
-                adapter_free(adapter)
+                currentHeartbeat?.stop()
+                rsd_handshake_free(currentHandshake)
+                adapter_free(currentAdapter)
             }
             try checkCancelled()
             log(String(format: LD("配对隧道与 RSD 握手已建立：%@"), tunnelDescription))
@@ -180,7 +263,7 @@ extension InstallEngine {
 
             // Device info via RSD lockdown.
             stageEvent(.prepare, L("正在读取设备信息…"))
-            let info = try readDeviceInfo(adapter: adapter, handshake: handshake, log: log)
+            let info = try readDeviceInfo(adapter: currentAdapter, handshake: currentHandshake, log: log)
             guard let udid = info.udid, !udid.isEmpty else {
                 throw InstallFailure(message: L("没有读到设备 UDID"))
             }
@@ -192,12 +275,13 @@ extension InstallEngine {
             try checkCancelled()
 
             // AFC connection is kept for auth files and IPA staging.
-            var afc: OpaquePointer? = nil
-            if let err = afc_client_connect_rsd(adapter, handshake, &afc) {
+            var afcRaw: OpaquePointer? = nil
+            if let err = afc_client_connect_rsd(currentAdapter, currentHandshake, &afcRaw) {
                 throw ffiFailure(err)
             }
-            guard let afc else { throw InstallFailure(message: L("AFC 句柄为空")) }
-            defer { afc_client_free(afc) }
+            guard let afcInitial = afcRaw else { throw InstallFailure(message: L("AFC 句柄为空")) }
+            var currentAfc = afcInitial
+            defer { afc_client_free(currentAfc) }
 
             // MARK: - Authorize
             let skipAuth = source != .reauthorize && configuration.skipAuthorization
@@ -207,7 +291,7 @@ extension InstallEngine {
                 onEvent(.progress(1.0))
                 try checkCancelled()
             } else {
-                try performAuthorization(adapter: adapter, handshake: handshake, afc: afc,
+                try performAuthorization(adapter: currentAdapter, handshake: currentHandshake, afc: currentAfc,
                                          udid: udid, fpCert: fpCert, fpDeviceType: fpDeviceType,
                                          keyTypeSupport: keyTypeSupport,
                                          authProvider: configuration.authProvider,
@@ -271,17 +355,30 @@ extension InstallEngine {
 
             // MARK: - Upload
             stageEvent(.upload, L("正在上传安装包…"))
-            AfcIO.makeDirectory(client: afc, path: "/PublicStaging")
+            // jktcp can capture the inner TCP packets while the upload runs; the
+            // summary is logged when the upload fails so a stall can be told
+            // apart (device stops ACKing vs advertised window drops to zero).
+            let pcapURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("3uFPSync-upload-\(UUID().uuidString.prefix(8)).pcap")
+            let pcapError = pcapURL.path.withCString { adapter_pcap(currentAdapter, $0) }
+            if let pcapError {
+                let detail = AfcIO.describe(pcapError)
+                idevice_error_free(pcapError)
+                log(String(format: L("抓包启动失败：%@"), detail))
+            } else {
+                uploadPcapURL = pcapURL
+            }
+            AfcIO.makeDirectory(client: currentAfc, path: "/PublicStaging")
             // 固定文件名：先删掉上次异常退出可能留下的同名包，再上传。
             let stagingDir = "/PublicStaging"
-            let stagingEntries = AfcIO.listDirectory(client: afc, path: stagingDir)
+            let stagingEntries = AfcIO.listDirectory(client: currentAfc, path: stagingDir) ?? []
             let staleStaging = stagingEntries.filter {
                 $0 == "fpsync-staging.ipa" || ($0.hasPrefix("fpsync-staging-") && $0.hasSuffix(".ipa"))
             }
             log(String(format: LD("发现旧 staging：%d 个"), staleStaging.count))
             var stagingCleanupFailed: [String] = []
             for name in staleStaging {
-                let removed = AfcIO.remove(client: afc, path: stagingDir + "/" + name)
+                let removed = AfcIO.remove(client: currentAfc, path: stagingDir + "/" + name)
                 log(String(format: LD("清理 staging %@：%@"), name, removed ? LD("成功") : LD("失败")))
                 if !removed { stagingCleanupFailed.append(name) }
             }
@@ -291,49 +388,116 @@ extension InstallEngine {
             let remotePath = "/PublicStaging/fpsync-staging-\(UUID().uuidString.prefix(8)).ipa"
             log(String(format: LD("本次 staging：%@"), remotePath))
             defer {
-                let cleaned = AfcIO.remove(client: afc, path: remotePath)
+                let fileName = URL(fileURLWithPath: remotePath).lastPathComponent
+                let cleaned = AfcIO.remove(client: currentAfc, path: remotePath)
                 if cleaned {
                     log(LD("清理本次 staging：成功"))
+                } else if let entries = AfcIO.listDirectory(client: currentAfc, path: stagingDir) {
+                    log(LD(entries.contains(fileName)
+                           ? "清理本次 staging：失败（文件仍存在）"
+                           : "清理本次 staging：文件已由系统清理"))
                 } else {
-                    let stillThere = AfcIO.listDirectory(client: afc, path: stagingDir).contains(URL(fileURLWithPath: remotePath).lastPathComponent)
-                    log(stillThere ? LD("清理本次 staging：失败（文件仍存在）") : LD("清理本次 staging：文件已由系统清理"))
+                    log(LD("清理本次 staging：未能确认（连接已断开）"))
                 }
             }
 
-            let writeHandle = try AfcIO.openWrite(client: afc, path: remotePath)
-            log(LD("AFC 上传文件打开成功"))
-            var closed = false
-            defer { if !closed { AfcIO.close(handle: writeHandle) } }
             let fileHandle = try FileHandle(forReadingFrom: ipaToInstall)
             defer { try? fileHandle.close() }
             let total = (try? ipaToInstall.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            uploadTotalBytes = total
             var sent = 0
-            var lastLoggedMB = -1
-            var lastProgressSent = 0
-            log(String(format: LD("开始上传：%d 字节 → %@"), Int(total), String(remotePath)))
-            while true {
-                try checkCancelled()
-                let chunk = try fileHandle.read(upToCount: 128 * 1024) ?? Data()
-                if chunk.isEmpty { break }
-                try AfcIO.write(handle: writeHandle, data: chunk, checkCancelled: checkCancelled)
-                sent += chunk.count
-                if total > 0, sent - lastProgressSent >= 256 * 1024 || sent == total {
-                    lastProgressSent = sent
-                    onEvent(.progress(min(1, Double(sent) / Double(total))))
+            var resumeCount = 0
+            let maxResumeCount = 3
+            var uploadCompleted = false
+
+            while !uploadCompleted {
+                let watchdog = UploadStallWatchdog(adapter: currentAdapter, timeout: uploadStallTimeout)
+                uploadWatchdog = watchdog
+                watchdog.start()
+                do {
+                    let writeHandle: AfcIO.WriteHandle
+                    if sent == 0 {
+                        writeHandle = try AfcIO.openWrite(client: currentAfc, path: remotePath)
+                        log(LD("AFC 上传文件打开成功"))
+                    } else {
+                        writeHandle = try AfcIO.openAppend(client: currentAfc, path: remotePath)
+                        try fileHandle.seek(toOffset: UInt64(sent))
+                        log(String(format: L("AFC 续传打开成功（偏移 %d）"), Int(sent)))
+                    }
+                    var closed = false
+                    defer { if !closed { AfcIO.close(handle: writeHandle) } }
+                    var lastLoggedMB = -1
+                    var lastProgressSent = 0
+                    log(String(format: LD("开始上传：%d 字节 → %@"), Int(total), String(remotePath)))
+                    while true {
+                        try checkCancelled()
+                        let chunk = try fileHandle.read(upToCount: 64 * 1024) ?? Data()
+                        if chunk.isEmpty { break }
+                        let chunkStart = ProcessInfo.processInfo.systemUptime
+                        try AfcIO.write(handle: writeHandle, data: chunk, checkCancelled: checkCancelled)
+                        let chunkMs = Int((ProcessInfo.processInfo.systemUptime - chunkStart) * 1000)
+                        if chunkMs >= 500 {
+                            log(String(format: L("写入偏移 %d 耗时 %d ms"), Int(sent), Int(chunkMs)))
+                        }
+                        sent += chunk.count
+                        watchdog.noteProgress(sent)
+                        if total > 0, sent - lastProgressSent >= 256 * 1024 || sent == total {
+                            lastProgressSent = sent
+                            onEvent(.progress(min(1, Double(sent) / Double(total))))
+                        }
+                        let mb = sent / (1024 * 1024)
+                        if mb != lastLoggedMB {
+                            lastLoggedMB = mb
+                            log(String(format: L("已上传 %d MB / %d MB"), Int(mb), Int(max(1, total / (1024 * 1024)))))
+                        }
+                    }
+                    log(String(format: LD("上传数据发送完成：%d 字节，准备关闭文件"), Int(sent)))
+                    AfcIO.close(handle: writeHandle)
+                    closed = true
+                    log(LD("上传文件关闭完成"))
+                    uploadCompleted = true
+                } catch {
+                    watchdog.stop()
+                    guard watchdog.stalledAt != nil, !cancelToken.isCancelled,
+                          resumeCount < maxResumeCount else {
+                        throw error
+                    }
+                    resumeCount += 1
+                    log(String(format: L("上传在 %d / %d 字节处中断，重建隧道续传（第 %d 次）"),
+                               Int(sent), Int(total), Int(resumeCount)))
+                    let fresh = try openTunnel()
+                    currentHeartbeat?.stop()
+                    rsd_handshake_free(currentHandshake)
+                    adapter_free(currentAdapter)
+                    currentAdapter = fresh.adapter
+                    currentHandshake = fresh.handshake
+                    currentHeartbeat = fresh.heartbeat
+                    cancelToken.setAbortHandler {
+                        _ = adapter_close(currentAdapter)
+                    }
+                    log(String(format: LD("配对隧道与 RSD 握手已建立：%@"), String(fresh.description)))
+                    stageEvent(.upload, L("正在上传安装包…"))
+                    var newAfcRaw: OpaquePointer? = nil
+                    if let err = afc_client_connect_rsd(currentAdapter, currentHandshake, &newAfcRaw) {
+                        throw ffiFailure(err)
+                    }
+                    guard let newAfc = newAfcRaw else {
+                        throw InstallFailure(message: L("AFC 句柄为空"))
+                    }
+                    afc_client_free(currentAfc)
+                    currentAfc = newAfc
+                    _ = pcapURL.path.withCString { adapter_pcap(currentAdapter, $0) }
+                    if let deviceSize = AfcIO.fileSize(client: currentAfc, path: remotePath),
+                       deviceSize >= 0, deviceSize <= total {
+                        sent = deviceSize
+                    }
                 }
-                let mb = sent / (1024 * 1024)
-                if mb != lastLoggedMB {
-                    lastLoggedMB = mb
-                    log(String(format: L("已上传 %d MB / %d MB"), Int(mb), Int(max(1, total / (1024 * 1024)))))
-                }
+                watchdog.stop()
             }
-            log(String(format: LD("上传数据发送完成：%d 字节，准备关闭文件"), Int(sent)))
-            AfcIO.close(handle: writeHandle)
-            closed = true
-            log(LD("上传文件关闭完成"))
             log(String(format: L("上传完成：%d 字节 → %@"), Int(sent), String(remotePath)))
             onEvent(.progress(1.0))
             try checkCancelled()
+
 
             // MARK: - Install
             stageEvent(.install, L("正在安装…"))
@@ -342,7 +506,7 @@ extension InstallEngine {
             let installTimeout = min(900, max(180, 180 + ipaSizeMB * 0.5))
             log(String(format: L("安装阶段超时 %d 秒（IPA %d MB）"), Int(installTimeout), Int(ipaSizeMB)))
             func runInstall() throws -> Bool {
-                try installPackageRaw(adapter: adapter, handshake: handshake,
+                try installPackageRaw(adapter: currentAdapter, handshake: currentHandshake,
                                       remotePath: remotePath, bundleIdentifier: bundleID,
                                       timeout: installTimeout, cancelToken: cancelToken, log: log,
                                       onProgress: { onEvent(.progress($0)) })
@@ -353,7 +517,7 @@ extension InstallEngine {
             } catch let failure as InstallFailure where skipAuth && isKeybagMismatch(failure.message) {
                 log(L("安装提示 keybag 授权不匹配，回退完整授权同步后重试"))
                 stageEvent(.install, L("授权失效，正在重新授权并重试…"))
-                try performAuthorization(adapter: adapter, handshake: handshake, afc: afc,
+                try performAuthorization(adapter: currentAdapter, handshake: currentHandshake, afc: currentAfc,
                                          udid: udid, fpCert: fpCert, fpDeviceType: fpDeviceType,
                                          keyTypeSupport: keyTypeSupport,
                                          authProvider: configuration.authProvider,
@@ -380,10 +544,24 @@ extension InstallEngine {
                                                 ? String(format: L("%@ 已安装，已跳过重复安装"), appName)
                                                 : String(format: L("%@ 已安装"), appName))))
         } catch {
-            if !(error is InstallFailure) || (error as? InstallFailure)?.message != L("已取消") {
-                log(String(format: L("阶段 %d 出错：%@"), Int(stage.rawValue), String(error.localizedDescription)))
+            if let pcapURL = uploadPcapURL,
+               let summary = UploadPcapSummary.summarize(url: pcapURL) {
+                log(String(format: L("抓包摘要：%@"), summary))
             }
-            finishFailure(error)
+            var reported: Error = error
+            if stage == .upload, let stalledAt = uploadWatchdog?.stalledAt {
+                reported = InstallFailure(message: String(format: L("上传在 %d / %d 字节处 %d 秒无响应"),
+                                                          Int(stalledAt), Int(uploadTotalBytes), Int(uploadStallTimeout)))
+            } else if cancelToken.isCancelled,
+                      (error as? LocalizedError)?.errorDescription != L("已取消") {
+                // Cancelling closes the adapter, which makes the blocked AFC
+                // write fail with BrokenPipe. Report it as a plain cancel.
+                reported = InstallFailure(message: L("已取消"))
+            }
+            if !(reported is InstallFailure) || (reported as? InstallFailure)?.message != L("已取消") {
+                log(String(format: L("阶段 %d 出错：%@"), Int(stage.rawValue), String(reported.localizedDescription)))
+            }
+            finishFailure(reported)
         }
     }
 
@@ -485,6 +663,17 @@ extension InstallEngine {
                                                   appName: inout String,
                                                   bundleID: inout String?) throws {
         let log: (String) -> Void = { onEvent(.log($0)) }
+        if !configuration.skipAuthorization {
+            onEvent(.stage(.authorize, LD("正在验证设备授权…")))
+            let udid = try LegacyTunnel.authorize(host: configuration.peerIP,
+                                                  pairingData: configuration.pairingData,
+                                                  provider: configuration.authProvider,
+                                                  cancelToken: cancelToken,
+                                                  progress: { onEvent(.progress($0)) },
+                                                  log: log)
+            onEvent(.authorized(udid: udid))
+            log(String(format: LD("classic ATC 授权完成：%@"), ThreeUPack.maskedUDID(udid)))
+        }
         let workDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("3uFPSync-legacy-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
@@ -518,27 +707,13 @@ extension InstallEngine {
         }
         if cancelToken.isCancelled { throw InstallFailure(message: L("已取消")) }
         onEvent(.stage(.upload, L("正在上传安装包…")))
-        var legacyInstalled = false
-        var lastLegacyError: Error?
-        for attempt in 1...2 {
-            if cancelToken.isCancelled { throw InstallFailure(message: L("已取消")) }
-            do {
-                try LegacyTunnel.install(host: configuration.peerIP,
-                                         pairingData: configuration.pairingData,
-                                         ipaURL: ipaToInstall,
-                                         progress: { onEvent(.progress($0)) },
-                                         cancelToken: cancelToken,
-                                         log: log)
-                legacyInstalled = true
-                break
-            } catch {
-                lastLegacyError = error
-                if attempt == 1 {
-                    log(String(format: "classic 安装失败，重建会话重试：%@", error.localizedDescription))
-                }
-            }
-        }
-        if !legacyInstalled, let lastLegacyError { throw lastLegacyError }
+        if cancelToken.isCancelled { throw InstallFailure(message: L("已取消")) }
+        try LegacyTunnel.install(host: configuration.peerIP,
+                                 pairingData: configuration.pairingData,
+                                 ipaURL: ipaToInstall,
+                                 progress: { onEvent(.progress($0)) },
+                                 cancelToken: cancelToken,
+                                 log: log)
         onEvent(.stage(.install, LD("正在安装应用…")))
         onEvent(.progress(1.0))
         onEvent(.finished(InstallReport(appName: appName, bundleIdentifier: bundleID,

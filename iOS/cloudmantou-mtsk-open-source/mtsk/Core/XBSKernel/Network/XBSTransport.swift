@@ -452,12 +452,16 @@ struct XBSTransport: @unchecked Sendable {
                 if !request.forbidCookie, anonymousCopy == nil || (guestCopy != nil && loaded.verifiedDisplayOnlyHTTP) {
                     readingPreferences?.receive(loaded.headers, for: descriptor.url, finalURL: loaded.finalURL)
                 }
+                // 共享层可能因 JS Challenge 把原生请求转到 WebView，交回的是已解好的
+                // UTF-8 文本；标记必须跟着走，否则会按 responseEncode 再解一次乱码。
+                let isWebViewText = loaded.runtimeEngine == .webView
                 if request.cacheTime > 0, loaded.statusCode.map({ (200...299).contains($0) }) ?? true {
                     cache.store(
                         XBSResponseCache.Entry(
                             data: loaded.rawData,
                             finalURL: loaded.finalURL,
                             storedAt: now(),
+                            isWebViewText: isWebViewText,
                             statusCode: loaded.statusCode,
                             responseHeaders: headers, displayPreference: preference
                         ),
@@ -469,6 +473,7 @@ struct XBSTransport: @unchecked Sendable {
                     data: loaded.rawData,
                     finalURL: loaded.finalURL,
                     isFromCache: false,
+                    isWebViewText: isWebViewText,
                     statusCode: loaded.statusCode,
                     responseHeaders: includeResponseHeaders ? Self.addingPreference(preference, to: headers, finalURL: loaded.finalURL,
                                                                                      sourceOrigin: sourceOrigin, visibleResource: visibleResource) : nil,

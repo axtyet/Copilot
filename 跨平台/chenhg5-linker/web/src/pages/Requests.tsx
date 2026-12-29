@@ -499,6 +499,12 @@ function Detail({
         <div className="mt-4 rounded-lg" ref={routeRef} data-route-site>
           <div className="text-[13px] font-medium">{t("req.siteFrom", { site })}</div>
           <div className="mb-2 mt-0.5 text-[11px] text-muted">{t("req.siteHint")}</div>
+          {/* Your apps' rules go before your sites' (docs/api.md); a module's or a temporary one is tagged below. */}
+          {!r.layer && r.rule.startsWith("PROCESS-") && (
+            <div className="mb-2 text-[11px] text-warn" data-app-first>
+              {t("route.appFirst", { app: r.app || t("req.unknownApp") })}
+            </div>
+          )}
           <RouteControl
             route={route}
             countries={countries}

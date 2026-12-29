@@ -6,7 +6,7 @@
  * 两侧唯一的通道就是 `postMessage` —— 这个文件是宿主那一半：谁能发、发来什么、能不能办、答什么。
  *
  * 协议（`docs/plugins/protocol.md` / 计划 §3.4）：
- *   host→plugin  host:init            {version, pluginId, permissions, locale, theme, entry?, view?}
+ *   host→plugin  host:init            {version, pluginId, permissions, locale, theme, entry?, feed?, view?}
  *   host→plugin  host:event           {type:"theme", theme, locale}（换肤/换语言，不重跑首屏）
  *   host→plugin  host:data.result     {id, value?, error?}
  *   host→plugin  host:entries.result  {id, entry?, error?}
@@ -167,6 +167,19 @@ export type PluginBridgeEntry = {
   feedId?: string;
 };
 
+/**
+ * 宿主给插件的「当前订阅」（`feed.edit` 弹窗面板上下文）：只给身份。
+ *
+ * 与 entry 同口径：正文 / 配置细节不在 init 里，插件需要时按权限走 bridge 拉取。
+ */
+export type PluginBridgeFeed = {
+  id: string;
+  title?: string;
+  url?: string;
+  /** 订阅类型（如 rss / atom / json）；宿主原样透传，缺省 = 不下发该字段。 */
+  type?: string;
+};
+
 /** 插件发来的一条消息（只描述我们读得到的部分） */
 type IncomingMessage = {
   type: string;
@@ -187,6 +200,8 @@ export type PluginBridgeOptions = {
   frameWindow: () => Window | null | undefined;
   /** 当前条目身份（可选） */
   entry?: PluginBridgeEntry;
+  /** 当前订阅身份（可选，feed.edit 弹窗面板上下文）；只在传入时出现在 host:init */
+  feed?: PluginBridgeFeed;
   /** 当前插件视图（可选） */
   view?: PluginBridgeView;
   /** 语言，缺省 zh（i18n 的 language） */
@@ -303,6 +318,7 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
     permissions = [],
     frameWindow,
     entry,
+    feed,
     view,
     locale = "zh",
     toast = showToast,
@@ -334,6 +350,7 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
       locale,
       theme: getThemeVars(),
       ...(entry ? { entry } : {}),
+      ...(feed ? { feed } : {}),
       ...(view ? { view } : {}),
     });
   }

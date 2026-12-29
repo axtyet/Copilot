@@ -62,8 +62,14 @@ export function useInvokePluginAction(contribution: PluginContribution) {
     mutationFn: ({ selection, config, params, query, payload }) =>
       invokePluginAction(plugin, action, { surface, selection, config, params, query, payload }),
     onSuccess: (result) => {
+      const hostErrors = hostOpsErrors(result);
       const message = result.message ?? "";
-      if (message) showToast(message);
+      // hostOps 失败时后端回执里带逐条 errors；优先播报失败原因，避免同时弹插件成功文案。
+      if (hostErrors.length > 0) {
+        showToast(hostErrors.join("；"));
+      } else if (message) {
+        showToast(message);
+      }
 
       // 插件导出的文件：优先写进「设置 → 通用 → 导出目录」（Obsidian vault 之类）；
       // 没配目录（后端 400）就回落浏览器下载 —— 两条路都得让用户拿到文件。
@@ -89,6 +95,21 @@ export function useInvokePluginAction(contribution: PluginContribution) {
  *
  * 写盘成功就不再下载 —— 用户已经把目录配好了，再弹一次下载反而多一步。
  */
+/**
+ * hostOps 回执 `{ok, applied, errors}` 的失败原因；非 hostOps / 成功回执返回空数组。
+ * 宿主执行失败仍是 HTTP 200（kind="hostOps"），不读取 errors 会让用户误以为转换/更新成功。
+ */
+function hostOpsErrors(result: PluginInvokeResult): string[] {
+  if (result.kind !== "hostOps") return [];
+  const payload = result.payload;
+  if (!payload || typeof payload !== "object") return [];
+  const { ok, errors } = payload as { ok?: unknown; errors?: unknown };
+  if (ok !== false || !Array.isArray(errors)) return [];
+  return errors.filter(
+    (item): item is string => typeof item === "string" && item.trim().length > 0,
+  );
+}
+
 export async function writeOrDownload(files: { filename: string; content: string }[]) {
   const named = files.map((file) => ({ name: file.filename, content: file.content }));
   try {

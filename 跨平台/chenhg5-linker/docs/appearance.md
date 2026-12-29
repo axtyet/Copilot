@@ -122,6 +122,12 @@ Settings › General › Menu bar chooses what Linker shows there: the icon, the
 icon and the speed (the default), or only the speed. The speed is on two
 lines, upload on top, or on one, which takes about twice the width.
 
+**Speed counts** chooses which traffic that is: everything that goes through
+Linker (the default), or only what goes through a line, without direct
+connections. The menu's own speed line follows it, and so does the tray
+icon's tooltip on Windows. The speed through lines is measured every two
+seconds, the speed of everything every second.
+
 While nothing goes through Linker (it is off, or neither the system proxy nor
 enhanced mode is on) the menu bar shows the dimmed icon and no speed, whatever
 you chose, so there is always something to click.

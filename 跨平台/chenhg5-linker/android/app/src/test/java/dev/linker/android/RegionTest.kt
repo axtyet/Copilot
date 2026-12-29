@@ -61,6 +61,10 @@ class RegionTest {
         assertEquals("sub:airport", rows[1].source)
         assertEquals("airport", rows[1].sourceLabel)
         assertEquals("HK", rows[1].region)
+        // A chained line (made on a computer) is a source of its own.
+        val chained = lineRows(s, emptyMap(), mapOf("jp-1" to "chain"), "en", "Added by hand", "Chain")
+        assertEquals("chain", chained[0].source)
+        assertEquals("Chain", chained[0].sourceLabel)
     }
 
     @Test

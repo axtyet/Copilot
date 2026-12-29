@@ -89,11 +89,13 @@ func TestNewRouter_RegistersRoutes(t *testing.T) {
 		authService,
 		"",
 		true,
+		nil,
 	)
 
 	require.NotNil(t, e)
 	require.True(t, hasRoute(e, http.MethodGet, "/swagger/*"))
 	require.True(t, hasRoute(e, http.MethodGet, "/api/feeds"))
+	require.True(t, hasRoute(e, http.MethodGet, "/api/feeds/:id/stats"))
 	require.True(t, hasRoute(e, http.MethodGet, "/icons/:filename"))
 	require.True(t, hasRoute(e, http.MethodGet, "/fonts/:filename"))
 	require.True(t, hasRoute(e, http.MethodGet, "/api/fonts"))
@@ -185,11 +187,13 @@ func TestNewRouter_SwaggerDisabled(t *testing.T) {
 		authService,
 		"",
 		false,
+		nil,
 	)
 
 	require.NotNil(t, e)
 	require.False(t, hasRoute(e, http.MethodGet, "/swagger/*"))
 	require.True(t, hasRoute(e, http.MethodGet, "/api/feeds"))
+	require.True(t, hasRoute(e, http.MethodGet, "/api/feeds/:id/stats"))
 	require.True(t, hasRoute(e, http.MethodGet, "/icons/:filename"))
 	require.True(t, hasRoute(e, http.MethodGet, "/api/proxy/image/:encoded"))
 }
@@ -266,6 +270,7 @@ func TestNewRouter_LogoutRouteIsPublic(t *testing.T) {
 		authService,
 		"",
 		false,
+		nil,
 	)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
@@ -361,22 +366,25 @@ func TestNewRouter_UpdateCheckRequiresAuth(t *testing.T) {
 		authService,
 		"",
 		false,
+		nil,
 	)
 
-	for _, tc := range []struct{ name, token, wantErr string }{
-		{"no token", "", "missing authentication"},
-		{"bad token", "not-a-real-token", "invalid token"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/api/update/check", nil)
-			if tc.token != "" {
-				req.Header.Set("Authorization", "Bearer "+tc.token)
-			}
-			rec := httptest.NewRecorder()
-			e.ServeHTTP(rec, req)
-			require.Equal(t, http.StatusUnauthorized, rec.Code)
-			require.Contains(t, rec.Body.String(), tc.wantErr)
-		})
+	for _, path := range []string{"/api/update/check", "/api/feeds/1/stats"} {
+		for _, tc := range []struct{ name, token, wantErr string }{
+			{"no token", "", "missing authentication"},
+			{"bad token", "not-a-real-token", "invalid token"},
+		} {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				if tc.token != "" {
+					req.Header.Set("Authorization", "Bearer "+tc.token)
+				}
+				rec := httptest.NewRecorder()
+				e.ServeHTTP(rec, req)
+				require.Equal(t, http.StatusUnauthorized, rec.Code)
+				require.Contains(t, rec.Body.String(), tc.wantErr)
+			})
+		}
 	}
 }
 

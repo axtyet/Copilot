@@ -34,7 +34,7 @@ enum Fixtures {
         let err = error.map { #", "last_error": "\#($0)""# } ?? ""
         let autoGroup = auto ? #"{"name": "Auto", "type": "url-test", "members": [\#(autoMembers)], "selected": "\#(lines[0])", "now": "\#(lines[0])"},"# : ""
         return decode("""
-        {"running": \(running), "mode": "\(mode)", "nodes": \(nodes), "accent": "mist"\(err),
+        {"version": "v0.8.0", "running": \(running), "mode": "\(mode)", "nodes": \(nodes), "accent": "mist"\(err),
          "groups": [
            {"name": "Proxy", "type": "select", "members": [\(members)], "selected": "\(lines[0])", "now": "\(lines[0])"},
            \(autoGroup)
@@ -118,11 +118,15 @@ enum Fixtures {
     """)
 
     static let requests: [RequestEntry] = decode("""
-    [{"id": "1", "host": "api.openai.com", "rule": "GEOSITE,category-ai-!cn", "chain": ["Proxy", "Auto", "🇯🇵 Tokyo 01"], "upload": 18200, "download": 412000, "active": true, "dest_port": "443", "network": "tcp", "start": "\(now)"},
-     {"id": "2", "host": "www.youtube.com", "rule": "GEOSITE,youtube", "chain": ["Streaming", "🇺🇸 Los Angeles 01"], "upload": 82000, "download": 48200000, "active": true, "dest_port": "443", "network": "tcp", "start": "\(now)"},
-     {"id": "3", "host": "www.baidu.com", "rule": "GEOSITE,cn", "chain": ["DIRECT"], "upload": 4200, "download": 91000, "active": false, "dest_port": "443", "network": "tcp", "start": "\(now)", "end": "\(now)"},
-     {"id": "4", "host": "ads.example.com", "rule": "GEOSITE,category-ads-all", "chain": ["REJECT"], "upload": 0, "download": 0, "active": false, "start": "\(now)", "end": "\(now)"},
-     {"id": "5", "host": "github.com", "rule": "DOMAIN-SUFFIX,github.com", "chain": ["Proxy", "Auto", "🇯🇵 Tokyo 01"], "upload": 9100, "download": 120000, "error": "dial tcp: i/o timeout", "start": "\(now)", "end": "\(now)"}]
+    [{"id": "1", "host": "api.openai.com", "site": "openai.com", "rule": "GEOSITE,category-ai-!cn", "chain": ["Proxy", "Auto", "🇯🇵 Tokyo 01"], "upload": 18200, "download": 412000, "active": true, "dest_port": "443", "network": "tcp", "start": "\(now)"},
+     {"id": "2", "host": "www.youtube.com", "site": "youtube.com", "rule": "GEOSITE,youtube", "chain": ["Streaming", "🇺🇸 Los Angeles 01"], "upload": 82000, "download": 48200000, "active": true, "dest_port": "443", "network": "tcp", "start": "\(now)"},
+     {"id": "3", "host": "www.baidu.com", "site": "baidu.com", "rule": "GEOSITE,cn", "chain": ["DIRECT"], "upload": 4200, "download": 91000, "active": false, "dest_port": "443", "network": "tcp", "start": "\(now)", "end": "\(now)"},
+     {"id": "4", "host": "ads.example.com", "site": "example.com", "rule": "GEOSITE,category-ads-all", "chain": ["REJECT"], "upload": 0, "download": 0, "active": false, "start": "\(now)", "end": "\(now)"},
+     {"id": "6", "host": "rr3---sn-oguesn6r.googlevideo.com", "site": "googlevideo.com", "rule": "GEOSITE,youtube", "chain": ["Streaming", "🇺🇸 Los Angeles 01"], "upload": 640000, "download": 312000000, "active": true, "dest_port": "443", "network": "udp", "start": "\(now)"},
+     {"id": "7", "host": "i.ytimg.com", "site": "ytimg.com", "rule": "MATCH", "chain": ["Proxy", "Auto", "🇯🇵 Tokyo 01"], "upload": 12000, "download": 2100000, "active": false, "dest_port": "443", "network": "tcp", "start": "\(now)", "end": "\(now)"},
+     {"id": "8", "host": "m.youtube.com", "site": "youtube.com", "rule": "MATCH", "chain": ["DIRECT"], "upload": 3000, "download": 1500000, "active": false, "dest_port": "443", "network": "tcp", "start": "\(now)", "end": "\(now)"},
+     {"id": "9", "host": "203.0.113.5", "rule": "MATCH", "chain": ["DIRECT"], "upload": 1200, "download": 64000, "active": false, "dest_port": "123", "network": "udp", "start": "\(now)", "end": "\(now)"},
+     {"id": "5", "host": "github.com", "site": "github.com", "rule": "DOMAIN-SUFFIX,github.com", "chain": ["Proxy", "Auto", "🇯🇵 Tokyo 01"], "upload": 9100, "download": 120000, "error": "dial tcp: i/o timeout", "start": "\(now)", "end": "\(now)"}]
     """)
 
     static let sites: SitesInfo = decode("""
@@ -135,6 +139,14 @@ enum Fixtures {
      "lists": [{"name": "Telegram IPs", "url": "https://example.com/telegram.list", "rules": 128, "updated_at": "\(now)", "route": "proxy"}],
      "final": {"route": "proxy"}}
     """)
+
+    /// github.com goes direct for another 45 minutes.
+    static var temporary: [TempRuleInfo] {
+        let ends = ISO8601DateFormatter().string(from: Date().addingTimeInterval(45 * 60 + 5))
+        return decode("""
+        [{"id": "t1", "subject": "site:github.com", "via": "DIRECT", "expires": "\(ends)"}]
+        """)
+    }
 
     static let rules: [RuleInfo] = decode("""
     [{"type": "DOMAIN-SUFFIX", "value": "openai.com", "policy": "🇯🇵 Tokyo 01", "line": "DOMAIN-SUFFIX,openai.com", "source": "site"},
@@ -182,7 +194,7 @@ extension Fixtures {
         return events
     }
 
-    /// Data usage: 31 days and three months, and a week's series by line.
+    /// Data usage: 31 days and three months, and a week's series by site and by line.
     static let usage: UsageInfo = {
         let days = (0 ..< 31).map { i -> String in
             let date = DataUsageView.localDate(i - 30)
@@ -196,6 +208,25 @@ extension Fixtures {
          "months": [{"date": "2026-10", "up": 1800000000, "down": 21000000000},
                     {"date": "2026-11", "up": 2100000000, "down": 26500000000},
                     {"date": "\(month)", "up": 1400000000, "down": 17200000000}]}
+        """)
+    }()
+
+    static let usageSites: UsageSeries = {
+        let buckets = (0 ..< 7).map { "\"\(DataUsageView.localDate($0 - 6))\"" }.joined(separator: ",")
+        let points = (0 ..< 7).map { i in "{\"up\": \(60_000_000 + i * 9_000_000), \"down\": \(700_000_000 + (i * 37 % 5) * 210_000_000)}" }.joined(separator: ",")
+        let series = "[" + points + "]"
+        return decode("""
+        {"by": "site", "range": "7d", "buckets": [\(buckets)], "total": \(series), "up": 620000000, "down": 7400000000,
+         "items": [
+           {"name": "googlevideo.com", "up": 210000000, "down": 3600000000, "series": \(series),
+            "lines": [{"name": "🇺🇸 Los Angeles 01", "up": 200000000, "down": 3400000000}, {"name": "🇯🇵 Tokyo 01", "up": 10000000, "down": 200000000}]},
+           {"name": "bilivideo.com", "up": 120000000, "down": 1700000000, "series": \(series), "lines": [{"name": "DIRECT", "up": 120000000, "down": 1700000000}]},
+           {"name": "apple.com", "up": 160000000, "down": 1100000000, "series": \(series),
+            "lines": [{"name": "DIRECT", "up": 150000000, "down": 1000000000}, {"name": "🇯🇵 Tokyo 01", "up": 10000000, "down": 100000000}]},
+           {"name": "openai.com", "up": 90000000, "down": 610000000, "series": \(series), "lines": [{"name": "🇯🇵 Tokyo 01", "up": 90000000, "down": 610000000}]},
+           {"name": "", "up": 10000000, "down": 170000000, "series": \(series), "lines": [{"name": "DIRECT", "up": 10000000, "down": 170000000}]},
+           {"name": "Other", "other": true, "up": 30000000, "down": 220000000, "series": \(series),
+            "lines": [{"name": "🇯🇵 Tokyo 01", "up": 20000000, "down": 200000000}, {"name": "DIRECT", "up": 10000000, "down": 20000000}]}]}
         """)
     }()
 

@@ -37,12 +37,14 @@ import { useUISettingKey } from "@/hooks/useUISettings";
 import { useIsR18 } from "@/hooks/useIsR18";
 import { R18Blur } from "@/components/r18/R18Blur";
 import { useTranslationStore } from "@/stores/translation-store";
+import { RecommendAvatarCard } from "@/components/recommend/RecommendAvatarCard";
 import { resolveEntryAutoTranslate } from "@/lib/auto-translate";
 import {
   buildTimelineRows,
   entryTimestampByBasis,
   expandTimelineRows,
   formatClockTime,
+  formatDateTimeCompact,
   pickStuckDateKeys,
   resolveTimelineTimeBasis,
   splitTimelineSections,
@@ -121,6 +123,12 @@ interface TimelineCardProps {
   onLongPress?: (entry: Entry, point: { x: number; y: number }) => void;
   /** 已读判定解析视图（默认 notification；推荐流内嵌时传 recommended） */
   readDecisionView?: ListViewType;
+  /**
+   * 推荐视图混排：头像左列外壳（与推荐流文章卡 / 社媒卡同构——左列 20px 订阅图标，
+   * 右列顶行只留订阅名 + 日期时刻，类型/理由、标题、摘要、展开、内嵌正文、质量徽章与反馈全部排在头像右侧）。
+   * 原生通知视图不传，保持原卡片形态。
+   */
+  avatarAside?: boolean;
 }
 
 const TimelineCard = memo(function TimelineCard({
@@ -147,6 +155,7 @@ const TimelineCard = memo(function TimelineCard({
   isMobile = false,
   onLongPress,
   readDecisionView,
+  avatarAside = false,
 }: TimelineCardProps) {
   const { t } = useTranslation();
   const [iconError, setIconError] = useState(false);
@@ -187,6 +196,173 @@ const TimelineCard = memo(function TimelineCard({
   const feedName = feed?.title || t("entry.unknown_feed");
   /* 52-4：点卡片的「源名 / 图标」→ 第一栏选中该订阅（与条目列表同一份行为） */
   const { sourceProps } = useEntrySourceJump(feed, onSelectFeedFromEntry);
+
+  // 展开态内嵌完整正文 reader（原生通知卡与推荐视图头像左列卡共用同一份实现）
+  const readerNode = (
+    <div className="relative">
+      <div
+        ref={bodyRef}
+        data-timeline-full={entry.id}
+        data-notification-modern-full="true"
+        onClick={(event) => event.stopPropagation()}
+        className="relative rounded-lg border border-border/60"
+        data-timeline-reader={entry.id}
+      >
+        {/* 39-1：这里挂的是**完整的正文页**（`EntryContent` 内嵌模式）——
+            工具栏（星标/已读/AI摘要/翻译/原网站/阅读模式/打开原文）、AI 摘要框、
+            Readability/翻译管道全部与第三栏同一份实现，不是另做一套。
+            外层只保留「固定高度 + 内部滚动 + 边框 + 大纲的定位基准」，
+            滚动由这个容器负责（所以内嵌模式不挂自己的滚动容器）。
+            `entry-content` 那个 class 由内层 `EntryContentBody` 的
+            `<article class="entry-content">` 提供（`index.css` 的
+            `.entry-content .prose` 变量/代码块/表格样式靠它）。 */}
+        <Suspense
+          fallback={
+            <div className="animate-pulse space-y-3 p-4">
+              <div className="h-4 w-3/4 rounded bg-secondary" />
+              <div className="h-3 w-full rounded bg-secondary" />
+              <div className="h-3 w-5/6 rounded bg-secondary" />
+            </div>
+          }
+        >
+          <LazyEntryContent
+            key={entry.id}
+            entryId={entry.id}
+            contentType="notification"
+            readDecisionView={readDecisionView}
+            embedded
+            containerRef={bodyRef}
+          />
+        </Suspense>
+        {/* 展开正文无固定高度/无内部滚动容器，目录无法作为滚动节点定位，不渲染 */}
+      </div>
+    </div>
+  );
+
+  /** 推荐视图头像左列卡专用：文字型「展开全文 / 收起全文」按钮（原生卡仍用渐隐大箭头） */
+  const asideExpandButton = (expandedState: boolean) => {
+    const Arrow = expandedState ? ChevronUp : ChevronDown;
+    return (
+      <button
+        type="button"
+        data-notification-expand={entry.id}
+        data-notification-expand-variant="aside"
+        aria-expanded={expandedState}
+        aria-label={expandedState ? t("timeline.collapse_full") : t("timeline.expand")}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (expandedState) onCollapse(entry.id);
+          else onToggleExpand(entry.id);
+        }}
+        className={cn(
+          "inline-flex items-center gap-0.5 rounded-md text-[11.5px] font-medium text-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+          expandedState ? "mx-auto mt-2" : "mt-1.5",
+        )}
+      >
+        {expandedState ? t("timeline.collapse_full") : t("timeline.expand")}
+        <Arrow className="size-3.5" aria-hidden="true" />
+      </button>
+    );
+  };
+
+  if (avatarAside) {
+    // 推荐视图混排：头像左列外壳。顶行 = 订阅名 + 视图标签 + 理由 + 反馈 + 日期时刻（贴右，时间基准同通知视图）；
+    // 内容列 = 标题 → 一句话摘要 → 展开（原地展开内嵌正文 reader，宽度收在右列内）
+    // → 底部一行（同桶计数 + 质量徽章 + 译文徽章）。
+    const asideCard = (
+        <RecommendAvatarCard
+          entry={entry}
+          feed={feed}
+          feedUnreadCount={feedUnreadCount}
+          isUnread={isUnread}
+          isSelected={isSelected}
+          hoverable={!expanded}
+          onSelectFeedFromEntry={onSelectFeedFromEntry}
+          timeLabel={timeLabel}
+          timeDataAttr="data-timeline-time"
+          showContentTypeBadge={showContentTypeBadge}
+          showReasonChips={showReasonChips}
+          rootProps={{
+            ...longPress.touchHandlers,
+            "data-timeline-card": node,
+            "data-notification-style": "modern",
+            "data-body-on-hover": bodyOnHover ? "true" : undefined,
+            "data-long-press-root": "",
+            onClick: () => {
+              if (longPress.consumeClick()) return;
+              onSelect(entry.id);
+            },
+            onMouseEnter: bodyOnHover
+              ? (event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  onHoverEnter?.(
+                    entry.id,
+                    event.clientX,
+                    event.clientY,
+                    rect.top,
+                    rect.bottom,
+                  );
+                }
+              : undefined,
+            onMouseLeave: bodyOnHover ? () => onHoverLeave?.() : undefined,
+          }}
+        >
+          <R18Blur active={r18}>
+            {/* 视图标签 / 理由 / 反馈已统一收到顶行，内容列不再重复；展开态隐藏卡片标题（内嵌正文页自带 h1）；悬停档不展开、标题保留。
+                一句话摘要已统一收到顶行订阅名下面（RecommendAvatarCard），不再放标题下面 */}
+            {bodyOnHover || !expanded ? (
+              <div
+                className={cn(
+                  "mt-1.5 line-clamp-2 text-[14.5px] font-semibold leading-[1.45] tracking-[-0.01em] wrap-anywhere",
+                  isUnread ? "text-foreground" : "text-foreground/80",
+                )}
+              >
+                {displayTitle || t("entry.untitled")}
+              </div>
+            ) : null}
+
+            {bodyOnHover ? null : expanded && hasFullContent ? (
+              <div className="mt-2 w-full">
+                {readerNode}
+                {asideExpandButton(true)}
+              </div>
+            ) : showToggle ? (
+              asideExpandButton(false)
+            ) : null}
+
+            {/* 底部一行：同桶计数（若被推荐流以外的内嵌场景复用）+ 质量徽章 + 译文徽章（反馈已收到顶行） */}
+            {!expanded && (
+              <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5">
+                {bucketCount > 1 && node === "major" && (
+                  <Chip size="sm" variant="soft" color="accent" className="shrink-0">
+                    <Chip.Label className="text-[10.5px] leading-none">
+                      {t("timeline.entries_count", { count: bucketCount })}
+                    </Chip.Label>
+                  </Chip>
+                )}
+                <QualityBadges entryId={entry.id} />
+                {translation?.content && <MachineTranslatedBadge />}
+              </div>
+            )}
+          </R18Blur>
+        </RecommendAvatarCard>
+    );
+
+    return (
+      <ContextMenu>
+        <ContextMenuTrigger asChild disabled={isMobile}>
+          {asideCard}
+        </ContextMenuTrigger>
+        <EntryContextMenuContent
+          entry={entry}
+          feed={feed}
+          feedActions={feedMenu}
+          feedFolders={feedMenuFolders}
+          onMarkAbove={onMarkAbove}
+        />
+      </ContextMenu>
+    );
+  }
 
   return (
     <ContextMenu>
@@ -339,44 +515,7 @@ const TimelineCard = memo(function TimelineCard({
           {bodyOnHover ? null : expanded && hasFullContent ? (
             <div className="mt-2">
               <div className="mx-auto w-full max-w-[clamp(45ch,60vw,65ch)]">
-                <div className="relative">
-                  <div
-                    ref={bodyRef}
-                    data-timeline-full={entry.id}
-                    data-notification-modern-full="true"
-                    onClick={(event) => event.stopPropagation()}
-                    className="relative rounded-lg border border-border/60"
-                    data-timeline-reader={entry.id}
-                  >
-                    {/* 39-1：这里挂的是**完整的正文页**（`EntryContent` 内嵌模式）——
-                        工具栏（星标/已读/AI摘要/翻译/原网站/阅读模式/打开原文）、AI 摘要框、
-                        Readability/翻译管道全部与第三栏同一份实现，不是另做一套。
-                        外层只保留「固定高度 + 内部滚动 + 边框 + 大纲的定位基准」，
-                        滚动由这个容器负责（所以内嵌模式不挂自己的滚动容器）。
-                        `entry-content` 那个 class 由内层 `EntryContentBody` 的
-                        `<article class="entry-content">` 提供（`index.css` 的
-                        `.entry-content .prose` 变量/代码块/表格样式靠它）。 */}
-                    <Suspense
-                      fallback={
-                        <div className="animate-pulse space-y-3 p-4">
-                          <div className="h-4 w-3/4 rounded bg-secondary" />
-                          <div className="h-3 w-full rounded bg-secondary" />
-                          <div className="h-3 w-5/6 rounded bg-secondary" />
-                        </div>
-                      }
-                    >
-                      <LazyEntryContent
-                        key={entry.id}
-                        entryId={entry.id}
-                        contentType="notification"
-                        readDecisionView={readDecisionView}
-                        embedded
-                        containerRef={bodyRef}
-                      />
-                    </Suspense>
-                    {/* 展开正文无固定高度/无内部滚动容器，目录无法作为滚动节点定位，不渲染 */}
-                  </div>
-                </div>
+                {readerNode}
                 <NotificationModernExpandButton
                   entryId={entry.id}
                   expanded
@@ -489,6 +628,11 @@ export interface NotificationCardsProps {
   onLongPress?: (entry: Entry, point: { x: number; y: number }) => void;
   /** 已读判定解析视图（默认 notification；推荐流内嵌时传 recommended） */
   readDecisionView?: ListViewType;
+  /**
+   * 推荐视图混排：头像左列外壳（只与 `embedded` 搭配使用；顶行只留订阅名 + 日期时刻「M月D日 HH:MM」）。
+   * 原生通知视图不传，保持原卡片形态。
+   */
+  avatarAside?: boolean;
 }
 
 export function NotificationCards({
@@ -513,6 +657,7 @@ export function NotificationCards({
   isMobile = false,
   onLongPress,
   readDecisionView,
+  avatarAside = false,
 }: NotificationCardsProps) {
   const { t, i18n } = useTranslation();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -858,9 +1003,15 @@ export function NotificationCards({
         feedUnreadCount={unreadCounts?.[entry.feedId]}
         isSelected={entry.id === selectedEntryId}
         // embedded 单条不做时间桶合并，直接展示精确到分的 HH:MM（10:05 不能显示成 10:00）。
+        // 推荐视图头像左列卡没有日期分段头，顶行时间改为「日期 + 时刻」（12月24日 10:05）。
         timeLabel={
           embedded
-            ? formatClockTime(entryTimestampByBasis(entry, basis))
+            ? avatarAside
+              ? formatDateTimeCompact(
+                  entryTimestampByBasis(entry, basis),
+                  i18n.language,
+                )
+              : formatClockTime(entryTimestampByBasis(entry, basis))
             : row.shortLabel
         }
         node={row.node}
@@ -883,6 +1034,7 @@ export function NotificationCards({
         showReasonChips={showReasonChips}
         isMobile={isMobile}
         onLongPress={onLongPress}
+        avatarAside={avatarAside}
       />
     );
   };

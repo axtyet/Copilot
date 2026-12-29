@@ -582,7 +582,7 @@
                 </div>
 
                 <details class="advanced-settings">
-                  <summary>高级参数 <span>端口、阈值、测速与 API</span></summary>
+                  <summary>高级参数 <span class="advanced-settings-summary-hint">端口、阈值、测速与 API</span><span class="advanced-settings-toggle-icon" aria-hidden="true"><svg class="advanced-settings-toggle-svg" viewBox="0 0 19 19" width="19" height="19" focusable="false"><path class="advanced-settings-toggle-horizontal" d="M6 9.5H13" /><path class="advanced-settings-toggle-vertical" d="M9.5 6V13" /></svg></span></summary>
                   <div class="advanced-settings-layout">
                     <section class="advanced-settings-section advanced-settings-section-ports full">
                       <div class="advanced-settings-section-heading"><strong>扫描端口</strong><span>按需选择默认端口</span></div>
@@ -630,7 +630,7 @@
                           <span class="custom-https-port-range-separator">至</span>
                           <label><span>结束端口</span><input id="customHttpsPortEnd" type="number" inputmode="numeric" min="1" max="65535" step="1" placeholder="例如 8100" /></label>
                         </div>
-                        <p class="field-hint custom-https-port-range-hint">范围包含起始和结束端口，端口须为 1–65535 且起始不大于结束。所有未指定端口的 IP 都会扫描此范围；IP 数量和端口范围越大，耗时越长。单次任务最多约 100 万个 IP:端口探测组合，超出时请缩小范围或降低候选 IP 数。</p>
+                        <p class="field-hint custom-https-port-range-hint">包含起止端口；仅扫描未指定端口的 IP。范围越大，耗时越长，单次最多约 100 万组探测。</p>
                       </div>
                     </section>
 
@@ -774,7 +774,7 @@
                               <option value="qualified">达标</option>
                             </select>
                             <details class="result-country-filter" id="resultCountryFilter">
-                              <summary id="resultCountryFilterTrigger" aria-label="按条件筛选" title="按条件筛选"><svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg><span class="country-filter-count" id="countryFilterCount" hidden></span></summary>
+                              <summary id="resultCountryFilterTrigger" aria-label="按条件筛选" aria-controls="resultCountryMenu" aria-expanded="false" title="按条件筛选"><svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg><span class="country-filter-count" id="countryFilterCount" hidden></span></summary>
                               <div class="result-country-menu" id="resultCountryMenu" aria-label="结果筛选条件"></div>
                             </details>
                           </div>

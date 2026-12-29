@@ -40,31 +40,23 @@ type Release struct {
 // own proxy where GitHub is blocked).
 type Getter func(ctx context.Context, url string) ([]byte, error)
 
-func latestAPI(ctx context.Context, get Getter, api string) (*Release, error) {
-	body, err := get(ctx, api)
-	if err != nil {
-		return nil, err
-	}
-	var gh struct {
-		Tag       string    `json:"tag_name"`
-		Name      string    `json:"name"`
-		Body      string    `json:"body"`
-		HTMLURL   string    `json:"html_url"`
-		Published time.Time `json:"published_at"`
-		Draft     bool      `json:"draft"`
-		Pre       bool      `json:"prerelease"`
-		Assets    []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
-			Size int64  `json:"size"`
-		} `json:"assets"`
-	}
-	if err := json.Unmarshal(body, &gh); err != nil {
-		return nil, fmt.Errorf("release: %w", err)
-	}
-	if gh.Tag == "" || gh.Draft || gh.Pre {
-		return nil, errors.New("no published release")
-	}
+// ghRelease is a release as GitHub's API gives it.
+type ghRelease struct {
+	Tag       string    `json:"tag_name"`
+	Name      string    `json:"name"`
+	Body      string    `json:"body"`
+	HTMLURL   string    `json:"html_url"`
+	Published time.Time `json:"published_at"`
+	Draft     bool      `json:"draft"`
+	Pre       bool      `json:"prerelease"`
+	Assets    []struct {
+		Name string `json:"name"`
+		URL  string `json:"browser_download_url"`
+		Size int64  `json:"size"`
+	} `json:"assets"`
+}
+
+func (gh *ghRelease) release() *Release {
 	r := &Release{Tag: gh.Tag, Name: gh.Name, Notes: gh.Body, URL: gh.HTMLURL, Published: gh.Published, Assets: map[string]string{}, Sizes: map[string]int64{}}
 	for _, a := range gh.Assets {
 		r.Assets[a.Name] = a.URL
@@ -72,8 +64,57 @@ func latestAPI(ctx context.Context, get Getter, api string) (*Release, error) {
 			r.Sizes[a.Name] = a.Size
 		}
 	}
-	return r, nil
+	return r
 }
+
+// desktopTag is a tag of Linker for computers (v0.8.0). The Android app has
+// releases of its own in the same repository (android-v1.0.0), which are
+// never an update for a computer.
+var desktopTag = regexp.MustCompile(`^v[0-9]`)
+
+func (gh *ghRelease) desktop() bool {
+	return desktopTag.MatchString(gh.Tag) && !gh.Draft && !gh.Pre
+}
+
+// latestAPI is the newest release for computers. Android releases are not
+// made the repository's latest; should one be all the same, the newest of
+// the others is looked up in the list.
+func latestAPI(ctx context.Context, get Getter, api string) (*Release, error) {
+	body, err := get(ctx, api)
+	if err != nil {
+		return nil, err
+	}
+	var gh ghRelease
+	if err := json.Unmarshal(body, &gh); err != nil {
+		return nil, fmt.Errorf("release: %w", err)
+	}
+	if gh.desktop() {
+		return gh.release(), nil
+	}
+	list, ok := strings.CutSuffix(api, "/latest")
+	if !ok || !androidTag.MatchString(gh.Tag) {
+		return nil, errNoRelease
+	}
+	if body, err = get(ctx, list+"?per_page=100"); err != nil {
+		return nil, err
+	}
+	var all []ghRelease
+	if err := json.Unmarshal(body, &all); err != nil {
+		return nil, fmt.Errorf("releases: %w", err)
+	}
+	var best *ghRelease
+	for i := range all {
+		if r := &all[i]; r.desktop() && (best == nil || Newer(best.Tag, r.Tag)) {
+			best = r
+		}
+	}
+	if best == nil {
+		return nil, errNoRelease
+	}
+	return best.release(), nil
+}
+
+var errNoRelease = errors.New("no published release")
 
 var semver = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)`)
 

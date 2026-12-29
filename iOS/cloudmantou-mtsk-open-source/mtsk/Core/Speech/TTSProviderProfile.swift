@@ -212,6 +212,8 @@ struct TTSProviderProfile: Identifiable, Codable, Equatable, Sendable {
         }
         secureStore.remove(account: keychainAccount(for: "loginInfo"))
         secureStore.remove(account: keychainAccount(for: "loginHeader"))
+        // loginUi/login() 写入的源级变量（选中的音色等）随凭据一起清掉。
+        secureStore.remove(account: keychainAccount(for: HTTPTTSProvider.sourceVariablesCredentialID))
     }
 
     /// 缺失的必填凭据（审计 P1）：按 kind 的 credentialSchema 逐项验证，

@@ -219,6 +219,7 @@ struct SourceSheet: View {
             .padding(.vertical, 12)
         }
         .scrollIndicators(.hidden)
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .task {
             await startSearchIfNeeded()
         }
@@ -434,6 +435,7 @@ struct SourceSheet: View {
                     Text(String(localized: "仅检索来源：\(String(describing: sourceName))"))
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .navigationTitle("别名检索")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

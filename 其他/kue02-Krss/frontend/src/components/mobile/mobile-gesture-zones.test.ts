@@ -32,6 +32,14 @@ describe("mobile-gesture-zones", () => {
     expect(getMobileGestureZoneAt(420, viewport)).toBe("switch");
   });
 
+  it("未启用返回区时（backZoneEnabled=false）左 15% 也归切篇区", () => {
+    const viewport = { left: 0, width: 390 };
+    expect(getMobileGestureZoneAt(0, viewport, false)).toBe("switch");
+    expect(getMobileGestureZoneAt(10, viewport, false)).toBe("switch");
+    expect(getMobileGestureZoneAt(400, viewport, false)).toBe("switch");
+    expect(getMobileGestureZoneAt(10, viewport, true)).toBe("back");
+  });
+
   it("measureMobileGestureViewport 读取 rect.left + clientWidth，缺省回退到 rect 宽与窗口宽", () => {
     const element = {
       clientWidth: 390,

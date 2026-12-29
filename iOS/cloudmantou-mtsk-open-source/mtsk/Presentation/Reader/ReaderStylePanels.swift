@@ -15,6 +15,7 @@ struct ReaderThemePanel: View {
     let onSelectWallpaper: (ReaderWallpaper) -> Void
     var onSelectMode: ((ReaderDayNightMode) -> Void)? = nil
     var onError: ((String) -> Void)? = nil
+    let onOpenBackgroundManager: () -> Void
 
     var body: some View {
         let selection = preferences.activeAppearanceSelection
@@ -54,6 +55,15 @@ struct ReaderThemePanel: View {
                 scopeNotice: scopeNotice,
                 onError: onError
             )
+            Button(action: onOpenBackgroundManager) {
+                Text("自定义背景与 XMS 主题")
+                    .appChromeFont(size: 14)
+                    .foregroundStyle(ReaderSettingsStyle.accent)
+                    .frame(maxWidth: .infinity, minHeight: AppControlMetrics.minimumTouchTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("reader.appearance.manageBackgrounds")
         }
         .background(ReaderSettingsStyle.panelBackground)
     }

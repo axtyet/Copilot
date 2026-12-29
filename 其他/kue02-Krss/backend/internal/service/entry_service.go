@@ -117,6 +117,9 @@ type EntryService interface {
 	WithPipeline(runner *PipelineRunner) EntryService
 	// WithPluginDataCleaner 装上条目级插件数据清理器（P4-1 级联：条目批量删除后清残留）。
 	WithPluginDataCleaner(cleaner PluginDataEntryCleaner) EntryService
+	// WithSyncSourceOutbox 装上同步源状态回写 outbox：用户显式已读/未读、星标/取消星标入队回写。
+	// builder 形状同其它 With*：不传 = 老行为。
+	WithSyncSourceOutbox(outbox EntrySyncOutbox) EntryService
 	// ListPodcastProgress 全部播客单集收听进度（issue #13）。
 	ListPodcastProgress(ctx context.Context) ([]model.PodcastProgress, error)
 	// SavePodcastProgress 写入单集收听进度（position/duration 均为秒，>= 0）。
@@ -145,6 +148,8 @@ type entryService struct {
 	pipeline *PipelineRunner
 	// dataCleaner 条目删除后清理残留的条目级插件数据（P4-1 级联）；nil = 不清理（老行为）。
 	dataCleaner PluginDataEntryCleaner
+	// syncOutbox 同步源状态回写队列；nil = 没有同步源（老行为）。
+	syncOutbox EntrySyncOutbox
 }
 
 func NewEntryService(
@@ -200,6 +205,12 @@ func (s *entryService) WithPipeline(runner *PipelineRunner) EntryService {
 // builder 形状同其他 With*：既有调用点零改动，nil = 不清理。
 func (s *entryService) WithPluginDataCleaner(cleaner PluginDataEntryCleaner) EntryService {
 	s.dataCleaner = cleaner
+	return s
+}
+
+// WithSyncSourceOutbox 装上同步源状态回写 outbox。
+func (s *entryService) WithSyncSourceOutbox(outbox EntrySyncOutbox) EntryService {
+	s.syncOutbox = outbox
 	return s
 }
 
@@ -585,6 +596,21 @@ func (s *entryService) GetByID(ctx context.Context, id int64) (model.Entry, erro
 }
 
 // Unmute 取消单条条目的静音：清掉规则写的 muted/filter_id，并让它回到未读流里。
+// syncReadAction / syncStarAction 同步源回写动作名（与 sdk/plugin/sync.go 的常量一致）。
+func syncReadAction(read bool) string {
+	if read {
+		return plugin.SyncActionRead
+	}
+	return plugin.SyncActionUnread
+}
+
+func syncStarAction(starred bool) string {
+	if starred {
+		return plugin.SyncActionStar
+	}
+	return plugin.SyncActionUnstar
+}
+
 func (s *entryService) Unmute(ctx context.Context, id int64) error {
 	entry, err := s.entries.GetByID(ctx, id)
 	if err != nil {
@@ -599,6 +625,9 @@ func (s *entryService) Unmute(ctx context.Context, id int64) error {
 	if _, err := s.entries.ResetFilterState(ctx, []int64{id}, true); err != nil {
 		logger.Error("entry unmute failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "entry_id", id, "error", err)
 		return err
+	}
+	if s.syncOutbox != nil {
+		s.syncOutbox.EnqueueEntryAction(ctx, id, plugin.SyncActionUnread)
 	}
 	logger.Info("entry unmuted", "module", "service", "action", "update", "resource", "entry", "result", "ok", "entry_id", id)
 	return nil
@@ -618,6 +647,9 @@ func (s *entryService) MarkAsRead(ctx context.Context, id int64, read bool) erro
 		logger.Error("entry update read failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "entry_id", id, "read", read, "error", err)
 		return err
 	}
+	if s.syncOutbox != nil {
+		s.syncOutbox.EnqueueEntryAction(ctx, id, syncReadAction(read))
+	}
 	logger.Info("entry read updated", "module", "service", "action", "update", "resource", "entry", "result", "ok", "entry_id", id, "read", read)
 	return nil
 }
@@ -630,6 +662,9 @@ func (s *entryService) MarkManyAsRead(ctx context.Context, ids []int64, read boo
 	if err := s.entries.UpdateManyReadStatus(ctx, ids, read); err != nil {
 		logger.Error("entries update read failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "count", len(ids), "read", read, "error", err)
 		return err
+	}
+	if s.syncOutbox != nil {
+		s.syncOutbox.EnqueueEntriesAction(ctx, ids, syncReadAction(read))
 	}
 	logger.Info("entries read updated", "module", "service", "action", "update", "resource", "entry", "result", "ok", "count", len(ids), "read", read)
 	return nil
@@ -692,6 +727,10 @@ func (s *entryService) MarkAllAsReadScoped(ctx context.Context, params EntryList
 		MutedOnly:    params.MutedOnly,
 		IncludeMuted: params.StarredOnly || params.MutedOnly,
 	}
+	if s.syncOutbox != nil {
+		// 必须在本地置已读之前入队：SQL 以 entries.read = 0 为前提圈定本次真正被标掉的条目。
+		s.syncOutbox.EnqueueReadForScope(ctx, filter)
+	}
 	if err := s.entries.MarkAllAsReadScoped(ctx, filter); err != nil {
 		logger.Error("entries mark all read scoped failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "starred_only", params.StarredOnly, "muted_only", params.MutedOnly, "error", err)
 		return err
@@ -736,6 +775,27 @@ func (s *entryService) MarkAllAsRead(ctx context.Context, feedID *int64, folderI
 		contentTypeValue = *contentType
 	}
 
+	if s.syncOutbox != nil {
+		// 与 EntryRepository.MarkAllAsRead 同口径：推荐视图走 7 天窗，其它范围不排除静音/折叠条目。
+		if contentType != nil && *contentType == "recommended" {
+			recommended := "recommended"
+			s.syncOutbox.EnqueueReadForScope(ctx, repository.EntryListFilter{
+				FeedID:      feedID,
+				FolderID:    folderID,
+				ContentType: &recommended,
+				UnreadOnly:  true,
+			})
+		} else {
+			s.syncOutbox.EnqueueReadForScope(ctx, repository.EntryListFilter{
+				FeedID:        feedID,
+				FolderID:      folderID,
+				ContentType:   contentType,
+				UnreadOnly:    true,
+				IncludeMuted:  true,
+				IncludeFolded: true,
+			})
+		}
+	}
 	if err := s.entries.MarkAllAsRead(ctx, feedID, folderID, contentType); err != nil {
 		logger.Error("entries mark all read failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "feed_id", feedIDValue, "folder_id", folderIDValue, "content_type", contentTypeValue, "error", err)
 		return err
@@ -773,6 +833,9 @@ func (s *entryService) MarkAsStarred(ctx context.Context, id int64, starred bool
 		logger.Error("entry update starred failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "entry_id", id, "starred", starred, "error", err)
 		return err
 	}
+	if s.syncOutbox != nil {
+		s.syncOutbox.EnqueueEntryAction(ctx, id, syncStarAction(starred))
+	}
 	logger.Info("entry starred updated", "module", "service", "action", "update", "resource", "entry", "result", "ok", "entry_id", id, "starred", starred)
 	return nil
 }
@@ -805,6 +868,9 @@ func (s *entryService) MarkReadComplete(ctx context.Context, id int64) error {
 		logger.Error("entry mark read-completed failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "entry_id", id, "error", err)
 		return err
 	}
+	if s.syncOutbox != nil {
+		s.syncOutbox.EnqueueEntryAction(ctx, id, plugin.SyncActionRead)
+	}
 	return nil
 }
 
@@ -820,6 +886,10 @@ func (s *entryService) MarkInterested(ctx context.Context, id int64, value bool)
 		logger.Error("entry mark interested failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "entry_id", id, "value", value, "error", err)
 		return err
 	}
+	if s.syncOutbox != nil && value {
+		// SetInterested(true) 同时把条目标已读：远端状态也要跟上（不做回声，远端只认 read）。
+		s.syncOutbox.EnqueueEntryAction(ctx, id, plugin.SyncActionRead)
+	}
 	return nil
 }
 
@@ -834,6 +904,9 @@ func (s *entryService) MarkNotInterested(ctx context.Context, id int64, value bo
 	if err := s.entries.SetNotInterested(ctx, id, value); err != nil {
 		logger.Error("entry mark not-interested failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "entry_id", id, "value", value, "error", err)
 		return err
+	}
+	if s.syncOutbox != nil && value {
+		s.syncOutbox.EnqueueEntryAction(ctx, id, plugin.SyncActionRead)
 	}
 	return nil
 }

@@ -12,19 +12,17 @@ import AngelLiveDependencies
 
 /// 平台详情页的骨架屏视图
 struct PlatformDetailSkeletonView: View {
+    var usesPosters = false
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        VStack(spacing: 0) {
-            // 主分类导航骨架
-            mainCategorySkeletonView
-
-            // 二级分类分段控制器骨架
-            subCategorySkeletonView
-
-            // 房间列表骨架
-            GeometryReader { geometry in
+        GeometryReader { geometry in
+            let margin = PosterGridMetrics.pageMargin(for: geometry.size.width)
+            VStack(spacing: 0) {
+                if !usesPosters { mainCategorySkeletonView(margin: margin) }
+                subCategorySkeletonView(margin: margin)
                 roomListSkeletonView(geometry: geometry)
             }
         }
@@ -33,16 +31,16 @@ struct PlatformDetailSkeletonView: View {
 
     // MARK: - 主分类导航骨架
 
-    private var mainCategorySkeletonView: some View {
+    private func mainCategorySkeletonView(margin: CGFloat) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 16) {
+            HStack(spacing: CategoryBarMetrics.itemSpacing) {
                 ForEach(0..<4, id: \.self) { _ in
                     Capsule()
                         .fill(Color.gray.opacity(0.3))
-                        .frame(width: 80, height: 36)
+                        .frame(width: 80, height: 20)
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, margin)
             .padding(.vertical, 10)
         }
         .frame(height: MainCategoryStyle.height)
@@ -51,8 +49,8 @@ struct PlatformDetailSkeletonView: View {
 
     // MARK: - 二级分类分段控制器骨架
 
-    private var subCategorySkeletonView: some View {
-        HStack(spacing: 20) {
+    private func subCategorySkeletonView(margin: CGFloat) -> some View {
+        HStack(spacing: CategoryBarMetrics.itemSpacing) {
             ForEach(0..<3, id: \.self) { _ in
                 RoundedRectangle(cornerRadius: 4)
                     .fill(Color.gray.opacity(0.3))
@@ -60,8 +58,8 @@ struct PlatformDetailSkeletonView: View {
             }
             Spacer()
         }
-        .padding(.horizontal, 20)
-        .frame(height: 50) // 与 SubCategoryViewController 的分段控件同高
+        .padding(.horizontal, margin)
+        .frame(height: MainCategoryStyle.height)
         .background(AppConstants.Colors.primaryBackground)
     }
 
@@ -70,10 +68,11 @@ struct PlatformDetailSkeletonView: View {
     @ViewBuilder
     private func roomListSkeletonView(geometry: GeometryProxy) -> some View {
         let traits = UITraitCollection {
+            $0.verticalSizeClass = UIUserInterfaceSizeClass(verticalSizeClass)
             $0.horizontalSizeClass = UIUserInterfaceSizeClass(horizontalSizeClass)
             $0.preferredContentSizeCategory = UIContentSizeCategory(dynamicTypeSize)
         }
-        let metrics = LiveRoomGridMetrics(containerWidth: geometry.size.width, traitCollection: traits)
+        let metrics = LiveRoomGridMetrics(containerWidth: geometry.size.width, traitCollection: traits, usesPosters: usesPosters)
         if metrics.itemWidth > 0 {
             metrics.skeletonGrid(compatibleWith: traits)
         }

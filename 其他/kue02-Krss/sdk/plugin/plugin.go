@@ -22,6 +22,9 @@ type Meta struct {
 	Name        string `json:"name"`        // "Bark 推送"
 	Description string `json:"description"` // 一句话说明这个插件干什么
 	Version     string `json:"version"`
+	// Icon 插件卡片/同步源区/Provider 选项使用的图标名（必须在 IconNames 白名单内）。
+	// 外部插件以磁盘 manifest 为准（宿主信任边界），内置插件可直接在 Meta 里声明。
+	Icon string `json:"icon,omitempty"`
 	// SDKVersion 插件构建所用 SDK 的语义版本（plugin.json 的 sdkVersion）。
 	// 缺省 = 声明该字段之前的旧插件，宿主不据此拦截（向后兼容）。
 	SDKVersion string `json:"sdkVersion,omitempty"`
@@ -50,6 +53,9 @@ type Meta struct {
 	// Settings 插件声明的 settings.schema（v2 §3.2）。nil = 没走 schema，退回 legacy sections。
 	// 宿主把这份作者态 schema 原样下发给前端 SettingsSchemaForm 通用渲染。
 	Settings *SettingsSchema `json:"settings,omitempty"`
+	// Sync 同步源插件声明的通用订阅能力（manifest 的 "sync" 段）：订阅写操作、额外编辑字段、
+	// 文件夹约束、新增订阅路由。nil = 旧插件只读行为。宿主只按声明通用路由，不写死具体同步源语义。
+	Sync *SyncCapabilities `json:"sync,omitempty"`
 	// I18n 插件自带的多语言字典（K0 · F1）：lang（zh / en）→ key → 文案。
 	// 界面贡献里用 {"$t":"key"} 引用；宿主把字典下发给前端，缺失键回落成 key 本身。
 	// 中英必须同步（契约测试会查两边的键集合是否一致）。

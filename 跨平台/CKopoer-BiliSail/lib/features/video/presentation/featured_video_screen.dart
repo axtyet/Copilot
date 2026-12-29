@@ -549,6 +549,9 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
     });
   }
 
+  void _toggleDescription() => _toggle(_Info.description);
+  void _toggleComments() => _toggle(_Info.comments);
+
   void _toggle(_Info kind) {
     setState(() => panel = panel == kind ? null : kind);
     if (panel != null && (!_wide || _television)) _cancelPaging();
@@ -676,6 +679,10 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
     );
   }
 
+  bool get _windowNavigation =>
+      feed.seed != null &&
+      PlaybackNavigation.maybeOf(context)?.replacesWindowButtons == true;
+
   Widget _viewer(VideoSummary? current, AsyncValue<VideoDetail>? detail) {
     final navigation = FeaturedNavigationScope.maybeOf(context);
     final restoreBottomNavigation =
@@ -691,9 +698,15 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
             : null);
     final wide = _wide;
     final openPanel = _fullScreen ? null : panel;
+    final windowNavigation = _windowNavigation;
     final needsNavigationFallback =
         current == null ||
-        _partFor(current, detail?.value, seed: false) == null;
+        _partFor(
+              current,
+              detail?.value,
+              seed: windowNavigation && feed.isSeed(current),
+            ) ==
+            null;
     return PageBackHandler(
       enabled: active && !_fullScreen && (panel != null || backAction != null),
       onBack: () {
@@ -762,6 +775,8 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
                 ),
               ),
             ),
+          if (windowNavigation && needsNavigationFallback)
+            ?PlaybackNavigation.placeholderButtons(context),
           if (restoreBottomNavigation != null && needsNavigationFallback) ...[
             PositionedDirectional(
               end: 8,
@@ -939,8 +954,8 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
                           controlsOpacity: opacity,
                           onLogin: screen.onLogin,
                           onOpenUser: screen.onOpenUser,
-                          onShowDescription: () => _toggle(_Info.description),
-                          onShowComments: () => _toggle(_Info.comments),
+                          onShowDescription: _toggleDescription,
+                          onShowComments: _toggleComments,
                         )
                       : null,
                 ),
@@ -1057,8 +1072,8 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
                 openAuthor: author != null && author.isValid
                     ? () => screen.onOpenUser(author)
                     : null,
-                openComments: () => _toggle(_Info.comments),
-                openDetails: () => _toggle(_Info.description),
+                openComments: _toggleComments,
+                openDetails: _toggleDescription,
                 child: builder,
               ),
             ),
@@ -1091,8 +1106,9 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
           showVideoOverlays: _showVideoOverlays,
           onToggleVideoOverlays: _toggleVideoOverlays,
           showWorkspaceNavigation:
-              feed.seed != null &&
-              WindowSizePolicy.isMobile(Theme.of(context).platform),
+              _windowNavigation ||
+              (feed.seed != null &&
+                  WindowSizePolicy.isMobile(Theme.of(context).platform)),
           onOpenDetails: screen.onOpenDetails == null
               ? null
               : () => _openDetails(item.id, part.cid, seed: seed),
@@ -1120,8 +1136,10 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
                   ),
             previousPart: () => _step(-1),
             nextPart: () => _step(1),
-            toggleInfo: () => _toggle(_Info.description),
-            toggleComments: () => _toggle(_Info.comments),
+            panelsInFullScreen: _fullScreen,
+            toggleInfo: _toggleDescription,
+            toggleDescription: _toggleDescription,
+            toggleComments: _toggleComments,
             hasNext: feed.hasMore || feed.selected + 1 < feed.end,
             child: player,
           ),

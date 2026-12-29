@@ -229,7 +229,7 @@ struct DrawerMenuConfiguration: Codable, Equatable, Sendable {
     private func migratingLegacyToolOrder() -> DrawerMenuConfiguration {
         guard let toolsIndex = sections.firstIndex(where: { $0.section == .tools }),
               let toolsOrder = Self.defaultOrder[.tools] else { return self }
-        let newToolIDs: Set<String> = [DrawerMenuEntryID.lanReading, DrawerMenuEntryID.wifiTransfer]
+        let newToolIDs: Set<String> = [DrawerMenuEntryID.recommend, DrawerMenuEntryID.lanReading, DrawerMenuEntryID.wifiTransfer]
         let existingLegacyOrder = sections[toolsIndex].entries.map(\.id).filter { !newToolIDs.contains($0) }
         guard existingLegacyOrder == Self.legacyToolOrder else { return self }
         var migrated = self
