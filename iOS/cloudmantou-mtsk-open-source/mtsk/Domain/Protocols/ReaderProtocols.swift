@@ -46,6 +46,10 @@ protocol SourceRepositoryProtocol: Sendable {
     func deleteSourceByID(_ id: String) async throws
     /// 批量删除：生产实现在一个事务里完成，避免逐条提交（每条一次落盘 + 一次全表扫描）。
     func deleteSources(_ aliases: [String]) async throws
+    /// 手动排序落库：单事务批量写 `custom_order` 列（按主键 id = alias 精确匹配，
+    /// 同名/同网址多源互不连带）。这是该列除导入新行外的唯一写入点；
+    /// 覆盖导入与重存保留已有行的值，不走 upsert。
+    func updateCustomOrders(_ orders: [(alias: String, order: Int)]) async throws
 }
 
 extension SourceRepositoryProtocol {
@@ -99,6 +103,11 @@ extension SourceRepositoryProtocol {
 
     func deleteSources(_ aliases: [String]) async throws {
         for alias in aliases { try await deleteSource(alias) }
+    }
+
+    func updateCustomOrders(_ orders: [(alias: String, order: Int)]) async throws {
+        // 无事务批量写能力的仓库 fail-closed，不逐条半写出撕裂顺序。
+        throw ReaderError.storageFailure("当前书源仓库不支持手动排序落库")
     }
 
     func disableSourceByID(_ id: String) async throws {
@@ -495,6 +504,8 @@ protocol SourceActionRunning {
         chapterTitle: String?,
         book: [String: String]
     ) async throws -> (ChapterContentModel, SourceRunReport)
+    func runChapterReviews(source: NormalizedBookSource, chapter: ParagraphReviewChapter)
+        async throws -> ([LegadoChapterReviewItem], SourceRunReport)
     func runChapterReviews(
         source: NormalizedBookSource,
         chapterURL: String,
@@ -628,6 +639,12 @@ extension SourceActionRunning {
             chapterTitle: nil,
             book: [:]
         )
+    }
+
+    func runChapterReviews(source: NormalizedBookSource, chapter: ParagraphReviewChapter)
+        async throws -> ([LegadoChapterReviewItem], SourceRunReport) {
+        try await runChapterReviews(source: source, chapterURL: chapter.url, title: chapter.title,
+                                    nextChapterURL: chapter.nextChapterURL)
     }
 
     func runChapterReviews(

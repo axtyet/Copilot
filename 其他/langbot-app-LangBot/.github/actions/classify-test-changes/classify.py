@@ -184,6 +184,8 @@ def classify(paths):
             # This standalone probe has an explicit Core test target in tools/ci_core_tests.py.
             lanes |= {'core', 'packaging'}
         elif under(path, 'tools/'):
+            if path in {'tools/capabilities/browser_coverage.py', 'tools/capabilities/coverage.py'}:
+                lanes.add('frontend')
             if path in E2E_TOOL_PATHS:
                 # Imported by tests/e2e/test_*.py; keep full E2E and LocalAgent lanes active.
                 lanes |= {'core', 'box', 'packaging'}
@@ -207,6 +209,9 @@ def classify(paths):
             lanes |= {'plugins', 'packaging'}
             if under(path, 'plugins/KnowledgeEngine/LangRAG/'):
                 lanes.add('frontend')
+            if under(path, 'plugins/misc/AgentTeam/'):
+                # The startup suite installs the board and delegates through the real Runtime.
+                lanes |= {'core', 'permissions'}
             if under(path, 'plugins/Runner/', 'plugins/scripts/') or path == 'plugins/catalog.json':
                 lanes |= {'core', 'sdk', 'permissions', 'box', 'plugin_identity'}
         elif under(path, 'web/'):
@@ -276,6 +281,8 @@ def classify(paths):
                 'src/langbot/pkg/agent/runner/run_ledger_store.py',
                 'src/langbot/pkg/agent/runner/orchestrator.py',
                 'src/langbot/pkg/agent/runner/handoff.py',
+                'src/langbot/pkg/agent/assignment.py',
+                'src/langbot/pkg/agent/delegation.py',
                 'src/langbot/pkg/agent/runner/run_inputs.py',
                 'src/langbot/pkg/utils/execution_lease.py',
                 'src/langbot/pkg/workspace/service.py',
@@ -294,6 +301,8 @@ def classify(paths):
                 'src/langbot/pkg/box/agent_retention.py',
                 'src/langbot/pkg/box/checkpoint',
                 'src/langbot/pkg/box/assistant.py',
+                'src/langbot/pkg/box/workspace_service.py',
+                'tests/unit_tests/box/test_workspace_providers.py',
                 'tests/unit_tests/box/test_workspace_checkpoints.py',
                 'tests/unit_tests/box/test_managed_workspace_checkpoint.py',
                 'tests/unit_tests/box/test_agent_retention.py',

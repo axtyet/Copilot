@@ -147,6 +147,9 @@ func (s *Service) Diagnostics() api.Diagnostics {
 	}
 	d.Unlock = s.diagUnlock()
 	d.Memory = memoryReport()
+	if smp := s.Samples(); smp.Available {
+		d.Samples = &smp
+	}
 	return d
 }
 
@@ -293,6 +296,15 @@ func DiagnosticsZip(d api.Diagnostics, extra ...ZipFile) ([]byte, error) {
 	}
 	if err := add("logs.txt", []byte(LogText(d.Logs))); err != nil {
 		return nil, err
+	}
+	if d.Samples != nil {
+		b, err := json.Marshal(d.Samples)
+		if err != nil {
+			return nil, err
+		}
+		if err := add("perf-samples.json", append(b, '\n')); err != nil {
+			return nil, err
+		}
 	}
 	if d.Crash != "" {
 		if err := add("crash.txt", []byte(d.Crash)); err != nil {

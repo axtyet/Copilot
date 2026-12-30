@@ -30,11 +30,16 @@ final class WiFiOffTests: XCTestCase {
     }
 
     func testRules() {
-        XCTAssertEqual(WiFiOff.rules(off: [], killSwitch: false), [])
-        XCTAssertEqual(WiFiOff.rules(off: [], killSwitch: true), [.connect])
+        XCTAssertEqual(WiFiOff.rules(off: [], alwaysOn: false, killSwitch: false), [])
+        // The kill switch includes Always on.
+        XCTAssertEqual(WiFiOff.rules(off: [], alwaysOn: true, killSwitch: false), [.connect])
+        XCTAssertEqual(WiFiOff.rules(off: [], alwaysOn: false, killSwitch: true), [.connect])
+        XCTAssertEqual(WiFiOff.rules(off: [], alwaysOn: true, killSwitch: true), [.connect])
         // The networks come first: iOS takes the first rule that matches.
-        for killSwitch in [false, true] {
-            XCTAssertEqual(WiFiOff.rules(off: ["Home", "Office"], killSwitch: killSwitch), [.disconnect(["Home", "Office"]), .connect])
+        for alwaysOn in [false, true] {
+            for killSwitch in [false, true] {
+                XCTAssertEqual(WiFiOff.rules(off: ["Home", "Office"], alwaysOn: alwaysOn, killSwitch: killSwitch), [.disconnect(["Home", "Office"]), .connect])
+            }
         }
     }
 }

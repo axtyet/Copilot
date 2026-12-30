@@ -2,7 +2,7 @@
 
 ![Screenshot of macOS on iPad](source/resources/screenshots/macOS_on_iPad.png)
 
-For the first time ever, run macOS Golden Gate 27 natively (bare metal) on iPad Pro 11-inch (A12Z). Requires [iPad Pro 11-inch (A12Z)](https://support.apple.com/118452), [Waveshare RP2350-USB-A](https://www.amazon.com/waveshare-Development-Raspberry-Dual-Architecture-Microcontroller/dp/B0DXF4WPRV/), [short USB-C to USB-A data cable](https://www.amazon.com/dp/B0CP29QP99), [fast USB-C to USB-C data cable](https://www.amazon.com/ZeroneTeck-Data-Cable-20Gbps-Video/dp/B0C9MGJM78), and Mac with Apple silicon for tethered boot. [Join our Discord server for discussions](https://discord.gg/sSZjc9rWem).
+For the first time ever, run macOS Golden Gate 27 natively (bare metal) on iPad Pro 11-inch (A12Z). Requires [iPad Pro 11-inch (A12Z)](https://support.apple.com/118452), [Waveshare RP2350-USB-A](https://www.amazon.com/waveshare-Development-Raspberry-Dual-Architecture-Microcontroller/dp/B0DXF4WPRV/) (or another RP2350 board; see FAQ below), [short USB-C to USB-A data cable](https://www.amazon.com/dp/B0CP29QP99), [fast USB-C to USB-C data cable](https://www.amazon.com/ZeroneTeck-Data-Cable-20Gbps-Video/dp/B0C9MGJM78), and Mac with Apple silicon for tethered boot. [Join our Discord server for discussions](https://discord.gg/sSZjc9rWem).
 
 To get started, run:
 ```
@@ -21,6 +21,17 @@ macOS on iPad is a community project and not affiliated with Apple. Contribution
 ### Which iPad model does this support?
 
 As of right now, this project supports running macOS Golden Gate 27.3.1 on iPad Pro 11-inch (A12Z). With a frontier coding agent and some patience, this project can be ported to any iPad with A12, A12X, A12Z, or A13 chip. If you've successfully ported macOS to another iPad, please [open a pull request](https://github.com/nfzerox/macOSOniPad/pulls). Contributions are welcome!
+
+### Can I use another RP2350 board instead of Waveshare RP2350-USB-A?
+
+Yes. Waveshare RP2350-USB-A is recommended because it includes a pre-wired PIO USB-A port (no soldering required), but other RP2350 boards are supported via `RP2350_BOARD=<board>` (in `source/config.env` or the environment) or `--board <board>` on `flash-rp2350`, `stick`, `build-stick`, and `flash-stick`:
+- `waveshare_rp2350_usb_a` (default)
+- `waveshare_rp2350_usb_c` (same RP2350A pinout as USB-A; ensure the PIO USB-C port is configured for host mode)
+- `waveshare_rp2350_usb_cm` (USB-C plug that goes straight into the iPad, for `stick` mode). The board ships as a USB device, so the iPad does not see it: move the CC resistor from the "Sink" to the "Source" pads. 56 kΩ is the USB default there, 10 kΩ was tested. After the exploit the LED blinks white: unplug the power cable from the RP2350 for about 3 seconds, the board stays in the iPad.
+- `pico2` (Raspberry Pi Pico 2 — wire a USB-A female breakout to `GP12` D+ / `GP13` D- / 5V / GND)
+- `waveshare_rp2350_zero` (wire USB-A breakout to `GP12` D+ / `GP13` D- / 5V / GND)
+- `pimoroni_tiny2350` (wire USB-A breakout to `GP2` D+ / `GP3` D- / 5V / GND)
+- Any other RP2350 `PICO_BOARD` from Pico SDK 2.2.0 (uses `GP12` D+ / `GP13` D- by default; RP2040 boards are not supported)
 
 ### How well do apps and peripherals work?
 

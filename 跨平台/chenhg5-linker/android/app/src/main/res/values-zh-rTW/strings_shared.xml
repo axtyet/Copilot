@@ -104,6 +104,8 @@
     <string name="loc_undone">已換回 %1$s</string>
     <string name="loc_undo_stale">之後又換過線路，所以沒有復原</string>
     <string name="undo">復原</string>
+    <string name="report_title">分享問題報告</string>
+    <string name="report_hint">包含版本、設定、線路名稱和最近的記錄。不含密碼和伺服器位址，但記錄裡可能有你造訪過的網站。</string>
     <string name="sub_notes">有問題時通知我</string>
     <string name="sub_notes_hint">Linker 關閉時也會更新訂閱；流量快用完、快到期或一直更新失敗時會通知你。</string>
     <string name="sub_notes_denied">系統不允許 Linker 顯示通知，請在系統設定裡允許。</string>
@@ -585,6 +587,7 @@
     <string name="chg_node_via">%1$s 改為經由 %2$s 連線</string>
     <string name="chg_node_via_direct">%1$s 改為直接連線</string>
     <string name="chg_chain_added">已新增鏈式線路 %1$s：%2$s → %3$s</string>
+    <string name="chg_chain_added_to">已新增鏈式線路 %1$s：%2$s → %3$s，已加入 %4$s</string>
     <string name="chg_chain_changed">鏈式線路 %1$s 改為 %2$s → %3$s</string>
     <string name="chg_chain_removed">已刪除鏈式線路 %1$s</string>
     <string name="chg_profile_replaced">已替換設定檔</string>

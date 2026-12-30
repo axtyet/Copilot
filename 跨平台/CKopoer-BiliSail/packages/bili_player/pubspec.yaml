@@ -13,12 +13,12 @@ dependencies:
     git:
       url: https://github.com/CKopoer/media-kit.git
       path: media_kit
-      ref: 679e6c07ae560a1cafde48f1a671de99b29d3891
+      ref: f982c315a7720bf59448dd3f51d9cba1aa300da0
   media_kit_video:
     git:
       url: https://github.com/CKopoer/media-kit.git
       path: media_kit_video
-      ref: 679e6c07ae560a1cafde48f1a671de99b29d3891
+      ref: f982c315a7720bf59448dd3f51d9cba1aa300da0
   wakelock_plus: 1.8.1
 
 # Pub ignores overrides from transitive packages; repeat these in the app.
@@ -28,12 +28,16 @@ dependency_overrides:
     git:
       url: https://github.com/CKopoer/media-kit.git
       path: media_kit
-      ref: 679e6c07ae560a1cafde48f1a671de99b29d3891
+      ref: f982c315a7720bf59448dd3f51d9cba1aa300da0
   media_kit_video:
     git:
       url: https://github.com/CKopoer/media-kit.git
       path: media_kit_video
-      ref: 679e6c07ae560a1cafde48f1a671de99b29d3891
+      ref: f982c315a7720bf59448dd3f51d9cba1aa300da0
+
+flutter:
+  assets:
+    - assets/anime4k/
 
 dev_dependencies:
   material_ui: 1.11.0

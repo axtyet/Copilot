@@ -675,6 +675,73 @@ async function sweep(browser, base, theme, width, shots) {
       if (await apply.isEnabled()) throw new Error("checking sources retained a stale preview");
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
     });
+    current = "Network policy DNS hosts (#607)";
+    await step(page, problems, shots, `Settings › Network policies › DNS hosts (${theme}, ${width})`, async () => {
+      // A network and one policy are simulated over the real daemon's
+      // answers; what a saved policy does is covered by the Go tests.
+      const office = { name: "Office", match: { cidr: ["192.168.68.0/24"] }, mode: "rule", hosts: { "bi.example.com": ["192.168.68.33"] } };
+      let sent;
+      const network = async (route) => {
+        if (route.request().method() === "POST") {
+          sent = route.request().postDataJSON();
+          await route.fulfill({ json: { changed: true, summary: "network policy saved", summary_code: "settings.changed" } });
+          return;
+        }
+        await route.fulfill({ json: { network: { interface: "en0", type: "ethernet", addrs: ["192.168.68.10/24"], gateway: "192.168.68.1" }, known: true, policy: "Office", hosts: office.hosts, policies: [office] } });
+      };
+      const query = async (route) =>
+        route.fulfill({ json: { name: "bi.example.com", type: "A", step: "hosts", server: "hosts", match: "bi.example.com", reason: 'dns.hosts maps bi.example.com (network policy "Office")', reason_code: "hosts", reason_args: { key: "bi.example.com" }, hosts: ["192.168.68.33"], network_policy: "Office", fake_ip: false, live: false, live_error: "the core is not running; start it to see the answer" } });
+      await page.route("**/v1/network", network);
+      await page.route("**/v1/network/policies", network);
+      await page.route("**/v1/dns/query", query);
+      try {
+        await page.goto(`${base}/#settings`);
+        await page.reload();
+        const toggle = page.getByRole("button", { name: "DNS hosts of Office", exact: true });
+        await toggle.waitFor();
+        await page.getByText("→ Rules, 1 DNS host", { exact: false }).waitFor();
+        if ((await toggle.getAttribute("aria-expanded")) !== "false") throw new Error("hosts open at first");
+        await toggle.click();
+        const row = toggle.locator("xpath=ancestor::div[contains(@class,'border-b')][1]");
+        await row.getByText("bi.example.com", { exact: true }).waitFor();
+        await row.getByRole("textbox", { name: "DNS host name", exact: true }).fill("+.internal.example.com");
+        await row.getByRole("textbox", { name: "DNS host addresses or domain", exact: true }).fill("192.168.68.34, 192.168.68.35");
+        await row.getByRole("button", { name: "Add", exact: true }).click();
+        await until(async () => !!sent, "the policy sent");
+        const want = { "bi.example.com": ["192.168.68.33"], "+.internal.example.com": ["192.168.68.34", "192.168.68.35"] };
+        if (JSON.stringify(sent.policy.hosts) !== JSON.stringify(want) || sent.policy.mode !== "rule" || sent.policy.match.cidr[0] !== "192.168.68.0/24" || sent.here) throw new Error(`sent ${JSON.stringify(sent)}`);
+        await toggle.scrollIntoViewIfNeeded();
+        const sideways = await overflow(page);
+        if (sideways.length) throw new Error(sideways.join("; "));
+        await page.screenshot({ path: path.join(shots, `netpolicy-hosts-${theme}-${width}.png`) });
+        // DNS lookup says the policy's entry answered.
+        const lookup = page.getByRole("textbox", { name: "Look up a name", exact: true });
+        await lookup.fill("bi.example.com");
+        await lookup.press("Enter");
+        await page.getByText("Hosts maps bi.example.com · from the network policy Office", { exact: true }).waitFor();
+        // A new policy can have only hosts: mode and line unchanged.
+        sent = undefined;
+        await page.getByRole("button", { name: "Add this network", exact: true }).click();
+        const form = page.locator("#np-name").locator("xpath=ancestor::div[contains(@class,'space-y-3')][1]");
+        await page.locator("#np-name").fill("Lab");
+        await form.getByRole("button", { name: "Unchanged", exact: true }).click();
+        const save = form.getByRole("button", { name: "Save", exact: true });
+        if (await save.isEnabled()) throw new Error("a policy that changes nothing can be saved");
+        await form.getByRole("textbox", { name: "DNS host name", exact: true }).fill("Git.Lab.Example.com");
+        await form.getByRole("textbox", { name: "DNS host addresses or domain", exact: true }).fill("10.1.2.3");
+        await form.getByRole("button", { name: "Add", exact: true }).click();
+        await form.getByText("git.lab.example.com", { exact: true }).waitFor();
+        await form.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: path.join(shots, `netpolicy-hosts-add-${theme}-${width}.png`) });
+        await save.click();
+        await until(async () => !!sent, "the new policy sent");
+        if (JSON.stringify(sent.policy.hosts) !== JSON.stringify({ "git.lab.example.com": ["10.1.2.3"] }) || sent.policy.mode || sent.policy.select || !sent.here) throw new Error(`sent ${JSON.stringify(sent)}`);
+      } finally {
+        await page.unroute("**/v1/network", network);
+        await page.unroute("**/v1/network/policies", network);
+        await page.unroute("**/v1/dns/query", query);
+      }
+    });
     current = "Dock icon setting (macOS app fixture)";
     await step(page, problems, shots, `Settings › Hide the Dock icon when the window is closed (${theme}, ${width})`, async () => {
       // The daemon here runs on Linux, where the setting is left out: the
@@ -2764,6 +2831,27 @@ async function interactions(browser, base, api, shots) {
         await line.locator("[data-chain-via]").waitFor();
         if (!(await line.innerText()).includes("Chain")) throw new Error("no Chain source");
         if (await line.locator('button[aria-label^="Share"]').count()) throw new Error("a chain can be shared");
+        // It joined the main group (#602), so the Lines page offers it.
+        const proxy = async () => (await api("GET", "/v1/groups/config")).groups.find((g) => g.name === "Proxy").proxies || [];
+        if (!(await proxy()).includes("Tokyo 01 → US West")) throw new Error(`not in the main group: ${(await proxy()).join()}`);
+        await go("locations");
+        await page.locator('main [data-line="Tokyo 01 → US West"]').first().waitFor();
+        await go("policies");
+        // A group takes it as a member like any line, straight after it is
+        // made: offered in New group's members, and saved there.
+        await page.locator("main button", { hasText: "New group" }).click();
+        const dlg = page.locator("[role=dialog]");
+        await dlg.locator("[data-group-name]").fill("Smoke chained");
+        const member = dlg.locator("label", { hasText: "Tokyo 01 → US West" }).locator("input[type=checkbox]");
+        if (!(await member.count())) throw new Error("the chain is not offered as a group member");
+        await member.check();
+        const save = dlg.locator("button.btn-primary", { hasText: "Save" });
+        await until(async () => !(await save.isDisabled()), "Save on for a group with the chain");
+        await save.click();
+        await dlg.waitFor({ state: "detached" });
+        const chained = async () => (await api("GET", "/v1/groups/config")).groups.find((g) => g.name === "Smoke chained");
+        const made = await until(chained, "the group with the chain in the profile");
+        if ((made.proxies || []).join() !== "Tokyo 01 → US West") throw new Error(`group saved as ${JSON.stringify(made.proxies)}`);
         // A second chain, through a subscription line that then goes away.
         await api("POST", "/v1/chains/set", { name: "Home via Tokyo", entry: "Tokyo 01", exit: "Chain Exit" });
         body = lines(["Another Line"], 26210);
@@ -2780,6 +2868,8 @@ async function interactions(browser, base, api, shots) {
         await page.locator("[data-chain-name]").press("Enter");
         await row("US via Tokyo").waitFor();
         if (!(await row("US via Tokyo").innerText()).includes("Tokyo 01 → US West")) throw new Error("no hops under a named chain");
+        await until(async () => ((await chained())?.proxies || []).join() === "US via Tokyo", "the group following the chain's new name");
+        if (!(await proxy()).includes("US via Tokyo")) throw new Error("the main group did not follow the chain's new name");
         // Remove it from its row.
         await row("US via Tokyo").hover();
         await row("US via Tokyo").locator("[data-chain-delete-button]").click();
@@ -2788,9 +2878,33 @@ async function interactions(browser, base, api, shots) {
         await until(async () => (await row("US via Tokyo").count()) === 0, "the chain removed");
       } finally {
         await theme(was).catch(() => {});
+        await api("POST", "/v1/groups/remove", { name: "Smoke chained" }).catch(() => {});
         for (const c of (await api("GET", "/v1/chains")).chains) await api("POST", "/v1/chains/remove", { name: c.name }).catch(() => {});
         srv.close();
         if ((await api("GET", "/v1/subscriptions")).some((x) => x.name === "Smoke Chain")) await api("POST", "/v1/subscriptions/remove", { names: ["Smoke Chain"] });
+      }
+    });
+
+    await step(page, problems, shots, "Policies: every Via menu is one width, pointed at or not (#602)", async () => {
+      // A select is as wide as its widest option, and a Via menu lists its
+      // choices only once pointed at: with a long line name, the rows the
+      // pointer crossed grew and the rest stayed narrow.
+      const long = "Smoke line with a long name for the via menus 01";
+      await api("POST", "/v1/nodes/import", { text: lines([long], 26300) });
+      try {
+        await go("policies");
+        const vias = page.locator('main [data-all-nodes] select[aria-label^="Via: "]');
+        await vias.first().waitFor();
+        if ((await vias.count()) < 3) throw new Error(`only ${await vias.count()} via menus`);
+        for (let i = 0; i < 2; i++) await vias.nth(i).hover();
+        await until(async () => (await vias.first().locator("option").count()) > 1, "the pointed-at menu listing its choices");
+        await page.mouse.move(0, 0);
+        await page.locator("main [data-all-nodes]").scrollIntoViewIfNeeded();
+        await page.screenshot({ path: path.join(shots, "policies-via-widths.png") });
+        const widths = await vias.evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().width)));
+        if (Math.max(...widths) - Math.min(...widths) > 1) throw new Error(`via menus of different widths: ${widths.join(", ")}`);
+      } finally {
+        await api("POST", "/v1/nodes/remove", { names: [long] }).catch(() => {});
       }
     });
 

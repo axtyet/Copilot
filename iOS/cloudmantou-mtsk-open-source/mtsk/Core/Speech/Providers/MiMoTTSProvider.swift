@@ -183,11 +183,7 @@ final class MiMoTTSProvider: TTSProvider, Sendable {
         let voiceName = Self.apiVoiceName(for: request.voice)
 
         urlRequest.httpBody = try Self.synthesisBody(request, model: chosenModel, voice: voiceName)
-        let (data, response) = try await urlSession.data(for: urlRequest)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw TTSServiceError.networkFailure("无效的 HTTP 响应")
-        }
+        let (data, httpResponse) = try await TTSHTTPTransport.send(urlRequest, using: urlSession)
 
         switch httpResponse.statusCode {
         case 200...299:

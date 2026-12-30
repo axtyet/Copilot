@@ -161,6 +161,48 @@ func TestChainedLinesService(t *testing.T) {
 	}
 }
 
+// A new chain joins the main group, so Home and the Lines page offer it
+// (#602); not when its entry is that group (a loop), and changing a chain
+// leaves the groups as they are.
+func TestNewChainJoinsMainGroup(t *testing.T) {
+	s, _ := chainService(t)
+	ch, err := s.SetChain(api.ChainSet{Entry: "Entry", Exit: "JP-1", DryRun: true})
+	if err != nil || ch.SummaryCode != api.SumChainAddedTo || slices.Contains(groupMembers(s, "Proxy"), "Entry → JP-1") {
+		t.Fatalf("dry run: %v %+v %v", err, ch, groupMembers(s, "Proxy"))
+	}
+	ch, err = s.SetChain(api.ChainSet{Entry: "Entry", Exit: "JP-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.SummaryCode != api.SumChainAddedTo || ch.SummaryArgs["group"] != "Proxy" || !strings.HasSuffix(ch.Summary, "in group Proxy") {
+		t.Errorf("summary: %+v", ch)
+	}
+	if m := groupMembers(s, "Proxy"); !slices.Equal(m, []string{"Home", "Entry → JP-1"}) {
+		t.Errorf("Proxy: %v", m)
+	}
+	if m := groupMembers(s, "Entry"); slices.Contains(m, "Entry → JP-1") {
+		t.Errorf("another group took it: %v", m)
+	}
+	// Through the main group itself: in it, the chain would be a loop.
+	ch, err = s.SetChain(api.ChainSet{Name: "Out", Entry: "Proxy", Exit: "Home"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.SummaryCode != api.SumChainAdded || slices.Contains(groupMembers(s, "Proxy"), "Out") {
+		t.Errorf("a chain through the main group: %+v %v", ch, groupMembers(s, "Proxy"))
+	}
+	// Taken out by hand, a change does not put it back.
+	if _, err := s.SetGroup(api.GroupSet{Group: profile.Group{Name: "Proxy", Type: profile.GroupSelect, Proxies: []string{"Home"}, Use: []string{"Air"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetChain(api.ChainSet{Old: "Entry → JP-1", Name: "Tokyo", Entry: "Entry", Exit: "JP-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if m := groupMembers(s, "Proxy"); slices.Contains(m, "Tokyo") {
+		t.Errorf("a change put the chain back: %v", m)
+	}
+}
+
 func groupMembers(s *Service, name string) []string {
 	for _, g := range s.GroupConfig().Groups {
 		if g.Name == name {

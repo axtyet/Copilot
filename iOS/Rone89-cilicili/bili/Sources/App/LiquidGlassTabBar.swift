@@ -88,8 +88,12 @@ extension View {
     @ViewBuilder func biliGlassButtonStyle(prominent: Bool = false) -> some View {
         modifier(BiliAdaptiveGlassButtonModifier(prominent: prominent))
     }
-    func biliLiquidGlassForeground(shadowOpacity: Double = 0.20) -> some View {
-        foregroundStyle(.white).shadow(color: .black.opacity(min(max(shadowOpacity, 0), 1)), radius: 2.5, x: 0, y: 1)
+    @ViewBuilder func biliLiquidGlassForeground(shadowOpacity: Double = 0.20) -> some View {
+        if shadowOpacity > 0 {
+            foregroundStyle(.white).shadow(color: .black.opacity(min(shadowOpacity, 1)), radius: 2.5, x: 0, y: 1)
+        } else {
+            foregroundStyle(.white)
+        }
     }
 }
 
@@ -188,7 +192,7 @@ struct TopScrollEdgeEffect: ViewModifier {
     @State private var scrollState = ScrollState()
     let hidesRootNavigationTitle: Bool
     let navigationTitleHideDistance: CGFloat
-    private final class ScrollState { var contentOffsetY: CGFloat = 0 }
+    private final class ScrollState { var exceedsHideDistance = false }
     @ViewBuilder func body(content: Content) -> some View {
         let styled = content.scrollEdgeEffectStyle(
             TopScrollEdgePolicy.usesSoftTopScrollEdge(inSheetContainer: prefersSoftTopScrollEdgeEffect)
@@ -198,10 +202,10 @@ struct TopScrollEdgeEffect: ViewModifier {
                 ? .hidden : .automatic, for: .navigationBar
         ).nativeBottomScrollEdgeBlur()
         if hidesRootNavigationTitle {
-            styled.onScrollGeometryChange(for: CGFloat.self) {
-                $0.contentOffset.y
-            } action: { _, contentOffsetY in
-                scrollState.contentOffsetY = contentOffsetY
+            styled.onScrollGeometryChange(for: Bool.self) {
+                $0.contentOffset.y > navigationTitleHideDistance
+            } action: { _, exceeds in
+                scrollState.exceedsHideDistance = exceeds
                 updateNavigationTitleVisibility()
             }.onChange(of: navigationTitleHideDistance) { _, _ in updateNavigationTitleVisibility() }
         } else {
@@ -210,7 +214,7 @@ struct TopScrollEdgeEffect: ViewModifier {
     }
     private func updateNavigationTitleVisibility() {
         guard !isPresented else { return }
-        let isHidden = scrollState.contentOffsetY > navigationTitleHideDistance
+        let isHidden = scrollState.exceedsHideDistance
         guard rootNavigationTitleHidden.wrappedValue != isHidden else { return }
         if reduceMotion {
             rootNavigationTitleHidden.wrappedValue = isHidden

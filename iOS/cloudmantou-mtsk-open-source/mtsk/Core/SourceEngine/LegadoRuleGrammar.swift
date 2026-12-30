@@ -144,7 +144,7 @@ enum LegadoContentKind: Equatable {
 }
 
 /// Identifies how the current AnalyzeRule content entered the getter. Android
-/// treats a Rhino NativeObject at getter entry as a direct key/value lookup;
+/// gives bare fields on a Rhino NativeObject direct key/value lookup;
 /// ordinary dictionaries produced by JSON or JavaScript continue through the
 /// normal SourceRule chain. This marker is therefore explicit instead of
 /// inferred from the Swift value's shape.
@@ -207,6 +207,11 @@ struct LegadoSourceRuleParseContext: Equatable {
 /// combination operators.
 struct LegadoSourceRuleIR: Equatable {
     let mode: LegadoSourceRuleMode
+    /// JSON can also be inferred from the current document. That must not
+    /// reinterpret a literal object key such as "meta.name" as a path.
+    let hasExplicitJSONPath: Bool
+    var usesNativeProperty: Bool { mode != .javaScript && !hasExplicitJSONPath }
+
     let activatesRegexMode: Bool
     let rawRule: String
     /// The backend-facing rule after SourceRule annotations and owned mode
@@ -396,110 +401,33 @@ struct LegadoMaterializedSourceRule: Equatable {
     let didExpand: Bool
 }
 
-/// Splits replacement syntax with Android's exact segment contract. The
-/// optional template mode is used only while parsing the pre-makeup template
-/// so `##` inside `{{...}}` or `@get:{...}` is preserved until materialization.
+/// Keep the Android suffix contract, including empty segments. Inside
+/// JS, only a delimiter outside a literal or comment starts the suffix.
 func legadoAndroidReplacementComponents(
     _ rawRule: String,
-    preservingInlineTemplates: Bool = false
+    javaScript: Bool = false
 ) -> LegadoAndroidReplacementComponents {
-    let parts = splitAndroidReplacementSegments(
-        rawRule,
-        preservingInlineTemplates: preservingInlineTemplates
-    )
-    guard parts.count > 1 else {
+    guard let first = rawRule.range(of: "##") else {
         return LegadoAndroidReplacementComponents(rule: rawRule, replacement: nil)
     }
+    let start: String.Index
+    if javaScript {
+        guard let marker = LegadoScriptScanner.boundary(.replacement, in: rawRule, from: rawRule.startIndex) else {
+            return LegadoAndroidReplacementComponents(rule: rawRule, replacement: nil)
+        }
+        start = marker
+    } else {
+        start = first.lowerBound
+    }
+    let parts = rawRule[rawRule.index(start, offsetBy: 2)...].components(separatedBy: "##")
     return LegadoAndroidReplacementComponents(
-        rule: parts[0].trimmingCharacters(in: .whitespacesAndNewlines),
+        rule: rawRule[..<start].trimmingCharacters(in: .whitespacesAndNewlines),
         replacement: LegadoReplacement(
-            pattern: parts[1],
-            replacement: parts.count > 2 ? parts[2] : "",
-            replaceFirst: parts.count > 3
+            pattern: parts[0],
+            replacement: parts.count > 1 ? parts[1] : "",
+            replaceFirst: parts.count > 2
         )
     )
-}
-
-private func splitAndroidReplacementSegments(
-    _ rawRule: String,
-    preservingInlineTemplates: Bool
-) -> [String] {
-    var parts: [String] = []
-    var buffer = ""
-    var index = rawRule.startIndex
-
-    while index < rawRule.endIndex {
-        if preservingInlineTemplates {
-            let suffix = rawRule[index...]
-            let isInlineJS = suffix.hasPrefix("{{")
-            // Fold only the fixed marker prefix. Lowercasing `suffix` here
-            // recopies the whole remaining rule on every character and makes
-            // long JavaScript rules quadratic to scan.
-            let isInlineGet = rawRule[index] == "@"
-                && suffix.prefix(6).lowercased() == "@get:{"
-            if isInlineJS || isInlineGet {
-                let opening = isInlineGet
-                    ? rawRule.index(index, offsetBy: 5)
-                    : index
-                if let close = androidMatchingBrace(in: rawRule, openingAt: opening) {
-                    let end = rawRule.index(after: close)
-                    buffer.append(contentsOf: rawRule[index..<end])
-                    index = end
-                    continue
-                }
-            }
-        }
-
-        if rawRule[index...].hasPrefix("##") {
-            parts.append(buffer)
-            buffer.removeAll(keepingCapacity: true)
-            index = rawRule.index(index, offsetBy: 2)
-            continue
-        }
-
-        buffer.append(rawRule[index])
-        index = rawRule.index(after: index)
-    }
-    parts.append(buffer)
-    return parts
-}
-
-private func androidMatchingBrace(
-    in text: String,
-    openingAt opening: String.Index
-) -> String.Index? {
-    var depth = 0
-    var quote: Character?
-    var escaped = false
-    var index = opening
-
-    while index < text.endIndex {
-        let character = text[index]
-        if let currentQuote = quote {
-            if escaped {
-                escaped = false
-            } else if character == "\\" {
-                escaped = true
-            } else if character == currentQuote {
-                quote = nil
-            }
-            index = text.index(after: index)
-            continue
-        }
-
-        if character == "'" || character == "\"" || character == "`" {
-            quote = character
-        } else if character == "{" {
-            depth += 1
-        } else if character == "}" {
-            depth -= 1
-            if depth == 0 {
-                return index
-            }
-        }
-        index = text.index(after: index)
-    }
-    return nil
 }
 
 indirect enum LegadoRuleExpression: Equatable {
@@ -819,6 +747,7 @@ struct LegadoRuleParser {
             if leadingRegexActivationPending {
                 parsed = LegadoSourceRuleIR(
                     mode: parsedValue.mode,
+                    hasExplicitJSONPath: parsedValue.hasExplicitJSONPath,
                     activatesRegexMode: true,
                     rawRule: parsedValue.rawRule,
                     backendRule: parsedValue.backendRule,
@@ -843,133 +772,27 @@ struct LegadoRuleParser {
         }
 
         var cursor = normalized.startIndex
-        while cursor < normalized.endIndex {
-            let remainder = String(normalized[cursor...])
-            let angleStart = firstTopLevelMarker("<js>", in: remainder)
-            let atStart = firstTopLevelMarker("@js:", in: remainder)
-
-            let next: (range: Range<String.Index>, kind: LegadoSourceRuleModeHint)?
-            switch (angleStart, atStart) {
-            case let (angle?, at?):
-                next = angle.lowerBound < at.lowerBound
-                    ? (angle, .javaScript)
-                    : (at, .javaScript)
-            case let (angle?, nil):
-                next = (angle, .javaScript)
-            case let (nil, at?):
-                next = (at, .javaScript)
-            case (nil, nil):
-                next = nil
-            }
-
-            guard let next else {
-                let tail = remainder.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !tail.isEmpty {
-                    appendRule(tail)
-                }
-                break
-            }
-
-            let absoluteStart = normalized.index(
-                cursor,
-                offsetBy: remainder.distance(from: remainder.startIndex, to: next.range.lowerBound)
-            )
-
-            if next.kind == .javaScript,
-               remainder[next.range].lowercased().hasPrefix("<js>"),
-               String(remainder[next.range.upperBound...]).range(of: "</js>", options: [.caseInsensitive]) == nil {
-                let unmatched = remainder.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !unmatched.isEmpty {
-                    appendRule(unmatched)
-                }
-                break
-            }
-
-            if absoluteStart > cursor {
-                let prefix = String(normalized[cursor..<absoluteStart]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !prefix.isEmpty {
-                    let prefixIR = parseSourceRule(prefix, context: currentContext)
-                    if prefixIR.backendRule.isEmpty, !prefixIR.putAnnotations.isEmpty {
-                        pendingLifecyclePrefix += prefix
-                    } else {
-                        appendRule(prefix)
-                    }
+        while let script = LegadoScriptScanner.nextScript(in: normalized, from: cursor) {
+            let prefix = normalized[cursor..<script.range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefix.isEmpty {
+                let prefixIR = parseSourceRule(prefix, context: currentContext)
+                if prefixIR.backendRule.isEmpty, !prefixIR.putAnnotations.isEmpty {
+                    pendingLifecyclePrefix += prefix
+                } else {
+                    appendRule(prefix)
                 }
             }
-
-            if next.kind == .javaScript, remainder[next.range].lowercased().hasPrefix("@js:") {
-                let script = String(remainder[next.range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                appendRule(script, forcedMode: .javaScript)
-                break
-            }
-
-            let afterOpen = String(remainder[next.range.upperBound...])
-            guard let closeRange = afterOpen.range(of: "</js>", options: [.caseInsensitive]) else {
-                let script = afterOpen.trimmingCharacters(in: .whitespacesAndNewlines)
-                appendRule(script, forcedMode: .javaScript)
-                break
-            }
-            let script = String(afterOpen[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-            appendRule(script, forcedMode: .javaScript)
-            let openOffset = remainder.distance(from: remainder.startIndex, to: next.range.upperBound)
-            let closeOffset = afterOpen.distance(from: afterOpen.startIndex, to: closeRange.upperBound)
-            cursor = normalized.index(
-                cursor,
-                offsetBy: openOffset + closeOffset
-            )
+            appendRule(normalized[script.body].trimmingCharacters(in: .whitespacesAndNewlines), forcedMode: .javaScript)
+            cursor = script.range.upperBound
         }
+        let tail = normalized[cursor...].trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { appendRule(tail) }
         if !pendingLifecyclePrefix.isEmpty {
             let pending = pendingLifecyclePrefix
             pendingLifecyclePrefix = ""
             appendRule(pending)
         }
         return result
-    }
-
-    private func firstTopLevelMarker(_ marker: String, in text: String) -> Range<String.Index>? {
-        guard !marker.isEmpty else { return nil }
-        let loweredMarker = marker.lowercased()
-        var quote: Character?
-        var escaped = false
-        var braceDepth = 0
-        var bracketDepth = 0
-        var parenthesisDepth = 0
-        var index = text.startIndex
-        while index < text.endIndex {
-            let character = text[index]
-            if let currentQuote = quote {
-                if escaped {
-                    escaped = false
-                } else if character == "\\" {
-                    escaped = true
-                } else if character == currentQuote {
-                    quote = nil
-                }
-                index = text.index(after: index)
-                continue
-            }
-            if character == "'" || character == "\"" || character == "`" {
-                quote = character
-                index = text.index(after: index)
-                continue
-            }
-            if braceDepth == 0, bracketDepth == 0, parenthesisDepth == 0,
-               text[index...].prefix(marker.count).lowercased() == loweredMarker {
-                let end = text.index(index, offsetBy: marker.count)
-                return index..<end
-            }
-            switch character {
-            case "{": braceDepth += 1
-            case "}": braceDepth = max(0, braceDepth - 1)
-            case "[": bracketDepth += 1
-            case "]": bracketDepth = max(0, bracketDepth - 1)
-            case "(": parenthesisDepth += 1
-            case ")": parenthesisDepth = max(0, parenthesisDepth - 1)
-            default: break
-            }
-            index = text.index(after: index)
-        }
-        return nil
     }
 
     private func parseSourceRule(
@@ -981,7 +804,9 @@ struct LegadoRuleParser {
         var backendRule = normalized
         var putAnnotations: [LegadoPutAnnotation] = []
 
-        while let annotation = nextAndroidPut(in: backendRule) {
+        let script = forcedMode == .javaScript || context.modeHint == .javaScript
+            || backendRule.prefix(4).lowercased() == "@js:"
+        while let annotation = nextAndroidPut(in: backendRule, javaScript: script) {
             putAnnotations.append(contentsOf: parsePutAnnotations(annotation.body))
             backendRule.removeSubrange(annotation.range)
             backendRule = backendRule.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -991,28 +816,16 @@ struct LegadoRuleParser {
         // explicit @json/@xpath/@js mode.
         let mode = forcedMode ?? sourceRuleMode(for: backendRule, context: context)
 
-        // Android does not use the rule scanner for replacement syntax. The
-        // final `rule.split("##")` happens inside makeUpRule, after inline
-        // templates have been expanded. Preserve those templates here, but
-        // otherwise keep the literal delimiter semantics (including `##`
-        // inside quoted CSS/JSON text).
-        let replacementComponents = legadoAndroidReplacementComponents(
-            backendRule,
-            preservingInlineTemplates: true
-        )
-        // A template and a static suffix are one Android makeUpRule input.
-        // Keep the complete source rule intact so the final split observes
-        // every delimiter after {{...}}/@get expansion, including the
-        // fourth-segment replaceFirst marker.
-        let hasDeferredTemplate = backendRule.range(of: "{{") != nil
-            || backendRule.lowercased().range(of: "@get:{") != nil
-        let defersReplacementSplit = hasDeferredTemplate && backendRule.contains("##")
-        if !defersReplacementSplit {
-            backendRule = replacementComponents.rule
+        // A dynamic rule may generate more delimiters. Split it once, after
+        // @get and inline expressions have supplied their values.
+        let hasDeferredTemplate = backendRule.contains("{{")
+            || backendRule.range(of: "@get:{", options: .caseInsensitive) != nil
+        var replacement: LegadoReplacement?
+        if !hasDeferredTemplate {
+            let components = legadoAndroidReplacementComponents(backendRule, javaScript: mode == .javaScript)
+            backendRule = components.rule
+            replacement = components.replacement
         }
-        let replacement = defersReplacementSplit
-            ? nil
-            : replacementComponents.replacement
 
         let backend = normalizeBackendRule(
             backendRule,
@@ -1023,6 +836,10 @@ struct LegadoRuleParser {
 
         return LegadoSourceRuleIR(
             mode: mode,
+            hasExplicitJSONPath: mode == .jsonPath && (
+                context.modeHint == .jsonPath || backendRule.prefix(6).lowercased() == "@json:"
+                    || backendRule.hasPrefix("$.") || backendRule.hasPrefix("$[") || backendRule == "$"
+            ),
             activatesRegexMode: forcedMode == nil
                 && context.allInOne
                 && context.modeHint == nil
@@ -1252,7 +1069,7 @@ struct LegadoRuleParser {
         var index = text.startIndex
         while index < text.endIndex {
             if state.canMatch,
-               text[index...].lowercased().hasPrefix("@put:{"),
+               text[index...].prefix(6).lowercased() == "@put:{",
                let close = matchingBrace(in: text, openingAt: text.index(index, offsetBy: 5)) {
                 let end = text.index(after: close)
                 let bodyStart = text.index(index, offsetBy: 6)
@@ -1268,25 +1085,14 @@ struct LegadoRuleParser {
     /// balanced-brace parser. Keep this compatibility path separate from the
     /// safer generic expression parser so malformed/nested annotations retain
     /// Android's first-closing-brace behavior.
-    private func nextAndroidPut(in text: String) -> (range: Range<String.Index>, body: String)? {
+    private func nextAndroidPut(in text: String, javaScript: Bool) -> (range: Range<String.Index>, body: String)? {
         var searchStart = text.startIndex
-        while searchStart < text.endIndex,
-              let marker = text.range(
-                  of: "@put:{",
-                  options: [.caseInsensitive],
-                  range: searchStart..<text.endIndex
-              ) {
-            let bodyStart = marker.upperBound
-            guard let close = text[bodyStart...].firstIndex(of: "}"),
-                  bodyStart < close else {
-                searchStart = text.index(after: marker.lowerBound)
-                continue
-            }
+        while let marker = LegadoScriptScanner.nextPut(in: text, from: searchStart, javaScript: javaScript) {
+            let bodyStart = text.index(marker, offsetBy: 6)
+            guard let close = text[bodyStart...].firstIndex(of: "}") else { return nil }
             let end = text.index(after: close)
-            return (
-                range: marker.lowerBound..<end,
-                body: String(text[bodyStart..<close])
-            )
+            if bodyStart != close { return (marker..<end, String(text[bodyStart..<close])) }
+            searchStart = end
         }
         return nil
     }
@@ -1382,19 +1188,10 @@ struct LegadoRuleParser {
     }
 
     private func inlineExpressions(in text: String) -> [LegadoInlineExpression] {
-        var expressions: [LegadoInlineExpression] = []
-        var searchStart = text.startIndex
-        while let open = text.range(of: "{{", range: searchStart..<text.endIndex),
-              let close = matchingBrace(in: text, openingAt: open.lowerBound) {
-            let end = text.index(after: close)
-            let raw = String(text[open.lowerBound..<end])
-            let bodyStart = text.index(open.lowerBound, offsetBy: 2)
-            let bodyEnd = text.index(close, offsetBy: -1)
-            let body = String(text[bodyStart..<bodyEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
-            expressions.append(LegadoInlineExpression(raw: raw, body: body))
-            searchStart = end
+        LegadoScriptScanner.templates(in: text).map { span in
+            LegadoInlineExpression(raw: String(text[span.range]),
+                                   body: text[span.body].trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        return expressions
     }
 
     private func matchingBrace(

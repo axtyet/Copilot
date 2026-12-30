@@ -53,6 +53,7 @@ const (
 	SumViaSet             = "node.via"             // name, via
 	SumViaDirect          = "node.via_direct"      // name
 	SumChainAdded         = "chain.added"          // name, entry, exit
+	SumChainAddedTo       = "chain.added_to"       // name, entry, exit, group: and put in the main group
 	SumChainChanged       = "chain.changed"        // name, entry, exit
 	SumChainRemoved       = "chain.removed"        // name
 	SumProfileReplaced    = "profile.replaced"     //
@@ -140,7 +141,7 @@ var Summaries = map[string][]string{
 	SumNodesImported: {"count"}, SumNodesRemoved: {"count"}, SumNodesLocated: nil,
 	SumNickname: {"name", "nickname"}, SumNicknameCleared: {"name"},
 	SumViaSet: {"name", "via"}, SumViaDirect: {"name"},
-	SumChainAdded: {"name", "entry", "exit"}, SumChainChanged: {"name", "entry", "exit"}, SumChainRemoved: {"name"},
+	SumChainAdded: {"name", "entry", "exit"}, SumChainAddedTo: {"name", "entry", "exit", "group"}, SumChainChanged: {"name", "entry", "exit"}, SumChainRemoved: {"name"},
 	SumProfileReplaced: nil, SumProfileValid: nil, SumProfileClash: nil, SumProfileSurge: nil,
 	SumRestoreValid: nil, SumRestoreUnchanged: nil, SumRestored: nil,
 	SumRuleAdded: {"rule", "pos"}, SumRuleAddedReplacing: {"rule", "pos", "replaced"},

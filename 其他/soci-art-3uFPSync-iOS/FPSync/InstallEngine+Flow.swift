@@ -131,14 +131,16 @@ extension InstallEngine {
             log(String(format: LD("配对文件：类型=%@ hasLockdown=%@ hasRPPairing=%@ bytes=%d"), String(configuration.pairingKind.displayName), String(describing: configuration.pairingKind.hasLockdown), String(describing: configuration.pairingKind.hasRPPairing), Int(configuration.pairingData.count)))
 
             // iOS 15/16: classic lockdown over any loopback provider (built-in,
-            // LocalDevVPN, reflector). Requires a classic/composite pairing file
-            // and an already-authorized device keybag.
-            // Dedicated iOS 15/16 classic loopback path. Completely skipped on
-            // iOS 17/18/26/27 so the existing RSD path cannot be affected.
-            if LegacyTunnel.isLegacyOS,
-               configuration.pairingKind.hasLockdown,
-               source != .reauthorize,
-               LegacyTunnel.isReachable(host: configuration.peerIP, port: 62078) {
+            // LocalDevVPN, reflector). Requires a classic/composite pairing file.
+            // Covers install and reauthorize alike. CoreDeviceProxy/RSD only
+            // exists from iOS 17, so on iOS 15/16 never fall through to it.
+            if LegacyTunnel.isLegacyOS {
+                guard configuration.pairingKind.hasLockdown else {
+                    throw InstallFailure(message: L("iOS 15/16 需要传统或复合配对文件：当前配对文件缺少 classic lockdown 字段"))
+                }
+                guard LegacyTunnel.isReachable(host: configuration.peerIP, port: 62078) else {
+                    throw InstallFailure(message: String(format: L("无法连接配对端口 %@:%d。iOS 15/16 请先开启内置回环或 LocalDevVPN，并保持 Wi-Fi 连接"), String(configuration.peerIP), Int(62078)))
+                }
                 try runLegacyLoopbackInstall(configuration: configuration, source: source,
                                              cancelToken: cancelToken, onEvent: onEvent,
                                              appName: &appName, bundleID: &bundleID)
@@ -155,23 +157,32 @@ extension InstallEngine {
                 // Classic/composite pairing file: try the VPN-free direct lockdown
                 // route first. It uses Wi-Fi or the Personal Hotspot bridge and
                 // needs no LocalDevVPN. RPPairing files skip this branch.
+                // The ldprobe/CoreDeviceProxy direct route only works on
+                // iOS 26.4+; older systems need remote pairing + loopback, so a
+                // classic-only pairing file has no route there.
                 if configuration.pairingKind.hasLockdown {
-                    stageEvent(.prepare, L("正在建立配对隧道…"))
-                    log(LD("配对方式=直连（免 VPN）"))
-                    do {
-                        let direct = try DirectTunnel.open(pairingData: configuration.pairingData, log: log)
-                        adapter = direct.adapter
-                        handshake = direct.handshake
-                        directHeartbeat = direct.heartbeat
-                        tunnelDescription = "直连（免 VPN）"
-                        log(LD("直连配对隧道与 RSD 握手已建立"))
-                    } catch {
-                        log(String(format: LD("直连配对失败：%@"), error.localizedDescription))
-                        if !configuration.pairingKind.hasRPPairing {
-                            log(LD("直连失败且配对文件无 RPPairing，不回退"))
-                            throw InstallFailure(message: error.localizedDescription)
+                    if LegacySupport.isDirectTunnelSupported {
+                        stageEvent(.prepare, L("正在建立配对隧道…"))
+                        log(LD("配对方式=直连（免 VPN）"))
+                        do {
+                            let direct = try DirectTunnel.open(pairingData: configuration.pairingData, log: log)
+                            adapter = direct.adapter
+                            handshake = direct.handshake
+                            directHeartbeat = direct.heartbeat
+                            tunnelDescription = "直连（免 VPN）"
+                            log(LD("直连配对隧道与 RSD 握手已建立"))
+                        } catch {
+                            log(String(format: LD("直连配对失败：%@"), error.localizedDescription))
+                            if !configuration.pairingKind.hasRPPairing {
+                                log(LD("直连失败且配对文件无 RPPairing，不回退"))
+                                throw InstallFailure(message: error.localizedDescription)
+                            }
+                            log(LD("直连失败，回退到远程配对 / 内置回环"))
                         }
-                        log(LD("直连失败，回退到远程配对 / 内置回环"))
+                    } else if configuration.pairingKind.hasRPPairing {
+                        log(LD("当前系统不支持免 VPN 直连，改用远程配对 / 回环"))
+                    } else {
+                        throw InstallFailure(message: L("安装需要远程配对（或 iOS 27 无线配对）记录；传统 lockdown 配对不支持完整授权流程"))
                     }
                 }
 
@@ -663,7 +674,13 @@ extension InstallEngine {
                                                   appName: inout String,
                                                   bundleID: inout String?) throws {
         let log: (String) -> Void = { onEvent(.log($0)) }
-        if !configuration.skipAuthorization {
+        var authorizedUDID: String?
+        if configuration.skipAuthorization {
+            // Already authorized: the offline install uses the device keybag and
+            // skips step2 / ATC / step3 (same as the RSD path).
+            onEvent(.stage(.authorize, L("使用已保存的设备授权")))
+            log(String(format: LD("已授权，跳过 step2 / ATC / step3 在线认证（授权服务=%@）"), configuration.authProvider.displayName))
+        } else {
             onEvent(.stage(.authorize, LD("正在验证设备授权…")))
             let udid = try LegacyTunnel.authorize(host: configuration.peerIP,
                                                   pairingData: configuration.pairingData,
@@ -673,6 +690,16 @@ extension InstallEngine {
                                                   log: log)
             onEvent(.authorized(udid: udid))
             log(String(format: LD("classic ATC 授权完成：%@"), ThreeUPack.maskedUDID(udid)))
+            authorizedUDID = udid
+        }
+        // Reauthorize stops here: the authorization was just rewritten and no
+        // IPA is involved (same contract as the RSD path).
+        if case .reauthorize = source {
+            onEvent(.stage(.finished, L("授权已重新写入")))
+            log(L("重新授权完成（未安装任何应用）"))
+            onEvent(.finished(InstallReport(appName: L("设备授权"), bundleIdentifier: nil,
+                                            installed: true, message: L("设备授权已重新写入"))))
+            return
         }
         let workDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("3uFPSync-legacy-\(UUID().uuidString)", isDirectory: true)
@@ -708,12 +735,44 @@ extension InstallEngine {
         if cancelToken.isCancelled { throw InstallFailure(message: L("已取消")) }
         onEvent(.stage(.upload, L("正在上传安装包…")))
         if cancelToken.isCancelled { throw InstallFailure(message: L("已取消")) }
-        try LegacyTunnel.install(host: configuration.peerIP,
-                                 pairingData: configuration.pairingData,
-                                 ipaURL: ipaToInstall,
-                                 progress: { onEvent(.progress($0)) },
-                                 cancelToken: cancelToken,
-                                 log: log)
+        func runClassicInstall() throws -> String? {
+            try LegacyTunnel.install(host: configuration.peerIP,
+                                     pairingData: configuration.pairingData,
+                                     ipaURL: ipaToInstall,
+                                     progress: { onEvent(.progress($0)) },
+                                     cancelToken: cancelToken,
+                                     log: log)
+        }
+        do {
+            let installUDID = try runClassicInstall()
+            if authorizedUDID == nil { authorizedUDID = installUDID }
+        } catch let error where configuration.skipAuthorization && isKeybagMismatch(error.localizedDescription) {
+            // Keybag is stale (or the device was never authorized): run the full
+            // online authorization sync once, then install again.
+            log(L("安装提示 keybag 授权不匹配，回退完整授权同步后重试"))
+            onEvent(.stage(.install, L("授权失效，正在重新授权并重试…")))
+            let udid = try LegacyTunnel.authorize(host: configuration.peerIP,
+                                                  pairingData: configuration.pairingData,
+                                                  provider: configuration.authProvider,
+                                                  cancelToken: cancelToken,
+                                                  progress: { onEvent(.progress($0)) },
+                                                  log: log)
+            onEvent(.authorized(udid: udid))
+            log(String(format: LD("classic ATC 授权完成：%@"), ThreeUPack.maskedUDID(udid)))
+            authorizedUDID = udid
+            if cancelToken.isCancelled { throw InstallFailure(message: L("已取消")) }
+            _ = try runClassicInstall()
+        } catch {
+            // A cancel aborts the classic sockets mid-transfer; report "已取消"
+            // instead of the raw socket/AFC error (same as the RSD path).
+            if cancelToken.isCancelled { throw InstallFailure(message: L("已取消")) }
+            throw error
+        }
+        if configuration.skipAuthorization, let udid = authorizedUDID {
+            // Install skipped online authorization; record the UDID so the UI
+            // reflects the keybag authorization that just proved valid.
+            onEvent(.authorized(udid: udid))
+        }
         onEvent(.stage(.install, LD("正在安装应用…")))
         onEvent(.progress(1.0))
         onEvent(.finished(InstallReport(appName: appName, bundleIdentifier: bundleID,
@@ -721,9 +780,7 @@ extension InstallEngine {
     }
 
     private static func isKeybagMismatch(_ message: String) -> Bool {
-        let lower = message.lowercased()
-        return lower.contains("keybag") || lower.contains("matching key")
-            || lower.contains("fairplay") || lower.contains("e8008018")
+        LegacySupport.isKeybagMismatchMessage(message)
     }
 
     // MARK: - Raw InstallationProxy

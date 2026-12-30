@@ -116,3 +116,12 @@ data class Module(
 }
 
 fun parseModules(o: JSONObject): List<Module> = o.optJSONArray("modules").objects().map { Module.parse(it) }
+
+/**
+ * A change's values as this app counts: Linker counts rules from 0, as the
+ * desktop's Rules page and the command line do; the list here starts at 1.
+ */
+fun listPlaces(code: String, args: Map<String, String>): Map<String, String> {
+    if (!code.startsWith("rule.")) return args
+    return args.mapValues { (k, v) -> if (k == "pos" || k == "to") v.toIntOrNull()?.let { "${it + 1}" } ?: v else v }
+}

@@ -124,6 +124,7 @@ final class AtcConnection {
         }
         self.closeTransport = {
             shutdown(socket, SHUT_RDWR)
+            Darwin.close(socket)
         }
     }
 
@@ -159,6 +160,13 @@ final class AtcConnection {
     func forceClose() {
         guard closeState.markClosed() else { return }
         log(L("ATC 强制关闭连接（超时或取消）"))
+        closeTransport()
+    }
+
+    /// Close the transport after a completed exchange (no timeout/cancel log).
+    /// Safe to call more than once and after `forceClose()`.
+    func close() {
+        guard closeState.markClosed() else { return }
         closeTransport()
     }
 

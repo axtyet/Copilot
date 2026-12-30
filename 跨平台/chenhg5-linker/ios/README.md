@@ -47,6 +47,14 @@ Running on a device needs an Apple Developer account with these capabilities on 
 
 Set the team, either in Xcode or with `xcodebuild DEVELOPMENT_TEAM=...`, and build with automatic signing. The first Connect asks the person to allow the VPN configuration.
 
+## Problem reports
+
+Settings > About > Share a problem report hands the diagnostics zip (`GET /v1/diagnostics`; no passwords or server addresses) to the share sheet. `ProblemReport.swift` makes it when the person picks where it goes.
+
+## Is Linker slowing me down?
+
+Settings > Is Linker slowing me down? asks Linker to measure (`POST /v1/diagnostics/speedcheck`, about ten seconds) and says whether it is Linker, the line or the phone's own network, with the numbers. The tunnel does the measuring: the app's own connections go through the VPN, so only the tunnel can compare with and without Linker. `LinkerCheck.swift` words the answer, `LinkerCheckView.swift` is the page.
+
 ## Updating subscriptions in the background
 
 iOS wakes the app now and then (`BGAppRefreshTask`, asked for about every six hours; iOS picks the time and may wait much longer). `SubscriptionRefresh.swift` then has Linker update what is due (linkerkit `BackgroundUpdate`) and shows the notifications it returns: a plan runs low, is about to end or has ended, or updates have failed for a day. Each is told once. Settings > Subscriptions has the switch, which also asks for permission to notify. The task's name is in `Info.plist` too.
@@ -157,6 +165,10 @@ Settings > Advanced > Requests lists open and recent connections, by request or 
 
 Home, Lines, Sites and Settings: the desktop's main pages ([docs/design/ui-standard.md](../docs/design/ui-standard.md) §5.2). Subscriptions is the first row in Settings. Requests, Policy groups, Rules and Modules are Advanced on the desktop, so they are rows in Settings > Advanced. Failed actions show as toasts (red title and the next step), not system alerts.
 
+## Rules and modules
+
+Settings > Advanced > Rules lists the rules in the order they are checked. + writes a new one, a tap edits one, its long-press menu or the order button with drag handles moves it, a swipe removes it (`/v1/rules/add`, `update`, `move`, `remove`). `RuleEdit.swift` decides what the form can edit (the rest, such as `AND`, is edited as text) and where a rule may go; Linker checks a rule as it is written (`/v1/rules/check`). Rules an override adds are read only. Modules lists each module with a switch (`POST /v1/modules/enable`, `/disable`); its page shows its rules and what Linker left out. Modules are added and removed on a computer.
+
 ## Data usage
 
 Settings > Data usage (also Home's total in the status card) shows what Linker counted, as the desktop's Data usage page: today, the last 7 or 30 days and this month, a chart per hour or day, the lines that used the most, and per month (`GET /v1/stats`, `GET /v1/stats/series`). A phone breaks usage down by line only: iOS does not say which app made a connection.
@@ -175,6 +187,10 @@ The app reads `GET /v1/overrides` and `GET /v1/rules` and never changes override
 The app offers Shortcuts actions (App Intents, `App/Intents.swift`): **Turn On Linker**, **Turn Off Linker**, **Turn Linker On or Off**, **Set Linker Mode** (rule, global, direct) and **Choose Linker Line** (a line of the main group, or of another group picked by hand when Group is set). They match the desktop's `linker://` links ([docs/links.md](../docs/links.md)) plus on and off, run without opening the app, and answer with what changed in the desktop's words. Turn on, turn off, set mode and choose line are also ready-made in Spotlight and Siri ("Turn on Linker").
 
 The app's screens and its actions share one Linker in the app process (`LinkerClient.shared()`).
+
+## Always on
+
+Settings > Always on has iOS connect Linker again by itself when the VPN drops and, once the phone is unlocked, after a restart (connect on demand, `NEOnDemandRuleConnect`). It holds from when Linker is turned on until it is turned off in the app, the widget, Control Center or Shortcuts. It does not set `includeAllNetworks`, so nothing is blocked while the VPN is down; the kill switch sets that and includes Always on. `AlwaysOn` and `OnDemand` are in `VPNController.swift`, the rules in `WiFiOff.swift`.
 
 ## Off on these Wi-Fi networks
 

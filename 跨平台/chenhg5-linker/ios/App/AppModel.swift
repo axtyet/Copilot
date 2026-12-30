@@ -42,6 +42,8 @@ final class AppModel: ObservableObject {
     /// The overrides, read only (edited in Linker on a computer).
     @Published private(set) var overrides: [OverrideInfo]?
     @Published private(set) var modules: [ModuleInfo]?
+    /// Modules being switched, and to what: their switch shows it already.
+    @Published private(set) var switchingModules: [String: Bool] = [:]
     /// Whether Linker tells about subscriptions with a problem; nil until
     /// read (SubscriptionNotesToggle).
     @Published private(set) var subscriptionNotes: Bool?
@@ -243,12 +245,71 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Read-only views of the rules and modules (edited on the desktop).
+    // MARK: Rules (web/src/pages/Rules.tsx)
+
     func loadRules() {
-        load("rules", "/v1/rules", as: RuleList.self) { model, list in
-            model.rules = list.rules
-            model.ruleOverrides = list.overrides ?? []
+        load("rules", "/v1/rules", as: RuleList.self) { model, list in model.show(list) }
+    }
+
+    private func show(_ list: RuleList) {
+        rules = list.rules
+        ruleOverrides = list.overrides ?? []
+    }
+
+    func ruleTypes() async -> RuleTypes? {
+        guard let client else { return nil }
+        return await background { try client.get("/v1/rules/types", as: RuleTypes.self) }
+    }
+
+    /// Whether a rule is valid; not when Linker cannot say, with the reason.
+    func checkRule(_ line: String, at index: Int?) async -> RuleCheckResult {
+        guard let client else { return RuleCheckResult(ok: false) }
+        do {
+            return try await Task.detached {
+                try client.post("/v1/rules/check", RuleCheckRequest(rule: line, index: index), as: RuleCheckResult.self)
+            }.value
+        } catch {
+            return RuleCheckResult(ok: false, error: error.localizedDescription)
         }
+    }
+
+    /// Replaces the rule at index, or adds a new one (index nil) at the top
+    /// or before the final rule.
+    func saveRule(_ line: String, at index: Int?, top: Bool, done: @escaping @MainActor () -> Void) {
+        changeRules({ client in
+            if let index { return try client.post("/v1/rules/update", RuleUpdateRequest(index: index, rule: line)) }
+            return try client.post("/v1/rules/add", RuleAddRequest(rule: line, position: top ? 0 : -1))
+        }, done: done)
+    }
+
+    /// The list shows the new order at once.
+    func moveRule(from: Int, to: Int) {
+        guard !busy, var moved = rules, moved.indices.contains(from), moved.indices.contains(to) else { return }
+        moved.insert(moved.remove(at: from), at: to)
+        rules = moved
+        changeRules { client in try client.post("/v1/rules/move", RuleMoveRequest(from: from, to: to)) }
+    }
+
+    func removeRule(at index: Int) {
+        guard !busy else { return }
+        changeRules { client in try client.post("/v1/rules/remove", RuleRemoveRequest(index: index)) }
+    }
+
+    /// Changes the rules and reads them again, also after a failure: the
+    /// next change goes by their places.
+    private func changeRules(_ work: @escaping (LinkerClient) throws -> Change, done: @escaping @MainActor () -> Void = {}) {
+        guard let client else { return }
+        perform({
+            let ch = try work(client)
+            let list = try client.get("/v1/rules", as: RuleList.self)
+            return { model in
+                model.show(list)
+                model.notice = ch.text
+                done()
+            }
+        }, after: { model in
+            if model.errorMessage != nil { model.loadRules() }
+        })
     }
 
     /// The overrides, with the subscriptions (Subscriptions screen).
@@ -263,6 +324,20 @@ final class AppModel: ObservableObject {
 
     func loadModules() {
         load("modules", "/v1/modules", as: ModuleList.self) { model, list in model.modules = list.modules }
+    }
+
+    /// Turns a module on or off; one that cannot be switched goes back.
+    func setModule(_ name: String, on: Bool) {
+        guard let client, switchingModules[name] == nil else { return }
+        switchingModules[name] = on
+        perform({
+            let ch = try client.post(on ? "/v1/modules/enable" : "/v1/modules/disable", NameRequest(name: name))
+            let list = try client.get("/v1/modules", as: ModuleList.self)
+            return { model in
+                model.modules = list.modules
+                model.notice = ch.text
+            }
+        }, after: { $0.switchingModules[name] = nil })
     }
 
     func closeConnection(_ id: String) {

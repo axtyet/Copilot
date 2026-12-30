@@ -1,7 +1,7 @@
 //! Super I/O configuration sessions. A chip left in configuration mode
 //! receives neither an entry key nor an exit command.
 use super::{
-    BLOB, Chip, Module, Monitor, Ports, SampleError, ite, nct67xx, nct6687, wiring, write_port,
+    BLOB, Chip, Module, Monitor, Ports, SampleError, ite, nct67xx, nct668x, wiring, write_port,
 };
 
 fn read_config(module: &Module, register: u8) -> Option<u8> {
@@ -181,7 +181,10 @@ pub(super) fn with_monitor_access<T>(
 
 /// The supported chip, else the ID of the first other one in `unknown`. The
 /// ID is the one that detection reads anyway: nothing more is asked of it.
-pub(super) fn detect(unknown: &mut Option<u16>) -> Option<Chip> {
+pub(super) fn detect(
+    unknown: &mut Option<u16>,
+    failure: &mut Option<argus_core::hardware::BoardProbeFailure>,
+) -> Option<Chip> {
     for (slot, port) in [(0, 0x2e), (1, 0x4e)] {
         let module = Module::open(BLOB).ok()?;
         if !module.call(b"ioctl_select_slot", &[slot], &mut []) {
@@ -198,19 +201,28 @@ pub(super) fn detect(unknown: &mut Option<u16>) -> Option<Chip> {
             Nuvoton::Banked(base, profile) => (base, Monitor::Nct67xx(profile)),
             Nuvoton::Ec(base, id) => {
                 // Only access EC ports after configuration mode has been left.
-                let Some(profile) = nct6687::probe(&Ports {
-                    module: &module,
-                    base,
-                }) else {
-                    unknown.get_or_insert(id);
-                    continue;
+                let profile = match nct668x::probe(
+                    id,
+                    &Ports {
+                        module: &module,
+                        base,
+                    },
+                    wiring::identity,
+                ) {
+                    Ok(profile) => profile,
+                    Err(reason) => {
+                        *unknown = Some(id);
+                        *failure = Some(reason);
+                        continue;
+                    }
                 };
-                (base, Monitor::Nct6687(profile))
+                (base, Monitor::Nct668x(profile))
             }
             Nuvoton::TryIte => {
-                let Some((base, profile)) = ite_session(&module, port, unknown) else {
+                let Some((base, mut profile)) = ite_session(&module, port, unknown) else {
                     continue;
                 };
+                profile.wiring = wiring::gigabyte::detect(profile.name);
                 (base, Monitor::Ite(profile))
             }
         };
@@ -250,8 +262,8 @@ fn nuvoton_session(io: &dyn ConfigIo, port: u16, unknown: &mut Option<u16>) -> N
     let Some(id) = io.word(0x20) else {
         return Nuvoton::TryIte;
     };
-    let banked = nct67xx::profile(id);
-    if banked.is_none() && !nct6687::matches(id) {
+    let mut banked = nct67xx::profile(id);
+    if banked.is_none() && nct668x::model(id).is_none() {
         if answered(id) {
             unknown.get_or_insert(id);
         }
@@ -262,7 +274,11 @@ fn nuvoton_session(io: &dyn ConfigIo, port: u16, unknown: &mut Option<u16>) -> N
     if !io.find_bars() || !io.write(0x07, 0x0b) {
         return Nuvoton::Skip;
     }
-    if banked.is_none() && io.read(0x30).is_none_or(|v| v == 0xff || v & 1 == 0) {
+    if let Some(profile) = &mut banked {
+        if profile.resolve_pins(|reg| io.read(reg)).is_none() {
+            return Nuvoton::Skip;
+        }
+    } else if io.read(0x30).is_none_or(|v| v == 0xff || v & 1 == 0) {
         return Nuvoton::Skip;
     }
     let Some(base) = base_address(io) else {
@@ -274,7 +290,7 @@ fn nuvoton_session(io: &dyn ConfigIo, port: u16, unknown: &mut Option<u16>) -> N
     match banked {
         Some(mut profile) => {
             // Query the board identity only after leaving configuration mode.
-            profile.wiring = wiring::detect(id);
+            wiring::detect(&mut profile);
             Nuvoton::Banked(base, profile)
         }
         None => Nuvoton::Ec(base, id),
@@ -307,7 +323,9 @@ fn ite_session(
         if io.read(0x30)? & 1 == 0 {
             return None;
         }
-        Some((base_address(io)?, profile))
+        let base = base_address(io)?;
+        let profile = profile.with_pin_mux(io)?;
+        Some((base, profile))
     })();
     let restored = config.finish();
     drop(config);

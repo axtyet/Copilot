@@ -162,6 +162,12 @@ struct LegadoBookSource: Codable, Hashable, Sendable {
         mainJs?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
+    /// 旧备份只保存脚本。先排除未包含段评入口的脚本，实际函数存在性由 JS 引擎判断。
+    var mayProvideJSReviews: Bool {
+        guard let mainJs else { return false }
+        return mainJs.contains("getReviewSummary") && mainJs.contains("getReviewDetail")
+    }
+
     /// 统一书源类型（PR-1）：唯一映射入口，对齐 Android BookSourceType。
     /// 注意类型 3 为 file（下载站），历史代码曾误判为 text。
     var sourceKind: BookSourceKind {

@@ -1,0 +1,20 @@
+# dsh-jailbreak-workflow v1.4.0
+
+Visual workflow plugin for DeepSeek Harness 0.2.x and desktop agents. Fresh installs have an empty library. Upgrades keep local workflows.
+
+- [Installation and steps](./README.en.md)
+- [中文说明](./README.md)
+- [日本語](./README.ja.md)
+- [Local install ZIP](https://github.com/Minglink/dsh-jailbreak-workflow/releases/download/v1.4.0/dsh-jailbreak-workflow-local.zip)
+- [Release tarball](https://github.com/Minglink/dsh-jailbreak-workflow/releases/download/v1.4.0/minglink-dsh-jailbreak-workflow-1.4.0.tgz)
+
+## MCP
+
+- workflow_canvas opens the local product canvas with a model console.
+- jailbreak_workflow manages graphs. Use compile with full=true for a preview. An explicit run with all steps bound starts direct model calls. Unbound graphs return a host plan.
+- workflow_trace reads an instance by ID and optional zero-based call index.
+- workflow_studio opens the legacy preview.
+- workflow_import_pack imports local packs. workflow_export_skill exports a version. workflow_sync_skills installs authoring, run-state and board guides.
+- workflow_check_updates checks the plugin version and an optional user-configured catalog.
+
+Credentials stay on the host. Never put them into prompts or graph files.

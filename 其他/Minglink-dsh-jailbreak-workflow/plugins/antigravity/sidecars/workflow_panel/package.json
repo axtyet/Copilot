@@ -1,0 +1,6 @@
+{
+  "name": "workflow_panel",
+  "version": "1.4.0",
+  "type": "module",
+  "description": "Native Antigravity sidecar UI panel for dsh-workflow-studio"
+}

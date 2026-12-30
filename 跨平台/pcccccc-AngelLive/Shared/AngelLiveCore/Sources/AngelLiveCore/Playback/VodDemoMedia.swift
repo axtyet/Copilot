@@ -24,6 +24,15 @@ public actor VodDemoMedia {
     }
 
     private var files: Files?
+    private var shortDramaURL: URL?
+
+    func shortDramaSample() async throws -> URL {
+        if let shortDramaURL { return shortDramaURL }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")
+        try await DemoWriter.writeShortDrama(to: url)
+        shortDramaURL = url
+        return url
+    }
 
     public func prepare() async throws -> Files {
         if let files { return files }
@@ -56,8 +65,7 @@ nonisolated private enum DemoWriter {
         }
     }
 
-    private static func video(at url: URL, stills: [CGImage]) async throws {
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+    private static func videoTrack(frameRate: Int32) -> (AVAssetWriterInput, AVAssetWriterInputPixelBufferAdaptor) {
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width,
@@ -76,6 +84,51 @@ nonisolated private enum DemoWriter {
             kCVPixelBufferCGImageCompatibilityKey as String: true,
             kCVPixelBufferCGBitmapContextCompatibilityKey as String: true
         ])
+        return (video, pixels)
+    }
+
+    /// Short-drama demos need a seekable timeline and real preview frames, without waiting
+    /// for the full multi-track fixture to encode before the first episode can open.
+    @concurrent
+    static func writeShortDrama(to url: URL) async throws {
+        let stills = try DemoArtwork.stills(width: width, height: height).map { image in
+            guard let image else { throw MediaError.artwork }
+            return image
+        }
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let fps: Int32 = 2
+        let frameCount = 178 * Int(fps)
+        let (video, pixels) = videoTrack(frameRate: fps)
+        guard writer.canAdd(video) else { throw MediaError.writer }
+        writer.add(video)
+        guard writer.startWriting() else { throw writer.error ?? MediaError.writer }
+        writer.startSession(atSourceTime: .zero)
+        do {
+            guard let pool = pixels.pixelBufferPool else { throw MediaError.writer }
+            for index in 0..<frameCount {
+                try Task.checkCancellation()
+                while !video.isReadyForMoreMediaData {
+                    guard writer.status == .writing else { throw writer.error ?? MediaError.writer }
+                    try await Task.sleep(for: .milliseconds(3))
+                }
+                let frame = index * duration * Int(frameRate) / frameCount
+                let pixel = try frameBuffer(pool: pool, frame: frame, stills: stills)
+                let time = CMTime(value: Int64(index), timescale: fps)
+                guard pixels.append(pixel, withPresentationTime: time) else { throw writer.error ?? MediaError.writer }
+            }
+            video.markAsFinished()
+            writer.endSession(atSourceTime: CMTime(value: Int64(frameCount), timescale: fps))
+            await writer.finishWriting()
+            guard writer.status == .completed else { throw writer.error ?? MediaError.writer }
+        } catch {
+            writer.cancelWriting()
+            throw error
+        }
+    }
+
+    private static func video(at url: URL, stills: [CGImage]) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let (video, pixels) = videoTrack(frameRate: frameRate)
         let aac: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: sampleRate,
             AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64_000
@@ -272,10 +325,44 @@ nonisolated private enum DemoWriter {
         _ = try write(DemoArtwork.movieImage, name: "movie-hero.jpg")
         _ = try write(DemoArtwork.seriesPoster, name: "series.jpg")
         _ = try write(DemoArtwork.moviePoster, name: "movie.jpg")
+        if PosterDemoPage.current?.usesLiveFavorites == true {
+            for (index, file) in PosterDemoSource.liveArtwork.enumerated() {
+                _ = try write(liveCover(index), name: file)
+            }
+        }
         let stills = DemoArtwork.stills(width: width, height: height)
         return try stills.enumerated().map { index, image in
             try write(image, name: "still-\(index + 1).jpg")
         }
+    }
+
+    /// 纯色图案与人形剪影，让上缘裁切、左右羽化和不同明度下的内环均可量测。
+    static func liveCover(_ index: Int) -> CGImage? {
+        let portrait = index.isMultiple(of: 2)
+        let width = portrait ? 540 : 960
+        let height = portrait ? 960 : 540
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.scaleBy(x: CGFloat(width), y: CGFloat(height))
+        let tint = CGFloat(index % 7) / 8
+        context.setFillColor(red: 0.14 + tint, green: 0.43, blue: 0.78 - tint * 0.6, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        context.setFillColor(red: 1, green: 0.83, blue: 0.44, alpha: 0.5)
+        context.fillEllipse(in: CGRect(x: 0.16 + tint / 4, y: 0.44, width: 0.58, height: 0.58))
+        context.setFillColor(red: 0.06, green: 0.1, blue: 0.23, alpha: 0.85)
+        if portrait {
+            context.fillEllipse(in: CGRect(x: 0.25, y: 0.65, width: 0.5, height: 0.29))
+            context.fillEllipse(in: CGRect(x: -0.04, y: -0.15, width: 1.08, height: 0.78))
+            context.setFillColor(red: 0.96, green: 0.73, blue: 0.58, alpha: 1)
+            context.fillEllipse(in: CGRect(x: 0.31, y: 0.61, width: 0.38, height: 0.24))
+        } else {
+            for column in 0..<12 {
+                context.fill(CGRect(x: CGFloat(column) / 12, y: 0, width: 0.084,
+                                    height: 0.18 + CGFloat((column * 13 + index) % 7) / 18))
+            }
+        }
+        return context.makeImage()
     }
 
     private static func writeSubtitles(in directory: URL) throws {

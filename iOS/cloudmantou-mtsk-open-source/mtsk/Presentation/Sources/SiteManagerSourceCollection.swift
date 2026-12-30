@@ -59,7 +59,8 @@ struct SiteManagerSourceCollection: RandomAccessCollection {
         return Self(sourceBuffer: sourceBuffer, sourceIndices: indices)
     }
 
-    /// 分节：TOP（置顶）/ 小说 / 漫画 / 音频 / 视频；本页新导入的书源排在本分区第一项，其余按权重降序、名称升序。
+    /// 分节：TOP（置顶）/ 小说 / 漫画 / 音频 / 视频；本页新导入的书源排在本分区第一项，
+    /// 其余按手动顺序（customOrder 升序），旧数据同值时权重降序、名称升序兜底。
     func sectionModels(pinnedTopIDs: Set<String>, highlightedIDs: Set<String> = []) -> [SiteManagerSectionModel] {
         var groups = Array(repeating: [Int](), count: 5)
         for index in sourceIndices {
@@ -80,8 +81,10 @@ struct SiteManagerSourceCollection: RandomAccessCollection {
                 let left = sourceBuffer[lhs], right = sourceBuffer[rhs]
                 let leftHighlighted = highlightedIDs.contains(left.id), rightHighlighted = highlightedIDs.contains(right.id)
                 if leftHighlighted != rightHighlighted { return leftHighlighted }
-                if left.weight != right.weight { return left.weight > right.weight }
-                return left.name.localizedCaseInsensitiveCompare(right.name) == .orderedAscending
+                return SourceManualOrderPolicy.isOrderedBefore(
+                    (customOrder: left.customOrder, weight: left.weight, name: left.name),
+                    (customOrder: right.customOrder, weight: right.weight, name: right.name)
+                )
             }
             return SiteManagerSectionModel(
                 title: titles[group],

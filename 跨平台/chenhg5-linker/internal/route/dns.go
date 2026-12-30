@@ -57,6 +57,10 @@ type DNSExplanation struct {
 	Hosts []string `json:"hosts,omitempty"`
 	// Alias is the domain connections to the name go to instead.
 	Alias string `json:"alias,omitempty"`
+	// NetworkPolicy names the network policy whose hosts answered (step
+	// hosts or alias), when the entry is the policy's, not dns.hosts'. The
+	// caller sets it: the explainer sees only the hosts in force.
+	NetworkPolicy string `json:"network_policy,omitempty"`
 	// FakeIP: the answer is a fake IP (enhanced mode).
 	FakeIP bool `json:"fake_ip"`
 	// Uncertain lists earlier entries that might have matched but need

@@ -7,6 +7,7 @@ import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/config.dart';
 import 'package:fl_clash/providers/database.dart';
 import 'package:fl_clash/providers/ios_tunnel.dart';
+import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/state.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -31,6 +32,8 @@ void main() {
   const channel = MethodChannel('test/ios_core');
   late List<String> asked;
   late List<Object?> styles;
+  late String? wish;
+  late List<Object?> changed;
   late MitmModule module;
   late ProviderContainer container;
   late _RecordingSetupAction action;
@@ -43,6 +46,8 @@ void main() {
     action = _RecordingSetupAction();
     asked = [];
     styles = [];
+    wish = null;
+    changed = [];
     module = MitmModule(id: 1, name: 'm', lastUpdateTime: DateTime(2026));
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
@@ -50,6 +55,15 @@ void main() {
           if (call.method == 'setStyle') {
             styles.add(call.arguments);
             return null;
+          }
+          if (call.method == 'modeChanged') {
+            changed.add(call.arguments);
+            return null;
+          }
+          if (call.method == 'takeMode') {
+            final taken = wish;
+            wish = null;
+            return taken;
           }
           asked.add(call.method);
           return null;
@@ -124,6 +138,63 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     expect(applied, 1);
     expect(asked, ['keepAwake']);
+  });
+
+  group('a mode a shortcut chose', () {
+    Mode mode() => container.read(patchClashConfigProvider).mode;
+
+    setUp(() => container.listen(patchClashConfigProvider, (_, _) {}));
+
+    testWidgets('while the app was closed counts as it opens', (tester) async {
+      var saved = 0;
+      container.listen(patchClashConfigProvider, (_, _) {
+        debouncer.call(FunctionTag.savePreferences, () => saved++);
+      });
+      wish = 'direct';
+      await pumpManager(tester);
+      expect(mode(), Mode.direct);
+      expect(wish, isNull);
+      expect(saved, 1);
+    });
+
+    testWidgets('gives way to one picked in the app', (tester) async {
+      await pumpManager(tester);
+      container
+          .read(patchClashConfigProvider.notifier)
+          .update((state) => state.copyWith(mode: Mode.global));
+      await tester.pumpAndSettle();
+      expect(changed, ['global']);
+    });
+
+    testWidgets('reaches the Core at once while the app is not in front', (
+      tester,
+    ) async {
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+      await pumpManager(tester);
+      final sent = <Mode>[];
+      container.listen(updateParamsProvider, (_, _) {
+        debouncer.call(FunctionTag.updateConfig, () => sent.add(mode()));
+      });
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      debouncer.flushAll();
+      asked.clear();
+
+      wish = 'global';
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(const MethodCall('mode', {})),
+        (_) {},
+      );
+      await tester.idle();
+      expect(mode(), Mode.global);
+      expect(sent, [Mode.global]);
+      expect(asked, ['keepAwake']);
+    });
   });
 
   testWidgets('the system pages take the theme mode', (tester) async {

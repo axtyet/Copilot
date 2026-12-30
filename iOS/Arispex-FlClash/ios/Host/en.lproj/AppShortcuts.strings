@@ -1,0 +1,4 @@
+"Switch ${applicationName}" = "Switch ${applicationName}";
+"${action} ${applicationName} VPN" = "${action} ${applicationName} VPN";
+"Set ${applicationName} mode" = "Set ${applicationName} mode";
+"Set ${applicationName} to ${mode}" = "Set ${applicationName} to ${mode}";

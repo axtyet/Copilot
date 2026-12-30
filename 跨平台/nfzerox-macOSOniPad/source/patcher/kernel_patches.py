@@ -11655,6 +11655,19 @@ def patch_nullfs_and_nvram_boot_args(fk: FilesetKernel, cave_dir: Path) -> None:
         if null_lookup_va is None or null_lookup_done_va is None:
             raise LookupError("Could not locate null_lookup hook site for macOS AppTranslocation /d/ root")
 
+    # 4c. Locate `ldr x8, [x19, #8]` in nullfs_getattr, right after it has set va_fsid64 (vap + 0x188).
+    nullfs_getattr_va = None
+    if null_nodeget_va is not None:
+        getattr_seq = (0xF900C509, 0xF9400A68, 0xF9400109, 0xB2570129, 0xF9000109, 0xF9400668)
+        getattr_hits = [
+            va + 20
+            for va in range(null_nodeget_va, null_nodeget_va + 0x2000, 4)
+            if all(fk.read_u32(va + 4 * i) == w for i, w in enumerate(getattr_seq))
+        ]
+        if len(getattr_hits) != 1:
+            raise LookupError(f"Expected 1 nullfs_getattr hook site, got {len(getattr_hits)}")
+        nullfs_getattr_va = getattr_hits[0]
+
     # 5. Locate `IODTNVRAM::copyPropertyWithGUIDAndName` entry & `dictionaryWithProperties` `retab`.
     nv_copy_va = syms["__ZNK9IODTNVRAM27copyPropertyWithGUIDAndNameEPKhPKc"]
     if fk.read_u32(nv_copy_va) != 0xD503237F:
@@ -11721,6 +11734,8 @@ def patch_nullfs_and_nvram_boot_args(fk: FilesetKernel, cave_dir: Path) -> None:
             "vnode_getname": syms["_vnode_getname"],
             "vnode_putname": syms["_vnode_putname"],
             "null_getnewvnode": syms["_null_getnewvnode"],
+            "vnode_mount": syms["_vnode_mount"],
+            "nullfs_getattr_resume": (nullfs_getattr_va + 4) if nullfs_getattr_va is not None else (nullfs_init_va + 4),
             "nullfs_vfsops_sym": nullfs_vfsops_va,
             "nullfs_init_resume": nullfs_init_va + 4,
             "null_lookup_done": null_lookup_done_va if null_lookup_done_va is not None else (nullfs_init_va + 4),
@@ -11795,6 +11810,14 @@ def patch_nullfs_and_nvram_boot_args(fk: FilesetKernel, cave_dir: Path) -> None:
             fk.encode_b(null_lookup_va, csyms["cave_nullfs_lookup_tramp"]),
             expected_insn=0xAA1003F6,
             note="Resolve synthetic /d/<App>.app at nullfs mount root for macOS AppTranslocation",
+        )
+    if nullfs_getattr_va is not None:
+        fk.patch_u32(
+            "nullfs.getattr_synthetic",
+            nullfs_getattr_va,
+            fk.encode_b(nullfs_getattr_va, csyms["cave_nullfs_getattr_tramp"]),
+            expected_insn=0xF9400668,
+            note="Report the name and file ID of the synthetic /d/, not those of the app, so that realpath() works",
         )
     if dart_fault_va is not None:
         fk.patch_u32(

@@ -1,6 +1,10 @@
 package api
 
-import "time"
+import (
+	"time"
+
+	"github.com/chenhg5/linker/internal/core"
+)
 
 // Diagnostics is GET /v1/diagnostics: what support needs to see what is
 // wrong, with no secret in it. Settings and the profile are summarised
@@ -60,6 +64,25 @@ type Diagnostics struct {
 	Unlock *DiagUnlock `json:"unlock,omitempty"`
 	// Memory is the daemon process's Go memory when the report was made.
 	Memory *DiagMemory `json:"memory,omitempty"`
+	// Samples is the core process's last hour (GET /v1/diagnostics/samples):
+	// on a phone, the VPN's. The zip also has it as perf-samples.json.
+	Samples *DiagSamples `json:"samples,omitempty"`
+}
+
+// DiagSamples is GET /v1/diagnostics/samples: every 10 seconds, the memory,
+// collector, connections, DNS answer time and bytes of the process the
+// core runs in (on a phone the VPN, in enhanced mode the Linker Helper,
+// else the daemon), for the last hour, oldest first. It names no site and
+// no address.
+type DiagSamples struct {
+	// Available: the core's process answered, or left samples (Saved).
+	// Otherwise Reason says why there are none (in English).
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+	// Saved: the core's process did not answer (the VPN is off or was
+	// ended); these are the samples it saved last.
+	Saved bool `json:"saved,omitempty"`
+	core.PerfSamples
 }
 
 // DiagMemory is the daemon process's Go runtime memory, in bytes: enough
@@ -182,4 +205,102 @@ type CPUReport struct {
 	// in pprof format: where the memory in use was allocated. Base64 in
 	// JSON; absent from older daemons.
 	Heap []byte `json:"heap,omitempty"`
+}
+
+// SpeedCheck is POST /v1/diagnostics/speedcheck: "is it Linker?". From
+// the process the core runs in (on a phone the VPN, whose own connections
+// go past the tunnel), it times the network past Linker and the same
+// sites through it, Linker's DNS, the line in use and the core's memory,
+// in about 10 seconds, and says which one is slow. A measurement that
+// failed says so (an error, Lost); it is never guessed.
+type SpeedCheck struct {
+	CheckedAt time.Time `json:"checked_at"`
+	TookMS    int       `json:"took_ms"`
+	// Verdict: ok, linker (Linker adds the delay), line (the line in use
+	// is slow or down), network (the network itself), offline (nothing
+	// answers), off (Linker is not running: only the network was
+	// measured) or unknown (the core could not measure; Reason says why).
+	// When several apply: offline, network.slow, off, unknown,
+	// linker.dns_direct, linker.fails, network.dns, line, linker.
+	Verdict string `json:"verdict"`
+	// Reason says why in English; ReasonCode and ReasonArgs say it for
+	// the apps' own words: ok, offline, off, unknown, network.slow,
+	// network.dns, line.down, line.unstable, linker.overhead, linker.fails,
+	// linker.memory, linker.dns, linker.dns_direct. New codes may come; an
+	// app that does not know one uses the part before the dot, then the
+	// verdict.
+	Reason     string            `json:"reason"`
+	ReasonCode string            `json:"reason_code"`
+	ReasonArgs map[string]string `json:"reason_args,omitempty"`
+	// Group and Node: the main group and the line it uses now (absent
+	// when that is Direct).
+	Group string `json:"group,omitempty"`
+	Node  string `json:"node,omitempty"`
+	// Direct is the network past Linker: TCP connects to public DNS
+	// servers on 443, as POST /v1/diagnose's local.
+	Direct Probe `json:"direct"`
+	// Through is the TCP and TLS connections to the sites the rules send
+	// DIRECT, through Linker as an app's go (absent when Linker is off).
+	Through *Probe `json:"through,omitempty"`
+	// AddedMS is what Linker adds to a connection: the median time to a
+	// ready connection through it, less the median past it, for the same
+	// DIRECT sites (at least 0; absent when either had no answer). A site
+	// on a line is left out: there the difference is the line's distance.
+	AddedMS *int `json:"added_ms,omitempty"`
+	// DNSMS is a fresh lookup (a name no cache has) on Linker's direct DNS
+	// server: the network's DNS on a phone. DNSFailed: it got no answer.
+	DNSMS     *int `json:"dns_ms,omitempty"`
+	DNSFailed bool `json:"dns_failed,omitempty"`
+	// LinkerDNSMS is the answer to a name as an app asks Linker's DNS (with
+	// fake IPs about 0). LinkerDNSFake: the answer was a fake IP, so the
+	// time is Linker's alone; otherwise a DNS server answered, maybe over
+	// the line, and the verdict does not judge it.
+	LinkerDNSMS   *int `json:"linker_dns_ms,omitempty"`
+	LinkerDNSFake bool `json:"linker_dns_fake,omitempty"`
+	// Line is the line in use, 10 tests (absent without one).
+	Line *Probe `json:"line,omitempty"`
+	// Memory is the core's latest sample (absent with none). AgeSeconds
+	// says how old it is; Stale marks one that is not the memory now (from
+	// the file a tunnel that no longer answers saved, or older than a few
+	// intervals), which the verdict never uses.
+	Memory *SpeedCheckMemory `json:"memory,omitempty"`
+	// SamplesMinutes is how far back GET /v1/diagnostics/samples goes.
+	SamplesMinutes int `json:"samples_minutes"`
+	// Targets is every site checked, past Linker and through it.
+	Targets []SpeedTarget `json:"targets,omitempty"`
+}
+
+// SpeedCheckMemory is the core process's memory at its latest sample.
+type SpeedCheckMemory struct {
+	Used      uint64  `json:"used"`
+	Limit     uint64  `json:"limit,omitempty"` // the Go memory limit (iOS: 45 MiB)
+	NearLimit bool    `json:"near_limit"`
+	GCCPU     float64 `json:"gc_cpu"`
+	// At is when the sample was taken; AgeSeconds how long before the check.
+	At         time.Time `json:"at"`
+	AgeSeconds int       `json:"age_seconds"`
+	// Saved: from the samples file, the core's process did not answer.
+	// Stale: Saved, Linker off, or older than 30 seconds: not judged.
+	Saved bool `json:"saved,omitempty"`
+	Stale bool `json:"stale,omitempty"`
+}
+
+// SpeedTarget is one site of a speed check: its connections past Linker
+// and through it (medians of the rounds; Error: the last that failed when
+// none answered).
+type SpeedTarget struct {
+	Host string `json:"host"`
+	// Outbound is what the rules chose for it: DIRECT or a line.
+	Outbound string      `json:"outbound,omitempty"`
+	Direct   SpeedTiming `json:"direct"`
+	Through  SpeedTiming `json:"through"`
+}
+
+// SpeedTiming is how a site's connections went.
+type SpeedTiming struct {
+	DNSMS     int    `json:"dns_ms,omitempty"`
+	ConnectMS int    `json:"connect_ms,omitempty"`
+	TLSMS     int    `json:"tls_ms,omitempty"`
+	TotalMS   int    `json:"total_ms,omitempty"`
+	Error     string `json:"error,omitempty"`
 }

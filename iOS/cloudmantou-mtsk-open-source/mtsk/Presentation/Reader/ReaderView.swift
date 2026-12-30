@@ -321,6 +321,7 @@ private struct ReaderScreen: View {
     @State private var bookReviewContext: XBSCommunityContext?
     @State private var paragraphSource: ReaderParagraphSource?
     @State private var paragraphLayer: ReaderParagraphLayer?
+    @State private var titleReviews: ReaderParagraphSelection?
     @State private var paragraphSelection: ReaderParagraphSelection?
     @State private var legadoContentSource: LegadoBookSource?
     @State private var isOpeningSourceReviews = false
@@ -947,7 +948,7 @@ private struct ReaderScreen: View {
                 .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(isPresented: $showsReviewSources) {
-            ReaderReviewSourcesSheet(viewModel: viewModel) {
+            ReaderReviewSourcesSheet(viewModel: viewModel, currentTitle: currentTitleReviews) {
                 showsReviewSources = false
                 openReviewsPanel()
             }
@@ -2703,7 +2704,9 @@ private struct ReaderScreen: View {
                     .padding(.vertical, AppSpacing.compact)
                 } else {
                     VStack(spacing: 6) {
-                        Text(viewModel.chapterReviewsMessage ?? "暂无段评")
+                        Text(paragraphLayer?.marks.isEmpty == false
+                             ? String(localized: "请点正文段末的气泡查看段评")
+                             : viewModel.chapterReviewsMessage ?? "暂无段评")
                             .appChromeFont(size: 14, weight: .medium)
                             .foregroundStyle(ReadingChromeStyle.onChrome(0.66))
                             .multilineTextAlignment(.center)
@@ -5134,7 +5137,9 @@ private struct ReaderScreen: View {
         let context = await XBSCommunityContext.load(stored: stored, container: container)
         guard !Task.isCancelled else { return }
         bookReviewContext = context?.source.supportsBookReviews == true ? context : nil
-        if let context, context.source.paragraphRules != nil {
+        if let provider = container.jsSourceAwareRunner.paragraphProvider(stored.normalized) {
+            paragraphSource = ReaderParagraphSource(sourceID: viewModel.currentChapter.sourceID, context: provider)
+        } else if let context, context.source.paragraphRules != nil {
             paragraphSource = ReaderParagraphSource(sourceID: viewModel.currentChapter.sourceID, context: context)
         }
     }
@@ -5148,27 +5153,30 @@ private struct ReaderScreen: View {
     private func loadParagraphReviews() async {
         paragraphLayer = nil
         paragraphSelection = nil
+        titleReviews = nil
         guard let key = paragraphRequestID, let source = paragraphSource else { return }
         let entry = viewModel.currentChapter
         let context = source.context
-        let chapter = XBSParagraphChapter(
+        let chapter = ParagraphReviewChapter(
             url: entry.url, title: entry.title, index: viewModel.chapterIndex,
             book: viewModel.readerBookReviewMetadata, variables: entry.ruleVariables
         )
         let text = readerDisplayText
         // 计数失败不阻塞正文，过期结果不能覆盖新章节或新书源。
-        guard let counts = try? await context.kernel.paragraphCounts(
-            source: context.source, normalized: context.normalized, chapter: chapter
-        ), !Task.isCancelled, key == paragraphRequestID, !counts.isEmpty else { return }
-        let indexes = Set(counts.map(\.index))
-        let countsByIndex = Dictionary(uniqueKeysWithValues: counts.compactMap { item in
-            item.count.map { (item.index, $0) }
-        })
-        let marks = await ReaderParagraphMark.resolve(in: text, indexes: indexes, counts: countsByIndex)
+        guard let counts = try? await context.counts(for: chapter),
+              !Task.isCancelled, key == paragraphRequestID, !counts.isEmpty else { return }
+        let byIndex = Dictionary(counts.map { ($0.index, $0) }, uniquingKeysWith: { _, last in last })
+        if let title = byIndex[-1] {
+            titleReviews = .summary(context: context, chapter: chapter, count: title)
+        }
+        let marks = await ReaderParagraphMark.resolve(in: text, indexes: Set(byIndex.keys),
+                                                      counts: byIndex.compactMapValues(\.count))
         guard !Task.isCancelled, key == paragraphRequestID, !marks.isEmpty else { return }
         let selected = $paragraphSelection
         paragraphLayer = ReaderParagraphLayer(chapterID: entry.id, sourceID: entry.sourceID, marks: marks) { mark in
-            selected.wrappedValue = ReaderParagraphSelection(context: context, chapter: chapter, mark: mark)
+            var target = mark
+            target.data = byIndex[mark.index]?.data
+            selected.wrappedValue = ReaderParagraphSelection(context: context, chapter: chapter, mark: target)
         }
     }
 
@@ -6605,6 +6613,13 @@ private struct ReaderScreen: View {
 
     private func presentSourceSwitchPanel() {
         openPanel(.sourceSwitch)
+    }
+
+    private var currentTitleReviews: ReaderParagraphSelection? {
+        guard let titleReviews, titleReviews.chapter.url == viewModel.currentChapter.url,
+              titleReviews.context.reviewSourceID == paragraphSource?.context.reviewSourceID,
+              paragraphRequestID != nil else { return nil }
+        return titleReviews
     }
 
     private func openReviewsPanel() {

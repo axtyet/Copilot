@@ -113,6 +113,15 @@ struct BookDetailView: View {
     private let onOpenLocalReader: ((LocalBook, ChapterItem?) -> Void)?
 
     private var detailCoverAnchorID: String { "detail:\(viewModel.bookID)" }
+
+    /// 阅读器是否全屏模态呈现：卡片式详情原有通路，或 iOS 16.x path 驱动根栈
+    /// （栈内隐藏链接推阅读器会首帧冻结，见 ReaderPresentationPolicy）。
+    private var readerUsesFullScreenCover: Bool {
+        ReaderPresentationPolicy.usesFullScreenCover(
+            presentsReadersFullScreen: presentsReadersFullScreen,
+            pathDrivenStack: RootNavigationMechanism.usesPathDrivenStack
+        )
+    }
     private var isLocalBook: Bool { viewModel.isLocalBook }
 
     /// 在线书目录繁简跟随全局 `fanjianZi` 设置；本地书目录保持原文。
@@ -408,7 +417,7 @@ struct BookDetailView: View {
             mediaCatalog { chapter in
                 beginReading(at: chapter) { mediaCatalogReader = $0 }
             }
-            .compatibleReaderDestination(item: $mediaCatalogReader, usesFullScreenCover: presentsReadersFullScreen) { presentation in
+            .compatibleReaderDestination(item: $mediaCatalogReader, usesFullScreenCover: readerUsesFullScreenCover) { presentation in
                 fullScreenReaderIfNeeded(
                     readerDestination(presentation) {
                         mediaCatalogReader = nil
@@ -417,7 +426,7 @@ struct BookDetailView: View {
             }
             .appZoomDestination(id: source, in: catalogTransitionNamespace)
         }
-        .compatibleReaderDestination(item: $activeReader, usesFullScreenCover: presentsReadersFullScreen) { presentation in
+        .compatibleReaderDestination(item: $activeReader, usesFullScreenCover: readerUsesFullScreenCover) { presentation in
             fullScreenReaderIfNeeded(readerDestination(presentation) { activeReader = nil })
         }
         .compatibleNavigationDestination(item: $sourceSwitchPresentation) { _ in
@@ -1176,7 +1185,7 @@ struct BookDetailView: View {
 
     @ViewBuilder
     private func fullScreenReaderIfNeeded<Content: View>(_ content: Content) -> some View {
-        if presentsReadersFullScreen {
+        if readerUsesFullScreenCover {
             CompatibleNavigationRoot { content }
         } else {
             content
@@ -1891,6 +1900,10 @@ struct BookDetailView: View {
                         } else if let readerVM = await viewModel.makeReaderViewModel(startingAt: chapter) {
                             container.logger.log(
                                 "reader seed \(viewModel.lastSeedDiagnostic ?? "nil")",
+                                category: "reader"
+                            )
+                            container.logger.log(
+                                "reader present mode=\(readerUsesFullScreenCover ? "fullScreenCover" : "push") chapters=\(readerVM.chapters.count)",
                                 category: "reader"
                             )
                             let anchorID = detailCoverAnchorID

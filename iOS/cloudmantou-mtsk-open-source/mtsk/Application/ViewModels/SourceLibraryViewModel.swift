@@ -149,6 +149,10 @@ final class SourceLibraryViewModel: ObservableObject {
     private(set) var sourcesRevision = 0
     private var enableWrites: [String: Task<Void, Error>] = [:]
     private var pendingEnabled: [String: (id: UUID, enabled: Bool)] = [:]
+    /// 手动排序落库在途时的顺序快照：期间的 loadSources 先套用它，
+    /// 不让旧库顺序把刚拖好的列表冲回去（与 pendingEnabled 同理）。
+    private var pendingManualOrders: [String: Int]?
+    private var manualOrderWrite: Task<Void, Error>?
     @Published private(set) var importReport: SourceImportReport?
     @Published private(set) var importPreview: SourceImportPreview?
     /// 从别的 App 打开的书源文件、`mtsk://import` 链接解析出预览后置为 true：站点管理页据此弹出确认，
@@ -277,9 +281,22 @@ final class SourceLibraryViewModel: ObservableObject {
 
     func loadSources() async {
         do {
-            let loadedSources = try await sourceRepository.fetchSummaries().map { source in
+            var loadedSources = try await sourceRepository.fetchSummaries().map { source in
                 guard let pending = pendingEnabled[source.alias] else { return source }
                 return Self.source(source, enabled: pending.enabled)
+            }
+            if let pendingManualOrders {
+                loadedSources = loadedSources.map { source in
+                    guard let order = pendingManualOrders[source.alias] else { return source }
+                    var updated = source
+                    updated.customOrder = order
+                    return updated
+                }.sorted { lhs, rhs in
+                    let left = pendingManualOrders[lhs.alias] ?? Int.max
+                    let right = pendingManualOrders[rhs.alias] ?? Int.max
+                    if left != right { return left < right }
+                    return lhs.customOrder < rhs.customOrder
+                }
             }
             if sources != loadedSources {
                 sources = loadedSources
@@ -549,6 +566,56 @@ final class SourceLibraryViewModel: ObservableObject {
             }
             logger.log("set sources enabled ok: enabled=\(enabled) count=\(targets.count)", category: "source")
         }
+    }
+
+    /// 手动排序落库：入参是拖动后全量显示序（分区展平）展平的 alias 序列。
+    /// 先乐观重排本地列表（与表格拖动后的视觉顺序一致，不整表刷新），
+    /// 再串行写库；写失败以数据库为准恢复并提示。入参与当前书源集合
+    /// 不完全一致（拖动期间书源被删/新增）时 fail-closed，整单不保存。
+    @discardableResult
+    func applyManualOrder(flattenedAliases: [String]) -> Bool {
+        let currentAliases = sources.map(\.alias)
+        guard flattenedAliases.count == currentAliases.count,
+              Set(flattenedAliases) == Set(currentAliases) else {
+            presentFailure("书源列表已变化，排序未保存，请重试")
+            Task { await loadSources() }
+            return false
+        }
+        let orders = SourceManualOrderPolicy.renumberedOrders(flattenedAliases: flattenedAliases)
+        let orderByAlias = Dictionary(uniqueKeysWithValues: orders.map { ($0.alias, $0.order) })
+        let byAlias = Dictionary(sources.map { ($0.alias, $0) }, uniquingKeysWith: { first, _ in first })
+        sources = flattenedAliases.compactMap { alias in
+            guard var source = byAlias[alias] else { return nil }
+            source.customOrder = orderByAlias[alias] ?? source.customOrder
+            return source
+        }
+        pendingManualOrders = orderByAlias
+        let previous = manualOrderWrite
+        let repository = sourceRepository
+        let write = Task {
+            _ = try? await previous?.value
+            try await repository.updateCustomOrders(orders)
+        }
+        manualOrderWrite = write
+        Task { [weak self] in
+            do {
+                try await write.value
+                guard let self else { return }
+                if self.pendingManualOrders == orderByAlias {
+                    self.pendingManualOrders = nil
+                }
+                self.logger.log("manual order saved count=\(orders.count)", category: "source")
+            } catch {
+                guard let self else { return }
+                if self.pendingManualOrders == orderByAlias {
+                    self.pendingManualOrders = nil
+                }
+                self.logger.log("manual order save failed: \(error.localizedDescription)", category: "source")
+                await self.loadSources()
+                self.presentFailure("排序保存失败，已恢复数据库中的顺序。")
+            }
+        }
+        return true
     }
 
     /// 书源分组编辑（站点管理批量与详情页单源共用）。

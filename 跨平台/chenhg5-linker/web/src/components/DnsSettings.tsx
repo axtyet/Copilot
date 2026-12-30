@@ -33,10 +33,11 @@ function Collapsible({ title, hint, count, children }: { title: string; hint: Re
 }
 
 // Pairs edits a list of two-column entries: existing ones with a remove
-// button, and a row to add one.
-function Pairs({
+// button, and a row to add one. Network policies' hosts use it too.
+export function Pairs({
   rows,
   heads,
+  labels = heads,
   placeholders,
   busy,
   onRemove,
@@ -44,6 +45,7 @@ function Pairs({
 }: {
   rows: [string, string][];
   heads: [string, string];
+  labels?: [string, string]; // the inputs' names, when the heads alone are ambiguous
   placeholders: [string, string];
   busy: boolean;
   onRemove: (i: number) => void;
@@ -76,9 +78,9 @@ function Pairs({
         </div>
       ))}
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2rem] items-center gap-3 px-3 py-2">
-        <input className="field w-full font-mono text-[12px]" value={a} placeholder={placeholders[0]} aria-label={heads[0]} spellCheck={false}
+        <input className="field w-full font-mono text-[12px]" value={a} placeholder={placeholders[0]} aria-label={labels[0]} spellCheck={false}
           onChange={(e) => setA(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
-        <input className="field w-full font-mono text-[12px]" value={b} placeholder={placeholders[1]} aria-label={heads[1]} spellCheck={false}
+        <input className="field w-full font-mono text-[12px]" value={b} placeholder={placeholders[1]} aria-label={labels[1]} spellCheck={false}
           onChange={(e) => setB(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
         <button className="btn-icon h-7 w-7" disabled={busy || !a.trim() || !b.trim()} onClick={add} aria-label={t("set.dns.add")} title={t("set.dns.add")}>
           <Plus size={14} />
@@ -87,6 +89,9 @@ function Pairs({
     </div>
   );
 }
+
+// hostValue splits a hosts entry's addresses: commas or spaces.
+export const hostValue = (v: string) => v.split(/[,\s]+/).filter(Boolean);
 
 export function DnsHosts({ s, save, busy }: { s: Settings; save: Save; busy: boolean }) {
   const { t } = useT();
@@ -105,7 +110,7 @@ export function DnsHosts({ s, save, busy }: { s: Settings; save: Save; busy: boo
           delete next[names[i]];
           save({ dns_hosts: next });
         }}
-        onAdd={(name, value) => save({ dns_hosts: { ...hosts, [name.toLowerCase()]: value.split(/[,\s]+/).filter(Boolean) } })}
+        onAdd={(name, value) => save({ dns_hosts: { ...hosts, [name.toLowerCase()]: hostValue(value) } })}
       />
     </Collapsible>
   );
@@ -135,8 +140,11 @@ function dnsReason(t: T, res: DNSQueryResult): string {
   const args: Record<string, string> = { ...res.reason_args };
   if (args.server === "direct" || args.server === "remote") args.server = t(`set.dns.server.${args.server}` as Key);
   const text = t(key, args);
-  if (!res.reason_code || text === key) return res.reason; // the English text already notes an alias
-  return res.alias && res.reason_code !== "alias" ? `${text} · ${t("set.dns.reason.aliasNote", { alias: res.alias })}` : text;
+  if (!res.reason_code || text === key) return res.reason; // the English text already notes an alias and a network policy
+  const notes = [text];
+  if (res.alias && res.reason_code !== "alias") notes.push(t("set.dns.reason.aliasNote", { alias: res.alias }));
+  if (res.network_policy) notes.push(t("set.dns.reason.policyNote", { name: res.network_policy }));
+  return notes.join(" · ");
 }
 
 // DnsLookup asks Linker how it would resolve a name: which server, why,

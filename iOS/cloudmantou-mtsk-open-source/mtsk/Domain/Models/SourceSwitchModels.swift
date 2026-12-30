@@ -15,6 +15,9 @@ struct AlternativeSource: Codable, Identifiable, Hashable, Sendable {
     let sourceName: String
     let detailUrl: String
     let weight: Int
+    /// 手动排序值（custom_order，升序）。旧快照无此字段解码为 nil，
+    /// 排序时按未排序处理（该级垫底，仍看权重），不压过评分层级。
+    let customOrder: Int?
     let sourceType: String?
     let matchScore: Int
     /// 搜索结果里带的最新章节 / 字数 / 该源本次搜索耗时，仅用于候选行展示。
@@ -46,6 +49,7 @@ struct AlternativeSource: Codable, Identifiable, Hashable, Sendable {
         sourceName: String,
         detailUrl: String,
         weight: Int,
+        customOrder: Int? = nil,
         sourceType: String? = nil,
         matchScore: Int = 0,
         lastChapterTitle: String? = nil,
@@ -61,6 +65,7 @@ struct AlternativeSource: Codable, Identifiable, Hashable, Sendable {
         self.sourceName = sourceName
         self.detailUrl = detailUrl
         self.weight = weight
+        self.customOrder = customOrder
         self.sourceType = sourceType
         self.matchScore = matchScore
         self.lastChapterTitle = lastChapterTitle
@@ -76,7 +81,7 @@ struct AlternativeSource: Codable, Identifiable, Hashable, Sendable {
     func withBookScore(_ score: Int, sourceScore: Int) -> AlternativeSource {
         AlternativeSource(
             sourceID: sourceID, sourceName: sourceName, detailUrl: detailUrl, weight: weight,
-            sourceType: sourceType, matchScore: matchScore, lastChapterTitle: lastChapterTitle,
+            customOrder: customOrder, sourceType: sourceType, matchScore: matchScore, lastChapterTitle: lastChapterTitle,
             wordCount: wordCount, respondTimeMs: respondTimeMs, bookName: bookName,
             author: author, bookScore: score, sourceScore: sourceScore,
             detailRequestUrl: detailRequestUrl
@@ -87,7 +92,7 @@ struct AlternativeSource: Codable, Identifiable, Hashable, Sendable {
     func withLastChapterTitle(_ title: String?) -> AlternativeSource {
         AlternativeSource(
             sourceID: sourceID, sourceName: sourceName, detailUrl: detailUrl, weight: weight,
-            sourceType: sourceType, matchScore: matchScore, lastChapterTitle: title,
+            customOrder: customOrder, sourceType: sourceType, matchScore: matchScore, lastChapterTitle: title,
             wordCount: wordCount, respondTimeMs: respondTimeMs, bookName: bookName,
             author: author, bookScore: bookScore, sourceScore: sourceScore,
             detailRequestUrl: detailRequestUrl
@@ -258,6 +263,7 @@ func makeAlternativeSources(
     preferredAuthor: String?,
     requireAuthorMatch: Bool = true,
     responseTimes: [String: Int] = [:],
+    customOrders: [String: Int] = [:],
     scoreStore: SourceScoreStore = .shared,
     latencyStore: SourceLatencyStore = .shared
 ) -> [AlternativeSource] {
@@ -320,6 +326,7 @@ func makeAlternativeSources(
             sourceName: candidate.item.sourceName,
             detailUrl: candidate.item.detailUrl,
             weight: candidate.item.weight,
+            customOrder: customOrders[candidate.item.sourceID],
             sourceType: candidate.item.sourceType,
             matchScore: candidate.titleScore + candidate.authorScore,
             lastChapterTitle: trimmedNonEmptyString(candidate.item.lastChapterTitle),
@@ -345,7 +352,8 @@ func makeAlternativeSources(
 }
 
 /// 换源候选排序（移植 Legado ChangeBookSourceViewModel 的比较器，并补上慢源适配）：
-/// 书评分 → 书源总分 → 匹配度 → 响应快慢 → 响应耗时 → 书源权重 → 书源名。
+/// 书评分 → 书源总分 → 匹配度 → 响应快慢 → 响应耗时 → 手动顺序 → 书源权重 → 书源名。
+/// 手动顺序只在权重一级生效，不压过书评分、源总分与匹配度。
 ///
 /// 用户的「好源」评分仍然最高优先；同样好、同样匹配的候选之间，加载快的排前面。
 /// 没有耗时数据的源按「正常」处理，不会因为刚启动就被压到末尾。
@@ -360,6 +368,9 @@ func sortedAlternativeSources(_ sources: [AlternativeSource]) -> [AlternativeSou
         if let lhsMs = lhs.respondTimeMs, let rhsMs = rhs.respondTimeMs, lhsMs != rhsMs {
             return lhsMs < rhsMs
         }
+        let lhsOrder = lhs.customOrder ?? Int.max
+        let rhsOrder = rhs.customOrder ?? Int.max
+        if lhsOrder != rhsOrder { return lhsOrder < rhsOrder }
         if lhs.weight != rhs.weight { return lhs.weight > rhs.weight }
         return lhs.sourceName < rhs.sourceName
     }

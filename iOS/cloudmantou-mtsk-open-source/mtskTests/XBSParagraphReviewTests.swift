@@ -54,6 +54,110 @@ final class XBSParagraphReviewTests: XCTestCase {
         return (source, SourceNormalizer().normalize(alias: "paragraph-fixture", source: book))
     }
 
+    private func mediaChapter(_ type: String, maxPages: Int = 1, script: String) async throws -> ChapterContentModel {
+        let (source, normalized) = try fixture([
+            "actionID":"chapterContent", "parserID":"DOM", "validConfig":true,
+            "requestInfo":"@js: return {response:{ok:true}};", "JSParser":script
+        ], type: type)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let kernel = XBSKernelService(transport: XBSTransport(loader: ParagraphHTTP(),
+            cache: XBSResponseCache(directory: root)), fileRoot: root)
+        return try await kernel.chapterContent(source: source, normalized: normalized, inputURL: chapter.url,
+            chapterTitle: chapter.title, maxPageCount: maxPages, book: chapter.book, chapterVariables: [:]).0
+    }
+
+    func testAudioParserReturnsDirectURLWithHeaders() async throws {
+        let chapter = try await mediaChapter("audio", script: #"""
+        return {url:"https://media.example/a.mp3?x=a%2Fb&y=3",httpHeaders:{Referer:"https://reader.example/"}};
+        """#)
+        let stream = try AudioBookPlayerViewModel.audioStream(from: chapter, chapterURL: "https://reader.example/c")
+        XCTAssertTrue(SourceChapterResponse.isReadable(chapter, chapterURL: "https://reader.example/c", expectedKind: "audio"))
+        XCTAssertEqual(stream.url.absoluteString, "https://media.example/a.mp3?x=a%2Fb&y=3")
+        XCTAssertEqual(stream.headers["Referer"], "https://reader.example/")
+    }
+
+    func testVideoContentObjectAndProbeAgreeWithoutAcceptingInvalidSchemes() async throws {
+        let content = try await mediaChapter("video", script: #"""
+        return {content:{url:"https://media.example/s.m3u8",headers:{"User-Agent":"app"}}};
+        """#)
+        let stream = try ResolveVideoStreamUseCase.stream(content: content.rawContent, baseURL: chapter.url,
+            sourceHeaders: [:], syntax: .nativeXBS, cookies: { _ in [] })
+        XCTAssertEqual(stream.headers["User-Agent"], "app")
+        XCTAssertTrue(SourceChapterResponse.isReadable(content, chapterURL: chapter.url, expectedKind: "video"))
+        for raw in [#"{"url":"javascript:void(0)"}"#, "file:///invalid", "请先登录"] {
+            let invalid = ChapterContentModel(sourceID: "test", title: nil, rawContent: raw, cleanContent: raw,
+                nextPageUrl: nil, finalURL: nil)
+            XCTAssertFalse(SourceChapterResponse.isReadable(invalid, chapterURL: chapter.url, expectedKind: "video"))
+        }
+    }
+
+    func testComicParserReturnsArrayAndPreservesMissingPage() async throws {
+        let chapter = try await mediaChapter("comic", script: #"""
+        return ["https://media.example/a.png", "", "https://media.example/b.png"];
+        """#)
+        XCTAssertEqual(chapter.rawContent, XBSKernelService.comicManifestMarker
+            + "<img src='https://media.example/a.png'>\n<img src='about:blank#xbs-comic-unavailable'>\n<img src='https://media.example/b.png'>")
+    }
+
+    func testComicParserKeepsLastPlainPageAndHeaderOverrides() async throws {
+        let chapter = try await mediaChapter("comic", maxPages: 2, script: #"""
+        if (params.pageIndex == 1) return {autoRequestMore:true, more:true,
+          httpHeaders:{Referer:"group"},urls:[{url:"https://a.example/1",headers:{referer:"image"}}]};
+        return "https://b.example/2";
+        """#)
+        XCTAssertTrue(chapter.rawContent.contains("https://a.example/1"))
+        XCTAssertTrue(chapter.rawContent.contains(#""referer":"image""#))
+        XCTAssertFalse(chapter.rawContent.contains("group"))
+        XCTAssertTrue(chapter.rawContent.hasSuffix("<img src='https://b.example/2'>"))
+    }
+
+    func testComicHeadersStayWithTheirOwnPageGroup() {
+        let lines = #"""
+        {"urls":["https://a.example/1"],"httpHeaders":{"Referer":"one"}}
+        {"url":"https://b.example/2","httpHeaders":{"Referer":"two"}}
+        {"url":"https://c.example/3"}
+        """#
+        let images = XBSMediaContent.comicImages(from: lines, host: "", syntax: .nativeXBS)
+        XCTAssertEqual(images.map { $0.headers["Referer"] }, ["one", "two", nil])
+    }
+
+    func testParagraphCountsAcceptDirectMapFromParser() async throws {
+        var config = fields
+        config["段评·计数请求"] = "@js: return {response:{ok:true}};"
+        config["JSParser"] = #"return {"0":3,"1":0,"7":12};"#
+        let (source, normalized) = try fixture(config)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let kernel = XBSKernelService(transport: XBSTransport(loader: ParagraphHTTP(),
+            cache: XBSResponseCache(directory: root)), fileRoot: root)
+        let counts = try await kernel.paragraphCounts(source: source, normalized: normalized, chapter: chapter)
+        XCTAssertEqual(counts, [.init(index: 0, count: 3), .init(index: 7, count: 12)])
+    }
+
+    func testCountAndListCanReturnArraysFromParser() async throws {
+        var config = fields
+        config["段评·计数请求"] = "@js: return {response:{ok:true}};"
+        config["段评·请求信息"] = "@js: return {response:{ok:true}};"
+        config["JSParser"] = #"""
+        if (config.actionID === "paraCount") return [{index:0,count:2},{index:1,count:0}];
+        return [{content:"第一段的评论",fromUserName:"读者"}];
+        """#
+        let (source, normalized) = try fixture(config)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let kernel = XBSKernelService(transport: XBSTransport(loader: ParagraphHTTP(),
+            cache: XBSResponseCache(directory: root)), fileRoot: root)
+        let counts = try await kernel.paragraphCounts(source: source, normalized: normalized, chapter: chapter)
+        XCTAssertEqual(counts, [.init(index: 0, count: 2)])
+        let list = try await kernel.paragraphReviews(source: source, normalized: normalized, chapter: chapter,
+                                                      index: 0, text: "第一段")
+        XCTAssertEqual(list.first?.detail, "第一段的评论")
+    }
+
     func testCountThenOneListFetchUsingDocumentedJSONPaths() async throws {
         let (source, normalized) = try fixture(fields)
         let loader = ParagraphHTTP()

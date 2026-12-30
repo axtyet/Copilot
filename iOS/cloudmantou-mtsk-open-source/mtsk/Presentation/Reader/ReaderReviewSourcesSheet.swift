@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ReaderReviewSourcesSheet: View {
     @ObservedObject var viewModel: ReaderStore
+    let currentTitle: ReaderParagraphSelection?
     let onCurrent: () -> Void
     @EnvironmentObject private var container: DependencyContainer
     @Environment(\.dismiss) private var dismiss
@@ -11,6 +12,7 @@ struct ReaderReviewSourcesSheet: View {
     @State private var selected: AlternativeSource?
     @State private var page: ReviewPage?
     @State private var errorMessage: String?
+    @State private var paragraphSelection: ReaderParagraphSelection?
     @State private var retry = 0
 
     private struct ReviewPage {
@@ -18,6 +20,7 @@ struct ReaderReviewSourcesSheet: View {
         let book: [String: String]
         let chapter: ChapterItem
         let reviews: [LegadoChapterReviewItem]
+        var paragraphs: [ReaderParagraphSelection] = []
         let inline: [ReaderInlineMedia.ParagraphComment]
     }
 
@@ -27,6 +30,12 @@ struct ReaderReviewSourcesSheet: View {
                 if let selected {
                     Section(selected.sourceName) {
                         if let page {
+                            ForEach(page.paragraphs) { entry in
+                                Button { paragraphSelection = entry } label: {
+                                    let label = entry.mark.index == -1 ? String(localized: "章评") : entry.mark.text
+                                    Text("\(label) · \(entry.mark.count ?? 0)条")
+                                }
+                            }
                             ForEach(Array(page.reviews.enumerated()), id: \.offset) { _, review in Text(review.content) }
                             ForEach(Array(page.inline.enumerated()), id: \.offset) { _, comment in
                                 Button { runAction(page, comment: comment) } label: {
@@ -36,12 +45,17 @@ struct ReaderReviewSourcesSheet: View {
                             if page.source.hasContentCustomButton {
                                 Button("打开书源功能") { runAction(page, comment: nil) }
                             }
-                            if page.reviews.isEmpty && page.inline.isEmpty { Text("这个书源没有返回本章段评") }
+                            if page.paragraphs.isEmpty && page.reviews.isEmpty && page.inline.isEmpty { Text("这个书源没有返回本章段评") }
                         } else if errorMessage == nil { ProgressView("正在读取段评…") }
                         if let errorMessage { Text(errorMessage); Button("重试") { retry += 1 } }
                     }
                 } else {
-                    Section { Button("当前书源的段评", action: onCurrent) }
+                    Section {
+                        Button("当前书源的段评") {
+                            if let currentTitle { paragraphSelection = currentTitle }
+                            else { onCurrent() }
+                        }
+                    }
                     if !declared.isEmpty {
                         Section("提供段评的同书书源") { providerRows(declared) }
                     }
@@ -67,6 +81,7 @@ struct ReaderReviewSourcesSheet: View {
                 }
             }
         }
+        .sheet(item: $paragraphSelection) { ReaderParagraphReviewSheet(selection: $0) }
         .task { await findProviders() }
         .task(id: "\(selected?.id ?? "")#\(retry)") {
             guard let selected else { return }
@@ -107,7 +122,7 @@ struct ReaderReviewSourcesSheet: View {
     }
 
     private func hasReviewRule(_ source: LegadoBookSource, stored: StoredSource) -> Bool {
-        [source.ruleReview?.reviewUrl, stored.normalized.chapterContent.moreKeys["reviewUrl"]]
+        source.mayProvideJSReviews || [source.ruleReview?.reviewUrl, stored.normalized.chapterContent.moreKeys["reviewUrl"]]
             .contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
     }
 
@@ -130,9 +145,21 @@ struct ReaderReviewSourcesSheet: View {
         let fetcher = container.fetchChapterContentUseCase
         var reviews: [LegadoChapterReviewItem] = []
         var inline: [ReaderInlineMedia.ParagraphComment] = []
-        if hasReviewRule(source, stored: stored) {
+        if let provider = container.jsSourceAwareRunner.paragraphProvider(stored.normalized) {
+            let input = ParagraphReviewChapter(url: chapter.url, title: chapter.title, index: chapter.index,
+                                               book: request.bookContext, variables: chapter.ruleVariables,
+                                               nextChapterURL: request.nextChapterURL)
+            let summary = try await provider.counts(for: input)
+            if !summary.isEmpty {
+                let entries = summary.map { ReaderParagraphSelection.summary(context: provider, chapter: input, count: $0) }
+                return ReviewPage(source: source, book: request.bookContext, chapter: chapter,
+                                  reviews: [], paragraphs: entries, inline: [])
+            }
+        } else if hasReviewRule(source, stored: stored) {
             reviews = try await fetcher.executeReviews(sourceID: target.targetSourceID, chapterURL: chapter.url,
-                                                        title: chapter.title, nextChapterURL: request.nextChapterURL).0
+                                                        title: chapter.title, nextChapterURL: request.nextChapterURL,
+                                                        book: request.bookContext, chapterVariables: chapter.ruleVariables,
+                                                        chapterIndex: chapter.index).0
         }
         if reviews.isEmpty {
             let content = try await fetcher.execute(sourceID: target.targetSourceID, chapterURL: chapter.url,

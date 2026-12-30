@@ -171,6 +171,13 @@ struct SourceLoginRejectionObservingRunner: SourceActionRunning, SearchKeywordPr
         }
     }
 
+    func runChapterReviews(source: NormalizedBookSource, chapter: ParagraphReviewChapter)
+        async throws -> ([LegadoChapterReviewItem], SourceRunReport) {
+        try await observing(source) {
+            try await base.runChapterReviews(source: source, chapter: chapter)
+        }
+    }
+
     func runChapterReviews(
         source: NormalizedBookSource,
         chapterURL: String,

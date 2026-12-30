@@ -184,67 +184,79 @@ private struct DynamicFeedBodyContent: View {
     var showsSelectedUPBanner = true
     var embeddedHeader: AnyView? = nil
     var body: some View {
-        LazyVStack(spacing: 0) {
-            if let embeddedHeader {
-                embeddedHeader
+        // Multi-column layouts (waterfall / uniformGrid) host their own internal LazyVStack / LazyVGrid;
+        // wrapping them inside an outer LazyVStack degrades viewport virtualization. Keep a single LazyVStack
+        // only for the flat classic list mode.
+        if layoutMode.usesMultiColumnFeed {
+            VStack(spacing: 0) {
+                feedSections
             }
-            if showsTopUploaderStrip {
-                DynamicFollowedLiveStripSection(
-                    viewModel: topUploaderStripViewModel, isLoggedIn: isLoggedIn, onFilterByUP: onFilterByUP)
+        } else {
+            LazyVStack(spacing: 0) {
+                feedSections
             }
-            if showsSelectedUPBanner, let selectedUP, let onChooseUP {
-                let isAX = dynamicTypeSize.isAccessibilitySize
-                let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-                Group {
-                    if isAX {
-                        VStack(alignment: .leading, spacing: 8) {
-                            selectedUPLabel(selectedUP)
-                            selectedUPActionControls(onChooseUP: onChooseUP)
-                        }
-                    } else {
-                        HStack(spacing: 8) {
-                            selectedUPLabel(selectedUP)
-                            Spacer(minLength: 8)
-                            selectedUPActionControls(onChooseUP: onChooseUP)
-                        }
+        }
+    }
+    @ViewBuilder private var feedSections: some View {
+        if let embeddedHeader {
+            embeddedHeader
+        }
+        if showsTopUploaderStrip {
+            DynamicFollowedLiveStripSection(
+                viewModel: topUploaderStripViewModel, isLoggedIn: isLoggedIn, onFilterByUP: onFilterByUP)
+        }
+        if showsSelectedUPBanner, let selectedUP, let onChooseUP {
+            let isAX = dynamicTypeSize.isAccessibilitySize
+            let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+            Group {
+                if isAX {
+                    VStack(alignment: .leading, spacing: 8) {
+                        selectedUPLabel(selectedUP)
+                        selectedUPActionControls(onChooseUP: onChooseUP)
                     }
-                }.padding(.horizontal, 12).padding(.vertical, isAX ? 10 : 4).frame(minHeight: 44).background(
-                    Color(.secondarySystemFill), in: cardShape
-                ).overlay {
-                    cardShape.strokeBorder(
-                        Color(.separator).opacity(colorSchemeContrast == .increased ? 0.5 : 0.20),
-                        lineWidth: colorSchemeContrast == .increased ? 1 : 0.5)
-                }.padding(.bottom, 10)
-            }
-            if !isLoggedIn {
-                DynamicLoginEmptyState().frame(maxWidth: .infinity).padding(.top, 110)
-            } else if viewModel.items.isEmpty && viewModel.state != .loaded {
-                DynamicFeedSkeletonContent(
-                    layoutMode: layoutMode, contentWidth: contentWidth, columnCount: waterfallColumnCount,
-                    columnSpacing: gridColumnSpacing, rowSpacing: gridRowSpacing)
-            } else if viewModel.items.isEmpty {
-                DynamicFeedEmptyState(isVideoFeed: viewModel.feedKind == .video, feedKind: viewModel.feedKind).frame(
-                    maxWidth: .infinity
-                ).padding(.top, 110)
-                if viewModel.hasMoreItems { DynamicFeedFooter(viewModel: viewModel) }
-            } else {
-                switch layoutMode {
-                case .waterfall:
-                    DynamicWaterfallFeedView(
-                        api: api, viewModel: viewModel, cells: viewModel.cells, contentWidth: contentWidth,
-                        columnCount: waterfallColumnCount, columnSpacing: gridColumnSpacing,
-                        rowSpacing: gridRowSpacing)
-                case .uniformGrid:
-                    DynamicUniformGridFeedView(
-                        api: api, viewModel: viewModel, cells: viewModel.cells, contentWidth: contentWidth,
-                        columnCount: waterfallColumnCount, columnSpacing: gridColumnSpacing,
-                        rowSpacing: gridRowSpacing)
-                case .list:
-                    DynamicFeedItemsList(
-                        api: api, viewModel: viewModel, cells: viewModel.cells, contentWidth: contentWidth)
+                } else {
+                    HStack(spacing: 8) {
+                        selectedUPLabel(selectedUP)
+                        Spacer(minLength: 8)
+                        selectedUPActionControls(onChooseUP: onChooseUP)
+                    }
                 }
-                DynamicFeedFooter(viewModel: viewModel).padding(.top, 6)
+            }.padding(.horizontal, 12).padding(.vertical, isAX ? 10 : 4).frame(minHeight: 44).background(
+                Color(.secondarySystemFill), in: cardShape
+            ).overlay {
+                cardShape.strokeBorder(
+                    Color(.separator).opacity(colorSchemeContrast == .increased ? 0.5 : 0.20),
+                    lineWidth: colorSchemeContrast == .increased ? 1 : 0.5)
+            }.padding(.bottom, 10)
+        }
+        if !isLoggedIn {
+            DynamicLoginEmptyState().frame(maxWidth: .infinity).padding(.top, 110)
+        } else if viewModel.items.isEmpty && viewModel.state != .loaded {
+            DynamicFeedSkeletonContent(
+                layoutMode: layoutMode, contentWidth: contentWidth, columnCount: waterfallColumnCount,
+                columnSpacing: gridColumnSpacing, rowSpacing: gridRowSpacing)
+        } else if viewModel.items.isEmpty {
+            DynamicFeedEmptyState(isVideoFeed: viewModel.feedKind == .video, feedKind: viewModel.feedKind).frame(
+                maxWidth: .infinity
+            ).padding(.top, 110)
+            if viewModel.hasMoreItems { DynamicFeedFooter(viewModel: viewModel) }
+        } else {
+            switch layoutMode {
+            case .waterfall:
+                DynamicWaterfallFeedView(
+                    api: api, viewModel: viewModel, cells: viewModel.cells, contentWidth: contentWidth,
+                    columnCount: waterfallColumnCount, columnSpacing: gridColumnSpacing,
+                    rowSpacing: gridRowSpacing)
+            case .uniformGrid:
+                DynamicUniformGridFeedView(
+                    api: api, viewModel: viewModel, cells: viewModel.cells, contentWidth: contentWidth,
+                    columnCount: waterfallColumnCount, columnSpacing: gridColumnSpacing,
+                    rowSpacing: gridRowSpacing)
+            case .list:
+                DynamicFeedItemsList(
+                    api: api, viewModel: viewModel, cells: viewModel.cells, contentWidth: contentWidth)
             }
+            DynamicFeedFooter(viewModel: viewModel).padding(.top, 6)
         }
     }
     private func selectedUPLabel(_ owner: VideoOwner) -> some View {
@@ -328,12 +340,22 @@ struct DynamicFeedScrollRestoration: ViewModifier {
     @State private var position = ScrollPosition()
     @State private var samples = DynamicFeedScrollState()
     func body(content: Content) -> some View {
-        content.scrollPosition($position).onScrollGeometryChange(for: DynamicTitleScrollSample.self) { geometry in
+        content.scrollPosition($position).onScrollGeometryChange(for: DynamicFeedTitleScrollSample.self) { geometry in
             let rawSum = geometry.contentOffset.y + geometry.contentInsets.top
-            return DynamicTitleScrollSample.quantized(sum: rawSum, insetsTop: geometry.contentInsets.top)
+            return DynamicFeedTitleScrollSample.quantized(
+                sum: rawSum, insetsTop: geometry.contentInsets.top, tracksTitle: titleState != nil)
         } action: { _, sample in
-            samples.update(max(0, sample.sum), for: viewModel)
+            if sample.isAtTop {
+                samples.update(0, for: viewModel)
+            } else if samples.isAtTop(of: viewModel) {
+                samples.update(max(1, sample.sum), for: viewModel)
+            }
             titleState?.update(scrollSum: sample.sum, insetsTop: sample.insetsTop, isRefreshing: isRefreshing)
+        }.onScrollPhaseChange { _, phase, context in
+            if phase == .idle || phase == .decelerating {
+                let offset = max(0, context.geometry.contentOffset.y + context.geometry.contentInsets.top)
+                samples.update(offset, for: viewModel)
+            }
         }.onChange(of: ObjectIdentifier(viewModel)) { _, _ in restorePosition() }.onAppear {
             restorePosition()
             viewModel.resumeVisibleDetailPrewarmIfNeeded()
@@ -385,6 +407,21 @@ struct DynamicTitleScrollSample: Equatable {
             quantizedSum = (sum / 8).rounded() * 8
         }
         return Self(sum: quantizedSum, insetsTop: clampedInsets)
+    }
+}
+
+struct DynamicFeedTitleScrollSample: Equatable {
+    let sum, insetsTop: CGFloat
+    let isAtTop: Bool
+    static func quantized(sum: CGFloat, insetsTop: CGFloat, tracksTitle: Bool = true) -> Self {
+        let isAtTop = sum <= 0.5
+        guard tracksTitle else {
+            return Self(sum: isAtTop ? 0 : 1, insetsTop: 0, isAtTop: isAtTop)
+        }
+        let clampedInsets = (insetsTop * 2).rounded() / 2
+        let saturation = FeedChromeTitleState.fadeDistance + 4
+        let clampedSum: CGFloat = sum > saturation ? saturation : (sum * 2).rounded() / 2
+        return Self(sum: clampedSum, insetsTop: clampedInsets, isAtTop: isAtTop)
     }
 }
 

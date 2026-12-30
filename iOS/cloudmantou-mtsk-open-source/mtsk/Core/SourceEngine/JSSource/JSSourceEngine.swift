@@ -125,7 +125,8 @@ struct JSSourceEngine {
         source: LegadoBookSource,
         book: [String: String] = [:],
         chapter: [String: String] = [:],
-        batchContext: BatchContentContext? = nil
+        batchContext: BatchContentContext? = nil,
+        isolatedChapter: (runtime: JSRuntime, variables: [String: String])? = nil
     ) async throws -> Outcome {
         guard source.isJsSource, let mainJs = source.mainJs else {
             throw ReaderError.invalidSource("mainJs 为空,不是JS源")
@@ -144,6 +145,10 @@ struct JSSourceEngine {
         if let batchContext {
             extras["batchContext"] = batchContext
         }
+        let scope = isolatedChapter.map { _ in
+            LegadoRuleScopeContext(sourceID: source.bookSourceUrl, bookID: book["bookUrl"],
+                                   chapterID: "review-" + UUID().uuidString)
+        }
         let params = LegadoRuntimeParams(
             key: key,
             page: page,
@@ -152,10 +157,17 @@ struct JSSourceEngine {
             chapter: chapter,
             filters: [:],
             source: source,
-            extras: extras
+            extras: extras, ruleScope: scope
         )
         let makeAnalyzer = self.makeAnalyzer
         return try await JSSourceExecution.run(timeout: timeout) {
+            // 段评可能与正文预取并发。变量只在本次执行内可写，超时后也由执行线程负责清理。
+            if let isolatedChapter, let id = scope?.chapterScopeID {
+                isolatedChapter.runtime.replaceLegadoVariables(sourceKey: id, values: isolatedChapter.variables)
+            }
+            defer {
+                if let id = scope?.chapterScopeID { isolatedChapter?.runtime.resetLegadoVariableScope(sourceKey: id) }
+            }
             let output = try makeAnalyzer().evaluateLegadoJS(
                 script: script,
                 result: nil,

@@ -550,11 +550,10 @@ struct ImportSourcesUseCase {
         var errors: [String] = []
         var warnings: [String] = []
 
-        // JS 源（mainJs）：搜索、发现、详情、目录、正文已接入 JS 引擎；批量下载、段评、登录界面 V2 尚未实现
-        // （docs/LEGADO_MAINJS_CONTRACT.md）。这条同时覆盖脚本文本导入和 JSON 里自带 mainJs 的两种来源。
+        // 同时覆盖脚本文本与 JSON 内嵌 mainJs，段评和回复按脚本实际声明启用。
         if let mainJs = sourceObject["mainJs"] as? String,
            !mainJs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            warnings.append("JS 单文件书源（mainJs）：搜索、发现、详情、目录、正文可用；批量下载、段评、登录界面 V2 暂未实现")
+            warnings.append("JS 单文件书源（mainJs）支持搜索、发现、详情、目录和正文。批量下载、段评及回复取决于书源配置。")
         }
 
         if let weight = sourceObject["weight"], !(weight is String) {

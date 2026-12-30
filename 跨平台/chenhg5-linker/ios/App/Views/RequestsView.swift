@@ -392,7 +392,7 @@ struct RequestDetail: View {
                     LabeledContent(Words.ui("req.traffic"), value: "↑ \(formatBytes(r.upload))  ↓ \(formatBytes(r.download))")
                     LabeledContent(Words.ui("req.target"), value: target)
                     if let inbound = r.inbound, !inbound.isEmpty { LabeledContent(Words.ui("req.inbound"), value: inbound) }
-                    if let error = r.error, !error.isEmpty {
+                    if let error = Words.requestFailure(r) {
                         LabeledContent(Words.ui("req.error")) { Text(error).foregroundStyle(Palette.bad) }
                     }
                 }

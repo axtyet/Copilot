@@ -146,6 +146,7 @@ struct VideoDetailCommentThreadTableViewHost: UIViewRepresentable {
         private var lastAppliedScrollToken: Int = -1
         private var pendingScrollTarget: (item: Item, animated: Bool)?
         private var lastAutoLoadMoreReplyCount: Int?
+        private var lastAutoLoadFoldedOffset: String?
 
         init(props: VideoDetailCommentThreadTableViewHost) {
             self.props = props
@@ -268,6 +269,21 @@ struct VideoDetailCommentThreadTableViewHost: UIViewRepresentable {
                     let cell = tableView.cellForRow(at: indexPath) as? VideoDetailCommentThreadItemNativeTableViewCell
                 else { continue }
                 cell.applyExternalLikeStateChange(key: key, state: state)
+            }
+        }
+
+        private func handleThreadEmotesLoaded(for item: Item) {
+            let previousHeight = measuredHeights[item]
+            measuredLayouts.removeValue(forKey: item)
+            measuredHeights.removeValue(forKey: item)
+            guard let tableView, tableView.bounds.width > 10,
+                let updated = measureLayoutIfNeeded(for: item, width: tableView.bounds.width)
+            else { return }
+            if let previousHeight, abs(previousHeight - updated.totalHeight) > 0.5 {
+                UIView.performWithoutAnimation {
+                    tableView.beginUpdates()
+                    tableView.endUpdates()
+                }
             }
         }
 
@@ -532,6 +548,12 @@ struct VideoDetailCommentThreadTableViewHost: UIViewRepresentable {
 
             if reloadData || lastHeaderSignature != built.headerMode {
                 lastAutoLoadMoreReplyCount = nil
+                lastAutoLoadFoldedOffset = nil
+            }
+            if case .replies(_, let snapshot, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = props.mode,
+                snapshot.foldCard == nil
+            {
+                lastAutoLoadFoldedOffset = nil
             }
             lastHeaderSignature = built.headerMode
             lastFooterSignature = built.footerSignature
@@ -556,6 +578,7 @@ struct VideoDetailCommentThreadTableViewHost: UIViewRepresentable {
             }
 
             preheatViewportMedia(items: built.items)
+            requestAutoLoadFoldedRepliesIfVisibleOrShort()
 
             if let scrollReq = built.scrollRequest, scrollReq.token != lastAppliedScrollToken {
                 let candidateItem: Item? = {
@@ -747,6 +770,9 @@ struct VideoDetailCommentThreadTableViewHost: UIViewRepresentable {
                         onFocusParent: onFocusParent,
                         onTranslationStateChanged: { [weak self] in
                             self?.invalidateAndReloadTranslation(rpid: targetRPID)
+                        },
+                        onEmotesLoaded: { [weak self] in
+                            self?.handleThreadEmotesLoaded(for: item)
                         })
                 }
                 return cell
@@ -900,12 +926,47 @@ struct VideoDetailCommentThreadTableViewHost: UIViewRepresentable {
             return measuredHeights[item] ?? 96
         }
 
+        private func requestAutoLoadFoldedRepliesIfVisibleOrShort() {
+            guard
+                case .replies(
+                    _, let snapshot, _, _, _, let isLoadingAllForTree, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+                    _, let loadFolded) = props.mode
+            else { return }
+            let isFailed: Bool = {
+                if case .failed = snapshot.state { return true }
+                return false
+            }()
+            guard
+                VideoDetailCommentPaginationTriggerPolicy.shouldAutoExpandThreadFoldCard(
+                    hasMoreReplies: snapshot.hasMoreReplies,
+                    foldCard: snapshot.foldCard,
+                    isLoading: snapshot.state.isLoading,
+                    isLoadingFoldedReplies: snapshot.isLoadingFoldedReplies,
+                    isFailed: isFailed,
+                    isTreeLoadingAll: isLoadingAllForTree,
+                    lastRequestedOffset: lastAutoLoadFoldedOffset),
+                let offset = snapshot.foldCard?.offset
+            else { return }
+            let isShortList =
+                snapshot.replies.count < VideoDetailCommentPaginationTriggerPolicy.threadListMinimumRepliesForAutoTrigger
+            let isFoldFooterVisible: Bool = {
+                guard let tableView, let dataSource, let visible = tableView.indexPathsForVisibleRows else {
+                    return false
+                }
+                return visible.contains { dataSource.itemIdentifier(for: $0) == .footerExpand(isFolded: true) }
+            }()
+            guard isShortList || isFoldFooterVisible else { return }
+            lastAutoLoadFoldedOffset = offset
+            loadFolded()
+        }
+
         func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
             let totalRows = tableView.numberOfRows(inSection: indexPath.section)
+            let displayedItem = dataSource?.itemIdentifier(for: indexPath)
             switch props.mode {
             case .replies(
                 _, let snapshot, _, _, _, let isLoadingAllForTree, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-                let loadMore, _):
+                let loadMore, let loadFolded):
                 let isFailed: Bool = {
                     if case .failed = snapshot.state { return true }
                     return false
@@ -919,6 +980,24 @@ struct VideoDetailCommentThreadTableViewHost: UIViewRepresentable {
                     {
                         lastAutoLoadMoreReplyCount = replyCount
                         loadMore()
+                    }
+                }
+                if VideoDetailCommentPaginationTriggerPolicy.shouldAutoExpandThreadFoldCard(
+                    hasMoreReplies: snapshot.hasMoreReplies,
+                    foldCard: snapshot.foldCard,
+                    isLoading: snapshot.state.isLoading,
+                    isLoadingFoldedReplies: snapshot.isLoadingFoldedReplies,
+                    isFailed: isFailed,
+                    isTreeLoadingAll: isLoadingAllForTree,
+                    lastRequestedOffset: lastAutoLoadFoldedOffset),
+                    let offset = snapshot.foldCard?.offset
+                {
+                    let isFoldFooter = displayedItem == .footerExpand(isFolded: true)
+                    let nearEnd =
+                        indexPath.row >= max(0, totalRows - 1 - VideoDetailCommentPaginationTriggerPolicy.threadListLeadRows)
+                    if isFoldFooter || nearEnd {
+                        lastAutoLoadFoldedOffset = offset
+                        loadFolded()
                     }
                 }
             case .dialog(_, _, let snapshot, _, _, _, _, let loadMore):

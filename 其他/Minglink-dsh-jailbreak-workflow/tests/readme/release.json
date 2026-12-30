@@ -1,0 +1,201 @@
+{
+  "_说明": "「版本更新卡片」的内容（pnpm run release-card [版本号] [zh|en]）。intro 写一次：插件是什么、安装标签等固定文字。versions 按版本号各写一段，版本号要在 CHANGELOG.md 里有。",
+  "intro": {
+    "zh": {
+      "kicker": "破甲工作流插件",
+      "text": "在画布上编排步骤、分支和循环，进度实时回到画布",
+      "compat": "适配 DeepSeek Harness 0.2.x",
+      "updates": "本版更新",
+      "install": "安装"
+    },
+    "en": {
+      "kicker": "Jailbreak Workflow",
+      "text": "Lay out steps, branches and loops on a canvas, and watch progress live on it",
+      "compat": "Works with DeepSeek Harness 0.2.x",
+      "updates": "What's new",
+      "install": "Install"
+    }
+  },
+  "versions": {
+    "1.2.0": {
+      "zh": {
+        "headline": "每个步骤都能独立选择模型",
+        "items": [
+          {
+            "icon": "sliders",
+            "tone": "blue",
+            "title": "步骤模型",
+            "text": "步骤卡上选模型，随流程保存"
+          },
+          {
+            "icon": "handoff",
+            "tone": "green",
+            "title": "多轮交接",
+            "text": "按步骤和轮次查看交接内容"
+          },
+          {
+            "icon": "play",
+            "tone": "gold",
+            "title": "进度与用量",
+            "text": "查看请求、回复、耗时和用量"
+          },
+          {
+            "icon": "panel",
+            "tone": "teal",
+            "title": "桌面画布",
+            "text": "从 MCP 或命令行打开画布"
+          }
+        ]
+      },
+      "en": {
+        "headline": "Choose a model for each step",
+        "items": [
+          {
+            "icon": "sliders",
+            "tone": "blue",
+            "title": "Step models",
+            "text": "Save a model for each step"
+          },
+          {
+            "icon": "handoff",
+            "tone": "green",
+            "title": "Handoff history",
+            "text": "Trace results by step and round"
+          },
+          {
+            "icon": "play",
+            "tone": "gold",
+            "title": "Progress and usage",
+            "text": "See replies, time and tokens"
+          },
+          {
+            "icon": "panel",
+            "tone": "teal",
+            "title": "Desktop canvas",
+            "text": "Open via MCP or the CLI"
+          }
+        ]
+      }
+    },
+    "1.1.0": {
+      "zh": {
+        "headline": "1.1.0：双层自动检测更新、官方包 SHA-256 一键同步与极速渲染",
+        "items": [
+          {
+            "icon": "reload",
+            "tone": "blue",
+            "title": "双层自动检查更新",
+            "text": "同时追踪插件新版本与 7 套官方工作流，离线静默不打扰"
+          },
+          {
+            "icon": "package",
+            "tone": "green",
+            "title": "SHA-256 无损同步",
+            "text": "官方工作流一键校验安装或无损合并，保留自建版本"
+          },
+          {
+            "icon": "layers",
+            "tone": "gold",
+            "title": "零 N+1 与预览缓存",
+            "text": "列表直出 edgeCount，大图只读编译命中 LRU 缓存"
+          },
+          {
+            "icon": "terminal",
+            "tone": "teal",
+            "title": "60fps 画布与持久化",
+            "text": "Studio 拖拽 rAF 合帧零抖动，节点布局自动写回磁盘"
+          }
+        ]
+      },
+      "en": {
+        "headline": "v1.1.0: Dual-layer auto-update, SHA-256 pack sync & faster Studio",
+        "items": [
+          {
+            "icon": "reload",
+            "tone": "blue",
+            "title": "Dual-Layer Auto-Update",
+            "text": "Tracks plugin releases and 7 official packs with offline fallback"
+          },
+          {
+            "icon": "package",
+            "tone": "green",
+            "title": "SHA-256 Verified Sync",
+            "text": "One-click install or non-destructive merge for official packs"
+          },
+          {
+            "icon": "layers",
+            "tone": "gold",
+            "title": "Zero N+1 & Preview LRU",
+            "text": "Cached edgeCount on list and sub-ms repeat preview compiles"
+          },
+          {
+            "icon": "terminal",
+            "tone": "teal",
+            "title": "60fps Studio & Save",
+            "text": "rAF-batched drag/hover and persistent node position save"
+          }
+        ]
+      }
+    },
+    "1.0.0": {
+      "zh": {
+        "headline": "1.0.0 正式版：独立品牌与百千级工作流高稳定引擎",
+        "items": [
+          {
+            "icon": "cube",
+            "tone": "blue",
+            "title": "独立品牌与迁移",
+            "text": "新目录与新包格式，首次自动无损迁移旧数据"
+          },
+          {
+            "icon": "layers",
+            "tone": "green",
+            "title": "百千级稳定扩展",
+            "text": "有界并发、LRU 缓存与分页列表，大图零抖动"
+          },
+          {
+            "icon": "terminal",
+            "tone": "gold",
+            "title": "线性编译与复现",
+            "text": "图拓扑、校验与状态游标全面线性化"
+          },
+          {
+            "icon": "package",
+            "tone": "teal",
+            "title": "跨 AI 宿主互通",
+            "text": "DSH、Antigravity、Claude、Codex 共用一套库"
+          }
+        ]
+      },
+      "en": {
+        "headline": "v1.0.0: Independent brand & high-scale workflow engine",
+        "items": [
+          {
+            "icon": "cube",
+            "tone": "blue",
+            "title": "1.0 Identity & Migration",
+            "text": "New store & .jbwf.zip with safe auto-migration"
+          },
+          {
+            "icon": "layers",
+            "tone": "green",
+            "title": "1000+ Workflow Scale",
+            "text": "Bounded I/O, LRU caches, and paged lists"
+          },
+          {
+            "icon": "terminal",
+            "tone": "gold",
+            "title": "Linear Compilation",
+            "text": "Deterministic O(V+E) graph & cursor engine"
+          },
+          {
+            "icon": "package",
+            "tone": "teal",
+            "title": "Universal MCP Stack",
+            "text": "Shared store across DSH, Antigravity & MCP"
+          }
+        ]
+      }
+    }
+  }
+}

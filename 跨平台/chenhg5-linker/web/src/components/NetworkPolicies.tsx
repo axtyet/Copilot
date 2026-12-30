@@ -1,15 +1,17 @@
 import { changeText } from "../errors";
 import { useState } from "react";
-import { Cable, Check, Plus, Trash2, Wifi, WifiOff } from "lucide-react";
+import { Cable, Check, ChevronDown, ChevronRight, Plus, Trash2, Wifi, WifiOff } from "lucide-react";
 import { api, type Change, type NetworkInfo, type NetworkPolicy } from "../api";
 import { useApp } from "../state";
 import { chain, useT } from "../i18n";
 import { Segmented, usePoll, useToast } from "./ui";
+import { Pairs, hostValue } from "./DnsSettings";
 
 type ModeChoice = "keep" | "rule" | "global" | "direct";
 
-// NetworkPolicies: switch mode or lines by network (network_policies),
-// with the network the computer is on now and a one-click "this network".
+// NetworkPolicies: switch mode or lines, and add DNS hosts, by network
+// (network_policies), with the network the computer is on now and a
+// one-click "this network".
 export function NetworkPolicies() {
   const { t, lang } = useT();
   const toast = useToast();
@@ -17,6 +19,7 @@ export function NetworkPolicies() {
   const { data, reload } = usePoll(api.network, 5000);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [hostsOf, setHostsOf] = useState(""); // the policy whose hosts are open
 
   const run = async (f: () => Promise<Change>) => {
     setBusy(true);
@@ -68,20 +71,35 @@ export function NetworkPolicies() {
           onSave={async (p) => (await run(() => api.setNetworkPolicy(p, true))) && setAdding(false)}
         />
       )}
-      {(data?.policies ?? []).map((p) => (
-        <div key={p.name} className="flex items-center gap-3 border-b border-line/60 px-5 py-3 last:border-0">
-          <div className="w-4 shrink-0 text-accent">{p.name === data?.policy && <Check size={14} aria-label={t("np.active")} />}</div>
-          <div className="min-w-0 flex-1">
-            <div dir="auto" className="truncate font-medium">{p.name}</div>
-            <div className="truncate text-[12px] text-muted" title={label(p).when}>
-              {label(p).when} → {label(p).does}
+      {(data?.policies ?? []).map((p) => {
+        const open = hostsOf === p.name;
+        const n = Object.keys(p.hosts ?? {}).length;
+        return (
+          <div key={p.name} className="border-b border-line/60 last:border-0">
+            <div className="flex items-center gap-3 px-5 py-3">
+              <div className="w-4 shrink-0 text-accent">{p.name === data?.policy && <Check size={14} aria-label={t("np.active")} />}</div>
+              <div className="min-w-0 flex-1">
+                <div dir="auto" className="truncate font-medium">{p.name}</div>
+                <div className="truncate text-[12px] text-muted" title={label(p).when}>
+                  {label(p).when} → {label(p).does}
+                </div>
+              </div>
+              <button className="btn-ghost shrink-0" aria-expanded={open} aria-label={t("np.hostsOf", { name: p.name })} onClick={() => setHostsOf(open ? "" : p.name)}>
+                {n ? t("np.hostsCount", { n }) : t("np.hostsLabel")}
+                {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              </button>
+              <button className="btn-icon shrink-0" aria-label={t("np.remove", { name: p.name })} title={t("np.remove", { name: p.name })} disabled={busy} onClick={() => run(() => api.removeNetworkPolicy(p.name))}>
+                <Trash2 size={13} />
+              </button>
             </div>
+            {open && (
+              <div className="px-5 pb-4">
+                <PolicyHosts hosts={p.hosts ?? {}} busy={busy} onChange={(hosts) => run(() => api.setNetworkPolicy({ ...p, hosts }))} />
+              </div>
+            )}
           </div>
-          <button className="btn-icon shrink-0" aria-label={t("np.remove", { name: p.name })} title={t("np.remove", { name: p.name })} disabled={busy} onClick={() => run(() => api.removeNetworkPolicy(p.name))}>
-            <Trash2 size={13} />
-          </button>
-        </div>
-      ))}
+        );
+      })}
     </section>
   );
 }
@@ -116,8 +134,34 @@ function describe(p: NetworkPolicy, { t, lang }: Pick<ReturnType<typeof useT>, "
   const does = [
     ...(p.mode ? [t(`np.mode.${p.mode as "rule" | "global" | "direct"}`)] : []),
     ...Object.entries(p.select ?? {}).map(([g, v]) => chain(lang, [g, v])),
+    ...(p.hosts && Object.keys(p.hosts).length ? [t("np.hostsCount", { n: Object.keys(p.hosts).length })] : []),
   ].join(t("np.and"));
   return { when, does };
+}
+
+// PolicyHosts edits a policy's DNS hosts: like Settings › DNS › Hosts, on
+// this network only. onChange gets the whole new map.
+function PolicyHosts({ hosts, busy, onChange }: { hosts: Record<string, string[]>; busy: boolean; onChange: (h: Record<string, string[]>) => Promise<boolean> | void }) {
+  const { t } = useT();
+  const names = Object.keys(hosts).sort();
+  return (
+    <div className="space-y-2">
+      <div className="text-[12px] text-muted">{t("np.hostsHint")}</div>
+      <Pairs
+        rows={names.map((n): [string, string] => [n, hosts[n].join(", ")])}
+        heads={[t("set.dns.name"), t("set.dns.value")]}
+        labels={[t("np.hostName"), t("np.hostValue")]}
+        placeholders={["nas.example.com", "192.168.1.20"]}
+        busy={busy}
+        onRemove={(i) => {
+          const next = { ...hosts };
+          delete next[names[i]];
+          onChange(next);
+        }}
+        onAdd={async (name, value) => (await onChange({ ...hosts, [name.toLowerCase()]: hostValue(value) })) ?? true}
+      />
+    </div>
+  );
 }
 
 function AddForm({
@@ -138,14 +182,16 @@ function AddForm({
   const [mode, setMode] = useState<ModeChoice>("direct");
   const group = groups[0];
   const [member, setMember] = useState("");
+  const [hosts, setHosts] = useState<Record<string, string[]>>({});
   const clash = taken.includes(name.trim());
-  const ok = name.trim() !== "" && !clash && (mode !== "keep" || member !== "");
+  const ok = name.trim() !== "" && !clash && (mode !== "keep" || member !== "" || Object.keys(hosts).length > 0);
   const save = () =>
     onSave({
       name: name.trim(),
       match: {},
       ...(mode !== "keep" ? { mode } : {}),
       ...(group && member ? { select: { [group.name]: member } } : {}),
+      ...(Object.keys(hosts).length ? { hosts } : {}),
     });
   return (
     <div className="space-y-3 border-b border-line/60 bg-fg/[0.02] px-5 py-4">
@@ -185,6 +231,12 @@ function AddForm({
           </select>
         </div>
       )}
+      <div className="flex flex-wrap items-start gap-3">
+        <span className="w-20 shrink-0 pt-1 text-[13px]">{t("np.hostsLabel")}</span>
+        <div className="min-w-0 flex-1">
+          <PolicyHosts hosts={hosts} busy={busy} onChange={setHosts} />
+        </div>
+      </div>
       <div className="flex justify-end gap-2">
         <button className="btn-ghost" onClick={onCancel} disabled={busy}>
           {t("route.cancel")}

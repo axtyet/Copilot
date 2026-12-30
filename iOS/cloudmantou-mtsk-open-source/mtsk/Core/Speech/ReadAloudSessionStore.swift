@@ -1147,6 +1147,19 @@ final class ReadAloudSessionStore: ObservableObject {
         diagnosticLogger?.logRuntime("[readAloud.\(event)] \(detail)", category: "reader", level: level)
     }
 
+    /// 仅用于诊断日志的阶段名：不输出 `.failed` 关联的错误文案，避免把任意文本写进日志。
+    private func phaseLabel(_ phase: ReadAloudPhase) -> String {
+        switch phase {
+        case .idle: return "idle"
+        case .preparing: return "preparing"
+        case .playing: return "playing"
+        case .paused: return "paused"
+        case .transitioningChapter: return "transitioningChapter"
+        case .failed: return "failed"
+        case .ended: return "ended"
+        }
+    }
+
     // MARK: - Phase & Generation Helpers
 
     private func failCurrentSpeech(_ error: Error, profile: TTSProviderProfile?, stage: String) {
@@ -1187,6 +1200,7 @@ final class ReadAloudSessionStore: ObservableObject {
     }
 
     private func setPhase(_ newPhase: ReadAloudPhase) {
+        let oldPhase = self.phase
         let wasPlaying = (self.phase == .playing)
         if wasPlaying, newPhase == .paused, playbackController.hasSeekableAudio {
             currentTime = playbackController.currentTime
@@ -1247,6 +1261,12 @@ final class ReadAloudSessionStore: ObservableObject {
         }
         updateListeningActivity()
         refreshBackgroundGapSustain()
+        if newPhase != oldPhase {
+            logDiagnostic(
+                "phaseChange",
+                detail: "from=\(phaseLabel(oldPhase)) to=\(phaseLabel(newPhase)) gen=\(generation) chapter=\(currentChapterIndex) seg=\(currentSegmentIndex)/\(segments.count)"
+            )
+        }
     }
 
     private var resolvedStatsBookID: String? {
@@ -1444,9 +1464,19 @@ final class ReadAloudSessionStore: ObservableObject {
             )
         }
         nextChapterPrefetch = (baseIndex, chapterTask, audioTask)
+        logDiagnostic(
+            "nextChapterPrefetchScheduled",
+            detail: "remaining=\(remaining) prefetchAudio=\(prefetchAudio)"
+        )
     }
 
     private func discardNextChapterPrefetch(refreshingPins: Bool = true) {
+        if let prefetch = nextChapterPrefetch {
+            logDiagnostic(
+                "nextChapterPrefetchDiscarded",
+                detail: "afterIndex=\(prefetch.afterIndex) pinnedKeys=\(nextChapterPinnedCacheKeys.count)"
+            )
+        }
         nextChapterPrefetch?.chapterTask.cancel()
         nextChapterPrefetch?.audioTask?.cancel()
         nextChapterPrefetch = nil
@@ -1922,9 +1952,17 @@ final class ReadAloudSessionStore: ObservableObject {
             // 同一 profile 去重，但仍同步 provider（覆盖初始化时的默认构造）
             self.activeProfile = profile
             self.activeProvider = providerFactory(profile)
+            logDiagnostic(
+                "profileSwitch",
+                detail: "forced=\(forceReconfigure) sameProfile=true kind=\(profile.kind.rawValue) phase=\(phaseLabel(phase)) seg=\(currentSegmentIndex) hasContent=\(!segments.isEmpty)"
+            )
             return
         }
         let hadContent = !segments.isEmpty
+        logDiagnostic(
+            "profileSwitch",
+            detail: "forced=\(forceReconfigure) sameProfile=false kind=\(profile.kind.rawValue) phase=\(phaseLabel(phase)) seg=\(currentSegmentIndex) hasContent=\(hadContent)"
+        )
         // 播放中或合成等待中切音色：保持播放意图，用新音色重播当前段
         let shouldResumePlaying = (phase == .playing || phase == .preparing)
         // 无论播放/暂停都废弃旧音频与旧合成任务（修复暂停切音色恢复旧声音）
@@ -2272,6 +2310,10 @@ final class ReadAloudSessionStore: ObservableObject {
     }
 
     func resume() {
+        logDiagnostic(
+            "resume",
+            detail: "phase=\(phaseLabel(phase)) seg=\(currentSegmentIndex) offset=\(currentCue?.sourceUTF16Range.location ?? 0)"
+        )
         guard phase != .playing else {
             // 已在播时收到锁屏/控制中心 Play，说明系统那边可能还停在暂停态：
             // 重新发布 Now Playing 自愈，而不是直接返回让按钮成为死键。
@@ -2338,6 +2380,10 @@ final class ReadAloudSessionStore: ObservableObject {
     }
 
     func pause() {
+        let wasPlaying = phase == .playing
+        let pausedPhase = phaseLabel(phase)
+        let pausedSegment = currentSegmentIndex
+        let pausedOffset = currentCue?.sourceUTF16Range.location ?? 0
         pauseAfterLoad = true
         playbackController.pause()
         setPhase(.paused)
@@ -2346,7 +2392,12 @@ final class ReadAloudSessionStore: ObservableObject {
         // 暂停是同步用户动作：当下捕获快照入队（完成顺序由串行链保证）。
         // 需要 durability 的后台路径用 flushReadAloudProgress（真等待）。
         enqueueCurrentResumeSave()
-        if let entry = makeResumeEntry() { enqueueReadingProgressSync(entry) }
+        let entry = makeResumeEntry()
+        if let entry { enqueueReadingProgressSync(entry) }
+        logDiagnostic(
+            "pause",
+            detail: "phase=\(pausedPhase) wasPlaying=\(wasPlaying) seg=\(pausedSegment) offset=\(pausedOffset) sync=\(entry != nil)"
+        )
     }
 
     func togglePlayPause() {
@@ -2389,6 +2440,10 @@ final class ReadAloudSessionStore: ObservableObject {
         let voice = RoleVoice(roleID: roleID, profile: roleProfile(for: segment))
         if !voicesUsingFallbackOnFailure.contains(voice) { voicesUsingFallbackOnFailure.append(voice) }
         playSystemCue(cue, segmentIndex: currentSegmentIndex, useSystemDefault: true)
+        logDiagnostic(
+            "fallback.systemVoiceTemporary",
+            detail: "chapter=\(currentChapterIndex) seg=\(currentSegmentIndex) offset=\(cue.sourceUTF16Range.location) phase=\(phaseLabel(phase))"
+        )
         if phase == .playing {
             diagnosticLogger?.logRuntime("[readAloud.recovery] service=system voice=zh-CN chapter=\(currentChapterIndex) offset=\(cue.sourceUTF16Range.location)", category: "reader", level: .info)
         }
@@ -2396,6 +2451,10 @@ final class ReadAloudSessionStore: ObservableObject {
 
     /// 官方试听额度用完或 Pro 权益受限时，一键改用 iOS 系统语音并从当前句继续播。
     func switchToSystemVoiceAndContinue() {
+        logDiagnostic(
+            "fallback.systemVoicePersistent",
+            detail: "phase=\(phaseLabel(phase)) seg=\(currentSegmentIndex) offset=\(currentCue?.sourceUTF16Range.location ?? 0)"
+        )
         let fallback = SpeechAccessPolicy.systemFallbackProfile(in: TTSProfileStore.shared.profiles)
         if let bookID = readAloudBookID {
             try? roleStore.selectSingleVoice(fallback, for: bookID)
@@ -2510,10 +2569,18 @@ final class ReadAloudSessionStore: ObservableObject {
         // 只有刚播放过才同步阅读进度：对已暂停的会话再点停止，位置没变，
         // 同步会把读到更后面的进度倒退回旧听书位置。
         let wasPlaying = phase == .playing || phase == .transitioningChapter
-        if let entry = makeResumeEntry() {
+        let stoppedPhase = phaseLabel(phase)
+        let stoppedSegment = currentSegmentIndex
+        let stoppedOffset = currentCue?.sourceUTF16Range.location ?? 0
+        let entry = makeResumeEntry()
+        if let entry {
             enqueueResumeSave(entry)
             if wasPlaying { enqueueReadingProgressSync(entry) }
         }
+        logDiagnostic(
+            "stop",
+            detail: "phase=\(stoppedPhase) wasPlaying=\(wasPlaying) seg=\(stoppedSegment) offset=\(stoppedOffset) saved=\(entry != nil) sync=\(wasPlaying && entry != nil)"
+        )
         haltPlayback()
     }
 
@@ -2758,7 +2825,7 @@ final class ReadAloudSessionStore: ObservableObject {
         let requestID = beginChapterTransitionRequest(preservingKeys: preservedNextChapterKeys)
         logDiagnostic(
             "chapterTransitionStart",
-            detail: "from=\(baseIndex) dir=\(direction == .next ? "next" : "prev") byEnd=\(triggeredByPlaybackEnd) hasPrefetch=\(prefetchTask != nil)"
+            detail: "from=\(baseIndex) dir=\(direction == .next ? "next" : "prev") byEnd=\(triggeredByPlaybackEnd) hasPrefetch=\(prefetchTask != nil) preservedKeys=\(preservedNextChapterKeys.count)"
         )
 
         chapterTransitionTask = Task { @MainActor [weak self] in
@@ -2897,6 +2964,10 @@ final class ReadAloudSessionStore: ObservableObject {
         let requestGeneration = generation
         let requestProfileID = activeProfile.id
         let requestVoice = activeProfile.voice
+        logDiagnostic(
+            "segmentPrepare",
+            detail: "gen=\(requestGeneration) kind=\(activeProfile.kind.rawValue) seg=\(currentSegmentIndex)/\(segments.count) offset=\(cue?.sourceUTF16Range.location ?? 0)"
+        )
         synthesisTask?.cancel()
         let synthesisID = UUID()
         synthesisRequestID = synthesisID
@@ -3134,6 +3205,7 @@ final class ReadAloudSessionStore: ObservableObject {
             segments[currentSegmentIndex].state = .idle
         }
 
+        let previousIndex = currentSegmentIndex
         currentSegmentIndex = nextIndex
         let segment = segments[nextIndex]
         segments[nextIndex].state = .playing
@@ -3147,6 +3219,10 @@ final class ReadAloudSessionStore: ObservableObject {
         currentCue = segments[nextIndex].cues.first
 
         setPhase(.playing)
+        logDiagnostic(
+            "queuedAdvance",
+            detail: "from=\(previousIndex) to=\(nextIndex) chapter=\(currentChapterIndex) total=\(segments.count)"
+        )
         noteCurrentCueChanged()
         onSegmentChanged?(segment)
         updateNowPlaying()
@@ -3216,14 +3292,27 @@ final class ReadAloudSessionStore: ObservableObject {
         expectedProfileID: UUID,
         expectedVoice: String
     ) {
+        let segmentIndex = segments.firstIndex(where: { $0.id == segmentID }) ?? -1
         guard generation == expectedGeneration,
               activeProfile.id == expectedProfileID,
-              activeProfile.voice == expectedVoice else { return }
+              activeProfile.voice == expectedVoice else {
+            logDiagnostic(
+                "prefetchReadyDropped",
+                detail: "reason=stale expectedGen=\(expectedGeneration) gen=\(generation) seg=\(segmentIndex)"
+            )
+            return
+        }
         if let segment = segments.first(where: { $0.id == segmentID }) {
-            guard expectedCacheKey(for: segment) == cacheKey else { return }
+            guard expectedCacheKey(for: segment) == cacheKey else {
+                logDiagnostic("prefetchReadyDropped", detail: "reason=keyMismatch seg=\(segmentIndex)")
+                return
+            }
         } else {
             // Next-chapter prefetch callback: must still belong to active next-chapter pinned keys.
-            guard nextChapterPinnedCacheKeys.contains(cacheKey) else { return }
+            guard nextChapterPinnedCacheKeys.contains(cacheKey) else {
+                logDiagnostic("prefetchReadyDropped", detail: "reason=notPinned seg=\(segmentIndex)")
+                return
+            }
         }
         readySegmentFiles[segmentID] = ReadySegmentAudio(cacheKey: cacheKey, fileURL: fileURL)
         syncPlaybackQueue()

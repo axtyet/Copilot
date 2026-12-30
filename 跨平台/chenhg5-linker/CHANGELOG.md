@@ -1,5 +1,39 @@
 # Changelog
 
+## v0.8.1
+
+**Downloads.**
+- **Windows:** [`Linker_v0.8.1_windows_amd64.exe`](https://github.com/chenhg5/linker/releases/download/v0.8.1/Linker_v0.8.1_windows_amd64.exe). Open it directly; there is nothing to unzip. The `linker_…_windows_….zip` files hold only the command-line tool, which has no window.
+- **Mac:** [`Linker_v0.8.1_macos.dmg`](https://github.com/chenhg5/linker/releases/download/v0.8.1/Linker_v0.8.1_macos.dmg)
+- **Android:** the Android app has releases of its own: [Linker for Android](https://github.com/chenhg5/linker/releases/tag/android-v1.0.0). This release has no APKs.
+- **All files:** `Linker_v0.8.1_macos.dmg` is the Mac app for Apple silicon and Intel (also zipped as `_macos_universal.zip`, `_macos_arm64.zip` and `_macos_amd64.zip`). `Linker_v0.8.1_windows_amd64.exe` and `_windows_arm64.exe` are the Windows app. `Linker_v0.8.1_linux_amd64.deb` / `_arm64.deb`, `.rpm` and `.AppImage` are the Linux app (Ubuntu 24.04, Debian 13, Fedora 39 or newer). `linker_v0.8.1_openwrt_arm64.ipk`, `_armv7.ipk` and `_amd64.ipk` are Linker for OpenWrt 24.10 and older routers, and `linker_v0.8.1_openwrt_arm64.apk`, `_armv7.apk` and `_amd64.apk` are for OpenWrt 25.12 and later (pick your router's CPU). The `linker_v0.8.1_<os>_<arch>` archives hold the command-line tool alone; the Linux ones can also run Linker as a server. `SHA256SUMS` lists checksums.
+
+Fixes for chained lines and the AI assistant, and subscription updates that no longer cut your connections.
+
+- **Chained lines on Home:** a new chained line now joins your main policy group, as imported lines do, so you can pick it on Home and the Lines page straight away. A chain made before this version stays where it is: add it with **Policy groups > Edit** on the main group. (#602)
+- **Via menu:** the **Via** menus on the Policy groups page all have the same width now; before, a menu grew once the pointer had passed over it. (#602)
+- **Subscription updates keep your connections:** an update that brings the same lines as before no longer restarts the core, so open connections (downloads, calls, games) are not cut. An update that changes something reloads as before.
+- **AI assistant with newer models:** some OpenAI-compatible providers refused requests with tools for models that need the Responses API (HTTP 400). Linker now switches to it by itself and remembers that for the model. **AI assistant > Request format** can also be set by hand (**Automatic** by default), and **Reasoning effort** offers none, minimal and xhigh too. (#578)
+- **Requests:** when an app has a choice of its own on the Apps page, the request's details say so: that choice goes first, and a choice for the site changes it for other apps only.
+- **Agent skill:** `linker skill install` can also install into `~/.agents/skills`, which several coding agents read (`--agent universal`; `--agent all` includes it when that folder exists). (#580)
+
+**中文**
+
+**下载。**
+- **Windows：** [`Linker_v0.8.1_windows_amd64.exe`](https://github.com/chenhg5/linker/releases/download/v0.8.1/Linker_v0.8.1_windows_amd64.exe)，直接打开，不用解压。`linker_…_windows_….zip` 里只有命令行工具，没有界面。
+- **Mac：** [`Linker_v0.8.1_macos.dmg`](https://github.com/chenhg5/linker/releases/download/v0.8.1/Linker_v0.8.1_macos.dmg)
+- **安卓：** 安卓版单独发布：[Linker 安卓版](https://github.com/chenhg5/linker/releases/tag/android-v1.0.0)。这一版里没有 APK。
+- **全部文件：** `Linker_v0.8.1_macos.dmg` 是 Mac 版，Apple 芯片和 Intel 都能用（也有 `_macos_universal.zip`、`_macos_arm64.zip`、`_macos_amd64.zip`）。`Linker_v0.8.1_windows_amd64.exe` 和 `_windows_arm64.exe` 是 Windows 版。`Linker_v0.8.1_linux_amd64.deb` / `_arm64.deb`、`.rpm` 和 `.AppImage` 是 Linux 版（Ubuntu 24.04、Debian 13、Fedora 39 及更新的版本）。`linker_v0.8.1_openwrt_arm64.ipk`、`_armv7.ipk`、`_amd64.ipk` 是 OpenWrt 24.10 及更早版本的路由器版，`linker_v0.8.1_openwrt_arm64.apk`、`_armv7.apk`、`_amd64.apk` 用于 OpenWrt 25.12 及以后（按路由器的 CPU 选）。`linker_v0.8.1_<系统>_<架构>` 压缩包里只有命令行工具，Linux 的也可以把 Linker 装成服务器。`SHA256SUMS` 是校验和。
+
+修复链式线路和 AI 助手的问题，订阅更新也不再打断连接。
+
+- **首页可以选链式线路：** 新建的链式线路会加入主策略组，和导入的线路一样，可以直接在首页和「线路」页选。之前建好的链式线路不会自动移动，可以在「策略组」页编辑主策略组，把它加进去。(#602)
+- **「经由」菜单：** 「策略组」页里的「经由」菜单现在宽度一致；以前鼠标经过后菜单会变宽。(#602)
+- **订阅更新不再打断连接：** 如果更新后的线路和之前一样，就不再重启核心，正在进行的连接（下载、通话、游戏）不会断。有变化的更新还和以前一样重新加载。
+- **AI 助手支持更新的模型：** 有些 OpenAI 兼容服务商在需要 Responses API 的模型上，会拒绝带工具的请求（HTTP 400）。现在 Linker 会自动改用它，并为这个模型记住。「AI 助手 → 请求格式」也可以手动设置（默认「自动」），「推理强度」新增 none、minimal 和 xhigh。(#578)
+- **请求：** 如果某个 App 在「应用」页有自己的设置，请求详情里会说明：它的设置优先，对网站的选择只对其他 App 生效。
+- **Agent 技能：** `linker skill install` 也可以安装到 `~/.agents/skills`，不少编程 agent 会读这个目录（`--agent universal`；该目录存在时，`--agent all` 也会包含它）。(#580)
+
 ## v0.8.0
 
 **Downloads.**

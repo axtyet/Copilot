@@ -49,6 +49,15 @@ struct ChapterListView: View {
 
     private var isLocalBook: Bool { onOpenLocalChapter != nil }
 
+    /// 与详情页同一判定：iOS 16.x path 驱动根栈内选章开阅读器走全屏模态，
+    /// 不用隐藏链接推入（见 ReaderPresentationPolicy）。
+    private var readerUsesFullScreenCover: Bool {
+        ReaderPresentationPolicy.usesFullScreenCover(
+            presentsReadersFullScreen: presentsReadersFullScreen,
+            pathDrivenStack: RootNavigationMechanism.usesPathDrivenStack
+        )
+    }
+
     var body: some View {
         CatalogPageView(
             chapters: viewModel.chapters,
@@ -201,8 +210,8 @@ struct ChapterListView: View {
                 }
             }
         }
-        .compatibleReaderDestination(item: $activeDestination, usesFullScreenCover: presentsReadersFullScreen) { destination in
-            if presentsReadersFullScreen {
+        .compatibleReaderDestination(item: $activeDestination, usesFullScreenCover: readerUsesFullScreenCover) { destination in
+            if readerUsesFullScreenCover {
                 CompatibleNavigationRoot {
                     activeDestinationView(destination)
                 }

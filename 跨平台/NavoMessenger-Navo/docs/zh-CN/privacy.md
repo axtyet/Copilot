@@ -2,15 +2,15 @@
 layout: default
 lang: zh-CN
 title: Navo 隐私政策
-description: "了解 Navo 如何处理 Telegram 会话、聊天消息、可选 AI 功能、翻译、设备权限和官网汇总统计，以及如何管理自己的数据。"
-last_modified_at: 2026-12-21
+description: "了解 Navo 如何处理 Telegram 会话、聊天消息、可选 AI 功能、翻译、设备权限、官网访问统计和广告，以及如何管理自己的数据。"
+last_modified_at: 2026-12-29
 permalink: /zh-CN/privacy.html
 nav_exclude: true
 ---
 
 # Navo 隐私政策
 
-**最后更新：** 2026 年 12 月 21 日
+**最后更新：** 2026 年 12 月 29 日
 
 [English](../privacy.html)
 
@@ -137,6 +137,12 @@ SDK 数据的保留由相应 Navo 项目配置和服务商条款决定；Navo �
 ### 官网访问和下载点击
 
 官网通过 Supabase 汇总每日页面浏览和每次页面加载后首次点击下载入口的次数。统计表只保存 UTC 日期、页面类别、页面语言、可用时的国家或地区代码、入口类型及计数。此统计不设置 Cookie，不创建访客 ID，不在统计表中保存 IP、完整网址或聊天内容。服务商在处理请求时可接收普通网络请求信息。开启浏览器的“请勿跟踪”或全球隐私控制信号后，官网会跳过该统计。点击无法证明安装成功。
+
+### 官网使用的 Google 服务
+
+官网公开页面还会加载 Google 跟踪代码管理器（Google Tag Manager）来管理网站统计，并加载 Google AdSense 用于广告展示。Google Analytics 可能收集页面网址、访问来源、浏览器和设备信息以及您在站内的互动情况。上文关于不设置 Cookie 和响应浏览器隐私信号的说明仅适用于 Supabase 汇总统计。
+
+根据您的设置和同意情况，Google 及其他广告服务商可能使用 Cookie 或类似标识符衡量广告效果，并根据您访问本站及其他网站的记录提供个性化广告。您可以了解 [Google 如何使用合作伙伴网站提供的信息](https://policies.google.com/technologies/partner-sites?hl=zh-CN)，在[我的广告中心](https://myadcenter.google.com/?hl=zh-CN)关闭 Google 个性化广告，也可以在浏览器中管理 Cookie。
 
 ## 8. 可选 AI 功能
 

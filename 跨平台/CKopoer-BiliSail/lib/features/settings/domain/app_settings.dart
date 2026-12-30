@@ -1,6 +1,8 @@
 import 'package:bili_player/android_audio_output.dart';
 export 'package:bili_player/android_audio_output.dart';
 import 'package:bili_player/playback_cache_limits.dart';
+import 'package:bili_player/video_enhancements.dart';
+export 'package:bili_player/video_enhancements.dart' show SuperResolution;
 
 import '../../../domain/playback_rates.dart';
 import '../../../domain/app_orientation.dart';
@@ -22,6 +24,7 @@ import '../../../domain/playback_network.dart';
 import '../../../domain/playback_progress_reporting.dart';
 import 'shortcut_settings.dart';
 import 'app_update.dart' show normalizeUpdateMirror;
+import '../../../domain/content_filter.dart';
 import '../../../domain/recommendation_settings.dart';
 import '../../../domain/responsive_layout_settings.dart';
 import '../../../domain/wheel_scroll_animation.dart';
@@ -167,9 +170,12 @@ final class AppSettings {
 
   AppSettings({
     this.recommendations = const RecommendationSettings.defaults(),
+    this.commentFilter = const ContentFilter.disabled(),
+    this.dynamicFilter = const ContentFilter.disabled(),
     this.shortcuts = const ShortcutSettings.defaults(),
     this.theme = AppThemePreference.system,
     this.orientation = AppOrientationPreference.automatic,
+    this.fullScreenDirection = FullScreenDirection.automatic,
     this.appIcon = AppIconPreference.bilisail,
     this.navigationMode = defaultNavigationMode,
     this.androidInterfaceMode = AndroidInterfaceMode.automatic,
@@ -249,6 +255,9 @@ final class AppSettings {
     this.preferredVideoCodec = VideoCodecPreference.h264,
     this.mediaCdn = MediaCdnPreference.automatic,
     this.directedTrafficEnabled = false,
+    this.superResolution = SuperResolution.off,
+    this.animeOnlySuperResolution = true,
+    this.frameInterpolation = false,
     this.videoDecoding = VideoDecodingPreference.automatic,
     this.windowsHdrSwitch = WindowsHdrSwitch.off,
     this.playbackBackend = PlaybackBackendPreference.mediaKit,
@@ -310,7 +319,10 @@ final class AppSettings {
   /// Constant defaults have no caller-owned collection inputs.
   const AppSettings.defaults({
     this.orientation = AppOrientationPreference.automatic,
+    this.fullScreenDirection = FullScreenDirection.automatic,
     this.recommendations = const RecommendationSettings.defaults(),
+    this.commentFilter = const ContentFilter.disabled(),
+    this.dynamicFilter = const ContentFilter.disabled(),
     this.shortcuts = const ShortcutSettings.defaults(),
     this.navigationMode = defaultNavigationMode,
     this.androidInterfaceMode = AndroidInterfaceMode.automatic,
@@ -391,6 +403,9 @@ final class AppSettings {
        preferredVideoCodec = VideoCodecPreference.h264,
        mediaCdn = MediaCdnPreference.automatic,
        directedTrafficEnabled = false,
+       superResolution = SuperResolution.off,
+       animeOnlySuperResolution = true,
+       frameInterpolation = false,
        videoDecoding = VideoDecodingPreference.automatic,
        windowsHdrSwitch = WindowsHdrSwitch.off,
        playbackBackend = PlaybackBackendPreference.mediaKit,
@@ -434,8 +449,10 @@ final class AppSettings {
 
   final ShortcutSettings shortcuts;
   final RecommendationSettings recommendations;
+  final ContentFilter commentFilter, dynamicFilter;
   final AppThemePreference theme;
   final AppOrientationPreference orientation;
+  final FullScreenDirection fullScreenDirection;
   final AppIconPreference appIcon;
   final WorkspaceNavigationMode navigationMode;
   final AndroidInterfaceMode androidInterfaceMode;
@@ -550,6 +567,9 @@ final class AppSettings {
     return mediaCdn;
   }
 
+  final SuperResolution superResolution;
+  final bool animeOnlySuperResolution;
+  final bool frameInterpolation;
   final VideoDecodingPreference videoDecoding;
   final WindowsHdrSwitch windowsHdrSwitch;
   final PlaybackBackendPreference playbackBackend;
@@ -621,9 +641,12 @@ final class AppSettings {
 
   AppSettings copyWith({
     RecommendationSettings? recommendations,
+    ContentFilter? commentFilter,
+    ContentFilter? dynamicFilter,
     ShortcutSettings? shortcuts,
     AppThemePreference? theme,
     AppOrientationPreference? orientation,
+    FullScreenDirection? fullScreenDirection,
     AppIconPreference? appIcon,
     WorkspaceNavigationMode? navigationMode,
     AndroidInterfaceMode? androidInterfaceMode,
@@ -700,6 +723,9 @@ final class AppSettings {
     VideoCodecPreference? preferredVideoCodec,
     MediaCdnPreference? mediaCdn,
     bool? directedTrafficEnabled,
+    SuperResolution? superResolution,
+    bool? animeOnlySuperResolution,
+    bool? frameInterpolation,
     VideoDecodingPreference? videoDecoding,
     WindowsHdrSwitch? windowsHdrSwitch,
     PlaybackBackendPreference? playbackBackend,
@@ -744,8 +770,11 @@ final class AppSettings {
   }) => AppSettings(
     shortcuts: shortcuts ?? this.shortcuts,
     recommendations: recommendations ?? this.recommendations,
+    commentFilter: commentFilter ?? this.commentFilter,
+    dynamicFilter: dynamicFilter ?? this.dynamicFilter,
     theme: theme ?? this.theme,
     orientation: orientation ?? this.orientation,
+    fullScreenDirection: fullScreenDirection ?? this.fullScreenDirection,
     appIcon: appIcon ?? this.appIcon,
     navigationMode: navigationMode ?? this.navigationMode,
     androidInterfaceMode: androidInterfaceMode ?? this.androidInterfaceMode,
@@ -861,6 +890,10 @@ final class AppSettings {
     mediaCdn: mediaCdn ?? this.mediaCdn,
     directedTrafficEnabled:
         directedTrafficEnabled ?? this.directedTrafficEnabled,
+    superResolution: superResolution ?? this.superResolution,
+    animeOnlySuperResolution:
+        animeOnlySuperResolution ?? this.animeOnlySuperResolution,
+    frameInterpolation: frameInterpolation ?? this.frameInterpolation,
     videoDecoding: videoDecoding ?? this.videoDecoding,
     windowsHdrSwitch: windowsHdrSwitch ?? this.windowsHdrSwitch,
     playbackBackend: playbackBackend ?? this.playbackBackend,

@@ -2047,6 +2047,8 @@ final class ReaderStore: ObservableObject {
         chapterReviewsMessage = nil
         isLoadingChapterReviews = true
         chapterReviewsKey = key
+        let book = readerBookReviewMetadata
+        let next = nextChapterURL(after: chapter)
         chapterReviewsTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -2054,7 +2056,8 @@ final class ReaderStore: ObservableObject {
                     sourceID: chapter.sourceID,
                     chapterURL: chapter.url,
                     title: chapter.title,
-                    nextChapterURL: self.nextChapterURL(after: chapter)
+                    nextChapterURL: next,
+                    book: book, chapterVariables: chapter.ruleVariables, chapterIndex: chapter.index
                 ).0
                 guard !Task.isCancelled else { return }
                 self.chapterReviews = reviews
@@ -3578,12 +3581,7 @@ final class ReaderStore: ObservableObject {
             "name": title,
             "title": title
         ]
-        if let chapterBase = Self.trimmedNonEmptyString(chapter.baseUrl) ?? Self.trimmedNonEmptyString(chapter.detailUrl) {
-            context["chapterBaseUrl"] = chapterBase
-        }
-        if let chapterBookUrl = chapter.contentCacheBookURL(fallback: bookURL) {
-            context["bookUrl"] = chapterBookUrl
-        }
+        chapter.applyChapterURLs(to: &context, fallback: bookURL)
         if let author = Self.trimmedNonEmptyString(overrideBookAuthor) ?? Self.trimmedNonEmptyString(bookAuthor) {
             context["author"] = author
         }

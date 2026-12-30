@@ -23,17 +23,7 @@ struct XBSBookList: Identifiable, Hashable, @unchecked Sendable {
     let info: [String: String]
 }
 
-/// 一条书评或帖子。
-struct XBSReview: Identifiable, Hashable, Sendable {
-    let id: String
-    let title: String?
-    let detail: String?
-    let author: String?
-    let avatar: String?
-    let time: String?
-    let score: String?
-    let replyCount: String?
-}
+typealias XBSReview = SourceReview
 
 /// `moreKeys.requestFilters` 的第一组：书评广场的版块。
 struct XBSFilterOption: Identifiable, Hashable, Sendable {

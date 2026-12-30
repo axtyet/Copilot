@@ -3,6 +3,26 @@ import Foundation
 
 /// Pure layout and presentation rules shared by iOS and macOS player chrome.
 public enum PlayerChromeLayoutGeometry {
+    /// Messages grow down from the header until the last row reaches the safe bottom edge.
+    public struct LiveChatViewport: Equatable, Sendable {
+        private static let initialTopInset: CGFloat = 12
+        public let topInset: CGFloat
+        public let bottomInset: CGFloat
+        public let latestOffset: CGFloat
+
+        public init(height: CGFloat, rowsHeight: CGFloat, edgeInset: CGFloat, safeBottom: CGFloat) {
+            bottomInset = safeBottom + edgeInset
+            let bottomOffset = rowsHeight + bottomInset - height
+            // Restore the history inset only once the first row has already scrolled past it.
+            topInset = rowsHeight > 0 && bottomOffset < -edgeInset ? Self.initialTopInset : edgeInset
+            latestOffset = max(-topInset, bottomOffset)
+        }
+
+        public func isNearLatest(offset: CGFloat) -> Bool {
+            offset >= latestOffset - 80
+        }
+    }
+
     public struct ShortDramaPanelMetrics: Equatable, Sendable {
         public static let contentInset: CGFloat = 20
         public static let drawerVerticalInset: CGFloat = 18
@@ -193,8 +213,33 @@ public enum PlayerChromeLayoutGeometry {
         )
     }
 
-    /// Vertical center offset aligning safe-area-hosted stage overlays (center play button and
-    /// seek readout) with the full-viewport playback surface inside the short-drama stage.
+    /// The slider keeps its full hit area even when the time labels disappear.
+    public struct ShortDramaScrubLayout: Equatable, Sendable {
+        private let restingRail: CGRect
+        private let activeRail: CGRect
+
+        public init(size: CGSize, leading: CGFloat, trailing: CGFloat, restingRail: CGRect?) {
+            activeRail = CGRect(x: leading, y: 0, width: max(0, size.width - leading - trailing), height: size.height)
+            self.restingRail = restingRail ?? activeRail
+        }
+
+        public func displayedRail(isEditing: Bool, showsScrubFeedback: Bool) -> CGRect {
+            isEditing || showsScrubFeedback ? activeRail : restingRail
+        }
+
+        // Keep the labeled rail's original time mapping. On the compact rail the outer
+        // margins belong to the endpoints, so the thumb never needs to leave the inset.
+        public var touchRail: CGRect { restingRail.intersection(activeRail) }
+
+        public static func readoutBottomPadding(landscape: Bool) -> CGFloat {
+            // The portrait video ends at the rail center. The landscape spacer ends at the hit area's top.
+            let centerBelowSpacer = ShortDramaLandscapeControlMetrics.minTouchTarget / 2
+                + ShortDramaLandscapeControlMetrics.progressBaselineOffset
+            return 56 - (landscape ? centerBelowSpacer : 0)
+        }
+    }
+
+    /// Vertical center offset aligning the play button with the full-viewport playback surface.
     public static func shortDramaStageCenterOffset(
         isLandscape: Bool,
         safeTop: CGFloat,

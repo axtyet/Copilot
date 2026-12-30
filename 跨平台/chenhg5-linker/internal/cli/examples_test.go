@@ -10,6 +10,8 @@ import (
 func words(s string) []string {
 	if i := strings.LastIndex(s, "| linker "); i >= 0 {
 		s = s[i+2:]
+	} else if i := strings.LastIndex(s, "| sudo linker "); i >= 0 {
+		s = s[i+2:]
 	}
 	var out []string
 	var cur strings.Builder
@@ -56,7 +58,15 @@ func TestExamplesUseRealFlags(t *testing.T) {
 				if w[0] == "sudo" {
 					w = w[1:]
 				}
-				cmd, args := find(w[1:])
+				w = w[1:]
+				// Global flags come before the command.
+				for len(w) > 0 && (w[0] == "--json" || w[0] == "--home" && len(w) > 1) {
+					if w[0] == "--home" {
+						w = w[1:]
+					}
+					w = w[1:]
+				}
+				cmd, args := find(w)
 				if cmd != c {
 					t.Errorf("%s: %q runs another command", c.name(), part)
 					continue

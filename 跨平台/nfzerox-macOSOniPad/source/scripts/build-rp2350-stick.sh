@@ -1,20 +1,48 @@
 #!/usr/bin/env bash
-# build-rp2350-stick.sh - Build standalone Waveshare RP2350-USB-A USB-stick firmware (.uf2)
+# build-rp2350-stick.sh - Build standalone RP2350 USB-stick firmware (.uf2)
 # that boots macOS directly from the iPad's internal NVMe (via patched 22G100 iBSS fsboot)
 # without needing a Mac connected.
 #
 # Flash layout:
 #   - usbliter8-t8027 (commit 432018c) + XZ decoder (~90 KiB)
 #   - iBSS-stick.patched.raw compressed with xz --lzma2=preset=9e,dict=64KiB (~1.47 MiB)
-#   - Total: ~1.56 MiB (fits comfortably in Waveshare RP2350-USB-A 2.00 MiB flash!)
+#   - Total: ~1.56 MiB (fits within 2 MiB flash on Waveshare RP2350-USB-A and larger RP2350 boards)
 #   - All macOS boot objects (DT, TrustCache, KernelCache, 6 coprocessor FWs) live on
 #     the iPad's macOS Preboot volume (disk1s15), staged via scripts/stage-nvme-boot.sh.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 [ -f "$REPO/config.env" ] && source "$REPO/config.env" || source "$REPO/config.env.example"
+# shellcheck disable=SC1091
+source "$REPO/scripts/rp2350-board.sh"
 
-SET="${1:-${BOOTSET_NAME:-${RELEASE_PROFILE}-${BOARD}}}"
+SET=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --board) RP2350_BOARD="${2:?--board requires a board name}"; shift 2 ;;
+        --board=*)
+            RP2350_BOARD="${1#*=}"
+            [ -n "$RP2350_BOARD" ] || { echo "Error: --board requires a non-empty board name" >&2; exit 1; }
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: $0 [bootset] [--board <rp2350_board>]"
+            exit 0
+            ;;
+        -*) echo "Error: Unknown option: $1" >&2; exit 1 ;;
+        *)
+            [ -z "$SET" ] && SET="$1" || { echo "Error: Unexpected argument: $1" >&2; exit 1; }
+            shift
+            ;;
+    esac
+done
+SET="${SET:-${BOOTSET_NAME:-${RELEASE_PROFILE}-${BOARD}}}"
+rp2350_resolve_board "${RP2350_BOARD:-waveshare_rp2350_usb_a}"
+if [ "$RP2350_BOARD" != "$RP2350_PICO_BOARD" ]; then
+    echo "[*] RP2350 board: $RP2350_BOARD (Pico SDK target: $RP2350_PICO_BOARD)"
+else
+    echo "[*] RP2350 board: $RP2350_BOARD"
+fi
 IBSS_STICK="$REPO/out/boot/$SET/iBSS-stick.patched.raw"
 [ -s "$IBSS_STICK" ] || {
     echo "Error: Missing $IBSS_STICK — run scripts/build-bootset.sh $SET first." >&2
@@ -52,6 +80,7 @@ WORK_BLD="$(mktemp -d "${TMPDIR:-/tmp}/usbliter8-stick-bld.XXXXXX")"
 trap 'rm -rf "$WORK_SRC" "$WORK_IMG" "$WORK_BLD"' EXIT
 
 git -C "$UPSTREAM_SRC" archive "$USBLITER8_STICK_COMMIT" | tar -C "$WORK_SRC" -xf -
+rp2350_add_boards "$WORK_SRC"
 cp "$IBSS_STICK" "$WORK_IMG/iBSS.patched.raw"
 echo "[*] usbliter8-t8027 stick base commit: $USBLITER8_STICK_COMMIT"
 
@@ -96,11 +125,13 @@ old_libs = """target_link_libraries(usbliter8
 )"""
 new_libs = """target_link_libraries(usbliter8
     pico_stdlib
-    pico_status_led
     hardware_flash
     hardware_pwm
     pio_usb
-)"""
+)
+if (PICO_BOARD STREQUAL "waveshare_rp2350_usb_a" OR PICO_BOARD STREQUAL "waveshare_rp2350_zero")
+    target_link_libraries(usbliter8 pico_status_led)
+endif()"""
 assert old_libs in csrc, "Could not match target_link_libraries in CMakeLists.txt"
 cmake_p.write_text(csrc.replace(old_libs, new_libs, 1))
 
@@ -168,7 +199,7 @@ boot_p.write_text(bsrc)
 
 # 3c. main.c, passthrough.c, led.h, led.c, usb.c:
 #     - Persistent dual-mode (Stick Mode = AMBER, Dev Passthrough Mode = MAGENTA), toggled by pressing BOOT button
-#       and persisted in the last 4 KiB flash sector (0x1FF000) via pico_flash / SRAM core1 park.
+#       and persisted in the last 4 KiB flash sector (PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE) via SRAM core1 park.
 #     - Continuous DFU listening (never trapped in passthrough on booted iPadOS/macOS 05ac:12ab).
 #     - Fast auto-rearm + 7.5s HW watchdog on LED_STATE_RUNNING only.
 msrc = main_p.read_text()
@@ -650,9 +681,109 @@ new_states = """        case LED_STATE_RUNNING: {
             break;
         }"""
 assert old_states in lsrc, "Could not match LED states in led.c"
-led_p.write_text(lsrc.replace(old_states, new_states, 1))
+lsrc = lsrc.replace(old_states, new_states, 1)
+
+old_single = """        case LED_STATE_RUNNING: {
+            led_set_breathing(false);
+            led_set_blinking(100);
+            break;
+        }
+
+        case LED_STATE_SUCCESS: {
+            led_set_blinking(0);
+            led_toggle(ENABLED);
+            break;
+        }
+
+        case LED_STATE_ERROR: {
+            led_set_blinking(0);
+            led_toggle(DISABLED);
+            break;
+        }"""
+new_single = """        case LED_STATE_RUNNING: {
+            led_set_breathing(false);
+            led_set_blinking(100);
+            watchdog_enable(7500, true);
+            break;
+        }
+
+        case LED_STATE_SUCCESS: {
+            watchdog_disable();
+            led_set_blinking(0);
+            led_toggle(ENABLED);
+            break;
+        }
+
+        case LED_STATE_ERROR: {
+            watchdog_disable();
+            led_set_blinking(0);
+            led_toggle(DISABLED);
+            break;
+        }
+
+        case LED_STATE_SENDING: {
+            watchdog_disable();
+            led_set_breathing(false);
+            led_set_blinking(50);
+            break;
+        }
+
+        case LED_STATE_DEV_BOOTING: {
+            watchdog_disable();
+            led_set_breathing(false);
+            led_set_blinking(200);
+            break;
+        }
+
+        case LED_STATE_DEV_IDLE: {
+            watchdog_disable();
+            led_set_breathing(false);
+            led_set_blinking(500);
+            break;
+        }"""
+assert old_single in lsrc, "Could not match LED_SINGLE_COLOR states in led.c"
+lsrc = lsrc.replace(old_single, new_single, 1)
+
+old_none = """#else
+
+void led_init(void) {
+}
+
+void led_set_state(int state) {
+}
+
+#endif"""
+new_none = """#else
+
+void led_init(void) {
+}
+
+void led_set_state(int state) {
+    switch (state) {
+        case LED_STATE_RUNNING:
+            watchdog_enable(7500, true);
+            break;
+        case LED_STATE_SUCCESS:
+        case LED_STATE_ERROR:
+        case LED_STATE_SENDING:
+        case LED_STATE_DEV_BOOTING:
+        case LED_STATE_DEV_IDLE:
+            watchdog_disable();
+            break;
+        default:
+            break;
+    }
+}
+
+#endif"""
+assert old_none in lsrc, "Could not match no-LED fallback in led.c"
+led_p.write_text(lsrc.replace(old_none, new_none, 1))
 print("[*] Patched dual-mode stick firmware sources (BOOT-toggle persisted in flash + NVMe fsboot + fast auto-rearm)")
 PY
+
+# 3d. BOOT tap = LED guide for button DFU, BOOT 3 s = mode toggle; power-cut step for boards with USBLITER8_STICK_REPLUG
+patch -d "$WORK_SRC" -p1 -s --no-backup-if-mismatch < "$REPO/scripts/rp2350-stick-dfu-guide.patch"
+echo "[*] Added the LED guide for button DFU"
 
 # 4. Locate Pico SDK 2.2.0, pinned Arm GNU Toolchain 15.2.rel1, and xz
 command -v xz >/dev/null 2>&1 || {
@@ -676,7 +807,7 @@ fi
 
 if [ ! -f "${PICO_SDK_PATH:-}/pico_sdk_init.cmake" ] || [ ! -x "${TOOLCHAIN:-}/bin/arm-none-eabi-gcc" ]; then
     echo "[*] Pico SDK 2.2.0 or pinned Arm GCC ${ARM_GCC_VER} not cached yet — bootstrapping via scripts/build-rp2350.sh..."
-    "$REPO/scripts/build-rp2350.sh"
+    "$REPO/scripts/build-rp2350.sh" --board "$RP2350_BOARD"
     for cand in "$SRC_ROOT/pico-sdk" "$HOME/pico-sdk"; do
         [ -f "$cand/pico_sdk_init.cmake" ] && { PICO_SDK_PATH="$cand"; break; }
     done
@@ -695,14 +826,17 @@ if [[ "$GCC_VER_STR" != *"15.2"* ]] && [ "${ALLOW_UNVERIFIED_GCC:-0}" != "1" ]; 
     exit 1
 fi
 
-# 5. Build stick UF2s (vdm & fallback layouts) and verify < 2 MiB flash limit
+# 5. Build stick UF2s (vdm & fallback layouts) and verify < board flash limit
+FLASH_SZ="$(rp2350_validate_sdk_board "$PICO_SDK_PATH" "$RP2350_PICO_BOARD")"
+MAX_SZ=$(( FLASH_SZ - 4096 ))
 for pair in "vdm:1" "fallback:0"; do
     tag="${pair%%:*}"
     lay="${pair#*:}"
     bdir="$WORK_BLD/$tag"
-    echo "[*] Building usbliter8-t8027 macOS NVMe stick firmware ($tag, T8027_RELAY_DFU_LAYOUT=$lay)..."
+    echo "[*] Building usbliter8-t8027 macOS NVMe stick firmware ($RP2350_BOARD, $tag, T8027_RELAY_DFU_LAYOUT=$lay)..."
     cmake -S "$WORK_SRC" -B "$bdir" -G Ninja \
-        -DPICO_BOARD=waveshare_rp2350_usb_a \
+        -DPICO_BOARD="$RP2350_PICO_BOARD" \
+        -DUSBLITER8_BOARD="$RP2350_USBLITER8_BOARD" \
         -DPICO_SDK_PATH="$PICO_SDK_PATH" \
         -DPICO_TOOLCHAIN_PATH="$TOOLCHAIN" \
         -DUSBLITER8_RP2350_SYS_KHZ=264000 \
@@ -712,16 +846,15 @@ for pair in "vdm:1" "fallback:0"; do
         -DREDISCOVER_ATTEMPTS=4 \
         -DT8027_RELAY_DFU_LAYOUT="$lay"
     cmake --build "$bdir" -j8
-    BIN_SZ="$(stat -f%z "$bdir/usbliter8.bin")"
-    MAX_SZ=$(( 2097152 - 4096 ))
+    BIN_SZ="$(stat -f%z "$bdir/usbliter8.bin" 2>/dev/null || stat -c%s "$bdir/usbliter8.bin")"
     echo "[*] Binary size ($tag): $BIN_SZ bytes / $MAX_SZ bytes ($(( MAX_SZ - BIN_SZ )) bytes free before 4 KiB mode sector)"
     if [ "$BIN_SZ" -gt "$MAX_SZ" ]; then
-        echo "Error: Stick binary ($BIN_SZ B) overlaps 4 KiB persistent mode sector at 0x1FF000!" >&2
+        printf 'Error: Stick binary (%s B) overlaps 4 KiB persistent mode sector at 0x%x!\n' "$BIN_SZ" "$MAX_SZ" >&2
         exit 1
     fi
-    cp "$bdir/usbliter8.uf2" "$OUT/usbliter8.waveshare_rp2350_usb_a.stick264.${tag}.uf2"
+    cp "$bdir/usbliter8.uf2" "$OUT/usbliter8.${RP2350_BOARD}.stick264.${tag}.uf2"
 done
 
-echo "[OK] Built standalone macOS RP2350 stick UF2s:"
-ls -lh "$OUT"/usbliter8.waveshare_rp2350_usb_a.stick264.*.uf2
-shasum -a 256 "$OUT"/usbliter8.waveshare_rp2350_usb_a.stick264.*.uf2
+echo "[OK] Built standalone macOS RP2350 stick UF2s (board=$RP2350_BOARD):"
+ls -lh "$OUT"/usbliter8."${RP2350_BOARD}".stick264.*.uf2
+shasum -a 256 "$OUT"/usbliter8."${RP2350_BOARD}".stick264.*.uf2

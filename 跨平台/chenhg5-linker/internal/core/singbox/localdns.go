@@ -17,6 +17,8 @@ import (
 	"github.com/sagernet/sing-box/option"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+
+	"github.com/chenhg5/linker/internal/core"
 )
 
 // LocalDNS is implemented by a platform whose "local" DNS server Linker
@@ -83,6 +85,8 @@ func (l *localDNS) dial(ctx context.Context, network string, server netip.AddrPo
 // Exchange asks the network's DNS servers in turn: over UDP, and again
 // over TCP when the answer was cut short.
 func (l *localDNS) Exchange(ctx context.Context, msg *dns.Msg) (*dns.Msg, error) {
+	start := time.Now()
+	defer func() { core.DNSTimerFrom(l.ctx).Record(time.Since(start)) }()
 	servers, err := l.waitServers(ctx)
 	if err != nil {
 		return nil, err

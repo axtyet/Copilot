@@ -15,6 +15,7 @@ import (
 	C "github.com/sagernet/sing-box/constant"
 	sbdns "github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/dns/transport"
+	"github.com/sagernet/sing-box/dns/transport/local"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
@@ -61,6 +62,21 @@ func boxContext(ctx context.Context, localDNS LocalDNS) context.Context {
 		sbdns.RegisterTransport[option.LocalDNSServerOptions](dnsTransports, C.DNSTypeLocal,
 			func(ctx context.Context, logger log.ContextLogger, tag string, options option.LocalDNSServerOptions) (adapter.DNSTransport, error) {
 				return newLocalDNS(ctx, logger, tag, options, localDNS)
+			})
+	} else {
+		// sing-box's own, its lookups timed for the samples (perf.go).
+		sbdns.RegisterTransport[option.LocalDNSServerOptions](dnsTransports, C.DNSTypeLocal,
+			func(ctx context.Context, logger log.ContextLogger, tag string, options option.LocalDNSServerOptions) (adapter.DNSTransport, error) {
+				t, err := local.NewTransport(ctx, logger, tag, options)
+				if err != nil {
+					return nil, err
+				}
+				if lt, ok := t.(*local.Transport); ok {
+					if timer := core.DNSTimerFrom(ctx); timer != nil {
+						return &timedLocal{Transport: lt, timer: timer}, nil
+					}
+				}
+				return t, nil
 			})
 	}
 	endpoints := include.EndpointRegistry()

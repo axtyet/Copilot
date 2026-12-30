@@ -1,11 +1,12 @@
+import CFNetwork
+import Darwin
 import Foundation
 import Security
-import Network
 
 /// TLS client identity for classic ATC, built from the pairing record's
 /// HostCertificate / HostPrivateKey (same approach as WQGuard/iTimer).
 enum LegacyTLS {
-    static func makeOptions(pairingData: Data) throws -> NWProtocolTLS.Options {
+    private static func makeIdentity(pairingData: Data) throws -> SecIdentity {
         guard let plist = (try? PropertyListSerialization.propertyList(from: pairingData, options: [], format: nil)) as? [String: Any],
               let certRaw = plist["HostCertificate"] as? Data,
               let keyRaw = plist["HostPrivateKey"] as? Data else {
@@ -23,75 +24,79 @@ enum LegacyTLS {
                 ?? SecKeyCreateWithData(keyRaw as CFData, ec as CFDictionary, nil) else {
             throw NSError(domain: "LegacyTLS", code: 3, userInfo: [NSLocalizedDescriptionKey: "HostPrivateKey 格式无法识别"])
         }
-        let identity = try importIdentity(certificate: cert, privateKey: key)
-        guard let nwIdentity = sec_identity_create(identity) else {
-            throw NSError(domain: "LegacyTLS", code: 4, userInfo: [NSLocalizedDescriptionKey: "无法创建 TLS identity"])
-        }
-        let tls = NWProtocolTLS.Options()
-        let sec = tls.securityProtocolOptions
-        sec_protocol_options_set_local_identity(sec, nwIdentity)
-        sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
-        sec_protocol_options_set_verify_block(sec, { _, trust, done in
-            let secTrust = sec_trust_copy_ref(trust).takeRetainedValue()
-            // Classic ATC uses the pairing record's device certificate; accept the
-            // device chain when it differs from our host certificate.
-            if let chain = SecTrustCopyCertificateChain(secTrust) as? [SecCertificate], let leaf = chain.first {
-                let leafDER = SecCertificateCopyData(leaf) as Data
-                let hostDER = SecCertificateCopyData(cert) as Data
-                done(leafDER != hostDER)
-            } else {
-                done(false)
-            }
-        }, DispatchQueue(label: "fpsync.legacy.tlsverify"))
-        return tls
+        return try importIdentity(certificate: cert, privateKey: key)
     }
 
     static func connect(host: String, port: UInt16, pairingData: Data,
                         log: @escaping (String) -> Void) throws -> AtcConnection {
-        let options = try makeOptions(pairingData: pairingData)
-        let tcp = NWProtocolTCP.Options()
-        tcp.connectionTimeout = 5
-        let params = NWParameters(tls: options, tcp: tcp)
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-            throw NSError(domain: "LegacyTLS", code: 8, userInfo: [NSLocalizedDescriptionKey: "无效端口"])
-        }
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
-        let queue = DispatchQueue(label: "fpsync.legacy.tls")
-        let sema = DispatchSemaphore(value: 0)
-        var ready = false
-        connection.stateUpdateHandler = { state in
-            switch state {
-            case .ready: ready = true; sema.signal()
-            case .failed, .waiting, .cancelled: sema.signal()
-            default: break
-            }
-        }
-        connection.start(queue: queue)
-        if sema.wait(timeout: .now() + 6.0) == .timedOut || !ready {
-            connection.cancel()
+        // Same loopback path as the plain classic sockets: the socket is bound
+        // to the utun that reaches 10.7.0.1, so iOS 15/16's Wi-Fi gateway route
+        // for the peer cannot win.
+        guard let opened = LoopbackRoute.openConnection(host: host, port: port, timeout: 5) else {
             throw NSError(domain: "LegacyTLS", code: 9, userInfo: [NSLocalizedDescriptionKey: "TLS ATC 连接失败"])
         }
+        let fd = opened.fd
+        // Reads must outlast the ATC handshake deadline (30 s): an idle device
+        // is then reported by the ConnectionWatchdog, not by a premature empty
+        // read (which used to look like "no more data" after 8 s).
+        var readTimeout = timeval(tv_sec: 25, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &readTimeout, socklen_t(MemoryLayout<timeval>.size))
+        var writeTimeout = timeval(tv_sec: 15, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &writeTimeout, socklen_t(MemoryLayout<timeval>.size))
+
+        let identity = try makeIdentity(pairingData: pairingData)
+
+        var readRef: Unmanaged<CFReadStream>?
+        var writeRef: Unmanaged<CFWriteStream>?
+        CFStreamCreatePairWithSocket(kCFAllocatorDefault, fd, &readRef, &writeRef)
+        guard let readRef, let writeRef else {
+            close(fd)
+            throw NSError(domain: "LegacyTLS", code: 10, userInfo: [NSLocalizedDescriptionKey: "创建 TLS 流失败"])
+        }
+        let readStream = readRef.takeRetainedValue()
+        let writeStream = writeRef.takeRetainedValue()
+
+        // Classic ATC uses the pairing record's device certificate; accept the
+        // device chain (same contract as the previous NWConnection verify block).
+        let settings: [CFString: Any] = [
+            kCFStreamSSLCertificates: [identity] as CFArray,
+            kCFStreamSSLIsServer: kCFBooleanFalse as Any,
+            kCFStreamSSLValidatesCertificateChain: kCFBooleanFalse as Any,
+        ]
+        let sslKey = CFStreamPropertyKey(rawValue: kCFStreamPropertySSLSettings)
+        CFReadStreamSetProperty(readStream, sslKey, settings as CFDictionary)
+        CFWriteStreamSetProperty(writeStream, sslKey, settings as CFDictionary)
+
+        guard CFReadStreamOpen(readStream), CFWriteStreamOpen(writeStream) else {
+            CFReadStreamClose(readStream)
+            CFWriteStreamClose(writeStream)
+            throw NSError(domain: "LegacyTLS", code: 11, userInfo: [NSLocalizedDescriptionKey: "TLS ATC 流打开失败"])
+        }
+
         let channel = AtcConnection(
             readChunk: {
-                let s = DispatchSemaphore(value: 0)
-                var out: Data?
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
-                    out = data; s.signal()
-                }
-                if s.wait(timeout: .now() + 8) == .timedOut { return nil }
-                return out
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                let n = CFReadStreamRead(readStream, &buffer, buffer.count)
+                if n > 0 { return Data(buffer[0..<n]) }
+                return nil
             },
             writeChunk: { data in
-                let s = DispatchSemaphore(value: 0)
-                var errText: String?
-                connection.send(content: data, completion: .contentProcessed { err in
-                    if let err { errText = "\(err)" }
-                    s.signal()
-                })
-                if s.wait(timeout: .now() + 8) == .timedOut { return "TLS send timeout" }
-                return errText
+                let bytes = [UInt8](data)
+                var sent = 0
+                while sent < bytes.count {
+                    let written = bytes.withUnsafeBufferPointer { buf -> CFIndex in
+                        guard let base = buf.baseAddress else { return 0 }
+                        return CFWriteStreamWrite(writeStream, base + sent, bytes.count - sent)
+                    }
+                    if written <= 0 { return "TLS send timeout" }
+                    sent += written
+                }
+                return nil
             },
-            closeTransport: { connection.cancel() },
+            closeTransport: {
+                CFReadStreamClose(readStream)
+                CFWriteStreamClose(writeStream)
+            },
             log: log)
         return channel
     }

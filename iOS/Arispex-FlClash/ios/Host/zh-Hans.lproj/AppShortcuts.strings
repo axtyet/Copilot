@@ -1,0 +1,4 @@
+"Switch ${applicationName}" = "开关 ${applicationName}";
+"${action} ${applicationName} VPN" = "${action} ${applicationName} VPN";
+"Set ${applicationName} mode" = "切换 ${applicationName} 出站模式";
+"Set ${applicationName} to ${mode}" = "将 ${applicationName} 切换为${mode}";

@@ -4249,8 +4249,7 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        guard !isLegadoExploreJavaScript(trimmed),
-              trimmed.contains("::") else {
+        guard LegadoSourceAdapter.isLineStyleExploreMenu(trimmed) else {
             return trimmed
         }
         return lineStyleExploreURL(from: trimmed, category: category)
@@ -4270,11 +4269,6 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
             return false
         }
         return object is [Any] || object is [String: Any]
-    }
-
-    private static func isLegadoExploreJavaScript(_ value: String) -> Bool {
-        let lowered = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return lowered.hasPrefix("@js:") || lowered.hasPrefix("<js>")
     }
 
     private static func lineStyleExploreURL(from raw: String, category: String) -> String? {

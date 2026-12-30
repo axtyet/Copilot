@@ -3,6 +3,7 @@ import Foundation
 enum Shared {
     static let messageSession = "session"
     static let messageMemory = "memory"
+    static let messageMode = "mode"
     static let noticeURL = "url"
 
     /// The Core's home, which the app and the packet tunnel both read.
@@ -21,7 +22,7 @@ enum Shared {
         return String(cString: buffer).split(separator: ",").map(String.init)
     }
 
-    private static func container() throws -> URL {
+    static func container() throws -> URL {
         let group = Bundle.main.object(forInfoDictionaryKey: "AppGroup") as? String ?? ""
         for candidate in [group] + profileGroups() {
             if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: candidate) {

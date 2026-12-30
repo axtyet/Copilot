@@ -661,6 +661,7 @@ model DailyReport {
   currentRevision   DailyReportRevision?  @relation("DailyReportCurrentRevision", fields: [currentRevisionId], references: [id], onDelete: SetNull)
   sources           DailyReportSource[]
   revisions         DailyReportRevision[] @relation("DailyReportRevisions")
+  qualityRecords    DailyQuality[]
 
   @@unique([date, timezone])
   @@index([status, date])
@@ -1024,4 +1025,74 @@ model ClusterFeedback {
 
   @@index([status, createdAt])
   @@map("cluster_feedback")
+}
+
+// Rebuildable admin projection. Publication is resolved from daily_reports at read time.
+model DailyQuality {
+  id         String @id
+  date       String
+  reportId   String?
+  revisionId String?
+  taskRunId  String?
+  outcome    String
+  totals     String
+  metadata   String
+  candidates DailyQualityCandidate[]
+  report     DailyReport? @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId])
+
+  @@index([date, id])
+  @@index([taskRunId])
+  @@map("daily_quality")
+}
+
+model DailyQualityCandidate {
+  qualityId    String
+  ordinal      Int
+  poolRank     Int?
+  snapshotRank Int?
+  number       Int?
+  itemId       String?
+  clusterId    String?
+  title        String
+  score        Float?
+  relevance    Float?
+  suggested    String?
+  stage        String
+  cited        Boolean
+  citation     String
+  crossDay     Boolean
+  evidence     String
+  quality      DailyQuality @relation(fields: [qualityId], references: [id], onDelete: Cascade)
+
+  @@id([qualityId, ordinal])
+  @@index([qualityId, stage, ordinal])
+  @@index([qualityId, crossDay, ordinal])
+  @@index([qualityId, relevance, ordinal])
+  @@map("daily_quality_candidates")
+}
+
+model ServiceAccessToken {
+  id          String    @id @default(cuid())
+  caller      String
+  name        String
+  tokenPrefix String
+  tokenHash   String    @unique
+  scopesJson  String    @default("[]")
+  expiresAt   DateTime?
+  revokedAt   DateTime?
+  lastUsedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([caller, createdAt, id])
+  @@index([revokedAt, createdAt, id])
+  @@index([revokedAt, expiresAt, id])
+  @@index([revokedAt, lastUsedAt, id])
+  @@index([revokedAt, expiresAt, createdAt, id])
+  @@index([createdAt, id])
+  @@index([expiresAt, id])
+  @@index([lastUsedAt, id])
+  @@map("service_access_tokens")
 }

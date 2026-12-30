@@ -123,11 +123,7 @@ final class DoubaoTTSProvider: TTSProvider, Sendable {
 
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
-        let (data, response) = try await urlSession.data(for: urlRequest)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw TTSServiceError.networkFailure("无效的 HTTP 响应")
-        }
+        let (data, httpResponse) = try await TTSHTTPTransport.send(urlRequest, using: urlSession)
 
         switch httpResponse.statusCode {
         case 200...299:

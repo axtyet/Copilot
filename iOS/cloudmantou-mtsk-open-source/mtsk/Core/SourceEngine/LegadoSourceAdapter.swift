@@ -562,6 +562,16 @@ enum LegadoSourceAdapter {
         return items
     }
 
+    /// A resolved URL can still contain "::" in an IPv6 host, query or request
+    /// option. Only treat the separator before the URL as a menu delimiter.
+    static func isLineStyleExploreMenu(_ trimmed: String) -> Bool {
+        guard let separator = trimmed.range(of: "::"), !isLegadoExploreJavaScript(trimmed) else {
+            return false
+        }
+        let prefix = trimmed[..<separator.lowerBound]
+        return !prefix.contains("://") && !prefix.hasPrefix("/") && !prefix.lowercased().hasPrefix("data:")
+    }
+
     static func parseExploreKinds(exploreURL: String) -> [LegadoExploreKind]? {
         let trimmed = exploreURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isLegadoExploreJavaScript(trimmed) else {
@@ -580,7 +590,7 @@ enum LegadoSourceAdapter {
             return kinds.isEmpty ? nil : kinds
         }
 
-        guard trimmed.contains("::") else {
+        guard isLineStyleExploreMenu(trimmed) else {
             return nil
         }
 
@@ -695,8 +705,7 @@ enum LegadoSourceAdapter {
         headers: [String: String]?
     ) -> [String: SourceAction]? {
         let trimmed = exploreURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isLegadoExploreJavaScript(trimmed),
-              trimmed.contains("::") else {
+        guard isLineStyleExploreMenu(trimmed) else {
             return nil
         }
 

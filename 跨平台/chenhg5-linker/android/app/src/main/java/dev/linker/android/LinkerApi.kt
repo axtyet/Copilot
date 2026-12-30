@@ -11,14 +11,19 @@ import org.json.JSONObject
  * Manager.call: no port, nothing other apps can reach.
  */
 class LinkerApi(private val manager: Manager) {
-    /** The answer's text ("" for none), or an ApiException. */
-    private suspend fun send(method: String, path: String, body: JSONObject?): String =
+    /** The answer's bytes, or an ApiException. */
+    private suspend fun sendBytes(method: String, path: String, body: JSONObject?): ByteArray =
         withContext(Dispatchers.IO) {
             val r = manager.call(method, path, body?.toString()?.toByteArray())
-            val text = String(r.body)
-            if (r.status !in 200..299) throw apiError(r.status.toInt(), text)
-            text
+            if (r.status !in 200..299) throw apiError(r.status.toInt(), String(r.body))
+            r.body
         }
+
+    /** The answer's text ("" for none), or an ApiException. */
+    private suspend fun send(method: String, path: String, body: JSONObject?): String = String(sendBytes(method, path, body))
+
+    /** The problem report as a zip, with no secret in it. */
+    suspend fun report(): ByteArray = sendBytes("GET", "/v1/diagnostics?format=zip", null)
 
     private suspend fun call(method: String, path: String, body: JSONObject? = null): JSONObject =
         send(method, path, body).let { if (it.isEmpty()) JSONObject() else JSONObject(it) }

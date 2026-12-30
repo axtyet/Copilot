@@ -16,6 +16,8 @@ enum SiteManagerTableMetrics {
 struct SiteManagerTableView: UIViewRepresentable {
     let sections: [SiteManagerSectionModel]
     let isEditingList: Bool
+    /// 手动排序态：UIKit editing + 拖动手柄，只许分区内拖动。
+    var isSortingList: Bool = false
     let selectedSourceIDs: Set<String>
     let pinnedTopIDs: Set<String>
     /// 日常搜索连续失败的书源，启用中的行在标题后标「搜索屡次失败」。
@@ -38,6 +40,8 @@ struct SiteManagerTableView: UIViewRepresentable {
     let onShare: (SourceSummary) -> Void
     let onDelete: (SourceSummary) -> Void
     let onToggleSelection: (SourceSummary) -> Void
+    /// 拖动落手：回调拖动后的全部分区 id 表（顺序与 sections 对齐）。
+    var onMove: (([[String]]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -72,6 +76,14 @@ struct SiteManagerTableView: UIViewRepresentable {
     func updateUIView(_ tableView: UITableView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        if tableView.isEditing != isSortingList {
+            tableView.setEditing(isSortingList, animated: true)
+        }
+        // 拖动进行中整表刷新会打断拖拽：先不应用新快照，落手后
+        // moveRowAt 回调触发的下一次更新再同步。
+        if tableView.hasActiveDrag {
+            return
+        }
         // iOS 16 不再靠 .id 重建整树，UIKit 表格需在此检测主题变化后局部重取色。
         let skinID = Self.currentSkinID
         if coordinator.appliedSkinID != skinID {
@@ -85,7 +97,15 @@ struct SiteManagerTableView: UIViewRepresentable {
         }
         let snapshot = RenderSnapshot(self)
         if coordinator.renderSnapshot != snapshot {
-            let structureChanged = coordinator.renderSnapshot?.sections.map { $0.rows.map(\.id) } != snapshot.sections.map { $0.rows.map(\.id) }
+            let snapshotIDs = snapshot.sections.map { $0.rows.map(\.id) }
+            // 落手后 VM 乐观重排回写的新序与表格本地序相同：只同步快照，
+            // 不 reloadData，避免闪烁与滚动位置丢失。
+            if coordinator.localSectionIDs == snapshotIDs {
+                coordinator.renderSnapshot = snapshot
+                coordinator.refreshVisibleCells(in: tableView)
+            } else {
+            coordinator.localSectionIDs = nil
+            let structureChanged = coordinator.renderSnapshot?.sections.map { $0.rows.map(\.id) } != snapshotIDs
                 || coordinator.renderSnapshot?.sections.map(\.title) != snapshot.sections.map(\.title)
             coordinator.renderSnapshot = snapshot
             // 关闭隐式动画：长按菜单收起、进入编辑态时整表 reloadData 配 SwiftUI 过渡动画会让其他行整行闪没再出现；
@@ -97,6 +117,7 @@ struct SiteManagerTableView: UIViewRepresentable {
                 } else {
                     coordinator.refreshVisibleCells(in: tableView)
                 }
+            }
             }
         }
         if let request = scrollRequest, coordinator.lastScrollRequestID != request.id {
@@ -122,6 +143,7 @@ struct SiteManagerTableView: UIViewRepresentable {
         }
         let sections: [Section]
         let editing: Bool
+        let sorting: Bool
         let selected: Set<String>
         let reservesIndexSpace: Bool
 
@@ -134,6 +156,7 @@ struct SiteManagerTableView: UIViewRepresentable {
                 })
             }
             editing = view.isEditingList
+            sorting = view.isSortingList
             selected = view.selectedSourceIDs
             reservesIndexSpace = view.reservesIndexSpace
         }
@@ -141,6 +164,9 @@ struct SiteManagerTableView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
         var parent: SiteManagerTableView
+        /// 拖动落手后的本地分区序：VM 回写同序时据此跳过 reloadData；
+        /// 外部数据变化（新快照序不同）时清掉，以数据为准。
+        fileprivate var localSectionIDs: [[String]]?
         fileprivate var renderSnapshot: RenderSnapshot?
         fileprivate var appliedSkinID: String?
         fileprivate var lastScrollRequestID: UUID?
@@ -175,7 +201,8 @@ struct SiteManagerTableView: UIViewRepresentable {
             cell.configure(
                 with: source, isEditing: parent.isEditingList, isSelected: parent.selectedSourceIDs.contains(source.id),
                 isSearchFailing: parent.searchFailingAliases.contains(source.alias), isNew: parent.newlyImportedAliases.contains(source.id),
-                reservesIndexSpace: parent.reservesIndexSpace, showsToggle: !parent.isEditingList && parent.onToggleEnabled != nil
+                reservesIndexSpace: parent.reservesIndexSpace,
+                showsToggle: !parent.isEditingList && !parent.isSortingList && parent.onToggleEnabled != nil
             )
         }
 
@@ -252,6 +279,8 @@ struct SiteManagerTableView: UIViewRepresentable {
 
         func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
             tableView.deselectRow(at: indexPath, animated: true)
+            // 排序态点行不进详情、不勾选，只拖动。
+            guard !parent.isSortingList else { return }
             guard indexPath.section < parent.sections.count,
                   indexPath.row < parent.sections[indexPath.section].sources.count else { return }
             let source = parent.sections[indexPath.section].sources[indexPath.row]
@@ -263,13 +292,60 @@ struct SiteManagerTableView: UIViewRepresentable {
             }
         }
 
+        // MARK: - Manual Reorder
+
+        func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
+            parent.isSortingList
+        }
+
+        func tableView(
+            _ tableView: UITableView,
+            editingStyleForRowAt indexPath: IndexPath
+        ) -> UITableViewCell.EditingStyle {
+            .none
+        }
+
+        func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool {
+            false
+        }
+
+        /// 跨区拖动意味着改置顶/改类型，不是排序：目标钳制回源分区。
+        func tableView(
+            _ tableView: UITableView,
+            targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath,
+            toProposedIndexPath proposedDestinationIndexPath: IndexPath
+        ) -> IndexPath {
+            guard proposedDestinationIndexPath.section != sourceIndexPath.section else {
+                return proposedDestinationIndexPath
+            }
+            let lastRow = max(tableView.numberOfRows(inSection: sourceIndexPath.section) - 1, 0)
+            let row = proposedDestinationIndexPath.section < sourceIndexPath.section ? 0 : lastRow
+            return IndexPath(row: row, section: sourceIndexPath.section)
+        }
+
+        func tableView(
+            _ tableView: UITableView,
+            moveRowAt sourceIndexPath: IndexPath,
+            to destinationIndexPath: IndexPath
+        ) {
+            let base = localSectionIDs ?? parent.sections.map { $0.sources.map(\.id) }
+            let moved = SourceManualOrderPolicy.movedSectionIDs(
+                base,
+                fromSection: sourceIndexPath.section, fromRow: sourceIndexPath.row,
+                toSection: destinationIndexPath.section, toRow: destinationIndexPath.row
+            )
+            localSectionIDs = moved
+            guard moved != base else { return }
+            parent.onMove?(moved)
+        }
+
         // MARK: - Trailing Swipe Actions
 
         func tableView(
             _ tableView: UITableView,
             trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
         ) -> UISwipeActionsConfiguration? {
-            if parent.isEditingList { return nil }
+            if parent.isEditingList || parent.isSortingList { return nil }
             guard indexPath.section < parent.sections.count,
                   indexPath.row < parent.sections[indexPath.section].sources.count else { return nil }
             let source = parent.sections[indexPath.section].sources[indexPath.row]
@@ -293,7 +369,7 @@ struct SiteManagerTableView: UIViewRepresentable {
             contextMenuConfigurationForRowAt indexPath: IndexPath,
             point: CGPoint
         ) -> UIContextMenuConfiguration? {
-            guard !parent.isEditingList,
+            guard !parent.isEditingList, !parent.isSortingList,
                   indexPath.section < parent.sections.count,
                   indexPath.row < parent.sections[indexPath.section].sources.count else { return nil }
             let source = parent.sections[indexPath.section].sources[indexPath.row]

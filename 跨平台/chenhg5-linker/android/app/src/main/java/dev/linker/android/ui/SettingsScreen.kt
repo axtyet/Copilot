@@ -54,6 +54,7 @@ import dev.linker.android.Plan
 import dev.linker.android.R
 import dev.linker.android.SCOPE_ALL
 import dev.linker.android.SCOPE_SUB
+import dev.linker.android.Report
 import dev.linker.android.Subscription
 import dev.linker.android.Update
 import dev.linker.android.orphanScopes
@@ -90,6 +91,7 @@ fun SettingsScreen(
     val c = linkerColors
     var dialog by remember { mutableStateOf<Dialog?>(null) }
     var adding by remember { mutableStateOf<AddLines?>(null) }
+    var sharing by remember { mutableStateOf(false) }
     // The subscription its row's button is updating: the button spins.
     var updating by remember { mutableStateOf<String?>(null) }
     // A subpage: rules or modules.
@@ -242,6 +244,19 @@ fun SettingsScreen(
                 UpdateRows(u, state)
             }
             RowDivider(0.dp)
+            NavRow(stringResource(R.string.report_title), stringResource(R.string.report_hint), icon = R.drawable.lc_clipboard_paste) {
+                if (!sharing) {
+                    sharing = true
+                    scope.launch {
+                        state.run { report() }?.let { zip ->
+                            runCatching { context.startActivity(Report.share(context, zip)) }
+                                .onFailure { Toasts.fail(it.message ?: it.javaClass.simpleName) }
+                        }
+                        sharing = false
+                    }
+                }
+            }
+            RowDivider(50.dp)
             NavRow(stringResource(R.string.about_source), icon = R.drawable.lc_link) {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SOURCE_URL)))
             }

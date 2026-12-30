@@ -14,7 +14,7 @@ enum BookWorldRequestPriority: Equatable, Sendable {
 
 struct FetchSourceBookWorldUseCase {
     private let sourceRepository: SourceRepositoryProtocol
-    private let runner: SourceActionRunning
+    private let workflow: SourceReadingWorkflow
     private let requestCoordinator: BookWorldRequestCoordinator
     private let requestTimeout: TimeInterval
     private let maxAutomaticFallbackCandidates = 2
@@ -28,7 +28,7 @@ struct FetchSourceBookWorldUseCase {
         requestTimeout: TimeInterval = 8
     ) {
         self.sourceRepository = sourceRepository
-        self.runner = runner
+        self.workflow = SourceReadingWorkflow(runner: runner)
         self.requestCoordinator = requestCoordinator
         self.requestTimeout = requestTimeout
     }
@@ -208,7 +208,7 @@ struct FetchSourceBookWorldUseCase {
         do {
             let timeout = requestTimeout(for: candidate, action: candidateActionOverride ?? candidate.normalized.bookWorld[entry.actionKey])
             let (items, report) = try await withBookWorldRequestTimeout(seconds: timeout) {
-                try await runner.runBookWorld(
+                try await workflow.discovery(
                     source: candidate.normalized,
                     category: entry.actionKey,
                     filterKey: entry.filterKey,

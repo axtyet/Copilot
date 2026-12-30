@@ -314,6 +314,10 @@ struct LocalBackupArchivePayload: Codable, Sendable {
     var layoutPresetsSettings: [BackupSettingRecord]?
     var readingColors: BackupReadingColorsPayload?
     var sources: [StoredSource]?
+    /// 书源手动排序元数据：真正手动排序过时按手动顺序列出 alias；
+    /// 未手动排序（custom_order 全 0）或旧备份无此字段时为 nil，
+    /// 恢复走原有语义，不把备份数组序固化为手动顺序。
+    var sourceManualOrder: [String]?
     var searchHistory: [String]?
     var rssSubscriptions: BackupRSSSubscriptionsPayload?
     var rssArticles: BackupRSSArticlesPayload?

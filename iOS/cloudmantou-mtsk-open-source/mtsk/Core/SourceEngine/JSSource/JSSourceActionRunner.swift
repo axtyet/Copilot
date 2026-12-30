@@ -7,7 +7,7 @@
 //  契约：docs/LEGADO_MAINJS_CONTRACT.md 第 5 节。
 //
 //  这是一个装饰器（先例：`SourceLoginRejectionObservingRunner`），不改任何冻结文件。
-//  还不支持的能力：批量正文、段评、登录界面 V2；`runChapterReviews` 返回空结果。
+//  段评摘要与详情由 JSParagraphReviews 负责，-1 对应章评。
 //
 
 import Foundation
@@ -300,8 +300,18 @@ struct JSSourceActionRunner: SourceActionRunning, SearchKeywordPrefilterConfigur
             chapter: scriptChapter
         )
         let text = try JSSourceMarshaller.requiredText(result, function: "getContent")
-        let raw = try JSSourceMarshaller.validateContent(text, isVolume: false)
-        // 与声明式路径一致：净化规则作用在清洗后的正文上，原文保持不变。
+        var raw = try JSSourceMarshaller.validateContent(text, isVolume: false)
+        // 只对明确的漫画来源转换 JS 图片清单。文本中的 JSON 示例及已有 HTML 保持原样。
+        let first = raw.first { !$0.isWhitespace }
+        if first == "[" || first == "{" {
+            let runtimeKind = await BookRuntimeKindStore.shared.automaticSourceType(
+                sourceID: source.alias, urls: [state.bookUrl, state.tocUrl]
+            )
+            let kind = runtimeKind ?? BookRuntimeKindStore.sourceType(fromBookType: book["type"]) ?? legado.sourceTypeString
+            if kind == "comic", let images = XBSMediaContent.comicHTML(from: raw, host: inputURL, syntax: .extended) {
+                raw = images
+            }
+        }
         let clean = LegadoContentPostProcessor.applyGlobalReplaceRules(raw)
         let content = ChapterContentModel(
             sourceID: source.alias, title: chapterTitle, rawContent: raw, cleanContent: clean,
@@ -319,16 +329,57 @@ struct JSSourceActionRunner: SourceActionRunning, SearchKeywordPrefilterConfigur
         title: String?,
         nextChapterURL: String?
     ) async throws -> ([LegadoChapterReviewItem], SourceRunReport) {
+        let chapter = ParagraphReviewChapter(url: chapterURL, title: title ?? "", index: 0, book: [:],
+                                             variables: [:], nextChapterURL: nextChapterURL)
+        return try await runChapterReviews(source: source, chapter: chapter)
+    }
+
+    func runChapterReviews(source: NormalizedBookSource, chapter: ParagraphReviewChapter)
+        async throws -> ([LegadoChapterReviewItem], SourceRunReport) {
         guard jsSource(source) != nil else {
-            return try await base.runChapterReviews(
-                source: source, chapterURL: chapterURL, title: title, nextChapterURL: nextChapterURL
-            )
+            return try await base.runChapterReviews(source: source, chapter: chapter)
         }
-        // 段评函数（getReviewSummary / Detail / Replies）暂未接入。
-        return (
-            [],
-            report(source, actionID: "chapterReviews", requestURL: chapterURL, message: "legado.js 暂不支持段评", started: Date())
+        try Task.checkCancellation()
+        let started = Date()
+        guard let provider = paragraphProvider(source) else {
+            return ([], report(source, actionID: "chapterReviews", requestURL: chapter.url,
+                               message: "JS 书源未声明段评", started: started, success: false))
+        }
+        let counts = try await provider.counts(for: chapter)
+        var items: [LegadoChapterReviewItem] = []
+        // 章评面板只读取章评。正文各段的详情要等读者点击气泡，避免整章并发请求。
+        if let title = counts.first(where: { $0.index == -1 }) {
+            let page = try await provider.reviews(for: chapter, paragraph: title, text: chapter.title, page: 1)
+            items = page.items.map {
+                let media = $0.imageURL != nil ? String(localized: "[图片]") : String(localized: "[语音]")
+                return LegadoChapterReviewItem(avatarURL: $0.avatar, content: $0.detail ?? media,
+                                               postTime: $0.time, quoteURL: nil)
+            }
+        }
+        return (items, report(source, actionID: "chapterReviews", requestURL: chapter.url,
+                              message: "legado.js reviews=\(items.count) paragraphs=\(counts.count)", started: started))
+    }
+
+    func paragraphProvider(_ source: NormalizedBookSource) -> JSParagraphReviews? {
+        guard let legado = jsSource(source), legado.mayProvideJSReviews else { return nil }
+        return JSParagraphReviews(reviewSourceID: source.alias, source: legado, runner: self)
+    }
+
+    func reviewCall(_ function: String, source: LegadoBookSource, chapter: ParagraphReviewChapter,
+                    arguments: [JSSourceEngine.Argument]) async throws -> JSSourceEngine.CallResult {
+        try Task.checkCancellation()
+        let state = initialBook(from: chapter.book, inputURL: chapter.url)
+        let book = scriptBookContext(source, book: chapter.book, state: state)
+        var fields = ["url": chapter.url, "chapterUrl": chapter.url, "title": chapter.title,
+                      "index": String(chapter.index), "bookUrl": state.bookUrl]
+        fields["baseUrl"] = nonBlank(state.tocUrl)
+        fields["nextChapterUrl"] = chapter.nextChapterURL
+        let outcome = try await engine.callWithContext(
+            function, arguments: [.global("chapter"), .global("book")] + arguments,
+            source: source, book: book, chapter: fields, isolatedChapter: (javaScriptRuntime, chapter.variables)
         )
+        try Task.checkCancellation()
+        return outcome.result
     }
 
     // MARK: - batch content
@@ -460,13 +511,14 @@ struct JSSourceActionRunner: SourceActionRunning, SearchKeywordPrefilterConfigur
         actionID: String,
         requestURL: String? = nil,
         message: String,
-        started: Date
+        started: Date,
+        success: Bool = true
     ) -> SourceRunReport {
         SourceRunReport(
             sourceID: source.alias,
             sourceName: source.sourceName,
             actionID: actionID,
-            success: true,
+            success: success,
             runtimeEngine: Self.runtimeEngine,
             requestURL: requestURL,
             message: message,

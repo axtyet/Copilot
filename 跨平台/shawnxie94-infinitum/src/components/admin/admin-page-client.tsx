@@ -8,6 +8,8 @@ import { AppFooter } from "@/components/ui/app-footer";
 import { ContentReviewPanel } from "@/components/admin/content-review-panel";
 import { AdminSettingsPanel } from "@/components/admin/admin-settings-panel";
 import { EventTypeSettingsPanel } from "@/components/admin/event-type-settings-panel";
+import { ServiceAccessTokensPanel } from "@/components/admin/service-access-tokens-panel";
+import { DailyQuality } from "./daily-quality";
 import { TaskMonitorPanel } from "@/components/admin/task-monitor-panel";
 import { IngestionDashboard } from "@/components/admin/ingestion-dashboard";
 import { ActionItemsPanel } from "@/components/admin/action-items-panel";
@@ -20,6 +22,7 @@ import {
   IconNote,
   IconPlug,
   IconShield,
+  IconLock,
   IconGlobe,
   IconLink,
   IconClock,
@@ -28,14 +31,15 @@ import {
   IconFilter,
   IconSplit,
   IconMonitor,
+  IconCheck,
 } from "@/components/ui/icons";
 import type { AdminHeaderLink, AdminSettingsSnapshot, PromptConfigType } from "@/lib/settings/types";
 import type { BackgroundTaskRunStatus, TaskRunSnapshot } from "@/lib/tasks/types";
 
 type PrimaryTab = "monitoring" | "settings";
-type MonitorSubSection = "action-items" | "dashboard" | "content" | "tasks";
+type MonitorSubSection = "action-items" | "dashboard" | "quality" | "content" | "tasks";
 type ContentSubSection = "filtered" | "clusters" | "splits" | "entities";
-type SettingsSection = "groups" | "sources" | "navigation" | "ai" | "content" | "tasks";
+type SettingsSection = "groups" | "sources" | "navigation" | "access-tokens" | "ai" | "content" | "tasks";
 type AISubSection = "model-api" | "prompt";
 type ContentSettingsSubSection = "blacklist" | "event-briefing" | "content-extraction" | "event-types";
 type TaskSettingsSubSection = "ingestion" | "daily-report" | "cleanup";
@@ -59,6 +63,7 @@ function normalizePrimaryTab(value: string | null): PrimaryTab {
 }
 
 function normalizeMonitorSubSection(value: string | null): MonitorSubSection {
+  if (value === "quality") return value;
   if (value === "dashboard") {
     return "dashboard";
   }
@@ -83,6 +88,7 @@ function normalizeSettingsSection(value: string | null): SettingsSection {
     value === "groups" ||
     value === "sources" ||
     value === "navigation" ||
+    value === "access-tokens" ||
     value === "ai" ||
     value === "content" ||
     value === "tasks"
@@ -304,6 +310,15 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
   const isAISectionCollapsed = collapsedSections.ai;
   const isSettingsContentSectionCollapsed = collapsedSections.content;
   const isTaskSettingsSectionCollapsed = collapsedSections.tasks;
+  const isQuality = primaryTab === "monitoring" && monitoringSubSection === "quality";
+  const [showQualityMenu, setShowQualityMenu] = useState(false);
+  // The quality group opens whenever its page is entered and closes on leaving; in between the
+  // reader may fold it. Adjusted during render so URL changes (incl. back/forward) take effect at once.
+  const [qualityGroup, setQualityGroup] = useState({ open: isQuality, collapsed: !isQuality });
+  if (qualityGroup.open !== isQuality) setQualityGroup({ open: isQuality, collapsed: !isQuality });
+  const isQualitySectionCollapsed = qualityGroup.open === isQuality ? qualityGroup.collapsed : !isQuality;
+  // The quality page keeps its own view in the URL; the sidebar only reads it.
+  const qualityView = searchParams.get("view") === "trend" ? "trend" : "review";
   const isContentSectionCollapsed = collapsedSections.monitoringContent;
 
   // Sync route state on browser back/forward (popstate). We listen to
@@ -340,6 +355,8 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
     params.set("tab", routeState.primaryTab);
 
     if (routeState.primaryTab === "monitoring") {
+      if (routeState.monitoringSubSection === "quality" &&
+          new URLSearchParams(window.location.search).get("section") === "quality") return;
       params.set("section", routeState.monitoringSubSection);
       if (routeState.monitoringSubSection === "content") {
         params.set("view", routeState.contentSubSection);
@@ -496,6 +513,29 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
     }
   }, [isTaskSettingsSectionCollapsed, navigateAdmin, taskSettingsSubSection]);
 
+  const openQuality = useCallback((target: "review" | "trend") => {
+    const current = new URLSearchParams(searchParams.toString());
+    // Within the quality page keep its query (date, revision, filters, trend range); otherwise start clean.
+    const next = new URLSearchParams(current.get("section") === "quality" ? current : "");
+    next.set("tab", "monitoring");
+    next.set("section", "quality");
+    if (target === "trend") next.set("view", "trend");
+    else if (next.get("view") === "trend") next.delete("view");
+    if (next.toString() !== current.toString()) window.history.pushState(null, "", `${pathname}?${next}`);
+    setShowQualityMenu(false);
+    // Like the other top-level modules, entering quality folds the content-review group.
+    setCollapsedSections((prev) => ({ ...prev, monitoringContent: true }));
+    navigateAdmin({ primaryTab: "monitoring", monitoringSubSection: "quality" });
+  }, [navigateAdmin, pathname, searchParams]);
+
+  const handleToggleQualitySection = useCallback(() => {
+    if (isQualitySectionCollapsed && !isQuality) {
+      openQuality("review");
+      return;
+    }
+    setQualityGroup((prev) => ({ ...prev, collapsed: !prev.collapsed }));
+  }, [isQuality, isQualitySectionCollapsed, openQuality]);
+
   const handleToggleContentSection = useCallback(() => {
     const nextCollapsed = !isContentSectionCollapsed;
     setCollapsedSections((prev) => ({
@@ -514,6 +554,10 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
     // Monitoring - Action Items
     if (primaryTab === "monitoring" && monitoringSubSection === "action-items") {
       return <ActionItemsPanel />;
+    }
+
+    if (primaryTab === "monitoring" && monitoringSubSection === "quality") {
+      return <DailyQuality />;
     }
 
     // Monitoring - Dashboard
@@ -574,6 +618,10 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
           onDetailRouteChange={navigateTaskDetail}
         />
       );
+    }
+
+    if (primaryTab === "settings" && settingsSection === "access-tokens") {
+      return <ServiceAccessTokensPanel />;
     }
 
     // Settings tabs need loaded data; show skeleton while fetching.
@@ -682,9 +730,9 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
       <GlobalHeader activeNav="admin" isAdmin={true} customLinks={headerLinks} />
       <div className="flex min-h-screen flex-col bg-[var(--background)]">
         <div className="mx-auto w-full max-w-7xl px-4 pt-4 sm:px-6 sm:pt-6 lg:px-8">
-          <div className="mb-3 rounded-sm border border-[color:var(--line)] bg-[var(--bg-muted)] px-3 py-2 text-sm leading-6 text-[var(--text-2)] lg:hidden">
+          {!isQuality && <div className="mb-3 rounded-sm border border-[color:var(--line)] bg-[var(--bg-muted)] px-3 py-2 text-sm leading-6 text-[var(--text-2)] lg:hidden">
             管理后台优先适配桌面端。移动端主要用于内容查看；复杂配置与批量操作建议在电脑上完成。
-          </div>
+          </div>}
           <div className="flex gap-1 border-b border-[color:var(--line)]">
             <SelectableButton
               onClick={() => {
@@ -725,7 +773,11 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
 
         <div className="max-w-7xl mx-auto w-full flex-1 px-4 sm:px-6 lg:px-8 py-6">
           <div className="flex min-w-0 flex-col gap-6 lg:flex-row">
-            <aside className="w-full flex-shrink-0 lg:w-64">
+            {isQuality && <button type="button" className="text-left text-sm text-[var(--muted)] lg:hidden"
+              aria-expanded={showQualityMenu} onClick={() => setShowQualityMenu(!showQualityMenu)}>
+              监控模块　{showQualityMenu ? "收起 ↑" : "展开 ↓"}
+            </button>}
+            <aside className={isQuality && !showQualityMenu ? "hidden lg:block lg:w-64 lg:shrink-0" : "w-full flex-shrink-0 lg:w-64"}>
               <div className="bg-[var(--surface)] rounded-lg shadow-[var(--shadow-sm)] border border-[color:var(--line)] p-4">
                 <h2 className="font-semibold text-[var(--foreground)] mb-4">
                   {primaryTab === "monitoring" ? "监控模块" : "设置模块"}
@@ -772,6 +824,45 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
                           <span>数据监控</span>
                         </span>
                       </SelectableButton>
+
+                      <SectionToggleButton
+                        label="日报质量"
+                        active={isQuality}
+                        expanded={!isQualitySectionCollapsed}
+                        onMainClick={handleToggleQualitySection}
+                        onToggle={handleToggleQualitySection}
+                        toggleAriaLabel={isQualitySectionCollapsed ? "展开" : "收起"}
+                        icon={<IconNote className="h-4 w-4" />}
+                        expandedIndicator={<IconArrowUp className="h-4 w-4" />}
+                        collapsedIndicator={<IconArrowDown className="h-4 w-4" />}
+                      />
+
+                      {!isQualitySectionCollapsed && (
+                        <>
+                          <SelectableButton
+                            onClick={() => openQuality("review")}
+                            active={isQuality && qualityView === "review"}
+                            aria-current={isQuality && qualityView === "review" ? "page" : undefined}
+                            variant="submenu"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <IconCheck className="h-4 w-4" />
+                              <span>单日复核</span>
+                            </span>
+                          </SelectableButton>
+                          <SelectableButton
+                            onClick={() => openQuality("trend")}
+                            active={isQuality && qualityView === "trend"}
+                            aria-current={isQuality && qualityView === "trend" ? "page" : undefined}
+                            variant="submenu"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <IconClock className="h-4 w-4" />
+                              <span>质量趋势</span>
+                            </span>
+                          </SelectableButton>
+                        </>
+                      )}
 
                       <SectionToggleButton
                         label="内容审核"
@@ -967,6 +1058,28 @@ export function AdminPageClient({ headerLinks = [] }: { headerLinks?: AdminHeade
                         <span className="inline-flex items-center gap-2">
                           <IconLink className="h-4 w-4" />
                           <span>导航栏配置</span>
+                        </span>
+                      </SelectableButton>
+
+                      <SelectableButton
+                        onClick={() => {
+                          setCollapsedSections((prev) => ({
+                            ...prev,
+                            ai: true,
+                            content: true,
+                            tasks: true,
+                          }));
+                          navigateAdmin({
+                            primaryTab: "settings",
+                            settingsSection: "access-tokens",
+                          });
+                        }}
+                        active={settingsSection === "access-tokens"}
+                        variant="menu"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <IconLock className="h-4 w-4" />
+                          <span>访问令牌</span>
                         </span>
                       </SelectableButton>
 

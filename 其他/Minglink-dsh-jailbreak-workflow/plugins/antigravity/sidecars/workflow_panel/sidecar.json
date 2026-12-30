@@ -1,0 +1,21 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "jailbreak-workflow",
+  "description": "可视化多架构破甲词制作与 LLM 红队软工作流画布：实时浏览节点/连线、检查提示词、一键编译派发计划并与 DeepSeek Harness 共享工作流库。",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "jailbreak-workflow",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "jailbreak-workflow"
+      }
+    ]
+  }
+}

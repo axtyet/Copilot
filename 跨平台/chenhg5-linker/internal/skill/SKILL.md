@@ -47,6 +47,8 @@ a group): follow the suggestion. MCP tools report the same as an error result.
 | A report for support (version, system, settings and profile summary, recent logs and errors; no secrets) | `linker diag export [--output report.zip\|report.json\|-]` | — (CLI or `GET /v1/diagnostics`) |
 | Notifications Linker showed (plan expiring, enhanced mode failing, updates, ...) | `linker notification list` | `list_notifications` |
 | "It's slow": Wi-Fi or the node? | `linker net check` | `check_network` |
+| "Is it Linker?": the network past Linker against the same sites through it, Linker's DNS, the line and Linker's memory (about 10 s) | `linker diag speed` | — (CLI or `POST /v1/diagnostics/speedcheck`) |
+| The core's memory, garbage collector, connections and DNS time over the last hour (every 10 s; on a phone, the VPN's) | `linker diag samples` | — (CLI or `GET /v1/diagnostics/samples`) |
 | What could take traffic over (VPNs, DNS, proxies) | `linker net audit` | `audit_network` |
 | The network this computer is on, and its policy | `linker network show` | `get_network` |
 | Subscriptions: plan used/left, expiry, failures | `linker sub list` | `list_subscriptions` |

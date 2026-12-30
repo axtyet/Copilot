@@ -598,8 +598,7 @@ if [ -f "$REPO/out/shims/AGXMetalA12_x86_64" ]; then
         rm -f "$A12_DST/Contents/MacOS/AGXMetalA12"
     fi
     # Sign both thin slices with the exact same identifier BEFORE lipo so XNU
-    # ubc_cs_blob_add accepts concurrent arm64e + x86_64 slices (avoids EALREADY=37)
-    # and both thin slices' CDHashes stay bit-exact with StaticTrustCache.
+    # ubc_cs_blob_add accepts concurrent arm64e + x86_64 slices (avoids EALREADY=37).
     A12_X86="$A12_DST/Contents/MacOS/AGXMetalA12.x86_64"
     cp "$REPO/out/shims/AGXMetalA12_x86_64" "$A12_X86"
     /usr/bin/codesign -f -s - -i com.apple.AGXMetalA12 --timestamp=none "$A12_ARM64E"
@@ -608,9 +607,10 @@ if [ -f "$REPO/out/shims/AGXMetalA12_x86_64" ]; then
          "$A12_ARM64E" "$A12_X86" \
          -output "$A12_DST/Contents/MacOS/AGXMetalA12"
     rm -f "$A12_ARM64E" "$A12_X86"
-else
-    /usr/bin/codesign -f -s - -i com.apple.AGXMetalA12 --timestamp=none "$A12_DST"
 fi
+# Sign the whole bundle: codesign rejects the binary inside a bundle without sealed resources.
+# StaticTrustCache takes the CDHashes of both slices from the copy in $RETAG_CACHE.
+/usr/bin/codesign -f -s - -i com.apple.AGXMetalA12 --timestamp=none "$A12_DST"
 cp "$A12_DST/Contents/MacOS/AGXMetalA12" "$RETAG_CACHE/AGXMetalA12"
 
 # Native arm64e Metal proxy daemon for Rosetta 2 x86_64 apps + sandbox allowlist.
@@ -1293,6 +1293,10 @@ cat > "$TARGET/Library/Preferences/com.apple.windowserver.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
     <key>DirectTouchEventType</key>
+    <true/>
+    <!-- Draw the pointer with the rest of the screen: its own display plane fails on every hide
+         ("failed set_cursor_surface") and showed up as a purple box on an iPad8,9 -->
+    <key>CAUseSWCursor</key>
     <true/>
 </dict>
 </plist>

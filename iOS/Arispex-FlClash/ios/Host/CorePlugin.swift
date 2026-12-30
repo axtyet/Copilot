@@ -8,6 +8,7 @@ import WidgetKit
 final class CorePlugin {
     private static let startTimeout: TimeInterval = 60
     private static let stopTimeout: TimeInterval = 15
+    private(set) static weak var current: CorePlugin?
     private let channel: FlutterMethodChannel
     private let monitor = NWPathMonitor()
     private let installer = CertificateInstaller()
@@ -23,6 +24,13 @@ final class CorePlugin {
                 }
             }
         }
+        Self.current = self
+    }
+
+    /// To an app that is open; another one looks for the mode as it opens.
+    func tellMode() {
+        BackgroundTime.take()
+        channel.invokeMethod("mode", arguments: [String: Any]())
     }
 
     private func handle(_ method: String, _ arguments: Any?) async throws -> Any? {
@@ -45,8 +53,14 @@ final class CorePlugin {
         case "setStyle": WindowStyle.set(arguments as? String)
         case "askNotifications": try await ScriptNoticeCenter.shared.ask()
         case "keepAwake": BackgroundTime.take()
+        case "takeMode":
+            guard let mode = ModeWish.app.take() else { return nil }
+            // A shortcut may have started the app, which is suspended once the shortcut is done.
+            BackgroundTime.take()
+            return mode
+        case "modeChanged": ModeWish.tunnel.drop(unless: arguments as? String)
         case "unpackData": try await RuleData.unpack(arguments)
-        case Shared.messageSession, Shared.messageMemory: return try await ask(method)
+        case Shared.messageSession, Shared.messageMemory: return try await Self.ask(method, loaded())
         default: return FlutterMethodNotImplemented
         }
         return nil
@@ -163,8 +177,8 @@ final class CorePlugin {
         }
     }
 
-    private func ask(_ message: String) async throws -> Any? {
-        guard let session = try await loaded()?.connection as? NETunnelProviderSession else {
+    static func ask(_ message: String, _ manager: NETunnelProviderManager?) async throws -> Any? {
+        guard let session = manager?.connection as? NETunnelProviderSession else {
             throw CoreError("no tunnel is configured")
         }
         let reply: Data? = try await withCheckedThrowingContinuation { continuation in

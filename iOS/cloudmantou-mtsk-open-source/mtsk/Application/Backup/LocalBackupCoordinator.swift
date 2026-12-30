@@ -923,6 +923,20 @@ final class LocalBackupCoordinator {
         }
         if selectedItems.contains(.sources) {
             payload.sources = try await sourceRepository.fetchAll()
+            // 只有真正手动排序过才写排序元数据；全 0 时留 nil，
+            // 旧备份与未排序备份恢复时都不固化数组序（fetchAll 同值按 weight ASC，
+            // 与管理页 weight DESC 展示相反）。
+            let summaries = try await sourceRepository.fetchSummaries()
+            if summaries.contains(where: { $0.customOrder != 0 }) {
+                payload.sourceManualOrder = summaries
+                    .sorted {
+                        SourceManualOrderPolicy.isOrderedBefore(
+                            (customOrder: $0.customOrder, weight: $0.weight, name: $0.name),
+                            (customOrder: $1.customOrder, weight: $1.weight, name: $1.name)
+                        )
+                    }
+                    .map(\.alias)
+            }
         }
         if selectedItems.contains(.searchHistory) {
             payload.searchHistory = fetchSearchHistoryUseCase.execute().map(\.keyword)

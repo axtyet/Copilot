@@ -1157,10 +1157,12 @@ type Network struct {
 	Known   bool             `json:"known"` // the network has been read
 	// Policy is the matching policy; Mode and Select are what it still
 	// sets (a choice made by hand on this network removes it).
-	Policy   string                  `json:"policy,omitempty"`
-	Mode     string                  `json:"mode,omitempty"`
-	Select   map[string]string       `json:"select,omitempty"`
-	Policies []profile.NetworkPolicy `json:"policies"`
+	Policy string            `json:"policy,omitempty"`
+	Mode   string            `json:"mode,omitempty"`
+	Select map[string]string `json:"select,omitempty"`
+	// Hosts are the DNS hosts the matching policy lays over dns.hosts.
+	Hosts    map[string]profile.HostValue `json:"hosts,omitempty"`
+	Policies []profile.NetworkPolicy      `json:"policies"`
 }
 
 // NetworkPolicyRequest is POST /v1/network/policies: add or replace

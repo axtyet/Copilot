@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/providers/action.dart';
 import 'package:fl_clash/providers/config.dart';
 import 'package:fl_clash/providers/database.dart';
 import 'package:fl_clash/providers/ios_tunnel.dart';
+import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/state.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -42,11 +44,18 @@ class IosTunnelManager extends ConsumerStatefulWidget {
 
 class _IosTunnelManagerState extends ConsumerState<IosTunnelManager> {
   late final AppLifecycleListener _lifecycle;
+  StreamSubscription<void>? _modes;
 
   @override
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(onStateChange: _finishEdits);
+    _modes = ref.read(iosTunnelProvider)?.modes.listen((_) => _followMode());
+    _followMode();
+    ref.listenManual(
+      patchClashConfigProvider.select((state) => state.mode),
+      (_, mode) => unawaited(globalState.safeRun(() => _tellMode(mode))),
+    );
     // Read ahead, or its switch would open as off and then turn on.
     ref.read(iosAlwaysOnProvider);
     ref.listenManual(_restartTargetProvider, (previous, next) {
@@ -68,16 +77,38 @@ class _IosTunnelManagerState extends ConsumerState<IosTunnelManager> {
 
   @override
   void dispose() {
+    unawaited(_modes?.cancel());
     _lifecycle.dispose();
     super.dispose();
   }
 
   /// iOS suspends an app soon after it is left, with the timers that hold edits.
   void _finishEdits(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed && debouncer.flushAll()) {
+    if (state != AppLifecycleState.resumed) {
+      _flushEdits();
+    }
+  }
+
+  void _flushEdits() {
+    if (debouncer.flushAll()) {
       unawaited(globalState.safeRun(_keepAwake));
     }
   }
+
+  void _followMode() => unawaited(globalState.safeRun(_takeMode));
+
+  Future<void> _takeMode() async {
+    final mode = await ref.read(iosTunnelProvider)?.takeMode();
+    if (mode == null || !mounted) return;
+    ref.read(setupActionProvider.notifier).changeMode(mode);
+    // In the background no frame comes to tell those who send and save it.
+    ref.read(updateParamsProvider);
+    ref.read(configProvider);
+    _flushEdits();
+  }
+
+  Future<void> _tellMode(Mode mode) async =>
+      ref.read(iosTunnelProvider)?.modeChanged(mode);
 
   Future<void> _keepAwake() async => ref.read(iosTunnelProvider)?.keepAwake();
 

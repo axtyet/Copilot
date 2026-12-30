@@ -85,14 +85,23 @@ final class LinkerClient {
         manager.backgroundUpdate(languages.joined(separator: ","), tell: tell, seconds: seconds)
     }
 
+    /// The problem report as a zip, with no secret in it (ProblemReport).
+    func report() throws -> Data {
+        try send("GET", "/v1/diagnostics?format=zip", body: nil)
+    }
+
     private func call<T: Decodable>(_ method: String, _ path: String, body: Data?, as type: T.Type) throws -> T {
+        try decoder.decode(T.self, from: send(method, path, body: body))
+    }
+
+    private func send(_ method: String, _ path: String, body: Data?) throws -> Data {
         let response = try manager.call(method, path: path, body: body)
         let data = response.body ?? Data()
         guard (200 ..< 300).contains(response.status) else {
             if let e = try? decoder.decode(APIError.self, from: data) { throw e }
             throw APIError(error: "http", message: "HTTP \(response.status)")
         }
-        return try decoder.decode(T.self, from: data)
+        return data
     }
 
     /// The network may have changed: Linker reads it again (network
@@ -281,6 +290,7 @@ struct RequestEntry: Decodable, Identifiable {
     var via: String?
     var active: Bool?
     var error: String?
+    var errorCode: String?
     var destIp: String?
     var destPort: String?
     var network: String?
@@ -567,6 +577,57 @@ struct RuleInfo: Decodable {
     var error: String?
     /// The override that takes this rule out of the rules in force.
     var removedBy: String?
+    var noResolve: Bool?
+}
+
+/// GET /v1/rules/types: what a rule can be made of.
+struct RuleTypes: Decodable {
+    var types: [RuleTypeInfo]
+    /// DIRECT, REJECT, groups, then lines.
+    var policies: [String]
+    var ruleSets: [String]
+}
+
+struct RuleTypeInfo: Decodable {
+    var type: String
+    /// What the value is: domain, cidr, ruleset, ...
+    var kind: String
+    var example: String?
+    var noResolve: Bool?
+}
+
+/// POST /v1/rules/check: whether a rule is valid, saving nothing; index:
+/// in place of that rule.
+struct RuleCheckRequest: Encodable {
+    var rule: String
+    var index: Int?
+}
+
+struct RuleCheckResult: Decodable {
+    var ok: Bool
+    var error: String?
+    var suggestion: String?
+}
+
+/// POST /v1/rules/add: position 0 is the top (after the device rules), -1
+/// before the final rule.
+struct RuleAddRequest: Encodable {
+    var rule: String
+    var position: Int
+}
+
+struct RuleUpdateRequest: Encodable {
+    var index: Int
+    var rule: String
+}
+
+struct RuleMoveRequest: Encodable {
+    var from: Int
+    var to: Int
+}
+
+struct RuleRemoveRequest: Encodable {
+    var index: Int
 }
 
 /// GET and PATCH /v1/notifications: what Linker tells about, by kind.
@@ -577,6 +638,11 @@ struct NotificationSwitches: Codable {
 /// GET /v1/modules.
 struct ModuleList: Decodable {
     var modules: [ModuleInfo]
+}
+
+/// POST /v1/modules/enable, /disable.
+struct NameRequest: Encodable {
+    var name: String
 }
 
 struct ModuleInfo: Decodable {

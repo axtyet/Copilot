@@ -573,6 +573,26 @@ func (f *filtered) LookupDirect(ctx context.Context, name string) ([]netip.Addr,
 	return nil, errors.New("core cannot look names up directly")
 }
 
+// PerfSamples: the Helper process's samples.
+func (f *filtered) PerfSamples() (core.PerfSamples, error) {
+	if p, ok := f.Core.(core.PerfSampler); ok {
+		return p.PerfSamples()
+	}
+	return core.PerfSamples{}, errors.New("core records no samples")
+}
+
+// CheckPath: one timed connection from the Helper (public destinations on
+// 443 only: core.ValidatePathCheck, which the core applies).
+func (f *filtered) CheckPath(ctx context.Context, req core.PathCheck) (core.PathTiming, error) {
+	if err := core.ValidatePathCheck(req); err != nil {
+		return core.PathTiming{}, err
+	}
+	if p, ok := f.Core.(core.PathChecker); ok {
+		return p.CheckPath(ctx, req)
+	}
+	return core.PathTiming{}, errors.New("core cannot check paths")
+}
+
 func (f *filtered) DNSHealth() (core.DNSHealth, error) {
 	if d, ok := f.Core.(core.DNSHealthReporter); ok {
 		return d.DNSHealth()

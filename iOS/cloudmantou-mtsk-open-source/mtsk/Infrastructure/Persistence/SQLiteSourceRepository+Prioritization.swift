@@ -127,6 +127,24 @@ extension SQLiteSourceRepository {
             .replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
     }
 
+    /// 导入文件是否显式带了 customOrder（与缺省 0 区分：显式 0 是作者排在最前，
+    /// 缺省则由落库决定追加末尾还是保持未排序）。
+    static func hasExplicitCustomOrder(_ source: StoredSource) -> Bool {
+        if source.source.legadoSource?.customOrder != nil { return true }
+        if source.normalized.legadoSource?.customOrder != nil { return true }
+        let raw = source.rawJSON
+        guard !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        if json["customOrder"] != nil { return true }
+        if let legado = json["legadoSource"] as? [String: Any], legado["customOrder"] != nil {
+            return true
+        }
+        return false
+    }
+
     /// 从 StoredSource 提取 customOrder 整数值（对标安卓 BookSource.customOrder）
     static func extractCustomOrder(from source: StoredSource) -> Int {
         // 优先从 LegadoBookSource.customOrder (SourceScalar?) 提取

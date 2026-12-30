@@ -122,7 +122,15 @@ func good(r dnsResult) bool {
 	return r.err == nil && r.msg != nil && r.msg.Rcode != dns.RcodeServerFailure && r.msg.Rcode != dns.RcodeRefused
 }
 
+// Exchange asks the servers (exchange) and times the lookup for the
+// samples (core.PerfRecorder).
 func (f *dnsFallback) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
+	start := time.Now()
+	defer func() { core.DNSTimerFrom(f.ctx).Record(time.Since(start)) }()
+	return f.exchange(ctx, q)
+}
+
+func (f *dnsFallback) exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	f.mu.Lock()
 	servers := f.servers
 	f.mu.Unlock()

@@ -482,6 +482,16 @@ struct ChapterItem: Codable, Hashable, Identifiable, Sendable {
         trimmedNonEmptyString(bookUrl) ?? trimmedNonEmptyString(fallback) ?? trimmedNonEmptyString(url)
     }
 
+    /// Preserve the canonical book URL and the TOC response base as distinct fields.
+    func applyChapterURLs(to context: inout [String: String], fallback: String?) {
+        if let base = trimmedNonEmptyString(baseUrl) ?? trimmedNonEmptyString(detailUrl) {
+            context["chapterBaseUrl"] = base
+        }
+        if let owner = contentCacheBookURL(fallback: fallback) {
+            context["bookUrl"] = owner
+        }
+    }
+
     let sourceID: String
     let title: String
     let url: String

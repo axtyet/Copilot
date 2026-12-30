@@ -82,7 +82,46 @@ enum C15ReadingFlowFixture {
         ))
     }
 
+    static let jsParagraphSource = #"""
+    var config = {bookSourceUrl:"https://c15-reading-flow.example", bookSourceName:"c15-reading-flow",
+                  enabled:true, enabledExplore:true, exploreUrl:"推荐::https://c15-reading-flow.example/list"};
+    function search() { return [{name:"C15 确定性测试书",author:"C15 测试作者",bookUrl:config.bookSourceUrl+"/book"}]; }
+    function explore() { return search(); }
+    function getBookInfo() { return {name:"C15 确定性测试书",author:"C15 测试作者",tocUrl:config.bookSourceUrl+"/toc"}; }
+    function getChapters() {
+        return [{title:"第一章 起点",url:"/chapter/1",variable:{part:"first"}},
+                {title:"第二章 继续",url:"/chapter/2",variable:{part:"second"}}];
+    }
+    function getContent(chapter) {
+        return (chapter.getVariable("part")==="first" ? "第一章正文" : "第二章正文") + "，一行小字。\n"
+            + "竹叶随风摇曳，雨声穿过窗前，屋檐下的水滴一颗一颗落了下来。\n".repeat(90);
+    }
+    function check(chapter,book) {
+        if(chapter.getVariable("part")!=="first" || book.bookUrl!==config.bookSourceUrl+"/book")
+            throw Error("chapter context");
+    }
+    function getReviewSummary(chapter,book) {
+        if(chapter.url.endsWith("/2")) return [];
+        check(chapter,book);
+        return [{paraIndex:1,count:2,paraData:"a:b"},{paraIndex:-1,count:1,paraData:"chapter"}];
+    }
+    function getReviewDetail(chapter,book,paraIndex,paraData,page) {
+        check(chapter,book);
+        if(paraIndex===-1 && paraData==="chapter" && page===1)
+            return {items:[{id:"chapter",name:"书农",content:"整章的短评",replyCount:0}]};
+        if(paraIndex!==1 || paraData!=="a:b") throw Error("paragraph context");
+        if(page===2) return {items:[{id:"B",name:"白露",content:"第二页短评",replyCount:0}]};
+        return {items:[{id:"A",name:"林中客",content:{text:"窗前有雨",replyCount:1}}],nextPageUrl:"more"};
+    }
+    function getReviewReplies(chapter,book,paraIndex,paraData,reviewId,page) {
+        check(chapter,book);
+        if(paraIndex!==1 || paraData!=="a:b" || reviewId!=="A" || page!==1) throw Error("reply context");
+        return {items:[{id:"reply",name:"过路人",content:"也听见屋檐下的雨了"}]};
+    }
+    """#
+
     static var sourceJSON: String {
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-js-paragraph-fixture") { return jsParagraphSource }
         if ProcessInfo.processInfo.arguments.contains("-ui-test-feedback-discovery") {
             let localPage = dataURL(mediaType: "text/html", body: "<ul><li><a href='/book'>C15</a></li></ul>")
             var menu: [[String: String]] = [

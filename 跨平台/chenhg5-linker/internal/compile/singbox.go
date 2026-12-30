@@ -52,9 +52,15 @@ const (
 	TUNIPv6Address = core.TUNIPv6Address
 	// fakeIPTTL is how long apps may keep a fake answer (seconds): short,
 	// so stale ones are gone soon after enhanced mode stops.
-	fakeIPTTL    = 30
-	TagDNSRemote = "dns-remote"
-	TagDNSDirect = core.TagDNSDirect
+	fakeIPTTL = 30
+	// evaluateTimeout bounds a phone's wait for the direct resolver's
+	// answer before a name gets its fake IP (the IP rules' check): without
+	// it, a resolver that does not answer held every new lookup for
+	// sing-box's 10-second DNS timeout, and a slow one for as long as it
+	// took.
+	evaluateTimeout = "1s"
+	TagDNSRemote    = "dns-remote"
+	TagDNSDirect    = core.TagDNSDirect
 	// TagDNSProxyServer resolves lines' server names (dns.proxy_server).
 	TagDNSProxyServer = "dns-proxy-server"
 	geoIPURL          = "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-%s.srs"
@@ -1818,6 +1824,12 @@ func (c *compiler) dns() (obj, error) {
 			}
 			if len(byIP) > 0 {
 				evaluate := obj{"query_type": []string{"A", "AAAA"}, "action": "evaluate", "server": TagDNSDirect}
+				if c.mobile() {
+					// Phones only: a computer's direct resolver in enhanced
+					// mode has public servers behind it after 400 ms (#290),
+					// and an older Linker Helper refuses the field.
+					evaluate["timeout"] = evaluateTimeout
+				}
 				rules = append(append(rules, evaluate), byIP...)
 			}
 		}
@@ -2679,6 +2691,18 @@ func (c *compiler) ipv6Reject(extra ...obj) obj {
 		rule["no_drop"] = true
 	}
 	return rule
+}
+
+// NoIPv6Rule is the route rule a phone's tunnel puts first while the
+// phone's network has no global IPv6 (mobile/linkerkit): connections to
+// public IPv6 addresses are refused before the handshake, so apps fall
+// back to IPv4 at once, rather than being accepted by the VPN and then
+// dropped because DIRECT cannot reach the address (#520 on Android). DNS
+// and private addresses (the fake IPv6 range among them) are left alone.
+// The tunnel keeps its IPv6 route, so no IPv6 leaves outside it.
+func NoIPv6Rule() map[string]any {
+	c := &compiler{r: &profile.Resolved{Profile: &profile.Profile{}}}
+	return c.ipv6Reject(obj{"port": 53, "invert": true})
 }
 
 // ipv6Off: IPv6 is turned off here. The phone apps have no IPv6 switch,

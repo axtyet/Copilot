@@ -337,6 +337,12 @@ expect(LegacySupport.isLegacyOS(major: 15), "iOS 15 uses classic path")
 expect(LegacySupport.isLegacyOS(major: 16), "iOS 16 uses classic path")
 expect(!LegacySupport.isLegacyOS(major: 17), "iOS 17 stays on RSD")
 expect(!LegacySupport.isLegacyOS(major: 27), "iOS 27 stays on RSD")
+expect(LegacySupport.supportsDirectTunnel(major: 26, minor: 4), "iOS 26.4 supports VPN-free direct mode")
+expect(LegacySupport.supportsDirectTunnel(major: 26, minor: 5), "iOS 26.5 supports VPN-free direct mode")
+expect(LegacySupport.supportsDirectTunnel(major: 27, minor: 0), "iOS 27 supports VPN-free direct mode")
+expect(!LegacySupport.supportsDirectTunnel(major: 26, minor: 3), "iOS 26.3 does not support VPN-free direct mode")
+expect(!LegacySupport.supportsDirectTunnel(major: 18, minor: 0), "iOS 18 does not support VPN-free direct mode")
+expect(!LegacySupport.supportsDirectTunnel(major: 17, minor: 7), "iOS 17 does not support VPN-free direct mode")
 let rpOnly = try! PropertyListSerialization.data(fromPropertyList: ["HostID": "x", "RP": "y"], format: .xml, options: 0)
 expect(LegacySupport.classicPairingData(from: rpOnly) == rpOnly, "RPPairing-only pairing data is untouched")
 expect(LegacySupport.keychainAccount(provider: "threeu") == "device-authorization", "threeu uses legacy keychain account")
@@ -351,6 +357,14 @@ expect(LegacySupport.normalizeProgress(percent: 50) == 0.5, "progress 50% maps t
 expect(LegacySupport.normalizeProgress(percent: 150) == 1, "progress over 100% clamps to 1")
 expect(LegacySupport.atcTransport(usesTLS: true) == .tls, "TLS ATC chooses TLS transport")
 expect(LegacySupport.atcTransport(usesTLS: false) == .plain, "plain ATC chooses socket transport")
+expect(LegacySupport.isKeybagMismatchMessage("classic installation_proxy 安装失败：code=1 0xE8008018"),
+       "e8008018 install error is a keybag mismatch")
+expect(LegacySupport.isKeybagMismatchMessage("Install failed: ApplicationVerificationFailed"),
+       "ApplicationVerificationFailed is a keybag mismatch")
+expect(LegacySupport.isKeybagMismatchMessage("Failed to verify code signature of /var/..."),
+       "code signature verification failure is a keybag mismatch")
+expect(!LegacySupport.isKeybagMismatchMessage("Legacy upload failed: write timed out"),
+       "upload failure is not a keybag mismatch")
 var abortCount = 0
 let token = CancelToken()
 token.setAbortHandler { abortCount += 1 }

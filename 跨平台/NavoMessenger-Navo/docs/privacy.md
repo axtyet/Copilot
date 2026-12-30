@@ -2,15 +2,15 @@
 layout: default
 lang: en
 title: Navo privacy policy
-description: "How Navo handles Telegram sessions, messages, optional AI features, translation, permissions and anonymous website counts."
-last_modified_at: 2026-12-21
+description: "How Navo handles Telegram sessions, messages, optional AI features, translation, permissions, website analytics and advertising."
+last_modified_at: 2026-12-29
 permalink: /privacy.html
 nav_order: 4
 ---
 
 # Navo Privacy Policy
 
-**Last updated:** 21 December 2026
+**Last updated:** 29 December 2026
 
 [简体中文](zh-CN/privacy.html)
 
@@ -137,6 +137,12 @@ SDK retention is controlled by the applicable Navo project settings and provider
 ### Website visits and download clicks
 
 We use Supabase to count page views and the first download link clicked per page load. The aggregate table contains only UTC day, page category, page language, country code when available, event type and count. This counter sets no cookies, creates no visitor ID and stores no IP addresses, full URLs or messages in the table. The service provider may receive ordinary network request data when processing requests. The website skips this counter when the browser signals Do Not Track or Global Privacy Control. Clicks do not confirm installation.
+
+### Google services on the website
+
+Public pages also load Google Tag Manager for website analytics and Google AdSense for advertising. Google Analytics may collect page addresses, referral sources, browser and device information, and interactions with the site. The cookie and tracking preferences described above for the Supabase counter apply only to that counter.
+
+Google and other advertising providers may use cookies or similar identifiers to measure ads and personalize them based on visits to this and other sites, depending on your settings and consent. See [how Google uses information from partner sites](https://policies.google.com/technologies/partner-sites). You can turn off personalized Google ads in [My Ad Center](https://myadcenter.google.com/) and manage cookies in your browser.
 
 ## 8. Optional AI features
 

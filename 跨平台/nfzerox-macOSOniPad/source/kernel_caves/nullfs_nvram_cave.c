@@ -31,6 +31,8 @@ extern void os_object_release(const void *obj);
 extern int vnode_ref_ext(void *vp, int fmode, int flags);
 extern void vnode_rele_ext(void *vp, int fmode, int flags);
 extern void *vnode_parent(void *vp);
+extern void *vnode_mount(void *vp);
+extern void nullfs_getattr_resume(void);
 extern const char *vnode_getname(void *vp);
 extern void vnode_putname(const char *name);
 extern int null_getnewvnode(void *mp, void *lowervp, void *dvp, void **vpp, void *cnp, int root);
@@ -229,6 +231,43 @@ int cave_nullfs_lookup_synthetic(void *ap, void *mp, void *dvp, void *cnp) {
     void **a_vpp = *(void ***)((uint8_t *)ap + 0x10u);
     *a_vpp = newvp;
     return 0;
+}
+
+/* The synthetic `d` and `d/<App>.app` share the lower vnode of the app, so the lower
+ * file system reports the name and the file ID of the app for the mount root and for `d` too.
+ * realpath() builds paths from these names: `.../<UUID>/<App>.app/<App>.app` -> ENOENT, and
+ * LaunchServices does not start the app (-10810). Without va_name getattrlist() uses the name
+ * of the vnode itself. The file ID of `d` is NULL_SECOND_INO as in macOS. */
+void cave_nullfs_getattr_synthetic(void *ap) {
+    void *vp = *(void **)((uint8_t *)ap + 0x08u);
+    uint64_t *vap = *(uint64_t **)((uint8_t *)ap + 0x10u);   /* [0] va_supported, [1] va_active */
+    const uint8_t *mp = (const uint8_t *)vnode_mount(vp);
+    if (!mp || mp[0xd4u] != 'n' || mp[0xd5u] != 'u') return; /* not for bindfs */
+
+    if (!((*(const uint32_t *)((const uint8_t *)vp + 0x54u)) & 1u /* VROOT */)) {
+        void *pvp = vnode_parent(vp);
+        if (!pvp || !((*(const uint32_t *)((const uint8_t *)pvp + 0x54u)) & 1u)) return;
+        const char *name = vnode_getname(vp);
+        int is_d = (name && name[0] == 'd' && name[1] == '\0');
+        if (name) vnode_putname(name);
+        if (!is_d) return;
+        if (vap[1] & (1ULL << 17)) vap[0xb0u / 8u] = 3u;     /* va_fileid */
+        if (vap[1] & (1ULL << 18)) vap[0xb8u / 8u] = 3u;     /* va_linkid */
+    }
+    vap[0] &= ~(1ULL << 25);                                 /* va_name */
+}
+
+/* Hooked at `ldr x8, [x19, #8]` in nullfs_getattr, after the lower getattr (x19 = ap). */
+__attribute__((naked)) void cave_nullfs_getattr_tramp(void) {
+    __asm__ volatile(
+        "stp  x29, x30, [sp, #-16]!\n"
+        "mov  x29, sp\n"
+        "mov  x0, x19\n"
+        "bl   cave_nullfs_getattr_synthetic\n"
+        "ldp  x29, x30, [sp], #16\n"
+        "ldr  x8, [x19, #8]\n"
+        "b    nullfs_getattr_resume\n"
+    );
 }
 
 /* Hooked at `mov x22, x16` inside null_lookup (x19 = ap, x16 = mp, x20 = dvp, x21 = cnp). */

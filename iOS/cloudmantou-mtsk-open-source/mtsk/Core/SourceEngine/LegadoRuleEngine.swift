@@ -1064,7 +1064,7 @@ final class LegadoRuleAnalyzer {
             state?.setResult(savedResult)
         }
         let expandedRule = expanded.value
-        let components = legadoAndroidReplacementComponents(expandedRule)
+        let components = legadoAndroidReplacementComponents(expandedRule, javaScript: sourceRule.mode == .javaScript)
         let backendRule = components.replacement == nil
             ? expandedRule.trimmingCharacters(in: .whitespacesAndNewlines)
             : components.rule
@@ -1104,17 +1104,13 @@ final class LegadoRuleAnalyzer {
             materializedRule: materializedRule
         )
 
-        if nativeObjectBranchEnabled,
-           let directValue = nativeObjectDirectValue(
-               for: nativeObjectLookupRule(
-                   sourceRule,
-                   materializedRule: materializedRule
-               ),
-               in: input
-           ) {
-            return [directValue]
-        }
-        if nativeObjectBranchEnabled {
+        // Only bare fields use the legacy NativeObject shortcut. Explicit
+        // JSONPath and JS must reach the same evaluators as ordinary nodes.
+        if nativeObjectBranchEnabled, sourceRule.usesNativeProperty {
+            let key = nativeObjectLookupRule(sourceRule, materializedRule: materializedRule)
+            if let directValue = nativeObjectDirectValue(for: key, in: input) {
+                return [directValue]
+            }
             guard hasMultipleMakeUpSegments(sourceRule) else {
                 // Android's NativeObject branch does not fall through to
                 // JSoup/JSONPath when a literal key is absent. A missing key
@@ -2090,6 +2086,7 @@ final class LegadoRuleAnalyzer {
         // backend getter semantics instead; the explicit origin marker keeps
         // those two paths distinct after JavaScriptCore bridging.
         if context.state.contentOrigin == .nativeObject,
+           sourceRuleOverride.first?.hasExplicitJSONPath != true,
            isDictionaryLike(rawOutput) {
             return "[object Object]"
         }
@@ -2154,6 +2151,7 @@ final class LegadoRuleAnalyzer {
         // when it is a List. A nested object therefore becomes null rather
         // than a one-item JSON string list.
         if context.state.contentOrigin == .nativeObject,
+           sourceRuleOverride.first?.hasExplicitJSONPath != true,
            isDictionaryLike(rawOutput) {
             return nil
         }
@@ -6870,10 +6868,10 @@ final class LegadoRuleAnalyzer {
         state: LegadoRuleEvaluationState? = nil
     ) throws -> (value: String, didExpand: Bool) {
         var output = rule
-        let matches = inlineTemplateMatches(in: output)
+        let matches = LegadoScriptScanner.templates(in: rule)
         var didExpand = false
         for match in matches.reversed() {
-            let script = match.body
+            let script = String(rule[match.body])
             let replacement: String
             if isInlineLegadoRule(script) {
                 let value = try string(rule: script, node: node, params: params, preferHTML: preferHTML, state: state)
@@ -6893,67 +6891,6 @@ final class LegadoRuleAnalyzer {
             didExpand = true
         }
         return (output, didExpand)
-    }
-
-    private func inlineTemplateMatches(in text: String) -> [(range: Range<String.Index>, body: String)] {
-        var matches: [(range: Range<String.Index>, body: String)] = []
-        var searchStart = text.startIndex
-        while searchStart < text.endIndex,
-              let open = text.range(of: "{{", range: searchStart..<text.endIndex) {
-            var index = open.upperBound
-            var braceDepth = 0
-            var quote: Character?
-            var escaped = false
-            var didClose = false
-
-            while index < text.endIndex {
-                let ch = text[index]
-                if let currentQuote = quote {
-                    if escaped {
-                        escaped = false
-                    } else if ch == "\\" {
-                        escaped = true
-                    } else if ch == currentQuote {
-                        quote = nil
-                    }
-                    index = text.index(after: index)
-                    continue
-                }
-
-                if ch == "\"" || ch == "'" || ch == "`" {
-                    quote = ch
-                    index = text.index(after: index)
-                    continue
-                }
-                if ch == "{" {
-                    braceDepth += 1
-                    index = text.index(after: index)
-                    continue
-                }
-                if ch == "}" {
-                    if braceDepth > 0 {
-                        braceDepth -= 1
-                        index = text.index(after: index)
-                        continue
-                    }
-                    let next = text.index(after: index)
-                    if next < text.endIndex, text[next] == "}" {
-                        let closeEnd = text.index(after: next)
-                        let body = String(text[open.upperBound..<index])
-                        matches.append((open.lowerBound..<closeEnd, body))
-                        searchStart = closeEnd
-                        didClose = true
-                        break
-                    }
-                }
-                index = text.index(after: index)
-            }
-
-            if !didClose {
-                break
-            }
-        }
-        return matches
     }
 
     private func isInlineLegadoRule(_ body: String) -> Bool {

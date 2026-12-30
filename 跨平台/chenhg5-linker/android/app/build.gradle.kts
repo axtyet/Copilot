@@ -58,6 +58,25 @@ android {
         sourceSets.getByName("release").manifest.srcFile("src/play/AndroidManifest.xml")
     }
 
+    // A build for someone to try beside their Linker: -PlinkerTest makes the
+    // debug build another app, "Linker Test", with its own data. Without it
+    // a debug build has Linker's id, which scripts/android-e2e uses, and
+    // installs only where Linker is not (another signature).
+    if (project.hasProperty("linkerTest")) {
+        buildTypes.getByName("debug") {
+            applicationIdSuffix = ".test"
+            versionNameSuffix = "-test"
+        }
+        // The launcher shortcuts name the app they open; no placeholder works there.
+        val shortcuts = tasks.register<Copy>("testAppShortcuts") {
+            from("src/main/res/xml/shortcuts.xml")
+            into(layout.buildDirectory.dir("generated/testapp/res/xml"))
+            filter { it.replace("targetPackage=\"dev.linker.android\"", "targetPackage=\"dev.linker.android.test\"") }
+        }
+        sourceSets.getByName("debug").res.srcDirs("src/testapp/res", layout.buildDirectory.dir("generated/testapp/res"))
+        tasks.named("preBuild") { dependsOn(shortcuts) }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false

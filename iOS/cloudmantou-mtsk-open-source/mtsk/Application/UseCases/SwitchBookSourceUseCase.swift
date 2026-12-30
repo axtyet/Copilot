@@ -317,6 +317,7 @@ private final class CandidateProgressObserver: SearchProgressObserver, @unchecke
     private let currentSourceID: String
     private let requireAuthorMatch: Bool
     private let sourceURLByID: [String: String]
+    private let customOrderByID: [String: Int]
     private let onProgress: @Sendable (CandidateSearchProgress) -> Void
 
     init(
@@ -325,6 +326,7 @@ private final class CandidateProgressObserver: SearchProgressObserver, @unchecke
         currentSourceID: String,
         requireAuthorMatch: Bool,
         sourceURLByID: [String: String] = [:],
+        customOrderByID: [String: Int] = [:],
         onProgress: @escaping @Sendable (CandidateSearchProgress) -> Void
     ) {
         self.title = title
@@ -332,6 +334,7 @@ private final class CandidateProgressObserver: SearchProgressObserver, @unchecke
         self.currentSourceID = currentSourceID
         self.requireAuthorMatch = requireAuthorMatch
         self.sourceURLByID = sourceURLByID
+        self.customOrderByID = customOrderByID
         self.onProgress = onProgress
     }
 
@@ -344,7 +347,8 @@ private final class CandidateProgressObserver: SearchProgressObserver, @unchecke
             preferredTitle: title,
             preferredAuthor: author,
             requireAuthorMatch: requireAuthorMatch,
-            responseTimes: candidateResponseTimes(from: reports)
+            responseTimes: candidateResponseTimes(from: reports),
+            customOrders: customOrderByID
         )
         let unmatched = makeUnmatchedSwitchSources(
             from: reports,
@@ -543,12 +547,16 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
         let sourceURLByID: [String: String] = (cachedSummaries ?? []).reduce(into: [:]) { map, summary in
             map[summary.alias] = summary.sourceURL
         }
+        let customOrderByID: [String: Int] = (cachedSummaries ?? []).reduce(into: [:]) { map, summary in
+            map[summary.alias] = summary.customOrder
+        }
         let observer = CandidateProgressObserver(
             title: trimmedTitle,
             author: author,
             currentSourceID: currentSourceID,
             requireAuthorMatch: requireAuthorMatch,
             sourceURLByID: sourceURLByID,
+            customOrderByID: customOrderByID,
             onProgress: onProgress
         )
         let response = try await searchBooksUseCase.execute(
@@ -563,7 +571,8 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
             preferredTitle: trimmedTitle,
             preferredAuthor: author,
             requireAuthorMatch: requireAuthorMatch,
-            responseTimes: candidateResponseTimes(from: response.sourceReports)
+            responseTimes: candidateResponseTimes(from: response.sourceReports),
+            customOrders: customOrderByID
         )
         let completedSources = response.sourceReports.count
         let failedSources = response.sourceReports.filter(isSourceFailureReport).count
@@ -646,6 +655,9 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
         let sourceURLByID: [String: String] = (cachedSummaries ?? []).reduce(into: [:]) { map, summary in
             map[summary.alias] = summary.sourceURL
         }
+        let customOrderByID: [String: Int] = (cachedSummaries ?? []).reduce(into: [:]) { map, summary in
+            map[summary.alias] = summary.customOrder
+        }
         let items: [SearchBookItem]
         let report: SourceRunReport
         do {
@@ -667,7 +679,8 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
             preferredTitle: trimmedTitle,
             preferredAuthor: author,
             requireAuthorMatch: requireAuthorMatch,
-            responseTimes: candidateResponseTimes(from: [report])
+            responseTimes: candidateResponseTimes(from: [report]),
+            customOrders: customOrderByID
         )
         if !matched.isEmpty {
             return SingleSourceRetryResult(sourceID: sourceID, matchedCandidates: matched, unmatchedSource: nil, wasCancelled: false)

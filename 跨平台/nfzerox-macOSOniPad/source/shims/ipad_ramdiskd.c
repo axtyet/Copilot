@@ -365,6 +365,11 @@ static int has_dotdot_component(const char *p) {
     return 0;
 }
 
+/* Counts entries that could not be written and keeps the first one for the reply */
+static void untar_failed(uint64_t *failed, char *first, size_t first_len, const char *path, int err) {
+    if ((*failed)++ == 0) snprintf(first, first_len, "%s: %s", path, strerror(err));
+}
+
 static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
     mkdirs(root, 0755);
     send_str(cfd, "READY\n");
@@ -376,10 +381,13 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
     char pax_link[2048] = {0};
     uint64_t pax_size = (uint64_t)-1;
     uint32_t pax_flags = 0;
+    int pax_sparse = 0;
     int has_pax_uid = 0, has_pax_gid = 0;
     uid_t pax_uid = 0;
     gid_t pax_gid = 0;
     uint64_t files_ok = 0;
+    uint64_t failed = 0;
+    char first_failed[1024] = {0};
     uint64_t bytes_done = 0;
     int zero_blocks = 0;
 
@@ -430,7 +438,9 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
                             size_t klen = (size_t)(eq - (sp + 1));
                             size_t vlen = (size_t)((cur + rec_len) - (eq + 1));
                             if (vlen > 0 && eq[vlen] == '\n') vlen--;
-                            if (klen == 4 && memcmp(sp + 1, "path", 4) == 0 && vlen < sizeof(pax_path)) {
+                            if (klen > 11 && memcmp(sp + 1, "GNU.sparse.", 11) == 0) {
+                                pax_sparse = 1;
+                            } else if (klen == 4 && memcmp(sp + 1, "path", 4) == 0 && vlen < sizeof(pax_path)) {
                                 memcpy(pax_path, eq + 1, vlen); pax_path[vlen] = '\0';
                             } else if (klen == 8 && memcmp(sp + 1, "linkpath", 8) == 0 && vlen < sizeof(pax_link)) {
                                 memcpy(pax_link, eq + 1, vlen); pax_link[vlen] = '\0';
@@ -483,6 +493,8 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
             memcpy(linkname, hdr + 157, 100);
         }
         uint32_t entry_flags = pax_flags;
+        int entry_sparse = pax_sparse;
+        pax_sparse = 0;
         pax_path[0] = '\0';
         pax_link[0] = '\0';
         pax_size = (uint64_t)-1;
@@ -519,12 +531,15 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
         if (type == '5') {
             mode_t dmode = mode ? (mode & 07777) : 0755;
             mkdirs(full, dmode);
+            struct stat dir_st;
+            if (stat(full, &dir_st) != 0) untar_failed(&failed, first_failed, sizeof(first_failed), rp, errno);
+            else if (!S_ISDIR(dir_st.st_mode)) untar_failed(&failed, first_failed, sizeof(first_failed), rp, ENOTDIR);
             (void)lchown(full, uid, gid);
             (void)chmod(full, dmode);
             if (entry_flags) (void)lchflags(full, entry_flags);
         } else if (type == '2') {
             unlink(full);
-            (void)symlink(linkname, full);
+            if (symlink(linkname, full) != 0) untar_failed(&failed, first_failed, sizeof(first_failed), rp, errno);
             (void)lchown(full, uid, gid);
             if (entry_flags) (void)lchflags(full, entry_flags);
         } else if (type == '1') {
@@ -534,11 +549,13 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
                 char lfull[2560];
                 snprintf(lfull, sizeof(lfull), "%s/%s", root, lp);
                 unlink(full);
-                (void)link(lfull, full);
+                if (link(lfull, full) != 0) untar_failed(&failed, first_failed, sizeof(first_failed), rp, errno);
             }
         } else if (type == '0' || type == '\0') {
             unlink(full);
-            int fd = open(full, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            /* Path and data of a sparse entry are encoded, written as they are the file is useless */
+            int fd = entry_sparse ? -1 : open(full, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            int werr = entry_sparse ? ENOTSUP : fd < 0 ? errno : 0;
             uint64_t rem = size;
             while (rem > 0) {
                 size_t chunk = rem > sizeof(iobuf) ? sizeof(iobuf) : (size_t)rem;
@@ -546,7 +563,8 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
                     if (fd >= 0) close(fd);
                     return -1;
                 }
-                if (fd >= 0) (void)write_all(fd, iobuf, chunk);
+                /* After an error the rest of the entry is still read, the stream has to stay in step */
+                if (!werr && write_all(fd, iobuf, chunk) < 0) werr = errno;
                 rem -= chunk;
                 bytes_done += chunk;
                 if (expected_bytes > 0 && (bytes_done & 0x7FFFFF) < chunk) {
@@ -558,8 +576,9 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
                 (void)fchown(fd, uid, gid);
                 (void)fchmod(fd, mode & 07777);
                 if (entry_flags) (void)fchflags(fd, entry_flags);
-                close(fd);
+                if (close(fd) != 0 && !werr) werr = errno;
             }
+            if (werr) untar_failed(&failed, first_failed, sizeof(first_failed), rp, werr);
             if (pad && read_exact(cfd, iobuf, (size_t)pad) != (ssize_t)pad) return -1;
             bytes_done += pad;
             files_ok++;
@@ -610,8 +629,12 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
         (void)chmod(pbuf, 01777);
     }
 
-    char done[128];
-    snprintf(done, sizeof(done), "OK UNTAR %llu entries\n", (unsigned long long)files_ok);
+    char done[1280];
+    if (failed)
+        snprintf(done, sizeof(done), "ERR UNTAR %llu entries could not be written, first %s\n",
+                 (unsigned long long)failed, first_failed);
+    else
+        snprintf(done, sizeof(done), "OK UNTAR %llu entries\n", (unsigned long long)files_ok);
     send_str(cfd, done);
     return 0;
 }
@@ -643,7 +666,9 @@ static void handle_client(int cfd) {
         } else if (strcmp(line, "LSVOL") == 0) {
             /* Enumerate AppleAPFSVolume entries natively via IOKit + CoreFoundation
              * (zero /usr/sbin/ioreg / libncurses.5.4.dylib dependency in RestoreRamDisk). */
-            void *iok = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+            /* The RestoreRamDisk has no dyld cache and no IOKit.framework/IOKit link. */
+            void *iok = dlopen("/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit", RTLD_LAZY);
+            if (!iok) iok = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
             void *cf  = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY);
             if (!iok || !cf) {
                 send_str(cfd, "ERR dlopen(IOKit/CoreFoundation) failed\nEXIT 1\n");
@@ -681,6 +706,12 @@ static void handle_client(int cfd) {
                 send_str(cfd, "ERR dlsym(IOKit/CF) failed\nEXIT 1\n");
                 continue;
             }
+            /* The registry has no used or free space; ask APFS.framework (total + free, total + used) */
+            typedef int (*apfs_space_fn)(const char *, uint64_t *, uint64_t *);
+            void *apfs = dlopen("/System/Library/PrivateFrameworks/APFS.framework/APFS", RTLD_LAZY);
+            apfs_space_fn fn_ctr = apfs ? (apfs_space_fn)dlsym(apfs, "APFSContainerGetSpaceInfo") : NULL;
+            apfs_space_fn fn_vol = apfs ? (apfs_space_fn)dlsym(apfs, "APFSVolumeGetSpaceInfo") : NULL;
+
             uint32_t iter = 0;
             void *matching = fn_match("AppleAPFSVolume");
             if (!matching || fn_svcs(0, matching, &iter) != 0) {
@@ -702,7 +733,7 @@ static void handle_client(int cfd) {
                 char bsd[64] = {0};
                 char name[256] = {0};
                 int64_t role = -1;
-                int encrypted = 1;
+                int encrypted = 0; /* iPadOS only sets "Encrypted" on encrypted volumes */
                 int64_t used = 0;
 
                 void *p = fn_prop(svc, k_bsd, NULL, 0);
@@ -735,6 +766,11 @@ static void handle_client(int cfd) {
                 fn_iorel(svc);
 
                 if (bsd[0]) {
+                    uint64_t vol_total = 0, vol_used = 0;
+                    char dev[80];
+                    snprintf(dev, sizeof(dev), "/dev/%s", bsd);
+                    if (used <= 0 && fn_vol && fn_vol(dev, &vol_total, &vol_used) == 0)
+                        used = (int64_t)vol_used;
                     /* Sanitize newlines/tabs in volume name */
                     for (char *q = name; *q; q++) {
                         if (*q == '\n' || *q == '\r' || *q == '\t') *q = ' ';
@@ -746,6 +782,14 @@ static void handle_client(int cfd) {
                 }
             }
             fn_iorel(iter);
+
+            uint64_t total = 0, avail = 0;
+            if (fn_ctr && fn_ctr("/dev/disk1", &total, &avail) == 0 && total) {
+                char out[128];
+                snprintf(out, sizeof(out), "SPACE\t%llu\t%llu\n",
+                         (unsigned long long)total, (unsigned long long)avail);
+                send_str(cfd, out);
+            }
             if (k_bsd) fn_cfrel(k_bsd);
             if (k_full) fn_cfrel(k_full);
             if (k_name) fn_cfrel(k_name);

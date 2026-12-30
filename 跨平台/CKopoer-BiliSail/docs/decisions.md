@@ -679,6 +679,8 @@ media_kit 常规 seek 保留原生播放意图和缓存；只有取消已阻塞�
 
 **修订（2026-11-20）**：桌面播放全屏使用原生窗口的完整视口，视频画面在视口内按比例适配。应用方向只约束普通页面，退出播放全屏后恢复。移动端按视频尺寸申请全屏方向。复现与回归见[桌面全屏播放器宽度](validation/adaptive-window-rotation.md#桌面全屏播放器宽度2026-11-20)。
 
+**2026-12-29 修订**　针对 [#290](https://github.com/CKopoer/BiliSail/issues/290)，全屏方向默认按当前显示屏选择。手机按视频方向，平板及折叠大屏沿用应用方向。移动端可[单独指定全屏方向](validation/adaptive-window-rotation.md#当前行为)，本次全屏的临时选择随全屏路由释放。自动进出全屏仅用于启用自动方向的手机。电视沿用应用方向，桌面继续使用原生全屏。
+
 ## D98：Windows 恢复使用 Impeller
 
 2026-11-21 起由 [D99](#d99windows-恢复使用-skia) 取代。
@@ -726,3 +728,9 @@ Linux 按用户选择同样使用 Skia。[GTK Runner](../linux/runner/my_applica
 设置仍是固定根页。标准界面的 11 个入口使用[同一份目录](../lib/features/settings/presentation/settings_directory.dart)，可用宽度在默认字号下达到 760 逻辑像素时并排展示目录与单列详情。窄屏直接打开 `/settings` 先显示目录，指定 `section` 则进入详情。切换分类和返回目录保留 `tab`、合法的 `returnTo` 和各页的浏览位置。顶层不再横向翻页，宽屏标签对齐偏好继续作用于「弹幕／字幕」的横向标签。Android TV 保留原遥控导航和两个独立入口。
 
 分类按稳定名称解析。新增的 `layout`、`quality`、`controls` 分别承接导航与布局、画质与声音、播放界面与手势。旧 `cache` 链接定位到图片缓存，`subtitles` 直接打开字幕。官方片头片尾跳过只在「播放与进度」编辑，空降助手提供定位入口。分类和窗口变化不写入偏好，不改变 `preferences.v1`、平台默认值或播放器内设置的保存规则。
+
+## D105：Android 播放库独立发布
+
+Android 的 mpv 补丁与依赖配方由[独立仓库](https://github.com/CKopoer/bilisail-mpv-android)维护。每次变更通过 GitHub Actions 构建三个 ABI，验证后发布版本化 JAR 和对应源码。独立仓库的附件不参与应用 Release 的数量清理，旧的应用提交可以继续按原版本重建。
+
+应用和 CI 通过 media_kit Native Assets 按架构下载并核对 SHA-256，保留缓存校验。Gradle 不再覆盖 libmpv.so。打包检查保留音频补丁特征、ELF 与 ABI 验证，并核对最终 APK 与 Flutter 提供的播放器库和 JNI helper。预编译库校验失败时终止构建，避免悄悄失去音频能力。[更新流程](dolby-atmos-playback.md)

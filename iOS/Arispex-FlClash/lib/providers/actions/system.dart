@@ -34,6 +34,8 @@ class SystemAction extends _$SystemAction {
   }
 
   Future<bool?> openAppSettings() async {
+    // The value of UIApplication.openSettingsURLString.
+    if (system.isIOS) return launchUrl(Uri.parse('app-settings:'));
     return app?.openAppSettings();
   }
 

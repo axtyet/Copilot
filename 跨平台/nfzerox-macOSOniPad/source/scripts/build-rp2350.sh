@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# build-rp2350.sh - Durable, reproducible build of Waveshare RP2350-USB-A
-# usbliter8-t8027 passthrough firmware (.uf2).
+# build-rp2350.sh - Durable, reproducible build of RP2350 usbliter8-t8027
+# passthrough firmware (.uf2) for Waveshare RP2350-USB-A and other RP2350 boards.
 #
 # Pins:
 #   - Source:    Pauli1Go/usbliter8-t8027 branch `passthrough` commit `973a047`
@@ -13,6 +13,32 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 [ -f "$REPO/config.env" ] && source "$REPO/config.env" || source "$REPO/config.env.example"
+# shellcheck disable=SC1091
+source "$REPO/scripts/rp2350-board.sh"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --board) RP2350_BOARD="${2:?--board requires a board name}"; shift 2 ;;
+        --board=*)
+            RP2350_BOARD="${1#*=}"
+            [ -n "$RP2350_BOARD" ] || { echo "Error: --board requires a non-empty board name" >&2; exit 1; }
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: $0 [--board <rp2350_board>]"
+            echo "  Supported boards: waveshare_rp2350_usb_a (default), waveshare_rp2350_usb_c,"
+            echo "  waveshare_rp2350_usb_cm, pico2, waveshare_rp2350_zero, pimoroni_tiny2350, or any RP2350 PICO_BOARD."
+            exit 0
+            ;;
+        *) echo "Error: Unknown option: $1 (use --board <name>)" >&2; exit 1 ;;
+    esac
+done
+rp2350_resolve_board "${RP2350_BOARD:-waveshare_rp2350_usb_a}"
+if [ "$RP2350_BOARD" != "$RP2350_PICO_BOARD" ]; then
+    echo "[*] RP2350 board: $RP2350_BOARD (Pico SDK target: $RP2350_PICO_BOARD)"
+else
+    echo "[*] RP2350 board: $RP2350_BOARD"
+fi
 
 USBLITER8_REPO="${USBLITER8_REPO:-https://github.com/Pauli1Go/usbliter8-t8027.git}"
 USBLITER8_BRANCH="${USBLITER8_BRANCH:-passthrough}"
@@ -45,14 +71,35 @@ fi
 RESOLVED_COMMIT="$(git -C "$SRC" rev-parse --short HEAD)"
 echo "[*] usbliter8-t8027 commit: $RESOLVED_COMMIT ($SRC)"
 
-# 1b. Patch main.c, passthrough.c, & led.c for fast auto-rearm on unplug, red error, OR stuck blue.
-#     Touches ONLY post-exploit idle/passthrough and LED transitions (zero impact on PIO USB timing).
-git -C "$SRC" checkout -- main.c passthrough.c led.c >/dev/null 2>&1 || true
-python3 - "$SRC/main.c" "$SRC/passthrough.c" "$SRC/led.c" <<'PY'
+# 1b. Patch CMakeLists.txt, main.c, passthrough.c, & led.c for board portability & fast auto-rearm.
+#     Touches ONLY CMake link libs, post-exploit idle/passthrough, and LED transitions (zero impact on PIO USB timing).
+git -C "$SRC" checkout -- CMakeLists.txt main.c passthrough.c led.c pio_usb >/dev/null 2>&1 || true
+rp2350_add_boards "$SRC"
+python3 - "$SRC/CMakeLists.txt" "$SRC/main.c" "$SRC/passthrough.c" "$SRC/led.c" <<'PY'
 import sys
 from pathlib import Path
 
-main_p, pt_p, led_p = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+cmake_p, main_p, pt_p, led_p = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
+csrc = cmake_p.read_text()
+# Only Waveshare NeoPixel boards include pico/status_led.h; linking pico_status_led unconditionally
+# pulls in pico_cyw43_driver on CYW43 RP2350 boards (e.g. pico2_w) where lib/cyw43-driver is absent.
+old_libs = """target_link_libraries(usbliter8
+    pico_stdlib
+    pico_status_led
+    hardware_pwm
+    pio_usb
+)"""
+new_libs = """target_link_libraries(usbliter8
+    pico_stdlib
+    hardware_pwm
+    pio_usb
+)
+if (PICO_BOARD STREQUAL "waveshare_rp2350_usb_a" OR PICO_BOARD STREQUAL "waveshare_rp2350_zero")
+    target_link_libraries(usbliter8 pico_status_led)
+endif()"""
+assert old_libs in csrc, "Could not match target_link_libraries in CMakeLists.txt"
+cmake_p.write_text(csrc.replace(old_libs, new_libs, 1))
+
 msrc = main_p.read_text()
 psrc = pt_p.read_text()
 lsrc = led_p.read_text()
@@ -159,6 +206,78 @@ new_run = """        case LED_STATE_RUNNING: {
         }"""
 assert old_run in lsrc, "Could not match LED_STATE_RUNNING block in led.c"
 lsrc = lsrc.replace(old_run, new_run, 1)
+
+old_single = """        case LED_STATE_RUNNING: {
+            led_set_breathing(false);
+            led_set_blinking(100);
+            break;
+        }
+
+        case LED_STATE_SUCCESS: {
+            led_set_blinking(0);
+            led_toggle(ENABLED);
+            break;
+        }
+
+        case LED_STATE_ERROR: {
+            led_set_blinking(0);
+            led_toggle(DISABLED);
+            break;
+        }"""
+new_single = """        case LED_STATE_RUNNING: {
+            led_set_breathing(false);
+            led_set_blinking(100);
+            watchdog_enable(7500, true);
+            break;
+        }
+
+        case LED_STATE_SUCCESS: {
+            watchdog_disable();
+            led_set_blinking(0);
+            led_toggle(ENABLED);
+            break;
+        }
+
+        case LED_STATE_ERROR: {
+            watchdog_disable();
+            led_set_blinking(0);
+            led_toggle(DISABLED);
+            break;
+        }"""
+assert old_single in lsrc, "Could not match LED_SINGLE_COLOR block in led.c"
+lsrc = lsrc.replace(old_single, new_single, 1)
+
+old_none = """#else
+
+void led_init(void) {
+}
+
+void led_set_state(int state) {
+}
+
+#endif"""
+new_none = """#else
+
+void led_init(void) {
+}
+
+void led_set_state(int state) {
+    switch (state) {
+        case LED_STATE_RUNNING:
+            watchdog_enable(7500, true);
+            break;
+        case LED_STATE_SUCCESS:
+        case LED_STATE_ERROR:
+            watchdog_disable();
+            break;
+        default:
+            break;
+    }
+}
+
+#endif"""
+assert old_none in lsrc, "Could not match no-LED fallback block in led.c"
+lsrc = lsrc.replace(old_none, new_none, 1)
 led_p.write_text(lsrc)
 print("[*] Patched main.c, passthrough.c, & led.c for fast auto-rearm (unplug <0.5s, error 1.5s, stuck blue 7.5s HW watchdog)")
 PY
@@ -179,6 +298,7 @@ if [ -z "$PICO_SDK_PATH" ] || [ ! -f "$PICO_SDK_PATH/pico_sdk_init.cmake" ]; the
     git clone --depth 1 -b "$PICO_SDK_TAG" https://github.com/raspberrypi/pico-sdk.git "$PICO_SDK_PATH"
     git -C "$PICO_SDK_PATH" submodule update --init --depth 1 lib/tinyusb
 fi
+rp2350_validate_sdk_board "$PICO_SDK_PATH" "$RP2350_PICO_BOARD" >/dev/null
 
 # 3. Locate or auto-download pinned Arm GNU Toolchain 15.2.rel1
 TOOLCHAIN="${PICO_TOOLCHAIN_PATH:-}"
@@ -236,9 +356,10 @@ for pair in "vdm:1" "fallback:0"; do
     lay="${pair#*:}"
     bdir="${BUILD}_${tag}"
     rm -rf "$bdir"
-    echo "[*] Building usbliter8-t8027 passthrough (waveshare_rp2350_usb_a, T8027_RELAY_DFU_LAYOUT=$lay)..."
+    echo "[*] Building usbliter8-t8027 passthrough ($RP2350_BOARD, T8027_RELAY_DFU_LAYOUT=$lay)..."
     cmake -S "$SRC" -B "$bdir" -G Ninja \
-        -DPICO_BOARD=waveshare_rp2350_usb_a \
+        -DPICO_BOARD="$RP2350_PICO_BOARD" \
+        -DUSBLITER8_BOARD="$RP2350_USBLITER8_BOARD" \
         -DPICO_SDK_PATH="$PICO_SDK_PATH" \
         -DPICO_TOOLCHAIN_PATH="$TOOLCHAIN" \
         -DUSBLITER8_RP2350_SYS_KHZ=264000 \
@@ -247,10 +368,10 @@ for pair in "vdm:1" "fallback:0"; do
         -DREDISCOVER_ATTEMPTS=4 \
         -DT8027_RELAY_DFU_LAYOUT="$lay"
     cmake --build "$bdir" -j8
-    cp "$bdir/usbliter8.uf2" "$OUT/usbliter8.waveshare_rp2350_usb_a.pt264.${tag}.uf2"
+    cp "$bdir/usbliter8.uf2" "$OUT/usbliter8.${RP2350_BOARD}.pt264.${tag}.uf2"
     rm -rf "$bdir"
 done
 
-echo "[OK] Reproducible UF2s built (commit=$RESOLVED_COMMIT, gcc=$GCC_VER_STR):"
-ls -lh "$OUT"/*.uf2
-shasum -a 256 "$OUT"/*.uf2
+echo "[OK] Reproducible UF2s built (board=$RP2350_BOARD, commit=$RESOLVED_COMMIT, gcc=$GCC_VER_STR):"
+ls -lh "$OUT"/usbliter8."${RP2350_BOARD}".pt264.*.uf2
+shasum -a 256 "$OUT"/usbliter8."${RP2350_BOARD}".pt264.*.uf2

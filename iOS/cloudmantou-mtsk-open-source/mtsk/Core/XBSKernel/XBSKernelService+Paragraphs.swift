@@ -1,13 +1,8 @@
 import Foundation
 
-/// 用目录项原始信息构造请求，章 ID 全程保留字符串（可能超过 JS 的安全整数范围）。
-struct XBSParagraphChapter: Sendable {
-    let url: String
-    let title: String
-    let index: Int
-    let book: [String: String]
-    let variables: [String: String]
+typealias XBSParagraphChapter = ParagraphReviewChapter
 
+extension ParagraphReviewChapter {
     private static func identifierField(_ value: Any?) -> String? {
         if let string = value as? String {
             let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -38,12 +33,6 @@ struct XBSParagraphChapter: Sendable {
         return identifierField(queryInfo["id"]) ?? ""
     }
 
-    /// 段号及其可选评论数。计数解析仍可只输出逗号段号串，也可以输出数量（见 `entries`）。
-    struct Count: Equatable, Sendable {
-        let index: Int
-        let count: Int?
-    }
-
     /// 兼容三种计数解析输出：`0,2`、`0:8,2:4` / `0=8,2=4`，以及 JSON 对象/数组。
     static func entries(_ string: String) -> [Count] {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -59,8 +48,9 @@ struct XBSParagraphChapter: Sendable {
                 }
             } else if let array = object as? [Any] {
                 for item in array {
-                    if let row = item as? [String: Any],
-                       let index = countValue(row["index"] ?? row["para"] ?? row["paragraph"]), index >= 0 {
+                    if let row = item as? [String: Any] {
+                        guard let index = countValue(row["index"] ?? row["para"] ?? row["paragraph"] ?? row["paraIndex"]),
+                              index >= 0 else { continue }
                         let count = countValue(row["count"] ?? row["total"] ?? row["num"])
                         result.append(Count(index: index, count: count))
                     } else if let index = countValue(item), index >= 0 {
@@ -107,7 +97,7 @@ struct XBSParagraphChapter: Sendable {
     private static func countValue(_ value: Any?) -> Int? {
         guard let value else { return nil }
         if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
-            return number.intValue
+            return Int(number.stringValue)
         }
         if let text = value as? String {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

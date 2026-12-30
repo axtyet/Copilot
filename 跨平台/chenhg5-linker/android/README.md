@@ -20,6 +20,12 @@ cd android && ./gradlew assembleDebug   # app/build/outputs/apk/debug/app-debug.
 `make android-aar` builds arm64 (phones) and x86_64 (emulators). Set
 `ANDROID_TARGETS=android/arm64` to build only for phones, which is faster.
 
+A debug build has Linker's application id and another signature, so it does
+not install over a released Linker. To try a change beside it, build with
+`./gradlew assembleDebug -PlinkerTest`: the APK is another app, "Linker Test"
+(`dev.linker.android.test`), with its own profile. Android runs one VPN at a
+time, so turning one on turns the other off.
+
 Builds declare `QUERY_ALL_PACKAGES`, so the per-app picker's "Show system
 apps" lists every installed app. Google Play restricts that permission: a
 Play build adds `-PlinkerPlay` (`./gradlew assembleRelease -PlinkerPlay`),
@@ -53,6 +59,7 @@ are current. Android-only texts are in `res/values*/strings.xml`.
 | `ui/AddLines.kt` | Adding lines from Settings and the guide: subscription, pasted links or config, a scanned QR code, what was copied |
 | `Onboarding.kt` | Whether the guide shows, and its step |
 | `ui/RulesScreen.kt` | Settings → Rules and Modules: rules in match order with source tags and search, a tap edits, moves or removes one; each module's switch, counts, address, rules, rules not used now and skipped parts (`web/src/pages/Rules.tsx`, `web/src/components/Modules.tsx`) |
+| `Report.kt` | Settings → About → Share a problem report: the diagnostics zip (`GET /v1/diagnostics`), handed to the app the person picks |
 | `SubscriptionJob.kt` | Updates due subscriptions about every six hours while Linker is not open, and notifies about one that keeps failing, runs low or is about to end; `ui/SubscriptionNotesRow.kt` is its switch. What is news is decided in `internal/daemon/phonenotes.go` |
 | `RuleEdit.kt`, `ui/RuleEditor.kt` | Adding, editing and moving rules: a form for simple rules, text for the rest, checked by Linker as it is written (`web/src/components/RuleEditor.tsx`) |
 | `Rules.kt` | The rules and modules API, parsed, and the rule row and search rules |

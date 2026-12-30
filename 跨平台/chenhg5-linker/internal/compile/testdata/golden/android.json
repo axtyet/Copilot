@@ -22,7 +22,8 @@
           "A",
           "AAAA"
         ],
-        "server": "dns-direct"
+        "server": "dns-direct",
+        "timeout": "1s"
       },
       {
         "action": "respond",

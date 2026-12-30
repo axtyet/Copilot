@@ -499,3 +499,46 @@ func TestDNSRemoteDirect(t *testing.T) {
 		t.Fatalf("its name is no longer resolved by the direct resolver: %v", rs)
 	}
 }
+
+// A network policy's hosts are not the compiler's to apply: compiled as is
+// they leave no answer; with them laid over dns.hosts (what the daemon
+// builds while the policy matches) they answer, and win over dns.hosts
+// (#607).
+func TestNetworkPolicyHostsCompile(t *testing.T) {
+	y := base + `dns:
+  hosts:
+    bi.example.com: [203.0.113.9]
+network_policies:
+  - name: Office
+    match: {cidr: [192.168.68.0/24]}
+    hosts:
+      bi.example.com: [192.168.68.33]
+      +.internal.example.com: [192.168.68.34]
+`
+	off := mustJSON(t, build(t, y, Options{})["dns"])
+	if strings.Contains(off, "192.168.68.") || !strings.Contains(off, `"bi.example.com. 60 IN A 203.0.113.9"`) {
+		t.Fatalf("off the network:\n%s", off)
+	}
+	p, err := profile.Parse([]byte(y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.DNS.Hosts = p.NetworkPolicies[0].WithHosts(p.DNS.Hosts)
+	r, err := p.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := SingBox(r, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := mustJSON(t, res.Config)
+	for _, want := range []string{`bi.example.com. 60 IN A 192.168.68.33`, `internal.example.com. 60 IN A 192.168.68.34`, `*.internal.example.com. 60 IN A 192.168.68.34`} {
+		if !strings.Contains(on, want) {
+			t.Errorf("on the network: missing %s", want)
+		}
+	}
+	if strings.Contains(on, "203.0.113.9") {
+		t.Error("dns.hosts' answer kept beside the policy's")
+	}
+}

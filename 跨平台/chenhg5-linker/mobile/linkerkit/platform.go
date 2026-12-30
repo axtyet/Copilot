@@ -136,6 +136,9 @@ type platform struct {
 	expensive      bool
 	constrained    bool
 	dnsServers     []netip.AddrPort
+	// onDefault gets each default-interface name the platform reports
+	// (the tunnel's IPv6 watch); nil for none.
+	onDefault func(name string)
 }
 
 var (
@@ -371,6 +374,9 @@ func parseDNSServers(serversJSON string) ([]netip.AddrPort, error) {
 
 // UpdateDefaultInterface implements InterfaceListener.
 func (m *monitor) UpdateDefaultInterface(name string, expensive, constrained bool) {
+	if m.onDefault != nil {
+		m.onDefault(name)
+	}
 	m.mu.Lock()
 	m.expensive, m.constrained = expensive, constrained
 	m.mu.Unlock()

@@ -1051,6 +1051,22 @@ func init() {
 			Human:    humanDiag,
 		},
 		{
+			Noun: "diag", Verb: "speed",
+			Summary:  "is it Linker? times the network past Linker and the same sites through it, Linker's DNS, the line in use and Linker's memory (about 10 s), and says which part is slow",
+			Examples: []string{"linker diag speed", "linker --json diag speed"},
+			Run: func(ctx context.Context, e *Env) (any, error) {
+				return do[api.SpeedCheck](ctx, e, http.MethodPost, "/v1/diagnostics/speedcheck", struct{}{})
+			},
+			Human: humanSpeedCheck,
+		},
+		{
+			Noun: "diag", Verb: "samples",
+			Summary:  "the last hour of the core process's memory, garbage collector, connections, DNS answer time and traffic, every 10 s (on a phone, the VPN's); no site or address",
+			Examples: []string{"linker diag samples", "linker --json diag samples"},
+			Run:      get[api.DiagSamples]("/v1/diagnostics/samples"),
+			Human:    humanSamples,
+		},
+		{
 			Noun: "temp", Verb: "list", Summary: "temporary rules in force (made with --for, --ttl or --until), the soonest to end first",
 			Run:   get[api.TempRules]("/v1/temporary"),
 			Human: humanTemp,
@@ -1396,7 +1412,7 @@ func init() {
 		},
 		{
 			Noun: "chain", Verb: "add", DryRun: true,
-			Summary: "add a chained line: traffic goes to --entry first and leaves through --exit, so the exit's server sees the entry's address, not yours. It is a line named \"<entry> → <exit>\" (or --name) for groups, rules and selections",
+			Summary: "add a chained line: traffic goes to --entry first and leaves through --exit, so the exit's server sees the entry's address, not yours. It is a line named \"<entry> → <exit>\" (or --name) for groups, rules and selections, and it joins the main group so Home offers it",
 			Flags: []FlagSpec{
 				{Name: "entry", Kind: KindString, Required: true, Usage: "first hop: a line, a group or another chain"},
 				{Name: "exit", Kind: KindString, Required: true, Usage: "last hop: a line (not a group or chain)"},
@@ -1999,6 +2015,9 @@ func init() {
 					for g, m := range p.Select {
 						does = append(does, g+" → "+m)
 					}
+					for _, h := range slices.Sorted(maps.Keys(p.Hosts)) {
+						does = append(does, "host "+h+" = "+strings.Join(p.Hosts[h], ","))
+					}
 					fmt.Fprintf(w, "%s %-16s %s\n", mark, p.Name, strings.Join(does, ", "))
 				}
 				if len(n.Policies) == 0 {
@@ -2008,7 +2027,7 @@ func init() {
 		},
 		{
 			Noun: "netpolicy", Verb: "set", DryRun: true, Aliases: []string{"network-policy set"},
-			Summary: "add or replace a network policy: on matching networks, use this mode and/or these lines (not saved as your own choice; leaving the network restores yours)",
+			Summary: "add or replace a network policy: on matching networks, use this mode, these lines and/or these DNS hosts (not saved as your own choice; leaving the network restores yours). It replaces the whole policy: leave a flag out to drop what it set",
 			Flags: []FlagSpec{
 				{Name: "name", Kind: KindString, Required: true, Usage: "policy name, e.g. Home"},
 				{Name: "here", Kind: KindBool, Usage: "match this network's router (needs no Location permission)"},
@@ -2019,8 +2038,9 @@ func init() {
 				{Name: "type", Kind: KindStrings, Usage: "wifi, ethernet or other", Enum: []string{"wifi", "ethernet", "other"}},
 				{Name: "mode", Kind: KindString, Usage: "rule, global or direct", Enum: modes},
 				{Name: "select", Kind: KindStrings, Usage: "Group=Member, e.g. Proxy=hk-03"},
+				{Name: "host", Kind: KindStrings, Usage: "DNS host on this network only, over dns.hosts: name=address[,address] or name=domain; name as in `dns host-set` (nas.example.com, *.dev.test, +.corp.example.com)"},
 			},
-			Example: "linker netpolicy set --name Home --here --mode direct",
+			Example: "linker netpolicy set --name Office --cidr 192.168.68.0/24 --host bi.example.com=192.168.68.33 --host +.internal.example.com=192.168.68.33",
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				pol := profile.NetworkPolicy{Name: e.Str("name"), Mode: e.Str("mode"),
 					Match: netinfo.Matcher{Router: e.Strs("router"), SSID: e.Strs("ssid"), Type: e.Strs("type")}}
@@ -2048,6 +2068,11 @@ func init() {
 					}
 					pol.Select[g] = m
 				}
+				hosts, err := policyHosts(e.Strs("host"))
+				if err != nil {
+					return nil, err
+				}
+				pol.Hosts = hosts
 				return do[api.Change](ctx, e, http.MethodPost, "/v1/network/policies", api.NetworkPolicyRequest{Policy: pol, Here: e.Bool("here"), DryRun: dry(e)})
 			},
 			Human: humanChange,
@@ -4116,4 +4141,28 @@ func humanAppBlock(w io.Writer, v any) {
 			fmt.Fprintf(w, "  %s\n", p)
 		}
 	}
+}
+
+// policyHosts parses netpolicy set's --host values: name=address[,address]
+// or name=domain. A name given twice gets the values of both.
+func policyHosts(vals []string) (map[string]profile.HostValue, error) {
+	var out map[string]profile.HostValue
+	for _, v := range vals {
+		name, rest, ok := strings.Cut(v, "=")
+		name = strings.TrimSpace(name)
+		var addrs profile.HostValue
+		for _, a := range strings.Split(rest, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				addrs = append(addrs, a)
+			}
+		}
+		if !ok || name == "" || len(addrs) == 0 {
+			return nil, &api.Error{Code: api.CodeBadRequest, Message: fmt.Sprintf("host %q: want name=address[,address] or name=domain", v), Suggestion: "e.g. --host nas.example.com=192.168.1.20"}
+		}
+		if out == nil {
+			out = map[string]profile.HostValue{}
+		}
+		out[name] = append(out[name], addrs...)
+	}
+	return out, nil
 }

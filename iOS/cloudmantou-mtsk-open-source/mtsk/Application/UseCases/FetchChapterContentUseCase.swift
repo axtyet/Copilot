@@ -42,11 +42,9 @@ enum ChapterContentCachePolicy: String, Sendable {
 }
 
 struct FetchChapterContentUseCase {
-    private let environment: AppEnvironment
+    private let workflow: SourceReadingWorkflow
     private let sourceRepository: SourceRepositoryProtocol
     private let cacheRepository: CacheRepositoryProtocol
-    private let runner: SourceActionRunning
-    private let contentProcessor: ContentProcessor
     private let contentCleaner: ContentCleaner
     private let logger: AppLogger?
     private let confirmedContentKindStore: ConfirmedBookContentKindStore?
@@ -64,11 +62,10 @@ struct FetchChapterContentUseCase {
         pathMonitor: NetworkPathGenerationMonitor = .shared,
         inFlightStore: SharedAsyncRequestStore<(ChapterContentModel, SourceRunReport)> = ChapterContentInFlightStore.shared
     ) {
-        self.environment = environment
+        self.workflow = SourceReadingWorkflow(runner: runner, environment: environment,
+                                              cacheRepository: cacheRepository, contentCleaner: contentCleaner)
         self.sourceRepository = sourceRepository
         self.cacheRepository = cacheRepository
-        self.runner = runner
-        self.contentProcessor = ContentProcessor(contentCleaner: contentCleaner)
         self.contentCleaner = contentCleaner
         self.logger = logger
         self.confirmedContentKindStore = confirmedContentKindStore
@@ -110,22 +107,14 @@ struct FetchChapterContentUseCase {
         sourceID: String,
         chapterURL: String,
         title: String? = nil,
-        nextChapterURL: String? = nil
+        nextChapterURL: String? = nil,
+        book: [String: String] = [:], chapterVariables: [String: String] = [:], chapterIndex: Int = 0
     ) async throws -> ([LegadoChapterReviewItem], SourceRunReport) {
-        let urlNormalizer = URLNormalizer()
-        let requestChapterURL = urlNormalizer.repairOverEscapedPercentEncoding(chapterURL)
-        let requestNextChapterURL = nextChapterURL.map {
-            urlNormalizer.repairOverEscapedPercentEncoding($0)
-        }
         guard let source = try await sourceRepository.resolveBookSource(alias: sourceID) else {
             throw ReaderError.sourceNotFound(sourceID)
         }
-        return try await runner.runChapterReviews(
-            source: source.normalized,
-            chapterURL: requestChapterURL,
-            title: title,
-            nextChapterURL: requestNextChapterURL
-        )
+        let request = SourceChapterRequest(url: chapterURL, next: nextChapterURL, title: title, book: book, variables: chapterVariables)
+        return try await workflow.reviews(source: source, request: request, chapterIndex: chapterIndex)
     }
 
     func execute(
@@ -142,18 +131,10 @@ struct FetchChapterContentUseCase {
         try Task.checkCancellation()
         let trace = logger.map { ReaderOpeningTrace(logger: $0) }
         trace?.mark("contentCacheLookupStart")
-        let urlNormalizer = URLNormalizer()
-        let requestChapterURL = urlNormalizer.repairOverEscapedPercentEncoding(chapterURL)
-        let requestNextChapterURL = nextChapterURL.map {
-            urlNormalizer.repairOverEscapedPercentEncoding($0)
-        }
-        let effectiveBookURL = [
-            bookContext["bookUrl"],
-            bookContext["bookURL"],
-            bookContext["url"]
-        ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-         .first(where: { !$0.isEmpty })
-
+        let request = SourceChapterRequest(url: chapterURL, next: nextChapterURL, title: chapterTitle,
+                                           book: bookContext, variables: chapterVariables)
+        let requestChapterURL = request.url
+        let effectiveBookURL = request.bookURL
         let bookScope = ReaderFilterBookScope(sourceID: sourceID, context: bookContext)
         let cacheLookupURLs = Array(Set([chapterURL, requestChapterURL]))
 
@@ -213,70 +194,28 @@ struct FetchChapterContentUseCase {
         }
         trace?.mark("contentSourceResolved")
 
-        let isLegadoSource = source.normalized.legadoSource != nil || source.source.legadoSource != nil
         let operation: () async throws -> (ChapterContentModel, SourceRunReport) = {
-            var effectiveBookContext = bookContext
-            if effectiveBookContext["tocHtml"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
-                let lookupKeys = [
-                    effectiveBookURL,
-                    bookContext["chapterListUrl"],
-                    bookContext["tocUrl"],
-                    chapterURL,
-                    requestChapterURL
-                ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-
-                var cachedHtml: String?
-                for key in lookupKeys {
-                    if let memoryHtml = await ChapterListHTMLRuntimeStore.shared.get(sourceID: sourceID, chapterListURL: key) {
-                        cachedHtml = memoryHtml
-                        break
-                    }
-                    if let dbHtml = try? await cacheRepository.chapterListTocHtml(sourceID: sourceID, chapterListURL: key),
-                       !dbHtml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        cachedHtml = dbHtml
-                        break
-                    }
-                }
-                trace?.mark("contentTocHtmlLookupFinished", count: cachedHtml == nil ? 0 : 1)
-                if let cachedHtml {
-                    effectiveBookContext["tocHtml"] = cachedHtml
-                    if effectiveBookContext["infoHtml"] == nil {
-                        effectiveBookContext["infoHtml"] = cachedHtml
-                    }
-                }
-            }
-            let result = try await runner.runChapterContent(
-                source: source.normalized,
-                inputURL: requestChapterURL,
-                maxPageCount: environment.maxChapterPageCount,
-                nextChapterURL: requestNextChapterURL,
-                chapterTitle: chapterTitle,
-                book: effectiveBookContext,
-                chapterVariables: chapterVariables
-            )
-            let processedContent = isLegadoSource ? result.0 : processedChapterContent(result.0)
+            let response = try await workflow.chapter(source: source, request: request, sourceID: sourceID, trace: trace)
+            let processedContent = response.content
             // 复用本次已获取的正文响应识别实际内容类型（零额外网络请求）；
             // 必须在文本可读性拒绝之前执行，以便误标为文本源的漫画/视频/音频书也能被及时识别。
             await confirmDetectedContentKindIfNeeded(
                 content: processedContent,
                 chapterURL: requestChapterURL,
-                report: result.1,
+                report: response.report,
                 sourceID: sourceID,
-                bookContext: effectiveBookContext,
+                bookContext: response.book,
                 effectiveBookURL: effectiveBookURL,
                 forceDetect: forceRefresh
             )
-            if cachePolicy == .text, result.1.responseStatusCode != 401,
-               let rejection = ReadingDataHealth.chapterContentRejectionReason(
-                   cleanContent: processedContent.cleanContent,
-                   requestedURL: requestChapterURL
-               ) {
+            if cachePolicy == .text, response.report.responseStatusCode != 401,
+               let rejection = response.textRejection {
                 throw ReaderError.parserFailure(
                     "返回内容更像站点导航或书籍详情页，未识别为可读正文"
                     + " [诊断: \(rejection)]"
                 )
             }
-            return (processedContent, result.1)
+            return (processedContent, response.report)
         }
         let result: (ChapterContentModel, SourceRunReport)
         let requestGeneration = pathMonitor.currentGeneration
@@ -529,28 +468,13 @@ struct FetchChapterContentUseCase {
     private func displayContent(from cached: ChapterCacheEntry, chapterURL: String, nextPageURL: String? = nil, restoreParagraphs: Bool) async -> ChapterContentModel {
         var clean = cached.cleanContent
         if restoreParagraphs, cached.preservesSourceParagraphs != true,
-           let restored = contentProcessor.restoredSourceParagraphs(raw: cached.rawContent, cached: clean),
+           let restored = workflow.contentProcessor.restoredSourceParagraphs(raw: cached.rawContent, cached: clean),
            let source = try? await sourceRepository.resolveBookSource(alias: cached.sourceID),
            source.normalized.legadoSource == nil, source.source.legadoSource == nil {
             clean = restored
         }
         return ChapterContentModel(sourceID: cached.sourceID, title: cached.title, rawContent: cached.rawContent,
                                    cleanContent: clean, nextPageUrl: nextPageURL, finalURL: chapterURL)
-    }
-
-    private func processedChapterContent(_ content: ChapterContentModel) -> ChapterContentModel {
-        let processedCleanContent = contentProcessor.processCleanContent(content.cleanContent)
-        guard processedCleanContent != content.cleanContent else {
-            return content
-        }
-        return ChapterContentModel(
-            sourceID: content.sourceID,
-            title: content.title,
-            rawContent: content.rawContent,
-            cleanContent: processedCleanContent,
-            nextPageUrl: content.nextPageUrl,
-            finalURL: content.finalURL
-        )
     }
 
     private func alignedRichText(

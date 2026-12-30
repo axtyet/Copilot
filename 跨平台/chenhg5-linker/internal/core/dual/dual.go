@@ -379,6 +379,23 @@ func (d *Core) QueryDNS(ctx context.Context, name, qtype string) (*core.DNSRespo
 	return nil, errors.New("this core cannot answer DNS queries")
 }
 
+// PerfSamples implements core.PerfSampler: the samples of the process the
+// core in use runs in (the Helper's, in enhanced mode).
+func (d *Core) PerfSamples() (core.PerfSamples, error) {
+	if p, ok := d.cur().(core.PerfSampler); ok {
+		return p.PerfSamples()
+	}
+	return core.PerfSamples{}, core.ErrTooOld
+}
+
+// CheckPath implements core.PathChecker, in the core in use.
+func (d *Core) CheckPath(ctx context.Context, req core.PathCheck) (core.PathTiming, error) {
+	if p, ok := d.cur().(core.PathChecker); ok {
+		return p.CheckPath(ctx, req)
+	}
+	return core.PathTiming{}, core.ErrTooOld
+}
+
 // DNSHealth implements core.DNSHealthReporter on the core in use.
 func (d *Core) DNSHealth() (core.DNSHealth, error) {
 	if r, ok := d.cur().(core.DNSHealthReporter); ok {

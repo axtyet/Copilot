@@ -285,7 +285,15 @@ struct XBSActionPipeline {
                 }
                 return (merged, finalURL, pagesFetched, lastAttempt, diagnostics, false)
             }
-            guard let page = parsed as? [String: Any] else {
+            let result = config.actionID == .chapterContent
+                ? XBSMediaContent.chapterPage(parsed, type: source.sourceType) : parsed
+            guard let page = result as? [String: Any] else {
+                // JSParser 的最后一组漫画可直接返回换行地址，不能遗漏前面已取到的页。
+                if config.actionID == .chapterContent, source.sourceType == "comic", !config.usesLegacyJavaScript,
+                   let earlier = merged as? [String: Any], let text = result as? String, !text.isEmpty {
+                    let combined = Self.merge(["content": text], into: earlier)
+                    return (combined, finalURL, pagesFetched, lastAttempt, diagnostics, false)
+                }
                 // 旧式正文可先返回请求下一步的字典，最后一包直接返回正文字符串。
                 let completed = config.usesLegacyJavaScript ? parsed : (merged ?? parsed)
                 return (completed, finalURL, pagesFetched, lastAttempt, diagnostics, false)

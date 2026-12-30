@@ -62,6 +62,7 @@ func newManagerWithCore(dir string, host Host, platform string, c core.Core) (*M
 		Core:     c,
 		Platform: platform,
 		Region:   startRegion,
+		PerfFile: filepath.Join(dir, PerfFile),
 	}
 	cfg.AppVersion, cfg.UpdateAPI = appUpdate()
 	if host != nil {

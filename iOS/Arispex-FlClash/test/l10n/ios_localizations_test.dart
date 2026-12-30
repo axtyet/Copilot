@@ -92,6 +92,35 @@ void main() {
       ).allMatches(plist))
         match.group(1): languages.toSet(),
     });
+
+    for (final path in const [
+      'ios/Controls/Localizable.xcstrings',
+      'ios/Host/Localizable.xcstrings',
+      'ios/Switch/VPNSwitch.xcstrings',
+    ]) {
+      final strings = jsonDecode(File(path).readAsStringSync())['strings'];
+      for (final MapEntry(:key, :value) in (strings as Map).entries) {
+        expect(
+          (value['localizations'] as Map).keys.toSet(),
+          languages.toSet(),
+          reason: '$path: $key',
+        );
+      }
+    }
+
+    Set<String> phrases(String language) => {
+      for (final match
+          in RegExp('^"(.*?)" = ".+";\$', multiLine: true).allMatches(
+            File(
+              'ios/Host/$language.lproj/AppShortcuts.strings',
+            ).readAsStringSync(),
+          ))
+        match.group(1)!,
+    };
+    expect(phrases('en'), isNotEmpty);
+    for (final language in languages) {
+      expect(phrases(language), phrases('en'), reason: language);
+    }
   });
 
   for (final locale in AppLocalizations.supportedLocales) {

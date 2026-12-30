@@ -33,8 +33,13 @@ import (
 
 // Core runs sing-box in-process.
 type Core struct {
-	mu  sync.Mutex
-	box *box.Box
+	mu sync.Mutex
+	// perf samples this process while a box runs (perf.go); dnsTimes
+	// collects the real DNS lookups' times for it.
+	perfOnce sync.Once
+	perf     *core.PerfRecorder
+	dnsTimes *core.DNSTimer
+	box      *box.Box
 	// tunRelease drops this core's hold on the computer-wide enhanced
 	// mode mark (tunmark), while a box with a TUN inbound runs.
 	tunRelease func()
@@ -245,7 +250,7 @@ func discard(ctx context.Context, b *box.Box, cancel context.CancelFunc) error {
 // to open, so even checking a config would fail there.
 func (c *Core) baseContext() context.Context {
 	local, _ := c.platform.(LocalDNS)
-	ctx := boxContext(context.Background(), local)
+	ctx := boxContext(core.WithDNSTimer(context.Background(), c.dnsTimer()), local)
 	if c.platform != nil {
 		ctx = service.ContextWith[adapter.PlatformInterface](ctx, c.platform)
 	}
@@ -254,6 +259,7 @@ func (c *Core) baseContext() context.Context {
 
 // Start implements core.Core.
 func (c *Core) Start(config []byte) error {
+	defer c.syncPerf()
 	rest, lims, err := splitLimits(config)
 	if err != nil {
 		return err
@@ -360,13 +366,13 @@ func (c *Core) startLocked(rest, same []byte, lims map[string]core.Limit) error 
 		f.AttachPlatformWriter(logWriter{c})
 	}
 	totals := trafficcontrol.NewManager()
-	b.Router().AppendTracker(totals)
+	b.Router().AppendTracker(checkAware{totals})
 	// After totals: notes why connections failed and where direct ones went.
 	notes := newConnNotes()
-	b.Router().AppendTracker(&noteTracker{notes: notes, owner: owner, open: func(id uuid.UUID) bool { return totals.Connection(id) != nil }})
+	b.Router().AppendTracker(checkAware{&noteTracker{notes: notes, owner: owner, open: func(id uuid.UUID) bool { return totals.Connection(id) != nil }}})
 	// Last: listeners' speed limits wrap what the others hand on.
 	c.limits.setAll(lims)
-	b.Router().AppendTracker(&limitTracker{limits: c.limits})
+	b.Router().AppendTracker(checkAware{&limitTracker{limits: c.limits}})
 	if err := b.Start(); err != nil {
 		_ = b.Close()
 		owner.Close()
@@ -382,6 +388,7 @@ func (c *Core) startLocked(rest, same []byte, lims map[string]core.Limit) error 
 
 // Stop implements core.Core.
 func (c *Core) Stop() error {
+	defer c.syncPerf()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.stopLocked()

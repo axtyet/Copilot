@@ -146,6 +146,11 @@ type Config struct {
 	// policies and SUBNET rules instead of asking the OS tools (which
 	// phones do not have); the phone app supplies it.
 	ReadNetwork func(context.Context) (netinfo.Snapshot, error)
+	// PerfFile, if set, is where the core's process saves its samples
+	// (core.PerfSamples as JSON): the phone's VPN, whose samples are wanted
+	// most when it no longer answers. GET /v1/diagnostics/samples reads it
+	// then.
+	PerfFile string
 	// AppBlock is the firewall that blocks apps when Linker is off; nil:
 	// the system's (Windows), none on other systems and phones. The
 	// Windows app passes one that asks for administrator rights.
@@ -350,6 +355,9 @@ type Service struct {
 	updateAttemptTimeout time.Duration // zero uses the production check budget
 	update               updateState
 	core                 core.Core
+	perfFile             string // Config.PerfFile
+	speedMu              sync.Mutex
+	speedRun             *speedRun // a speed check under way
 	sys                  SystemProxy
 	sysProxies           func() (sysproxy.Proxies, error)
 	// dnsHealth: the core's last DNSHealth, read at dnsAt (directDNS).
@@ -657,6 +665,7 @@ func New(cfg Config) (*Service, error) {
 	}
 	s.linkerCLI = cfg.LinkerCLI
 	s.platform, s.netRead = cfg.Platform, cfg.ReadNetwork
+	s.perfFile = cfg.PerfFile
 	s.netChanged = make(chan struct{}, 1)
 	if s.mobile() {
 		s.usage.noLocals = true

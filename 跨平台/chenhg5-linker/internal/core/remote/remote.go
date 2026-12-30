@@ -371,6 +371,27 @@ func Handler(c core.Core) http.Handler {
 		n, took, err := d.Download(r.Context(), q.Outbound, q.URL, q.Max)
 		return downloadResp{N: n, TookNS: int64(took)}, err
 	})
+	// Read-only: how this process has been doing (memory, collector).
+	h("/perf-samples", func(*http.Request) (any, error) {
+		p, ok := c.(core.PerfSampler)
+		if !ok {
+			return nil, errors.New("core records no samples")
+		}
+		return p.PerfSamples()
+	})
+	// One timed connection from this process (core.ValidatePathCheck
+	// limits it to public destinations on 443).
+	h("/check-path", func(r *http.Request) (any, error) {
+		var q core.PathCheck
+		if err := dec(r, &q); err != nil {
+			return nil, err
+		}
+		p, ok := c.(core.PathChecker)
+		if !ok {
+			return nil, errors.New("core cannot check paths")
+		}
+		return p.CheckPath(r.Context(), q)
+	})
 	return mux
 }
 
@@ -687,7 +708,36 @@ func (c *Client) DNSHealth() (core.DNSHealth, error) {
 	return h, nil
 }
 
+// PerfSamples implements core.PerfSampler: the samples of the process at
+// the other end (the Helper, the phone's VPN).
+func (c *Client) PerfSamples() (core.PerfSamples, error) {
+	var p core.PerfSamples
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.call(ctx, "/perf-samples", struct{}{}, &p); err != nil {
+		if errors.Is(err, errNoPath) {
+			return p, core.ErrTooOld
+		}
+		return p, err
+	}
+	return p, nil
+}
+
+// CheckPath implements core.PathChecker, from the process at the other end.
+func (c *Client) CheckPath(ctx context.Context, req core.PathCheck) (core.PathTiming, error) {
+	var t core.PathTiming
+	if err := c.call(ctx, "/check-path", req, &t); err != nil {
+		if errors.Is(err, errNoPath) {
+			return t, core.ErrTooOld
+		}
+		return t, err
+	}
+	return t, nil
+}
+
 var (
+	_ core.PerfSampler       = (*Client)(nil)
+	_ core.PathChecker       = (*Client)(nil)
 	_ core.DNSHealthReporter = (*Client)(nil)
 	_ core.DNSResolver       = (*Client)(nil)
 	_ core.Core              = (*Client)(nil)

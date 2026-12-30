@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only in a test build (-PlinkerTest): its name beside the real Linker. -->
+<resources>
+    <string name="app_name" translatable="false">Linker Test</string>
+</resources>

@@ -35,7 +35,23 @@ var (
 	_ core.DNSHealthReporter = inProcessRemote{}
 	_ core.URLTestHistory    = inProcessRemote{}
 	_ core.ConnCounter       = inProcessRemote{}
+	_ core.PerfSampler       = inProcessRemote{}
+	_ core.PathChecker       = inProcessRemote{}
 )
+
+func (r inProcessRemote) PerfSamples() (core.PerfSamples, error) {
+	if p, ok := r.Core.(core.PerfSampler); ok {
+		return p.PerfSamples()
+	}
+	return core.PerfSamples{}, errors.New("core records no samples")
+}
+
+func (r inProcessRemote) CheckPath(ctx context.Context, req core.PathCheck) (core.PathTiming, error) {
+	if p, ok := r.Core.(core.PathChecker); ok {
+		return p.CheckPath(ctx, req)
+	}
+	return core.PathTiming{}, errors.New("core cannot check paths")
+}
 
 func (r inProcessRemote) Ping(context.Context) error { return nil }
 

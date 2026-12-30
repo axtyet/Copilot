@@ -4,6 +4,17 @@ import Foundation
 /// Fixture data for the screenshots, as Linker's API would send it (JSON
 /// in snake case, decoded as the app decodes it).
 enum Fixtures {
+    /// The answer of "Is Linker slowing me down?".
+    static func check(_ verdict: String) -> LinkerCheck {
+        LinkerCheck(
+            verdict: verdict, node: verdict == "off" ? nil : lines[0],
+            direct: .init(samples: 10, lost: verdict == "network" ? 4 : 0, avgMs: verdict == "network" ? 420 : 14, jitterMs: verdict == "network" ? 180 : 2),
+            line: verdict == "off" ? nil : .init(samples: 10, lost: verdict == "line" ? 4 : 0, avgMs: verdict == "line" ? 1640 : 78, jitterMs: verdict == "line" ? 410 : 5),
+            addedMs: verdict == "off" ? nil : verdict == "linker" ? 380 : 3,
+            dnsMs: verdict == "off" ? nil : verdict == "linker" ? 900 : 24,
+            memory: verdict == "off" ? nil : .init(used: (verdict == "linker" ? 43 : 31) << 20, limit: 45 << 20))
+    }
+
     static func decode<T: Decodable>(_ json: String, as type: T.Type = T.self) -> T {
         let d = JSONDecoder()
         d.keyDecodingStrategy = .convertFromSnakeCase
@@ -149,10 +160,29 @@ enum Fixtures {
     }
 
     static let rules: [RuleInfo] = decode("""
-    [{"type": "DOMAIN-SUFFIX", "value": "openai.com", "policy": "🇯🇵 Tokyo 01", "line": "DOMAIN-SUFFIX,openai.com", "source": "site"},
-     {"type": "GEOSITE", "value": "category-ai-!cn", "policy": "Auto", "line": "GEOSITE,category-ai-!cn", "source": "category"},
-     {"type": "GEOSITE", "value": "cn", "policy": "DIRECT", "line": "GEOSITE,cn", "source": "category"},
-     {"type": "MATCH", "policy": "Proxy", "line": "MATCH", "source": "final"}]
+    [{"type": "DOMAIN-SUFFIX", "value": "openai.com", "policy": "🇯🇵 Tokyo 01", "line": "DOMAIN-SUFFIX,openai.com,🇯🇵 Tokyo 01", "source": "site"},
+     {"type": "GEOSITE", "value": "category-ai-!cn", "policy": "Auto", "line": "GEOSITE,category-ai-!cn,Auto", "source": "category"},
+     {"type": "GEOSITE", "value": "cn", "policy": "DIRECT", "line": "GEOSITE,cn,DIRECT", "source": "category"},
+     {"type": "MATCH", "policy": "Proxy", "line": "MATCH,Proxy", "source": "final"}]
+    """)
+
+    static let ruleTypes: RuleTypes = decode("""
+    {"types": [{"type": "DOMAIN", "kind": "domain", "example": "www.example.com"},
+               {"type": "DOMAIN-SUFFIX", "kind": "domain", "example": "example.com"},
+               {"type": "IP-CIDR", "kind": "cidr", "example": "10.0.0.0/8", "no_resolve": true},
+               {"type": "MATCH", "kind": "final"}],
+     "policies": ["DIRECT", "REJECT", "Proxy", "Auto"], "rule_sets": []}
+    """)
+
+    /// One on, one off, and one with an update and rules left out.
+    static let modules: [ModuleInfo] = decode("""
+    [{"name": "Work", "description": "The company's sites go direct", "source": "text", "remote": false, "enabled": true, "via": "proxy",
+      "rules": ["DOMAIN-SUFFIX,corp.example,DIRECT", "IP-CIDR,10.20.0.0/16,DIRECT"], "hosts": 0, "dns_policy": 1},
+     {"name": "Ad blocking", "source": "https://example.com/ads.sgmodule", "remote": true, "enabled": false, "via": "proxy",
+      "rules": ["DOMAIN-SUFFIX,ads.example,REJECT"], "hosts": 2, "dns_policy": 0},
+     {"name": "A module with a long name that wraps", "source": "https://example.com/long.sgmodule", "remote": true, "enabled": true, "via": "auto",
+      "rules": ["DOMAIN,a.example,PROXY"], "hosts": 0, "dns_policy": 0, "update": {},
+      "skipped": [{"section": "Script", "line": 12, "code": "script"}], "left_out": ["RULE-SET,streaming,PROXY"]}]
     """)
 }
 

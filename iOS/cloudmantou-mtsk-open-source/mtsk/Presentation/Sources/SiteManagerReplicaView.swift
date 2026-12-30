@@ -28,6 +28,8 @@ struct SiteManagerReplicaView: View {
     @State private var importURLText = ""
     @State private var isImportPreviewPresented = false
     @State private var isEditingList = false
+    /// 手动排序态：与批量编辑互斥，只在未筛选时进入（见 SourceManualOrderPolicy）。
+    @State private var isSortingList = false
     @State private var selectedSourceIDs: Set<String> = []
     @State private var toastMessage: String?
     @State private var toastTask: Task<Void, Never>?
@@ -64,7 +66,7 @@ struct SiteManagerReplicaView: View {
         let visibleSelected = visibleSelectedSources(in: snapshot.filteredSources)
         let visibleSelectedCount = visibleSelected.count
         let indexEntries = Self.indexEntries(for: snapshot.sections)
-        let showsIndexBar = !isEditingList && indexEntries.count > 1
+        let showsIndexBar = !isEditingList && !isSortingList && indexEntries.count > 1
 
         ZStack(alignment: .bottom) {
             // iOS 16 上 ignoresSafeArea 铺底叠在根 GeometryReader 内会形成 AttributeGraph 布局环，
@@ -124,6 +126,8 @@ struct SiteManagerReplicaView: View {
                         isEditingList: isEditingList,
                         selectedCount: visibleSelectedCount
                     )
+                    // 排序态锁定筛选/搜索：子集拖动会让全局编号无定义。
+                    .disabled(isSortingList)
 
                     // 提示条放进列表上方的布局流里，不再压在最底部遮挡书源行。
                     if toastMessage == nil, let notice = viewModel.notice, notice.id != suppressedNoticeID {
@@ -140,11 +144,12 @@ struct SiteManagerReplicaView: View {
                             SiteManagerTableView(
                                 sections: snapshot.sections,
                                 isEditingList: isEditingList,
+                                isSortingList: isSortingList,
                                 selectedSourceIDs: Set(visibleSelected.map(\.id)),
                                 pinnedTopIDs: pinnedTopIDs,
                                 searchFailingAliases: viewModel.searchFailingAliases,
                                 newlyImportedAliases: newImportAliases,
-                                reservesIndexSpace: showsIndexBar,
+                                reservesIndexSpace: showsIndexBar || isSortingList,
                                 scrollRequest: tableScrollRequest,
                                 bottomPadding: siteListBottomPadding,
                                 onTap: { summary in
@@ -173,6 +178,9 @@ struct SiteManagerReplicaView: View {
                                 },
                                 onToggleSelection: { source in
                                     toggleSelection(for: source)
+                                },
+                                onMove: { sectionIDs in
+                                    viewModel.applyManualOrder(flattenedAliases: sectionIDs.flatMap { $0 })
                                 }
                             )
                             // 索引小字独立悬浮在列表上层，不被表头底色垫片遮挡。
@@ -288,6 +296,30 @@ struct SiteManagerReplicaView: View {
                 .transition(.appMoveFade(edge: .bottom))
             }
 
+            if isSortingList {
+                HStack(spacing: 12) {
+                    Text("拖动右侧手柄调整顺序，分区内排序")
+                        .appFont(size: 13, weight: .medium)
+                        .foregroundStyle(InkPaper.ink)
+                    Spacer(minLength: 4)
+                    Button("完成") {
+                        withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
+                            isSortingList = false
+                        }
+                    }
+                    .appFont(size: 14, weight: .semibold)
+                    .foregroundStyle(InkPaper.accent)
+                    .accessibilityIdentifier("source.sort.done")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(InkPaper.accentSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(.horizontal, 10)
+                .padding(.bottom, 14)
+                .transition(.appMoveFade(edge: .bottom))
+            }
+
             if let toastMessage {
                 VStack {
                     Spacer()
@@ -299,6 +331,7 @@ struct SiteManagerReplicaView: View {
             }
         }
         .animation(AppMotion.overlay(reduceMotion: reduceMotion), value: isEditingList)
+        .animation(AppMotion.overlay(reduceMotion: reduceMotion), value: isSortingList)
         .animation(AppMotion.overlay(reduceMotion: reduceMotion), value: viewModel.sourceCheckProgress != nil)
         .hidesNavigationBarCompat(
             false,
@@ -323,6 +356,7 @@ struct SiteManagerReplicaView: View {
                     onURLImport: { dismissImportMenuThen { isURLImportPresented = true } },
                     onLocalFileImport: { dismissImportMenuThen { isLocalFilePickerPresented = true } }
                 )
+                .disabled(isSortingList)
                 Menu {
                     siteMoreMenuContent(
                         filteredSources: snapshot.filteredSources,
@@ -570,7 +604,33 @@ struct SiteManagerReplicaView: View {
     }
 
     private var siteListBottomPadding: CGFloat {
-        isEditingList ? 240 : 48
+        if isEditingList { return 240 }
+        return isSortingList ? 110 : 48
+    }
+
+    /// 排序入口可用状态：任一筛选/搜索生效、批量编辑、检测或导入中都不许进。
+    private var canEnterSortMode: Bool {
+        SourceManualOrderPolicy.canEnterSortMode(
+            isFiltered: filterState != .all || filterFormat != .all || filterGroup != .all
+                || !appliedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            isBatchEditing: isEditingList || isSortingList,
+            isCheckingSources: viewModel.isCheckingSources,
+            isImporting: viewModel.isImporting,
+            sourceCount: viewModel.sources.count
+        )
+    }
+
+    private func enterSortMode() {
+        // 点击时复检，不靠菜单打开那一刻的缓存状态。
+        guard canEnterSortMode else {
+            showToast("清除筛选和搜索后才能排序书源")
+            return
+        }
+        // 新导入高亮会把源钉在分区首位，与手动顺序冲突，进排序先清掉。
+        newImportAliases.removeAll()
+        withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
+            isSortingList = true
+        }
     }
 
     private var disableRedundantMirrorsMessage: String {
@@ -597,6 +657,14 @@ struct SiteManagerReplicaView: View {
         let exportTargets = isEditingList ? visibleSelected : Array(filteredSources)
 
         Group {
+            Button {
+                enterSortMode()
+            } label: {
+                Label("排序书源", systemImage: "arrow.up.arrow.down")
+            }
+            .disabled(!canEnterSortMode)
+            .accessibilityIdentifier("source.sort.button")
+
             Button {
                 exportActionTargets()
             } label: {
@@ -856,7 +924,15 @@ struct SiteManagerReplicaView: View {
         Task {
             do {
                 let loaded = try await viewModel.loadSourcesForAction(sources)
-                exportQueue = try SourceExportBuilder.files(for: loaded, xiangseFormat: xiangseFormat)
+                // 只写真正手动排序过的值：未排序的 0 不写显式 customOrder，
+                // 避免再导入时被当成作者排在最前而固化顺序。
+                let customOrders = Dictionary(
+                    sources.filter { $0.customOrder != 0 }.map { ($0.alias, $0.customOrder) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                exportQueue = try SourceExportBuilder.files(
+                    for: loaded, xiangseFormat: xiangseFormat, customOrders: customOrders
+                )
                 presentNextExport()
             } catch {
                 exportQueue.removeAll()

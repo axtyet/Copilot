@@ -7,9 +7,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/platform/system_media_volume.dart';
 import '../../../core/platform/windows_media_controls.dart';
+import '../../../core/platform/window_size_policy.dart';
 import '../../../core/presentation/page_back_scope.dart';
 import '../../../core/presentation/television_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
+import '../../../domain/content_filter.dart';
 import '../../../domain/responsive_layout_settings.dart';
 import '../../../shared/ui/android_audio_output_settings.dart';
 import '../../../shared/ui/mobile_mini_player_settings.dart';
@@ -18,6 +20,7 @@ import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/danmaku_settings_controls.dart';
+import '../../../shared/ui/full_screen_direction_setting.dart';
 import '../../../shared/ui/page_tab_style.dart';
 import '../../../shared/ui/page_toolbar.dart';
 import '../../../shared/ui/paging_tab_strip.dart';
@@ -39,6 +42,7 @@ import 'app_icon_settings.dart';
 import 'app_update_host.dart';
 import 'update_download_panel.dart';
 import 'cdn_settings_tile.dart';
+import 'keyword_filter_tile.dart';
 import 'log_export_button.dart';
 import 'playback_cache_settings_tile.dart';
 import 'quick_setup_screen.dart';
@@ -865,6 +869,70 @@ final class _SettingsCategoryPageState
             current.copyWith(recommendations: change(current.recommendations)),
       ),
     ),
+    SettingsGroup('评论与动态过滤', [
+      KeywordFilterTile(
+        label: '评论关键词',
+        words: s.commentFilter.keywords,
+        emptyText: '未设置。匹配评论正文和楼中楼回复。',
+        onChanged: (words) => _save(
+          () => controller.update(
+            (current) => current.copyWith(
+              commentFilter: current.commentFilter.copyWith(keywords: words),
+            ),
+          ),
+        ),
+      ),
+      _toggle(
+        '屏蔽带货评论',
+        s.commentFilter.blockGoods,
+        (value) => controller.update(
+          (current) => current.copyWith(
+            commentFilter: current.commentFilter.copyWith(blockGoods: value),
+          ),
+        ),
+        '隐藏带有商品链接的评论和回复。',
+      ),
+      KeywordFilterTile(
+        label: '动态关键词',
+        words: s.dynamicFilter.keywords,
+        emptyText: '未设置。匹配动态正文、标题和转发的原动态。',
+        onChanged: (words) => _save(
+          () => controller.update(
+            (current) => current.copyWith(
+              dynamicFilter: current.dynamicFilter.copyWith(keywords: words),
+            ),
+          ),
+        ),
+      ),
+      _toggle(
+        '屏蔽带货动态',
+        s.dynamicFilter.blockGoods,
+        (value) => controller.update(
+          (current) => current.copyWith(
+            dynamicFilter: current.dynamicFilter.copyWith(blockGoods: value),
+          ),
+        ),
+        '隐藏含商品卡片或商品链接的动态，包括转发。',
+      ),
+      const Text(
+        '关键词按普通文本匹配，忽略大小写。保存后立即筛选已加载的内容。',
+        style: TextStyle(fontSize: 12),
+      ),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          onPressed: () => _save(
+            () => controller.update(
+              (current) => current.copyWith(
+                commentFilter: const ContentFilter.disabled(),
+                dynamicFilter: const ContentFilter.disabled(),
+              ),
+            ),
+          ),
+          child: const Text('恢复评论与动态过滤默认设置'),
+        ),
+      ),
+    ]),
   ];
 
   List<Widget> _danmaku(AppSettings s, SettingsController controller) => [
@@ -1027,8 +1095,8 @@ final class _SettingsCategoryPageState
         Text(
           TelevisionScope.maybeOf(context)?.televisionDisplay == true ||
                   TelevisionScope.active(context)
-              ? '电视设备默认横屏。选择自动时跟随系统方向，播放全屏按视频方向自动选择。'
-              : '自动：窄屏移动设备浏览时保持竖屏，其他设备按系统方向或窗口尺寸自适应；竖屏或横屏：固定普通页面方向。播放全屏始终按视频方向自动选择。',
+              ? '电视设备默认横屏。选择自动时跟随系统方向，全屏播放沿用应用方向。'
+              : '自动模式下，手机浏览时保持竖屏，其他设备跟随系统方向或窗口尺寸。固定方向适用于普通页面。',
           style: const TextStyle(fontSize: 12),
         ),
       ]),
@@ -1206,6 +1274,14 @@ final class _SettingsCategoryPageState
 
   List<Widget> _playback(AppSettings s, SettingsController controller) => [
     SettingsGroup('开始播放', [
+      if (WindowSizePolicy.isMobile(defaultTargetPlatform) &&
+          !TelevisionScope.active(context) &&
+          TelevisionScope.maybeOf(context)?.televisionDisplay != true)
+        FullScreenDirectionSetting(
+          value: s.fullScreenDirection,
+          onChanged: (value) =>
+              _save(() => controller.setFullScreenDirection(value)),
+        ),
       _toggle(
         '自动播放',
         s.autoPlay,
@@ -1427,6 +1503,30 @@ final class _SettingsCategoryPageState
           style: TextStyle(fontSize: 12),
         ),
       ],
+    ]),
+    SettingsGroup('画面增强', [
+      _choices('超分辨率', s.superResolution, const {
+        SuperResolution.off: '关闭',
+        SuperResolution.efficiency: '效率',
+        SuperResolution.quality: '画质',
+      }, controller.setSuperResolution),
+      const Text('Anime4K 修复动画线条并在放大时增强细节。画质档需要更多 GPU 资源，卡顿或发热时建议改用效率档。'),
+      _toggle(
+        '仅对番剧和国创自动开启',
+        s.animeOnlySuperResolution,
+        controller.setAnimeOnlySuperResolution,
+        '关闭此限制后，所选档位也用于其他点播视频。播放器内可临时调整当前视频。',
+      ),
+      _toggle(
+        '插帧（实验性）',
+        s.frameInterpolation,
+        controller.setFrameInterpolation,
+        '在支持显示同步的输出上混合相邻帧，减轻运动抖动，可能出现重影。',
+      ),
+      const Text(
+        '仅适用于兼容的 SDR 点播画面。直播、预览、HDR、解码直出和系统杜比播放器保留原有输出。',
+        style: TextStyle(fontSize: 12),
+      ),
     ]),
     SettingsGroup('音质与音量', [
       _choices(

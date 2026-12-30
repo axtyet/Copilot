@@ -93,6 +93,7 @@
 		F1C1A500000000000000000E /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; };
 		F1C1A500000000000000000F /* PacketTunnel */ = {isa = PBXFileSystemSynchronizedRootGroup; path = PacketTunnel; sourceTree = "<group>"; };
 		F1C1A500000000000000002C /* Controls */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Controls; sourceTree = "<group>"; };
+		F1C1A5000000000000000035 /* Switch */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Switch; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -143,6 +144,7 @@
 				F1C1A500000000000000000E /* Shared */,
 				F1C1A500000000000000000F /* PacketTunnel */,
 				F1C1A500000000000000002C /* Controls */,
+				F1C1A5000000000000000035 /* Switch */,
 				F1C1A5000000000000000031 /* ConcordCore.framework */,
 				F1C1A5000000000000000011 /* ConcordTsnet.framework */,
 				97C146EF1CF9000F007C117D /* Products */,
@@ -201,6 +203,7 @@
 			fileSystemSynchronizedGroups = (
 				F1C1A500000000000000000D /* Host */,
 				F1C1A500000000000000000E /* Shared */,
+				F1C1A5000000000000000035 /* Switch */,
 			);
 			name = Runner;
 			packageProductDependencies = (
@@ -244,6 +247,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				F1C1A500000000000000002C /* Controls */,
+				F1C1A5000000000000000035 /* Switch */,
 			);
 			name = Controls;
 			productName = Controls;

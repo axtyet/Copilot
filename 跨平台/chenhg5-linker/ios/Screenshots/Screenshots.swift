@@ -35,7 +35,7 @@ final class Screenshots: XCTestCase {
         case .connected, .usageByLine:
             m.useFixture(status: Fixtures.status(running: true), traffic: Fixtures.traffic(running: true), delays: Fixtures.delays,
                          regions: Fixtures.regions, nodes: Fixtures.nodes, subscriptions: Fixtures.subscriptions, requests: Fixtures.requests,
-                         sites: Fixtures.sites, temporary: Fixtures.temporary, rules: Fixtures.rules, modules: [], usage: Fixtures.usage,
+                         sites: Fixtures.sites, temporary: Fixtures.temporary, rules: Fixtures.rules, modules: Fixtures.modules, usage: Fixtures.usage,
                          usageSeries: f == .usageByLine ? Fixtures.usageSeries : Fixtures.usageSites, tab: tab)
         // A speed test under way: the first lines and the Auto group are
         // being measured (a spinner in place of their old results).
@@ -166,12 +166,19 @@ final class Screenshots: XCTestCase {
         try await shoot("08-sites", { _ in ContentView() }, model: { self.model(.connected, tab: .sites) })
         try await shoot("09-settings", { _ in ContentView() }, model: { self.model(.connected, tab: .settings) })
         // The whole page, down to About.
-        try await shoot("09-settings-about", size: CGSize(width: 393, height: 1700), { _ in ContentView() }, model: { self.model(.connected, tab: .settings) })
+        try await shoot("09-settings-about", size: CGSize(width: 393, height: 2000), { _ in ContentView() }, model: { self.model(.connected, tab: .settings) })
         // The Wi-Fi networks where Linker is off: none yet; two, on one of them.
         try await shoot("09-wifi-off-empty", { _ in NavigationStack { WiFiOffView() } }, model: { self.model(.connected) })
         WiFiOff.names = ["Home 5G", "Office"]
         try await shoot("09-wifi-off", { _ in NavigationStack { WiFiOffView(waiting: true) } }, model: { self.model(.off) })
         UserDefaults.standard.removeObject(forKey: WiFiOff.key)
+        // Is Linker slowing me down: before, while it runs, and answers.
+        try await shoot("09-check", { _ in NavigationStack { LinkerCheckView() } }, model: { self.model(.connected) })
+        try await shoot("09-check-off", { _ in NavigationStack { LinkerCheckView(result: Fixtures.check("off")) } }, model: { self.model(.off) })
+        try await shoot("09-check-running", { _ in NavigationStack { LinkerCheckView(running: true) } }, model: { self.model(.connected) })
+        for verdict in ["ok", "linker", "line", "network"] {
+            try await shoot("09-check-\(verdict)", { _ in NavigationStack { LinkerCheckView(result: Fixtures.check(verdict)) } }, model: { self.model(.connected) })
+        }
         try await shoot("10-subscriptions", { _ in NavigationStack { SubscriptionsView() } }, model: { self.model(.connected) })
         try await shoot("11-requests", { _ in NavigationStack { RequestsView() } }, model: { self.model(.connected) })
         // A request's details: a site with a rule of its own; one that goes
@@ -186,6 +193,13 @@ final class Screenshots: XCTestCase {
         try await shoot("12-policy-groups", { _ in NavigationStack { PolicyGroupsView() } }, model: { self.model(.connected) })
         try await shoot("13-group", { _ in NavigationStack { GroupView(name: "Auto") } }, model: { self.model(.connected) })
         try await shoot("14-rules", { _ in NavigationStack { RulesView() } }, model: { self.model(.connected) })
+        // The editor: a new rule, a rule in the form, one that stays text.
+        try await shoot("14-rule-new", { _ in RuleEditorView(types: Fixtures.ruleTypes) }, model: { self.model(.connected) })
+        try await shoot("14-rule-edit", { _ in RuleEditorView(rule: Fixtures.rules[0], index: 0, types: Fixtures.ruleTypes) }, model: { self.model(.connected) })
+        let and: RuleInfo = Fixtures.decode(#"{"type": "AND", "policy": "REJECT", "line": "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT", "conditions": [{}, {}]}"#)
+        try await shoot("14-rule-text", { _ in RuleEditorView(rule: and, index: 1, types: Fixtures.ruleTypes) }, model: { self.model(.connected) })
+        try await shoot("15-modules", { _ in NavigationStack { ModulesView() } }, model: { self.model(.connected) })
+        try await shoot("15-module", { _ in NavigationStack { ModuleDetail(name: "Work") } }, model: { self.model(.connected) })
         try await shoot("18-data-usage", { _ in NavigationStack { DataUsageView() } }, model: { self.model(.connected) })
         try await shoot("18-data-usage-by-line", { _ in NavigationStack { DataUsageView(by: "line") } }, model: { self.model(.usageByLine) })
         // Long names that differ only at the end (V2EX #346): whole in the
@@ -199,6 +213,7 @@ final class Screenshots: XCTestCase {
         // The README hero's Chinese phones (scripts/readme-hero.py).
         Words.useLanguage("zh-Hans")
         try await shoot("31-zh-home-connected", { _ in ContentView() }, model: { self.model(.connected) })
+        try await shoot("32-zh-check", { _ in NavigationStack { LinkerCheckView(result: Fixtures.check("network")) } }, model: { self.model(.connected) })
         try await shoot("32-zh-data-usage", { _ in NavigationStack { DataUsageView() } }, model: { self.model(.connected) })
         // Text must fit in every language, on the SE and on a normal phone.
         for (lang, tag) in [(nil, "en"), ("zh-Hans", "zh"), ("ru", "ru")] as [(String?, String)] {
@@ -220,6 +235,7 @@ final class Screenshots: XCTestCase {
         try await shoot("53-se-settings-ru", size: small, { _ in ContentView() }, model: { self.model(.connected, tab: .settings) })
         try await shoot("54-se-subscriptions-ru", size: small, { _ in NavigationStack { SubscriptionsView() } }, model: { self.model(.connected) })
         try await shoot("55-se-policy-groups-ru", size: small, { _ in NavigationStack { PolicyGroupsView() } }, model: { self.model(.connected) })
+        try await shoot("56-se-check-ru", size: small, { _ in NavigationStack { LinkerCheckView(result: Fixtures.check("line")) } }, model: { self.model(.connected) })
         try await shoot("56-se-data-usage-ru", size: small, { _ in NavigationStack { DataUsageView() } }, model: { self.model(.connected) })
         try await shoot("57-se-home-alert-ru", size: small, { _ in ContentView() }, model: { self.model(.alert) })
         try await shoot("58-se-requests-ru", size: small, { _ in NavigationStack { RequestsView() } }, model: { self.model(.connected) })

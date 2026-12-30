@@ -304,6 +304,9 @@ def _patch_macaudio_no_tail_echo(target: Path, transplanted_dir: Path | None) ->
             ent.write_bytes(res.stdout[xml_idx:])
             cs_cmd += ["--entitlements", str(ent)]
         cs_cmd.append(str(drv_dir))
+        # CodeResources is hard linked with thousands of other bundles in macOS (kept
+        # by rsync -H), and codesign writes it in place. Give this bundle its own file.
+        (drv_dir / "Contents/_CodeSignature/CodeResources").unlink(missing_ok=True)
         subprocess.run(cs_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if transplanted_dir is not None:
             transplanted_dir.mkdir(parents=True, exist_ok=True)

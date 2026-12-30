@@ -587,6 +587,10 @@ func routes(s *Service) http.Handler {
 			writeError(w, errorf(api.CodeBadRequest, "format is json or zip", "unknown format %q", r.URL.Query().Get("format")))
 		}
 	})
+	// POST /v1/diagnostics/speedcheck: "is it Linker?", about 10 s.
+	h("POST /v1/diagnostics/speedcheck", func(r *http.Request) (any, error) { return s.SpeedCheck(r.Context()) })
+	// GET /v1/diagnostics/samples: the core process's last hour, every 10 s.
+	h("GET /v1/diagnostics/samples", func(*http.Request) (any, error) { return s.Samples(), nil })
 	// GET /v1/diagnostics/profile?seconds=N: a CPU profile and the
 	// goroutine stacks, for a report about high CPU use or a hang.
 	h("GET /v1/diagnostics/profile", func(r *http.Request) (any, error) {

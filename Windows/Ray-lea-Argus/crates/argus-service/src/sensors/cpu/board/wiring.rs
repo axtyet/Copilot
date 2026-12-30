@@ -1,49 +1,62 @@
 //! Board-specific voltage dividers and temperature wiring. A chip ID
 //! alone never identifies a connector, voltage rail or temperature source.
-mod strix_x670e;
+pub(super) mod gigabyte;
+mod nuvoton;
 
 use super::{BoardMetric, valid};
-use windows::core::{PCWSTR, w};
+pub(super) use nuvoton::Model;
+use serde::Deserialize;
 
-pub(super) enum Model {
-    StrixX670eA,
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub(super) enum Vendor {
+    #[serde(rename = "ASUS")]
+    Asus,
+    #[serde(rename = "ASRock")]
+    Asrock,
+    #[serde(rename = "MSI")]
+    Msi,
 }
 
-impl Model {
-    pub(super) fn metrics(&self, read: impl Fn(u16) -> Option<u8>) -> Vec<BoardMetric> {
-        match self {
-            Self::StrixX670eA => strix_x670e::board_metrics(read),
+impl Vendor {
+    pub(super) fn from_smbios(name: &str) -> Option<Self> {
+        let name = name.trim().trim_end_matches('.');
+        for (vendor, aliases) in [
+            (Self::Asus, ["ASUSTeK COMPUTER INC", "ASUS"]),
+            (Self::Asrock, ["ASRock", "ASRock Inc"]),
+            (Self::Msi, ["Micro-Star International Co., Ltd", "MSI"]),
+        ] {
+            if aliases.iter().any(|s| s.eq_ignore_ascii_case(name)) {
+                return Some(vendor);
+            }
         }
+        None
     }
 }
 
-pub(super) fn detect(chip: u16) -> Option<Model> {
-    if chip != 0xd802 {
-        return None;
+pub(super) fn detect(profile: &mut super::nct67xx::Profile) {
+    if let Some((vendor, product)) = identity() {
+        apply(profile, &vendor, &product);
     }
-    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
-    let read = |name: PCWSTR| -> Option<String> {
-        let mut data = [0u16; 256];
-        let mut bytes = std::mem::size_of_val(&data) as u32;
-        unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                w!(r"HARDWARE\DESCRIPTION\System\BIOS"),
-                name,
-                RRF_RT_REG_SZ,
-                None,
-                Some(data.as_mut_ptr().cast()),
-                Some(&mut bytes),
-            )
-        }
-        .ok()
-        .ok()?;
-        let end = data.iter().position(|v| *v == 0)?;
-        Some(String::from_utf16_lossy(&data[..end]))
+}
+
+fn apply(profile: &mut super::nct67xx::Profile, vendor: &str, product: &str) {
+    let Some(vendor) = Vendor::from_smbios(vendor) else {
+        return;
     };
-    strix_x670e::matches_board(
-        read(w!("BaseBoardManufacturer")).as_deref(),
-        read(w!("BaseBoardProduct")).as_deref(),
-    )
-    .then_some(Model::StrixX670eA)
+    let product = product.trim();
+    // ASRock reuses the IDs of two other Nuvoton parts (LHM #2005).
+    if vendor == Vendor::Asrock {
+        let nova = product.eq_ignore_ascii_case("X870E Nova WiFi");
+        if profile.name == "NCT6799D" && (nova || product.eq_ignore_ascii_case("B650M-HDV/M.2")) {
+            profile.name = "NCT6796DS";
+        } else if profile.name == "NCT6796DR" && nova {
+            profile.name = "NCT5585D";
+        }
+    }
+    profile.wiring = Model::lookup(profile.name, vendor, product);
+}
+
+pub(super) fn identity() -> Option<(String, String)> {
+    let board = argus_core::hardware::board_identity();
+    Some((board.manufacturer?, board.product?))
 }

@@ -52,8 +52,18 @@ enum XBSActionFormatter {
                 keptHTML.insert("url")
             }
         }
-        // 字符串正文先包成字典，和字典形式一起清洗。
-        let shaped: Any = config.actionID == .chapterContent && response is String ? ["content": response] : response
+        // JSParser 可以直接返回数组。只在段评动作中补齐对应的封装，普通书评仍按原规则校验。
+        let shaped: Any
+        if config.actionID == .paraCount, response is [Any] {
+            shaped = ["content": response]
+        } else if config.actionID == .paraCount, let map = response as? [String: Any],
+                  map.keys.allSatisfy({ Int($0) != nil }) {
+            shaped = ["content": map]
+        } else if config.isParagraphList, response is [Any] {
+            shaped = ["list": response]
+        } else {
+            shaped = config.actionID == .chapterContent && response is String ? ["content": response] : response
+        }
         let cleaned = clean(shaped, keptHTML: keptHTML, regex: source.removeHtmlRegex)
         if config.isParagraphList, let list = (cleaned as? [String: Any])?["list"] as? [Any], list.isEmpty {
             return cleaned

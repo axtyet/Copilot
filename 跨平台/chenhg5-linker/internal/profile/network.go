@@ -2,7 +2,9 @@ package profile
 
 import (
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/chenhg5/linker/internal/netinfo"
 )
@@ -21,6 +23,10 @@ type NetworkPolicy struct {
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
 	// Select picks a member of select groups, by group name.
 	Select map[string]string `yaml:"select,omitempty" json:"select,omitempty"`
+	// Hosts are DNS hosts (as dns.hosts: a name, *.domain or +.domain to
+	// addresses or one domain) that apply on this network only, over
+	// dns.hosts: a name in both answers with the policy's (#607).
+	Hosts map[string]HostValue `yaml:"hosts,omitempty" json:"hosts,omitempty"`
 	// Unknown keeps keys this version does not know, so saving a profile
 	// written by a newer Linker does not drop them.
 	Unknown map[string]any `yaml:",inline" json:"-"`
@@ -53,8 +59,13 @@ func validatePolicies(ps []NetworkPolicy, groups []ResolvedGroup, names map[stri
 		default:
 			errs = append(errs, fmt.Errorf("%s: mode %q, want rule, global or direct", what, p.Mode))
 		}
-		if p.Mode == "" && len(p.Select) == 0 {
-			errs = append(errs, fmt.Errorf("%s: set mode, select or both", what))
+		if p.Mode == "" && len(p.Select) == 0 && len(p.Hosts) == 0 {
+			errs = append(errs, fmt.Errorf("%s: set mode, select or hosts", what))
+		}
+		_, herrs := hostEntries(p.Hosts)
+		for _, err := range herrs {
+			// hostEntries speaks of dns.hosts; these are the policy's.
+			errs = append(errs, fmt.Errorf("%s: %s", what, strings.TrimPrefix(err.Error(), "dns.")))
 		}
 		for g, m := range p.Select {
 			i := slices.IndexFunc(groups, func(x ResolvedGroup) bool { return x.Name == g })
@@ -84,4 +95,18 @@ func (p *Profile) PolicyFor(s netinfo.Snapshot) *NetworkPolicy {
 		}
 	}
 	return nil
+}
+
+// WithHosts returns hosts with the policy's laid over them: a name in both
+// answers with the policy's. hosts itself is not changed.
+func (p *NetworkPolicy) WithHosts(hosts map[string]HostValue) map[string]HostValue {
+	if p == nil || len(p.Hosts) == 0 {
+		return hosts
+	}
+	out := maps.Clone(hosts)
+	if out == nil {
+		out = make(map[string]HostValue, len(p.Hosts))
+	}
+	maps.Copy(out, p.Hosts)
+	return out
 }

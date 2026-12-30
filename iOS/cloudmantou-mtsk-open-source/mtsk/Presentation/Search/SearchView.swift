@@ -7,6 +7,35 @@
 
 import SwiftUI
 
+/// 搜索页打开详情期间的暂停门。
+///
+/// iOS 16 遗留通路（`SearchDetailPush`）在把详情交给栈根路由 push 的同时会把
+/// `activeDetailItem` 清空；若直接以该绑定判断「已返回搜索页」，清空动作会误触发
+/// 恢复全源搜索，随后搜索页 `onDisappear` 又误判彻底离开而取消会话（真机日志：
+/// pause 后同秒 resume 以 2103 个书源重启、再 cancel）。暂停状态因此独立于
+/// 详情绑定持有：打开详情置位，搜索页真正重新出现（返回）时才清位并恢复一次。
+struct SearchDetailPauseGate: Equatable {
+    private(set) var isDetailPresented = false
+
+    mutating func detailOpened() {
+        isDetailPresented = true
+    }
+
+    /// 搜索页重新出现。返回 true 表示这是从详情返回、应恢复被暂停的搜索；
+    /// 首次出现或重复出现返回 false，不重复恢复。
+    mutating func searchReappeared() -> Bool {
+        guard isDetailPresented else { return false }
+        isDetailPresented = false
+        return true
+    }
+
+    /// 详情绑定被清空时是否应恢复：详情仍在栈上（遗留通路清空绑定）时不应恢复。
+    var shouldResumeOnDetailItemCleared: Bool { !isDetailPresented }
+
+    /// 搜索页消失时是否应销毁会话：推入详情期间的消失不是彻底离开。
+    var shouldCancelOnDisappear: Bool { !isDetailPresented }
+}
+
 struct SearchView<Detail: View>: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -37,6 +66,7 @@ struct SearchView<Detail: View>: View {
     @State private var selectedOriginsBook: SearchBookItem?
     @State private var diagnosticReport: SourceRunReport?
     @State private var activeDetailItem: SearchBookItem?
+    @State private var detailPauseGate = SearchDetailPauseGate()
     @Namespace private var detailZoomNamespace
 
     init(viewModel: SearchViewModel, currentSourceID: String? = nil, initialQuery: String? = nil, initialScope: SearchScope? = nil,
@@ -190,7 +220,8 @@ struct SearchView<Detail: View>: View {
                     currentSource = enabled.count == 1 ? enabled.first : nil
                 }
             }
-            if !Task.isCancelled, trimmedKeyword.isEmpty, activeDetailItem == nil {
+            if !Task.isCancelled, trimmedKeyword.isEmpty, activeDetailItem == nil,
+               !detailPauseGate.isDetailPresented {
                 focusTask?.cancel()
                 focusTask = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 600_000_000)
@@ -200,6 +231,17 @@ struct SearchView<Detail: View>: View {
             }
         }
         .onAppear {
+            var gate = detailPauseGate
+            if gate.searchReappeared() {
+                detailPauseGate = gate
+                guard scenePhase == .active else { return }
+                if viewModel.refreshFilterPreferences(), !trimmedKeyword.isEmpty {
+                    startSearch()
+                } else {
+                    viewModel.resumeSessionFromPause()
+                }
+                return
+            }
             guard activeDetailItem == nil, selectedOriginsBook == nil else { return }
             let didRefreshFilters = viewModel.refreshFilterPreferences()
             if didRefreshFilters {
@@ -220,12 +262,14 @@ struct SearchView<Detail: View>: View {
         .onChangeCompat(of: scenePhase) { phase in
             if phase == .background {
                 viewModel.pauseSearch(reason: "background")
-            } else if phase == .active, activeDetailItem == nil, selectedOriginsBook == nil {
+            } else if phase == .active, activeDetailItem == nil, selectedOriginsBook == nil,
+                      !detailPauseGate.isDetailPresented {
                 viewModel.resumeSessionFromPause()
             }
         }
         .onChangeCompat(of: activeDetailItem?.stableID) { detailID in
-            if detailID == nil, scenePhase == .active { viewModel.resumeSessionFromPause() }
+            if detailID == nil, detailPauseGate.shouldResumeOnDetailItemCleared,
+               scenePhase == .active { viewModel.resumeSessionFromPause() }
         }
         .onDisappear {
             focusTask?.cancel()
@@ -237,7 +281,7 @@ struct SearchView<Detail: View>: View {
             cancelDebounceTask()
 
             // 仅在彻底离开搜索功能（既非推入详情页，亦非弹出书源选择面板）时销毁会话
-            if activeDetailItem == nil && selectedOriginsBook == nil {
+            if activeDetailItem == nil && selectedOriginsBook == nil && detailPauseGate.shouldCancelOnDisappear {
                 viewModel.cancelSearch()
             }
         }
@@ -664,6 +708,9 @@ struct SearchView<Detail: View>: View {
         guard activeDetailItem == nil else { return }
         focusTask?.cancel()
         isKeywordFocused = false
+        var gate = detailPauseGate
+        gate.detailOpened()
+        detailPauseGate = gate
         viewModel.pauseSearch(reason: "openDetail")
         activeDetailItem = item
     }

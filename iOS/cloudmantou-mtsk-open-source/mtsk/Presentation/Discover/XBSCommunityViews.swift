@@ -334,7 +334,7 @@ struct XBSReviewRow: View {
         return Date(timeIntervalSince1970: seconds).formatted(date: .abbreviated, time: .shortened)
     }
 
-    var body: some View {
+    private var comment: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 if let avatar = review.avatar {
@@ -366,18 +366,36 @@ struct XBSReviewRow: View {
                     .appFont(size: 14)
                     .foregroundStyle(.secondary)
                     .lineLimit(expanded || repliesExpanded ? nil : 5)
-                    .onTapGesture { if !showsReplyToggle { expanded.toggle() } }
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if showsReplyToggle {
+                Button { onToggleReplies?() } label: { comment }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("paragraph.replies")
+                    .accessibilityHint(repliesExpanded ? Text("收起回复") : Text("展开回复"))
+            } else {
+                comment.onTapGesture { expanded.toggle() }
+            }
+            if let image = review.imageURL {
+                Link("查看图片", destination: image).buttonStyle(.borderless)
+            }
+            if let audio = review.audioURL {
+                Link("收听语音", destination: audio).buttonStyle(.borderless)
             }
             if showsReplyToggle, repliesExpanded {
                 if isLoadingReplies {
                     ProgressView().frame(maxWidth: .infinity, alignment: .leading)
                 } else if repliesFailed {
                     // 独立重试动作：保持展开态重新请求，不触发收起切换。
-                    Text("加载回复失败，轻点重试")
+                    Button("加载回复失败，轻点重试") { onRetryReplies?() }
+                        .buttonStyle(.borderless)
                         .appFont(size: 12)
                         .foregroundStyle(XiangseStyle.accent)
-                        .contentShape(Rectangle())
-                        .onTapGesture { onRetryReplies?() }
                 } else if let replies {
                     if replies.isEmpty {
                         Text("暂无回复").appFont(size: 12).foregroundStyle(.tertiary)
@@ -391,10 +409,6 @@ struct XBSReviewRow: View {
             }
         }
         .padding(.vertical, 6)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if showsReplyToggle { onToggleReplies?() } else { expanded.toggle() }
-        }
     }
 }
 

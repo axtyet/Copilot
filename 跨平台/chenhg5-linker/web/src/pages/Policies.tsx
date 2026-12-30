@@ -488,14 +488,16 @@ function CellText({ text, keep }: { text: string; keep: string }) {
 // that does not lead back to it, so a page of N lines would hold N×N
 // options, each found by walking the groups: with hundreds of lines that
 // froze the window for seconds whenever the page drew. The choices are
-// listed only once the menu is pointed at or focused.
+// listed only once the menu is pointed at or focused. Its width is fixed:
+// a select is as wide as its widest option, so rows pointed at grew and
+// the rest stayed narrow (#602).
 function ViaSelect({ name, value, choices, onChange }: { name: string; value: string; choices: (name: string) => string[]; onChange: (v: string) => void }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const list = open ? choices(name) : value ? [value] : [];
   return (
     <select
-      className={`field h-7 max-w-[11rem] py-0 text-[12px] ${value ? "" : "text-muted"}`}
+      className={`field h-7 w-44 max-w-full py-0 text-[12px] ${value ? "" : "text-muted"}`}
       value={value}
       onChange={(e) => onChange(e.target.value)}
       onMouseEnter={() => setOpen(true)}

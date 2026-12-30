@@ -12,7 +12,7 @@ reach it. Do not refactor, reformat or fix upstream code here along the way.
 Files only the fork has, which upstream cannot conflict with:
 
 - `ios/`: the app, the packet tunnel extension, the Control Center toggle, the Xcode project, and in `ios/Core/` the
-  library the first two link; see One Core, Two Processes, MITM and Scripts, and The Control Center Toggle.
+  library the first two link; see One Core, Two Processes, MITM and Scripts, The Control Center Toggle, and Shortcuts.
 - `lib/core/ios/`: the Core backend that moves between the app and the extension.
 - `lib/providers/ios_tunnel.dart` and `lib/manager/ios_tunnel_manager.dart`: what the tunnel starts with, and the
   restart offered when that changes; edits applied as the app is left; see Settings on iOS.
@@ -50,6 +50,8 @@ elsewhere, the right column must still hold:
 | `lib/views/dashboard/widgets/memory_info.dart` | the Core's memory comes from the tunnel |
 | `lib/views/config/tailscale.dart`, `lib/views/config/mitm_module_detail.dart` | iOS counts as running TUN, and as `ios` to a module |
 | `lib/providers/actions/core.dart` | `_adoptSession` |
+| `lib/providers/mitm.dart` | `MitmModuleContent` waits while the Core connects, for one not yet initialized answers `not initialized`; ours until upstream orders the two |
+| `lib/providers/actions/system.dart` | `openAppSettings` opens the app's page in the system's Settings |
 | `lib/common/path.dart` | the home directory is the App Group's, the databases stay outside it |
 | `lib/common/system.dart`, `lib/common/link.dart` | `isIOS`, `isMobile`, how the app exits; no link stream |
 | `lib/manager/connectivity_manager.dart` | network changes come from `iosTunnel` |
@@ -561,11 +563,33 @@ for the Android tile and carries its own strings, in the app's languages.
 - It starts and stops the VPN configuration the app saved, without the app or the Core, as the system's own switch does.
   It cannot make the first one: the system asks for consent to that in the app.
 - `SetVPNIntent` waits until the tunnel is up, so one that fails to start turns the toggle back off. It is kept out of
-  Shortcuts, by the user's decision to add the toggle alone.
+  Shortcuts, which has an action of its own; both switch through `ios/Switch/VPNSwitch.swift`.
 - A control shows its last value until told to reload. The tunnel does it as it starts and stops, since the app may not
   run, and the app does when the status changes, which covers a tunnel the system killed. WidgetKit costs the tunnel
   about 1.4 MiB, measured in the simulator.
 - The simulator draws the control, after some seconds, but has no VPN to switch. Try that on a phone.
+
+## Shortcuts
+
+`ios/Host/Shortcuts.swift` has two actions, for the Shortcuts app, Siri, Spotlight and the Action button. They run in
+the app's process, which the system starts in the background when the app is closed. On iOS 27.2 it connects the scene
+too, so Dart comes up, and is suspended once the action is done. Count on neither.
+
+- `SwitchVPNIntent` toggles the VPN, or turns it on or off, as the Control Center toggle does.
+- `SetModeIntent` sets the outbound mode. `ModeWish` keeps the mode in the App Group twice, for the tunnel and for the
+  app, and each takes its own once. A tunnel that runs is told to take it now, and so is an app that is open. Otherwise
+  the tunnel takes it as it starts, after it replayed the profile, and the app as it opens. The app's own change of the
+  mode drops what still waits for the tunnel.
+- The tunnel hands it to its Core with `config.patch`, which the Core keeps for the next replay. The app goes through
+  `changeMode`, as a tap does. No frame comes in the background, so `IosTunnelManager` reads the providers that send and
+  save the change.
+- Saved shortcuts name the actions, their parameters and the enum's raw values. Renaming any breaks them.
+- Every phrase carries the app's name. The phrases are in `AppShortcuts.strings`, a file per language, since the build
+  takes a string catalog for them only from iOS 17 on; `ios/Host/Localizable.xcstrings` has the rest.
+- The question and the errors are put into words in the app (`String(localized:)`). As plain resources they came out
+  in English, since another process shows them. After a reinstall the simulator shows the choices in English too,
+  until it restarts.
+- The simulator runs both, but has no VPN: the first says to start it in the app, the second reaches the app alone.
 
 ## Known Limits
 

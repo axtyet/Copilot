@@ -1,14 +1,16 @@
 import SwiftUI
 
 /// Settings: subscriptions first, as on Android; then appearance, the
-/// guide, the kill switch, the Wi-Fi networks where Linker is off, the
-/// Advanced pages and about.
+/// guide, Always on, the kill switch, the Wi-Fi networks where Linker is
+/// off, the Advanced pages and about.
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @AppStorage(OnboardingView.key) private var guide = ""
     @AppStorage(ThemeChoice.key) private var theme = ThemeChoice.system.rawValue
     @AppStorage(KillSwitch.key) private var killSwitch = false
     @State private var killSwitchError = ""
+    @AppStorage(AlwaysOn.key) private var alwaysOn = false
+    @State private var alwaysOnError = ""
     @State private var wifiOff = 0
 
     var body: some View {
@@ -64,6 +66,32 @@ struct SettingsView: View {
                 }
                 .panelRows()
 
+                // Always on (VPNController.swift, AlwaysOn); the kill switch
+                // includes it.
+                Section {
+                    Toggle(isOn: Binding(get: { alwaysOn || killSwitch }, set: { on in
+                        alwaysOn = on
+                        alwaysOnError = ""
+                        Task {
+                            do {
+                                try await AlwaysOn.set(on)
+                            } catch {
+                                alwaysOnError = Words.ui("phone.alwaysOn.error", ["err": error.localizedDescription])
+                            }
+                        }
+                    })) {
+                        SettingsLabel(Words.ui("phone.alwaysOn"), icon: "arrow.triangle.2.circlepath")
+                    }
+                    .disabled(killSwitch)
+                } footer: {
+                    if !alwaysOnError.isEmpty {
+                        Text(alwaysOnError).foregroundStyle(Palette.warn)
+                    } else {
+                        Text(Words.ui(killSwitch ? "phone.alwaysOn.byKillSwitch" : "phone.alwaysOn.hint"))
+                    }
+                }
+                .panelRows()
+
                 // The kill switch (VPNController.swift, KillSwitch).
                 Section {
                     Toggle(isOn: Binding(get: { killSwitch }, set: { on in
@@ -112,6 +140,11 @@ struct SettingsView: View {
                         SettingsLabel(Words.ui("nav.stats"), icon: "chart.bar")
                     }
                     NavigationLink {
+                        LinkerCheckView()
+                    } label: {
+                        SettingsLabel(Words.ui("phone.check"), icon: "gauge.with.dots.needle.33percent")
+                    }
+                    NavigationLink {
                         AssistantView()
                     } label: {
                         SettingsLabel(Words.ui("ag.title"), icon: "sparkles")
@@ -158,8 +191,11 @@ struct SettingsView: View {
                     LabeledContent("Simulator", value: "proxy on 127.0.0.1:\(Shared.simulatorProxyPort)")
                     #endif
                     Link(Words.ui("phone.source"), destination: URL(string: "https://github.com/chenhg5/linker")!)
+                    ShareLink(Words.ui("phone.report"), item: ProblemReport(), preview: SharePreview(Words.ui("phone.report")))
                 } header: {
                     Text(Words.ui("phone.about"))
+                } footer: {
+                    Text(Words.ui("phone.report.hint"))
                 }
                 .panelRows()
             }

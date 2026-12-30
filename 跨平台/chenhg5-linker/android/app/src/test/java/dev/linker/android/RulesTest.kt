@@ -64,4 +64,11 @@ class RulesTest {
         assertFalse(ms[1].hasUpdate)
         assertEquals("node:HK", ms[1].via)
     }
+
+    @Test
+    fun aChangeNamesThePlaceTheListShows() {
+        assertEquals(mapOf("rule" to "MATCH,3", "to" to "4"), listPlaces("rule.moved", mapOf("rule" to "MATCH,3", "to" to "3")))
+        assertEquals(mapOf("pos" to "1"), listPlaces("rule.added", mapOf("pos" to "0")))
+        assertEquals(mapOf("to" to "1"), listPlaces("override.moved", mapOf("to" to "1")))
+    }
 }

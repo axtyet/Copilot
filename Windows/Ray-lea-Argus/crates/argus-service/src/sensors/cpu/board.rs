@@ -1,9 +1,9 @@
 //! Super I/O detection, sampling policy and stable hardware channel numbers.
-//! Each controller owns its register map. Only the banked NCT67xx path
-//! uses the temporary monitoring I/O latch.
+//! Each controller owns its register map. Only the bank 4 Nuvoton counters
+//! use the temporary monitoring I/O latch.
 mod config;
 mod ite;
-mod nct6687;
+mod nct668x;
 mod nct67xx;
 mod wiring;
 
@@ -37,7 +37,7 @@ fn read_port(module: &Module, port: u16) -> Option<u8> {
 enum Monitor {
     Ite(ite::Profile),
     Nct67xx(nct67xx::Profile),
-    Nct6687(nct6687::Profile),
+    Nct668x(nct668x::Profile),
 }
 
 struct Chip {
@@ -101,11 +101,12 @@ impl Chip {
         };
         Ok(match &self.monitor {
             Monitor::Ite(chip) => (chip.name, chip.read(&io).ok_or(SampleError::Read)?),
-            Monitor::Nct6687(chip) => (chip.name(), chip.read(&io).ok_or(SampleError::Read)?),
-            Monitor::Nct67xx(chip) => (
+            Monitor::Nct668x(chip) => (chip.name, chip.read(&io).ok_or(SampleError::Read)?),
+            Monitor::Nct67xx(chip) if chip.uses_latch() => (
                 chip.name,
                 config::with_monitor_access(&self.module, self.port, || chip.read(&io))?,
             ),
+            Monitor::Nct67xx(chip) => (chip.name, chip.read(&io).ok_or(SampleError::Read)?),
         })
     }
 }
@@ -142,10 +143,12 @@ pub(super) struct Board {
     failed_at: Option<Instant>,
     /// The ID of a chip that answered and is not supported.
     unknown: Option<u16>,
+    failure: Option<argus_core::hardware::BoardProbeFailure>,
 }
 impl Board {
     pub fn sample(&mut self, frame: &mut CpuSensors) {
         frame.unknown_board_chip = self.unknown;
+        frame.board_probe_failure = self.failure;
         // Detection is recorded on disk (`guard`) before the bus is waited
         // for; without the record it is not tried in this process.
         if !self.attempted && !crate::sensors::guard::admit(Probe::SuperIo) {
@@ -161,11 +164,18 @@ impl Board {
                 return;
             }
             self.attempted = true;
-            self.chip = detect(&mut self.unknown);
-            if self.chip.is_some() {
-                self.unknown = None;
+            self.chip = detect(&mut self.unknown, &mut self.failure);
+            if let Some(chip) = &self.chip {
+                self.unknown = match &chip.monitor {
+                    Monitor::Nct668x(profile) => profile.missing_fans(),
+                    _ => None,
+                };
+                self.failure = self
+                    .unknown
+                    .map(|_| argus_core::hardware::BoardProbeFailure::NoInputs);
             }
             frame.unknown_board_chip = self.unknown;
+            frame.board_probe_failure = self.failure;
         }
         if self
             .failed_at

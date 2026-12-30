@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:fl_clash/common/constant.dart';
 import 'package:fl_clash/common/exception.dart';
+import 'package:fl_clash/enum/enum.dart';
 import 'package:flutter/services.dart';
 import 'package:native/native.dart' show NetworkState;
 
@@ -21,6 +22,7 @@ class IosTunnel {
   final MethodChannel _channel;
   final _statuses = StreamController<TunnelStatus>.broadcast();
   final _networks = StreamController<NetworkState>.broadcast();
+  final _modes = StreamController<void>.broadcast();
 
   IosTunnel([this._channel = const MethodChannel('$packageName/ios_core')]) {
     _channel.setMethodCallHandler(_onCall);
@@ -30,6 +32,9 @@ class IosTunnel {
   Stream<TunnelStatus> get statuses => _statuses.stream;
 
   Stream<NetworkState> get networks => _networks.stream;
+
+  /// A shortcut left a mode for [takeMode].
+  Stream<void> get modes => _modes.stream;
 
   Future<void> _onCall(MethodCall call) async {
     final arguments = call.arguments as Map;
@@ -49,6 +54,8 @@ class IosTunnel {
             vpn: arguments['vpn'] as bool,
           ),
         );
+      case 'mode':
+        _modes.add(null);
       default:
         throw MissingPluginException();
     }
@@ -74,6 +81,7 @@ class IosTunnel {
     _channel.setMethodCallHandler(null);
     await _statuses.close();
     await _networks.close();
+    await _modes.close();
   }
 
   Future<List<String>> systemDns() async =>
@@ -106,6 +114,13 @@ class IosTunnel {
 
   /// Has the system let the app go on for a while once it is left.
   Future<void> keepAwake() => _call('keepAwake');
+
+  /// The mode a shortcut chose since the app last asked.
+  Future<Mode?> takeMode() async =>
+      Mode.values.asNameMap()[await _call<String?>('takeMode')];
+
+  /// A mode a shortcut left for the next tunnel gives way to [mode].
+  Future<void> modeChanged(Mode mode) => _call('modeChanged', mode.name);
 
   Future<TunnelSession> session() async {
     final reply = await _call<Map<Object?, Object?>>('session');

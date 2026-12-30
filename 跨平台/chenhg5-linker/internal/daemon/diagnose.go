@@ -114,15 +114,26 @@ func (s *Service) currentNodeLocked() string {
 }
 
 func (s *Service) probeLocal(ctx context.Context) api.Probe {
-	dial := func(target string, timeout time.Duration) (time.Duration, error) {
-		start := time.Now()
-		c, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", target)
-		if err != nil {
-			return 0, err
-		}
-		c.Close()
-		return time.Since(start), nil
+	return s.probeLocalWith(ctx, func(target string, timeout time.Duration) (time.Duration, error) {
+		return dialLocal(ctx, target, timeout)
+	})
+}
+
+// dialLocal times a TCP connect from this process (tests replace it: they
+// reach no internet).
+var dialLocal = func(ctx context.Context, target string, timeout time.Duration) (time.Duration, error) {
+	start := time.Now()
+	c, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", target)
+	if err != nil {
+		return 0, err
 	}
+	c.Close()
+	return time.Since(start), nil
+}
+
+// probeLocalWith measures the network with dial: TCP connects to the
+// nearest public DNS server that answers on 443.
+func (s *Service) probeLocalWith(ctx context.Context, dial func(target string, timeout time.Duration) (time.Duration, error)) api.Probe {
 	s.mu.Lock()
 	targets := localTargets(localDirect(s.prof))
 	s.mu.Unlock()

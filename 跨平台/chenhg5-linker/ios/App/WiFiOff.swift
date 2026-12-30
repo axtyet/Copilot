@@ -46,10 +46,11 @@ enum WiFiOff {
     }
 
     /// The rules, in the order iOS tries them (the first that matches wins):
-    /// off on the listed networks, on everywhere else. The kill switch alone
-    /// needs only the second; with neither, iOS does nothing by itself.
-    static func rules(off names: [String], killSwitch: Bool) -> [Rule] {
-        if names.isEmpty { return killSwitch ? [.connect] : [] }
+    /// off on the listed networks, on everywhere else. "Always on" and the
+    /// kill switch need only the second; with none of the three, iOS does
+    /// nothing by itself.
+    static func rules(off names: [String], alwaysOn: Bool, killSwitch: Bool) -> [Rule] {
+        if names.isEmpty { return alwaysOn || killSwitch ? [.connect] : [] }
         return [.disconnect(names.flatMap(spellings)), .connect]
     }
 }

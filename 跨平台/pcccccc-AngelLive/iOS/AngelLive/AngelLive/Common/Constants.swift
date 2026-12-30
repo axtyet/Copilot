@@ -166,17 +166,21 @@ enum AppConstants {
         static let pic = 16.0 / 9.0
         static let compactCardWidthThreshold: CGFloat = 136
 
+        static func cardTitleFont(compatibleWith traits: UITraitCollection?) -> UIFont {
+            UIFontMetrics(forTextStyle: .subheadline).scaledFont(
+                for: .systemFont(ofSize: LiveRoomCardMetrics.titleSize, weight: .semibold),
+                compatibleWith: traits
+            )
+        }
+
         /// 封面与两行信息的高度使用卡片实际宽度和所在容器的动态字体。
         static func cardHeight(width cardWidth: CGFloat, traitCollection: UITraitCollection? = nil) -> CGFloat {
-            func lineHeight(_ style: UIFont.TextStyle) -> CGFloat {
-                UIFont.preferredFont(forTextStyle: style, compatibleWith: traitCollection).lineHeight
-            }
-            if cardWidth < compactCardWidthThreshold {
-                let infoHeight = max(30, ceil(lineHeight(.caption1) + 2 + lineHeight(.caption2)))
-                return ceil(cardWidth / pic + 6 + infoHeight)
-            }
-            let infoHeight = max(36, ceil(lineHeight(.subheadline) + 2 + lineHeight(.caption1)))
-            return ceil(cardWidth / pic + 8 + infoHeight)
+            let compact = cardWidth < compactCardWidthThreshold
+            let title = compact ? UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
+                                : cardTitleFont(compatibleWith: traitCollection)
+            let subtitle = UIFont.preferredFont(forTextStyle: compact ? .caption2 : .caption1, compatibleWith: traitCollection)
+            return LiveRoomCardMetrics.height(coverHeight: cardWidth / pic, titleLineHeight: title.lineHeight,
+                                              subtitleLineHeight: subtitle.lineHeight, compact: compact)
         }
 
         static func card(width cardWidth: CGFloat) -> CGFloat {
@@ -213,8 +217,10 @@ struct LiveRoomGridMetrics: Equatable {
     let interitemSpacing: CGFloat
     let lineSpacing: CGFloat
     let horizontalRailVisibleItems: CGFloat
-    let itemWidth: CGFloat
     let horizontalRailItemWidth: CGFloat
+    private let row: RoomGridRowMetrics
+    var itemWidth: CGFloat { row.itemWidth }
+    var gridItemSpacing: CGFloat { row.spacing }
 
     // 即使列数相同，切换密度或宽度类型也需要重新配置现有卡片。
     private let horizontalSizeClass: UIUserInterfaceSizeClass
@@ -222,20 +228,25 @@ struct LiveRoomGridMetrics: Equatable {
 
     init(
         containerWidth: CGFloat,
-        horizontalSizeClass: UIUserInterfaceSizeClass,
+        traitCollection: UITraitCollection,
         density: PlatformGridDensity,
-        isAccessibilityCategory: Bool,
-        poster: PosterGridMetrics? = nil
+        isPad: Bool,
+        usesPosters: Bool
     ) {
-        self.horizontalSizeClass = horizontalSizeClass
+        horizontalSizeClass = traitCollection.horizontalSizeClass
         self.density = density
-        self.poster = poster
+        let displayScale = traitCollection.displayScale
+        let isAccessibilityCategory = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        poster = usesPosters ? PosterGridMetrics(
+            containerWidth: containerWidth, isPad: isPad, isLandscape: traitCollection.verticalSizeClass == .compact,
+            density: density, isAccessibilityCategory: isAccessibilityCategory, displayScale: displayScale
+        ) : nil
         if let poster {
             columns = poster.columns
             horizontalPadding = poster.horizontalPadding
             interitemSpacing = poster.interitemSpacing
             lineSpacing = poster.lineSpacing
-            itemWidth = poster.itemWidth
+            row = poster.row
             horizontalRailVisibleItems = 0
             horizontalRailItemWidth = 0
             return
@@ -271,28 +282,10 @@ struct LiveRoomGridMetrics: Equatable {
             count -= 1
         }
         columns = count
-        itemWidth = (availableWidth - layout.gap * CGFloat(count - 1)) / CGFloat(count)
+        row = RoomGridRowMetrics(containerWidth: containerWidth, horizontalPadding: horizontalPadding,
+                                columns: count, minimumSpacing: layout.gap, displayScale: displayScale)
         let railGaps = ceil(layout.visible) - 1
         horizontalRailItemWidth = max(0, (availableWidth - layout.gap * railGaps) / layout.visible)
-    }
-
-    @MainActor
-    init(containerWidth: CGFloat, traitCollection: UITraitCollection, usesPosters: Bool = false) {
-        let sizeClass = traitCollection.horizontalSizeClass
-        let density = PlatformAppearanceStore.shared.liveRoomDensity(for: sizeClass == .regular ? .pad : .phone)
-        let accessible = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        let poster = usesPosters ? PosterGridMetrics(
-            containerWidth: containerWidth, isPad: AppConstants.Device.isIPad,
-            isLandscape: traitCollection.verticalSizeClass == .compact, density: density,
-            isAccessibilityCategory: accessible
-        ) : nil
-        self.init(
-            containerWidth: containerWidth,
-            horizontalSizeClass: sizeClass,
-            density: density,
-            isAccessibilityCategory: accessible,
-            poster: poster
-        )
     }
 }
 

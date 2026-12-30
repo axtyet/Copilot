@@ -670,9 +670,12 @@ class MitmModuleContent extends _$MitmModuleContent {
     if (module == null) {
       return null;
     }
-    final connected = ref.watch(
-      coreStatusProvider.select((status) => status == CoreStatus.connected),
-    );
+    final status = ref.watch(coreStatusProvider);
+    if (status == CoreStatus.connecting) {
+      // A Core not yet initialized reads no module; the next status builds this again.
+      return Completer<MitmModuleDetails?>().future;
+    }
+    final connected = status == CoreStatus.connected;
     MitmModuleDetails? details;
     try {
       return details = await _read(ref, module);

@@ -19,7 +19,7 @@ final class LegadoSourceDebugServer: ObservableObject, @unchecked Sendable {
     private let port: UInt16
     private let logger: AppLogger?
     private let repository: SourceRepositoryProtocol
-    private let runner: SourceActionRunning
+    private let workflow: SourceReadingWorkflow
 
     private var server: LegadoWebSocketServer?
     private let stateLock = NSLock()
@@ -35,12 +35,12 @@ final class LegadoSourceDebugServer: ObservableObject, @unchecked Sendable {
         port: UInt16,
         logger: AppLogger?,
         repository: SourceRepositoryProtocol,
-        runner: SourceActionRunning
+        workflow: SourceReadingWorkflow
     ) {
         self.port = port
         self.logger = logger
         self.repository = repository
-        self.runner = runner
+        self.workflow = workflow
     }
 
     func start() {
@@ -116,7 +116,7 @@ final class LegadoSourceDebugServer: ObservableObject, @unchecked Sendable {
         let session = LegadoSourceDebugSession(
             connection: connection,
             repository: repository,
-            runner: runner,
+            workflow: workflow,
             logger: logger
         )
         activeSessions[ObjectIdentifier(connection)] = session

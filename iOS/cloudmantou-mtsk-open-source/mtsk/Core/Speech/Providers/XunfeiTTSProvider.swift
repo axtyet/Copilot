@@ -142,11 +142,7 @@ final class XunfeiTTSProvider: TTSProvider, Sendable {
         bodyComponents.queryItems = [URLQueryItem(name: "text", value: trimmed)]
         urlRequest.httpBody = bodyComponents.query?.data(using: .utf8)
 
-        let (data, response) = try await urlSession.data(for: urlRequest)
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw TTSServiceError.networkFailure("无效的 HTTP 响应")
-        }
+        let (data, httpResponse) = try await TTSHTTPTransport.send(urlRequest, using: urlSession)
 
         // Xunfei REST returns audio directly with Content-Type audio/mpeg or text/plain on error
         let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type") ?? ""

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../../domain/playback_rates.dart';
 
+import '../../../domain/content_filter.dart';
 import '../../../domain/recommendation_settings.dart';
 import '../../../domain/responsive_layout_settings.dart';
 
@@ -62,7 +63,7 @@ class SqliteSettingsRepository
   });
 
   static const _snapshotKey = 'preferences.v1';
-  static const _snapshotVersion = 97;
+  static const _snapshotVersion = 100;
   static const _firstNeutralThemeVersion = 97;
   static const _firstMobileQualityVersion = 87;
   static const _firstDouyinSnapshotVersion = 62;
@@ -184,6 +185,8 @@ class SqliteSettingsRepository
       _ => null,
     };
     return AppSettings(
+      commentFilter: ContentFilter.fromJson(decoded['commentFilter']),
+      dynamicFilter: ContentFilter.fromJson(decoded['dynamicFilter']),
       recommendations: RecommendationSettings.fromJson(
         decoded['recommendations'],
         defaultSource: defaultRecommendationSource,
@@ -291,6 +294,11 @@ class SqliteSettingsRepository
               .where((item) => item.name == decoded['orientation'])
               .firstOrNull ??
           defaultOrientation,
+      fullScreenDirection:
+          FullScreenDirection.values
+              .where((item) => item.name == decoded['fullScreenDirection'])
+              .firstOrNull ??
+          FullScreenDirection.automatic,
       appIcon:
           AppIconPreference.values
               .where((item) => item.name == decoded['appIcon'])
@@ -408,6 +416,13 @@ class SqliteSettingsRepository
               .where((item) => item.name == decoded['mediaCdn'])
               .firstOrNull ??
           MediaCdnPreference.automatic,
+      superResolution:
+          SuperResolution.values
+              .where((item) => item.name == decoded['superResolution'])
+              .firstOrNull ??
+          SuperResolution.off,
+      animeOnlySuperResolution: boolean('animeOnlySuperResolution', true),
+      frameInterpolation: boolean('frameInterpolation', false),
       videoDecoding:
           VideoDecodingPreference.values
               .where((item) => item.name == decoded['videoDecoding'])
@@ -543,6 +558,8 @@ class SqliteSettingsRepository
         'schemaVersion': _snapshotVersion,
         'appIcon': value.appIcon.name,
         'recommendations': value.recommendations.toJson(),
+        'commentFilter': value.commentFilter.toJson(),
+        'dynamicFilter': value.dynamicFilter.toJson(),
         'navigationBarMode': value.navigationBarMode.name,
         'showFeaturedNavigation': value.showFeaturedNavigation,
         'showSidebarInPlaybackTabs': value.showSidebarInPlaybackTabs,
@@ -600,6 +617,7 @@ class SqliteSettingsRepository
         'shortcuts': value.shortcuts.toJson(),
         'theme': value.theme.name,
         'orientation': value.orientation.name,
+        'fullScreenDirection': value.fullScreenDirection.name,
         'font': value.font.name,
         'interfaceScalePercent': value.interfaceScale.percent,
         'systemFontFamily': value.systemFontFamily,
@@ -655,6 +673,9 @@ class SqliteSettingsRepository
         'preferredVideoCodec': value.preferredVideoCodec.name,
         'mediaCdn': value.mediaCdn.name,
         'directedTrafficEnabled': value.directedTrafficEnabled,
+        'superResolution': value.superResolution.name,
+        'animeOnlySuperResolution': value.animeOnlySuperResolution,
+        'frameInterpolation': value.frameInterpolation,
         'videoDecoding': value.videoDecoding.name,
         'windowsHdrSwitch': value.windowsHdrSwitch.name,
         'androidAudioDriver': value.androidAudioOutput.driver.name,

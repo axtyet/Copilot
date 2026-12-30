@@ -259,7 +259,7 @@ enum JSSourceMarshaller {
     }
 
     /// Gson `JsonPrimitive.asString`：字符串、数字、布尔都有字符串形式。
-    private static func scalarString(_ value: Any?) -> String? {
+    static func scalarString(_ value: Any?) -> String? {
         switch value {
         case let text as String:
             return text

@@ -33,6 +33,8 @@ type netOverlay struct {
 	def    string            // its definition, to notice edits
 	mode   string            // "" keeps the profile's mode
 	sel    map[string]string // group -> member
+	// hosts are the policy's DNS hosts, laid over dns.hosts (#607).
+	hosts map[string]profile.HostValue
 }
 
 func policyDef(p *profile.NetworkPolicy) string {
@@ -55,7 +57,7 @@ func overlayFor(p *profile.Profile, n netinfo.Snapshot, known bool, prev netOver
 	if prev.policy == pol.Name && prev.def == def {
 		return prev
 	}
-	return netOverlay{policy: pol.Name, def: def, mode: pol.Mode, sel: maps.Clone(pol.Select)}
+	return netOverlay{policy: pol.Name, def: def, mode: pol.Mode, sel: maps.Clone(pol.Select), hosts: maps.Clone(pol.Hosts)}
 }
 
 // effectiveMode is the mode in force: the overlay's, else the profile's.
@@ -66,12 +68,18 @@ func (s *Service) effectiveMode(p *profile.Profile) string {
 	return p.Mode
 }
 
-// withOverlay returns p with the network policy's mode and the live
-// layers' rules (layers.go), for building and explaining. Callers hold s.mu.
+// withOverlay returns p with the network policy's mode and DNS hosts and
+// the live layers' rules (layers.go), for building and explaining. The
+// policy's hosts win over dns.hosts and over modules' (layOver keeps a
+// name dns.hosts already has). Callers hold s.mu.
 func (s *Service) withOverlay(p *profile.Profile) *profile.Profile {
-	if m := s.effectiveMode(p); m != p.Mode {
+	m := s.effectiveMode(p)
+	if m != p.Mode || len(s.netOv.hosts) > 0 {
 		cp := *p
 		cp.Mode = m
+		if len(s.netOv.hosts) > 0 {
+			cp.DNS.Hosts = (&profile.NetworkPolicy{Hosts: s.netOv.hosts}).WithHosts(p.DNS.Hosts)
+		}
 		p = &cp
 	}
 	return s.withLayers(p)
@@ -333,7 +341,9 @@ func (s *Service) onNetworkLocked(n netinfo.Snapshot) {
 	if newMode == "" {
 		newMode = s.prof.Mode
 	}
-	reload := s.core.Running() && (newMode != oldMode || subnet || gateway || device || v6)
+	// The core answers hosts itself: a change of them needs a reload.
+	hosts := !maps.EqualFunc(ov.hosts, old.hosts, slices.Equal)
+	reload := s.core.Running() && (newMode != oldMode || hosts || subnet || gateway || device || v6)
 	if reload {
 		// Capture the person's picks while the old overlay still says
 		// which live picks are the policy's, not theirs.
@@ -429,6 +439,11 @@ func describeOverlay(ov, old netOverlay, p *profile.Profile) string {
 	for _, g := range gs {
 		parts = append(parts, g+" → "+ov.sel[g])
 	}
+	if n := len(ov.hosts); n == 1 {
+		parts = append(parts, "1 DNS host")
+	} else if n > 1 {
+		parts = append(parts, fmt.Sprintf("%d DNS hosts", n))
+	}
 	return fmt.Sprintf("on the network of %q: %s", ov.policy, strings.Join(parts, ", "))
 }
 
@@ -437,7 +452,7 @@ func (s *Service) NetworkInfo() api.Network {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n, known := s.Network()
-	out := api.Network{Network: n, Known: known, Policies: s.prof.NetworkPolicies, Policy: s.netOv.policy, Mode: s.netOv.mode, Select: s.netOv.sel}
+	out := api.Network{Network: n, Known: known, Policies: s.prof.NetworkPolicies, Policy: s.netOv.policy, Mode: s.netOv.mode, Select: s.netOv.sel, Hosts: s.netOv.hosts}
 	if out.Policies == nil {
 		out.Policies = []profile.NetworkPolicy{}
 	}

@@ -53,6 +53,10 @@ def run_until_exit(sock: socket.socket, cmd: str) -> tuple[int, str]:
         if line.startswith("EXIT "):
             return int(line.split()[1]), "\n".join(lines)
         if line.startswith("ERR "):
+            # These two send EXIT after it. Left unread, it would answer the next command.
+            if cmd.startswith(("LSVOL", "RMVOL")) and line != "ERR unknown command":
+                lines.append(line)
+                continue
             return 1, line
         lines.append(line)
 
@@ -98,12 +102,42 @@ def connect_usbmux_direct() -> socket.socket:
         if d["Properties"].get("ConnectionType") == "USB" and d["Properties"].get("ProductID") == 0x12AC
     ]
     if len(devs) != 1:
-        raise SystemExit(f"Expected exactly one USB restore-mode device, found {len(devs)}")
+        raise SystemExit(f"Expected exactly one USB restore-mode device, found {len(devs)}{usb_hint() if not devs else ''}")
     s = conn()
     r = req(s, {"MessageType": "Connect", "DeviceID": devs[0]["DeviceID"], "PortNumber": socket.htons(2222)})
     if r.get("Number") != 0:
         raise SystemExit(f"usbmuxd connect failed: {r.get('Number')}")
     return s
+
+
+def usb_hint() -> str:
+    """Say whether this Mac sees the ramdisk over USB at all (Apple 05ac:12ac)."""
+    if sys.platform != "darwin":
+        return ""
+    import plistlib
+
+    try:
+        out = subprocess.run(["ioreg", "-p", "IOUSB", "-l", "-a"], capture_output=True, timeout=10).stdout
+        nodes = [plistlib.loads(out)]
+    except Exception:
+        return ""
+    while nodes:
+        node = nodes.pop()
+        if node.get("idVendor") == 0x05AC and node.get("idProduct") == 0x12AC:
+            return (
+                "\nYour Mac sees the iPad over USB, but ipad_ramdiskd does not answer."
+                "\n  - Wait a few seconds and try again."
+                "\n  - Unplug other iPhones and iPads from this Mac."
+                "\n  - If that does not help, boot the ramdisk again: ./start.sh ramdisk"
+            )
+        nodes += node.get("IORegistryEntryChildren", [])
+    return (
+        "\nYour Mac does not see the iPad over USB. If the iPad shows the Apple logo with a progress bar:"
+        "\n  - Unplug the USB-C cable, wait 10 seconds and connect the iPad directly to this Mac (no hub, no RP2350)."
+        "\n  - Unlock the Mac and allow the accessory if macOS asks."
+        "\n  - Try the cable the other way round, or another USB-C port of the Mac."
+        "\n  - If that does not help or the screen is black, boot the ramdisk again: ./start.sh ramdisk"
+    )
 
 
 def connect_with_iproxy(port: int, start_iproxy: bool) -> tuple[socket.socket, subprocess.Popen | None, bool]:
@@ -137,7 +171,7 @@ def connect_with_iproxy(port: int, start_iproxy: bool) -> tuple[socket.socket, s
             time.sleep(0.5)
     if proc:
         proc.terminate()
-    raise SystemExit(f"Could not connect to ipad_ramdiskd on 127.0.0.1:{port}: {last_err}")
+    raise SystemExit(f"Could not connect to ipad_ramdiskd on 127.0.0.1:{port}: {last_err or 'no answer'}{usb_hint()}")
 
 
 def _set_cfg_var(txt: str, key: str, val: str, exported: bool = False) -> str:
@@ -247,7 +281,7 @@ def list_apfs_volumes(sock: socket.socket) -> list[dict]:
         m_role = re.search(r'"RoleValue"\s*=\s*(\d+)', blk)
         role = int(m_role.group(1)) if m_role else -1
         m_enc = re.search(r'"Encrypted"\s*=\s*(Yes|No)', blk)
-        encrypted = (m_enc.group(1) == "Yes") if m_enc else True
+        encrypted = bool(m_enc) and m_enc.group(1) == "Yes"  # missing on unencrypted volumes
         m_used = re.search(r'"CapacityInUse"\s*=\s*(\d+)', blk)
         used_bytes = int(m_used.group(1)) if m_used else 0
         vols.append({
@@ -262,6 +296,31 @@ def list_apfs_volumes(sock: socket.socket) -> list[dict]:
         })
     vols.sort(key=lambda v: v["slice"])
     return vols
+
+
+def free_space(sock: socket.socket) -> int | None:
+    rc, out = run_until_exit(sock, "LSVOL")
+    m = re.search(r"^SPACE\t\d+\t(\d+)$", out, re.M)
+    return int(m.group(1)) if rc == 0 and m else None
+
+
+def check_free_space(sock: socket.socket, tars: list[Path]) -> None:
+    """Stop before creating volumes if macOS does not fit. Every install adds new volumes."""
+    free = free_space(sock)
+    if free is None:
+        print("  Note: could not read the free space on the iPad, continuing without this check.")
+        return
+    old = [v for v in list_apfs_volumes(sock) if v["is_macos_candidate"]]
+    need = sum(t.stat().st_size for t in tars) + 2 * 1024**3
+    gb = 1000**3
+    print(f"  Free space on the iPad: {free / gb:.1f} GB, needed: about {need / gb:.1f} GB")
+    if old:
+        print("  Volumes of earlier installs (they are kept, this install adds new ones):")
+        for v in old:
+            print(f"    {v['dev']:12s}  {v['name'] or '<unnamed>':18s}  {v['used_bytes'] / gb:5.1f} GB")
+    if free < need:
+        hint = "Delete the earlier installs with ./start.sh delete-install, or free up" if old else "Free up"
+        raise SystemExit(f"Not enough free space on the iPad. {hint} space in iPadOS, then try again.")
 
 
 def clear_install_markers(repo: Path) -> None:
@@ -446,6 +505,9 @@ def main() -> None:
                 tag = "macOS install" if v["is_macos_candidate"] else "stock iPadOS (protected)"
                 enc = "encrypted" if v["encrypted"] else "unencrypted"
                 print(f"  {v['dev']:12s}  {v['name'] or '<unnamed>':18s}  role=0x{v['role']:03x}  {enc:11s}  {gb:5.2f} GB  [{tag}]")
+            free = free_space(sock)
+            if free is not None:
+                print(f"  Free space: {free / 1000**3:.1f} GB")
         elif args.cmd == "delete-install":
             vols = list_apfs_volumes(sock)
             by_dev = {v["dev"]: v for v in vols}
@@ -479,9 +541,18 @@ def main() -> None:
             # Delete in reverse slice order (VM -> Preboot -> Data -> Macintosh HD)
             for v in sorted(targets, key=lambda x: x["slice"], reverse=True):
                 print(f"  Deleting {v['dev']} ('{v['name']}')...")
-                rc, out = run_until_exit(sock, f"RMVOL {v['dev']}")
+                try:
+                    rc, out = run_until_exit(sock, f"RMVOL {v['dev']}")
+                except OSError:
+                    rc, out = 1, ""
                 if out.strip():
                     print("   ", out.strip())
+                elif rc != 0:
+                    raise SystemExit(
+                        f"The iPad stopped answering while deleting {v['dev']}, it probably restarted."
+                        "\nBoot the ramdisk again (./start.sh ramdisk) and check what is left:"
+                        " source/scripts/install-ramdisk.sh lsvol"
+                    )
                 if rc != 0:
                     raise SystemExit(f"Failed to delete {v['dev']} (exit {rc})")
             if has_v2:
@@ -530,6 +601,8 @@ def main() -> None:
                 "(this is expected). Watch live transfer progress in this terminal window."
             )
             print("[1/5] Provisioning real-Mac APFS split volumes (Macintosh HD, Data, Preboot, VM)...")
+            if not (args.existing_sys and args.existing_data):
+                check_free_space(sock, [args.system_tar, args.data_tar, args.preboot_tar])
             sys_dev = args.existing_sys or create_apfs_volume(sock, "Macintosh HD")
             data_dev = args.existing_data or create_apfs_volume(sock, "Data")
             preboot_dev = args.existing_preboot or create_apfs_volume(sock, "Preboot")

@@ -84,7 +84,8 @@ fi
 sync
 diskutil unmount "/dev/$VOL_OS" >/dev/null
 
-/System/Library/Filesystems/apfs.fs/Contents/Resources/apfs_prepare_cryptex -p -M "$OUT_DIR/os.dmg.root_hash" "/dev/$VOL_OS"
+/System/Library/Filesystems/apfs.fs/Contents/Resources/apfs_prepare_cryptex -p -M "$OUT_DIR/os.dmg.root_hash" "/dev/$VOL_OS" 2>&1 |
+    sed '/xpected ext.* attribute com.apple.provenance/d' # harmless, one or two lines per file
 diskutil eject "$DEV_OS" >/dev/null 2>&1 || hdiutil detach "$DEV_OS" -force >/dev/null
 DEV_OS=""
 

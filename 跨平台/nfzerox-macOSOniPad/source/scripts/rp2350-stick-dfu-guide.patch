@@ -1,0 +1,389 @@
+--- a/boot.c
++++ b/boot.c
+@@ -286,6 +286,18 @@
+     return wait_recovery(b, 0);
+ }
+ 
++static int recovery_reboot(bus_t *b, __unused void *ctx) {
++    if (!wait_recovery(b, 1500) || usb_configure(b))
++        return -1;
++    // the answer may get lost, the reboot is quick
++    ctrl(b, 0x40, 0, 0, 0, "reboot", sizeof("reboot"), 300);
++    return 1;
++}
++
++bool boot_reboot_recovery(void) {
++    return usb_bus_execute(recovery_reboot, NULL, 0) == 1;
++}
++
+ static int recovery_boot(bus_t *b, __unused void *ctx) {
+     // iBSS brings USB back up as a recovery mode device. Its disconnect can be
+     // too short to see between frames, so poll for it instead.
+--- a/boot.h
++++ b/boot.h
+@@ -9,5 +9,8 @@
+ // Is the phone already in iBSS's recovery mode
+ bool boot_in_recovery(void);
+ 
++// Reboot a phone that shows the recovery screen, while the user holds the DFU buttons
++bool boot_reboot_recovery(void);
++
+ // Are the images in flash whole
+ bool boot_images_ok(void);
+--- a/led.c
++++ b/led.c
+@@ -214,8 +214,35 @@
+ 
+ #endif
+ 
++#if !(LED_NEOPIXEL || LED_RGB_PWM)
++
++bool led_guide_start(void) {
++    return false;
++}
++
++void led_guide_rebooted(__unused bool ok) {
++}
++
++void led_guide_failed(void) {
++}
++
++int led_guide_step(void) {
++    return -1;
++}
++
++void led_seen_blip(__unused bool on, __unused bool apple) {
++}
++
++#endif
++
+ #if LED_NEOPIXEL || LED_RGB_PWM
+ 
++#if LED_RGB_PWM
++#define GUIDE_WHITE     PWM_RGB(96, 96, 96)
++#else
++#define GUIDE_WHITE     NEOPIXEL_RGB(12, 12, 12)
++#endif
++
+ static struct {
+     uint32_t color;
+     repeating_timer_t timer;
+@@ -259,7 +286,100 @@
+     }
+ }
+ 
++#define GUIDE_TICK_MS   50
++
++static const struct {
++    uint32_t ms, a, b;      // alternates between a and b
++} guide_steps[] = {
++    { 3000, AMBER, DISABLED },              // get ready
++    { 2500, GUIDE_WHITE, MAGENTA },         // hold Top + Vol Down
++    { 4000, GUIDE_WHITE, MAGENTA },         // until the iPad took the command
++    { 2000, GUIDE_WHITE, MAGENTA },         // the ROM wants both at the reset ...
++    { 14000, MAGENTA, MAGENTA },            // ... Top released within 6 s, then 6 s of Vol Down
++    { 1500, RED, RED },                     // no DFU, try again
++};
++
++static struct {
++    repeating_timer_t timer;
++    volatile bool active;
++    volatile bool failed;
++    volatile int rebooted;  // 1 = yes, -1 = no
++    uint32_t step, ms;
++} guide = { 0 };
++
++static bool _led_guide_cb(__unused repeating_timer_t *rt) {
++    guide.ms += GUIDE_TICK_MS;
++    bool next = guide.ms >= guide_steps[guide.step].ms;
++    if (guide.step == GUIDE_STEP_REBOOT) {
++        if (guide.rebooted < 0 || (next && !guide.rebooted)) {
++            guide.step = GUIDE_STEP_FAILED - 1;
++            next = true;
++        } else {
++            next = guide.rebooted;
++        }
++    }
++    if (guide.failed) {
++        guide.failed = false;
++        next |= guide.step == GUIDE_STEP_DOWN;
++    }
++    if (next) {
++        guide.ms = 0;
++        if (++guide.step == count_of(guide_steps)) {
++            guide.active = false;
++            led_switch_color(led_ctx.color);
++            return false;
++        }
++    }
++    uint32_t t = guide.ms % 400;
++    if (t == 0)
++        led_switch_color(guide_steps[guide.step].a);
++    else if (t == 200)
++        led_switch_color(guide_steps[guide.step].b);
++    return true;
++}
++
++static void led_guide_stop(void) {
++    if (guide.active) {
++        cancel_repeating_timer(&guide.timer);
++        guide.active = false;
++    }
++}
++
++bool led_guide_start(void) {
++    led_guide_stop();
++    led_set_blinking(0);
++    guide.step = 0;
++    guide.ms = 0;
++    guide.failed = false;
++    guide.rebooted = 0;
++    guide.active = true;
++    led_switch_color(guide_steps[0].a);
++    if (!add_repeating_timer_ms(-GUIDE_TICK_MS, _led_guide_cb, NULL, &guide.timer))
++        guide.active = false;
++    return true;
++}
++
++void led_guide_rebooted(bool ok) {
++    if (guide.active)
++        guide.rebooted = ok ? 1 : -1;
++}
++
++void led_guide_failed(void) {
++    if (guide.active)
++        guide.failed = true;
++}
++
++int led_guide_step(void) {
++    return guide.active ? (int)guide.step : -1;
++}
++
++void led_seen_blip(bool on, bool apple) {
++    if (!guide.active)
++        led_switch_color(!on ? led_ctx.color : apple ? GREEN : GUIDE_WHITE);
++}
++
+ void led_set_state(int state) {
++    led_guide_stop();
+     switch (state) {
+         case LED_STATE_BOOTING: {
+             led_set_color(AMBER);
+@@ -295,6 +415,13 @@
+             break;
+         }
+ 
++        case LED_STATE_REPLUG: {
++            watchdog_disable();
++            led_set_color(GUIDE_WHITE);
++            led_set_blinking(500);
++            break;
++        }
++
+         case LED_STATE_SENDING: {
+             watchdog_disable();
+             led_set_color(CYAN);
+@@ -359,6 +486,13 @@
+             break;
+         }
+ 
++        case LED_STATE_REPLUG: {
++            watchdog_disable();
++            led_set_breathing(false);
++            led_set_blinking(1000);
++            break;
++        }
++
+         case LED_STATE_SENDING: {
+             watchdog_disable();
+             led_set_breathing(false);
+@@ -395,6 +529,7 @@
+         case LED_STATE_SUCCESS:
+         case LED_STATE_ERROR:
+         case LED_STATE_SENDING:
++        case LED_STATE_REPLUG:
+         case LED_STATE_DEV_BOOTING:
+         case LED_STATE_DEV_IDLE:
+             watchdog_disable();
+--- a/led.h
++++ b/led.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <stdbool.h>
++
+ void led_init(void);
+ 
+ enum {
+@@ -11,7 +13,28 @@
+     LED_STATE_SENDING,  // boot images going out
+     LED_STATE_AUTODFU,  // USB-PD: asking the iPad to enter DFU
+     LED_STATE_DEV_BOOTING,
+-    LED_STATE_DEV_IDLE
++    LED_STATE_DEV_IDLE,
++    LED_STATE_REPLUG    // exploit done: cut the stick's power for a moment
+ };
+ 
+ void led_set_state(int state);
++
++// Shows which buttons to hold for DFU, starting from the recovery screen (RGB
++// LEDs only, else false): white/magenta = Top + Vol Down, magenta = Vol Down.
++bool led_guide_start(void);
++// GUIDE_STEP_REBOOT is done; false = the iPad did not take the command
++void led_guide_rebooted(bool ok);
++// the iPad came back without DFU: show red
++void led_guide_failed(void);
++// step of the guide, -1 = not running
++int led_guide_step(void);
++enum {
++    GUIDE_STEP_READY,
++    GUIDE_STEP_BOTH,        // hold Top + Vol Down
++    GUIDE_STEP_REBOOT,      // still both, main() reboots the iPad now
++    GUIDE_STEP_BOTH_RESET,  // still both, the ROM looks at the buttons
++    GUIDE_STEP_DOWN,        // release Top, keep Vol Down
++    GUIDE_STEP_FAILED,
++};
++// short blip while idle: a USB device answers (green = Apple, but not in DFU, white = other)
++void led_seen_blip(bool on, bool apple);
+--- a/main.c
++++ b/main.c
+@@ -209,6 +209,21 @@
+     idle_forever();
+ }
+ 
++/* BOOT: a tap shows the DFU buttons on the LED, 3 s switch the mode. Without an RGB LED a tap switches the mode. */
++static void poll_boot_button(bool core1_active) {
++    if (!(core1_active ? sample_bootsel_safe() : sample_bootsel_early()))
++        return;
++    for (int i = 0; i < 60; i++) {
++        sleep_ms(50);
++        if (!(core1_active ? sample_bootsel_safe() : sample_bootsel_early())) {
++            if (led_guide_start())
++                return;
++            break;
++        }
++    }
++    toggle_mode_and_persist(core1_active);
++}
++
+ __attribute__((noreturn))
+ static void go_status(void) {
+     printf("\nSTATUS: failed, auto-rearming in 1.5s\n");
+@@ -222,6 +237,9 @@
+ #if USBLITER8_STICK
+ #include "boot.h"
+ #include "hardware/structs/watchdog.h"
++#if USBLITER8_STICK_REPLUG
++#include "hardware/structs/powman.h"
++#endif
+ 
+ /*
+  * Stick mode: after the exploit, boot the iPad from the images in flash, with
+@@ -285,6 +303,34 @@
+     while (1) {}
+ }
+ 
++#if USBLITER8_STICK_REPLUG
++static bool stick_replugged;    // the iPad lost power since the exploit, as far as we know
++
++/*
++ * With this board the macOS kernel dies at the hand-over unless the iPad lost
++ * VBUS and CC once after the exploit. Restarting the stick, waiting or holding
++ * the data lines low is not enough, and the stick cannot switch VBUS itself.
++ *
++ * So wait until someone cuts the stick's power or unplugs the iPad. Without
++ * power the stick starts from scratch, else it starts over here. Both ways
++ * do_auto() finds the pwned iPad and sends the images.
++ */
++__attribute__((noreturn))
++static void stick_wait_replug(void) {
++    led_set_state(LED_STATE_REPLUG);
++    printf("exploit done, waiting for a replug\n");
++    int gone = 0;
++    while (gone < 4) {
++        sleep_ms(400);
++        uint16_t cpid;
++        bool pwnd;
++        usb_bus_reset_open_ep0();
++        gone = device_identify(&cpid, &pwnd) ? gone + 1 : 0;
++    }
++    stick_reboot(STICK_MAGIC | STICK_PHASE_EXPLOIT | stick_try);
++}
++#endif
++
+ // A failed attempt: with PD, start over with a fresh DFU. Without, or when
+ // out of tries, show the phone to the computer like the plain passthrough.
+ __attribute__((noreturn))
+@@ -343,15 +389,27 @@
+             extern volatile uint16_t stick_last_vid, stick_last_pid;
+             extern volatile bool stick_last_pwnd;
+             if (stick_last_vid == 0x05AC && stick_last_pid == 0x1227 && stick_last_pwnd) {
+-                if (!dev_passthrough_mode && stick_have_images)
++                if (!dev_passthrough_mode && stick_have_images) {
++#if USBLITER8_STICK_REPLUG
++                    // RESET or a watchdog restart in between: still not replugged
++                    if (!stick_replugged)
++                        stick_wait_replug();
++#endif
+                     stick_boot(false);
++                }
+                 led_set_state(LED_STATE_SUCCESS);
+                 go_passthrough();
+             }
+-            /* Poll BOOT button in 50ms slices during the 500ms idle wait for responsive mode toggle */
+-            for (int sl = 0; sl < 10; sl++) {
+-                if (sample_bootsel_safe())
+-                    toggle_mode_and_persist(true);
++            if (stick_last_vid != 0 && stick_last_pid != 0x1227)
++                led_guide_failed();     // it started normally
++            if (led_guide_step() == GUIDE_STEP_REBOOT)
++                led_guide_rebooted(boot_reboot_recovery());
++            /* Poll BOOT button in 50ms slices during the 500ms idle wait */
++            int slices = led_guide_step() >= 0 ? 3 : 10;
++            for (int sl = 0; sl < slices; sl++) {
++                if (stick_last_vid != 0 && sl < 3)
++                    led_seen_blip(sl < 2, stick_last_vid == 0x05AC);
++                poll_boot_button(true);
+                 sleep_ms(50);
+             }
+             usb_bus_reset_open_ep0();
+@@ -380,8 +438,12 @@
+ #endif
+ #if USBLITER8_STICK
+     if (!dev_passthrough_mode && stick_have_images)
++#if USBLITER8_STICK_REPLUG
++        stick_wait_replug();
++#else
+         stick_boot(false);
+ #endif
++#endif
+ #if USBLITER8_PASSTHROUGH
+     led_set_state(LED_STATE_SUCCESS);
+     go_passthrough();
+@@ -512,6 +574,11 @@
+         watchdog_hw->scratch[0] = 0;
+         bool ours = (st & 0xffffff00u) == STICK_MAGIC;
+         stick_try = ours ? (st & 0x0f) : 0;
++#if USBLITER8_STICK_REPLUG
++        stick_replugged = (ours && (st & STICK_PHASE_EXPLOIT)) ||
++            (!watchdog_caused_reboot() && (powman_hw->chip_reset &
++             (POWMAN_CHIP_RESET_HAD_POR_BITS | POWMAN_CHIP_RESET_HAD_BOR_BITS)));
++#endif
+         printf("STICK: images %s, attempt %lu, phase %s\n", stick_have_images ? "ok" : "MISSING",
+                (unsigned long)stick_try + 1,
+                ours && (st & STICK_PHASE_EXPLOIT) ? "exploit" : "start");
+@@ -538,10 +605,11 @@
+ #endif
+ 
+     // this delay being long enough, seems to have
+-    // a HUGE impact on the exploit reliability (also check BOOT button for mode toggle)
++    // a HUGE impact on the exploit reliability (also poll the BOOT button: it
++    // is not looked at again before an iPad is connected)
+     for (int i = 0; i < 40; i++) {
+-        if (i >= 4 && sample_bootsel_early())
+-            toggle_mode_and_persist(false);
++        if (i >= 4)
++            poll_boot_button(false);
+         sleep_ms(50);
+     }
+ 

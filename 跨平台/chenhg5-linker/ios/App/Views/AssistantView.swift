@@ -463,7 +463,7 @@ private struct ProposalCard: View {
         let args = proposal.titleArgs ?? [:]
         var code = proposal.titleCode ?? ""
         if (code == "rule.added" || code == "rule.added_replacing") && args["pos"] == "0" { code += "_top" }
-        if !code.isEmpty, let will = Words.text("asst.will.\(code)", args) { return will }
+        if !code.isEmpty, let will = Words.text("asst.will.\(code)", Words.places(code, args)) { return will }
         return Words.ui("asst.will.other", ["what": past])
     }
 

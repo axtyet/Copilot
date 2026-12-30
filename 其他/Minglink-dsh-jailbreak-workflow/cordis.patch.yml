@@ -1,0 +1,3 @@
+- insert:
+    - id: jailbreak-workflow
+      name: '@minglink/dsh-jailbreak-workflow'

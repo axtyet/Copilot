@@ -67,8 +67,10 @@ var helpGroups = []struct {
 	{"For agents and setup", []string{"assistant", "schema", "skill", "mcp", "version", "daemon", "helper", "web", "server"}},
 }
 
+// addExamples adds moreExamples after each command's own Examples (it
+// used to replace them, so those never showed in help or the schema).
 func addExamples() {
 	for _, c := range commands {
-		c.Examples = moreExamples[c.name()]
+		c.Examples = append(c.Examples, moreExamples[c.name()]...)
 	}
 }

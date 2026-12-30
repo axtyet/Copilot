@@ -13,7 +13,12 @@ TOOLSDIR := ../out/tools
 
 .PHONY: all clean
 
-all: $(OUTDIR)/libagxa12_macos_glue.dylib $(OUTDIR)/agx_metal_proxy $(OUTDIR)/AGXMetalA12_x86_64 $(OUTDIR)/libAppleCVHWA_ipad.dylib $(OUTDIR)/libbt_btsync.dylib $(OUTDIR)/libbtleserver_stub.dylib $(OUTDIR)/libbtleserver_stub_bb.dylib $(OUTDIR)/libbtleserver_stub_sl.dylib $(OUTDIR)/libbtleserver_stub_vv.dylib $(OUTDIR)/AccessoryiAP2Shim $(OUTDIR)/apfs_boot_util $(OUTDIR)/absentd $(OUTDIR)/set_default_audio $(OUTDIR)/mt_probe $(OUTDIR)/smc_dump $(OUTDIR)/hdiutil_shim $(OUTDIR)/ipad_ramdiskd $(OUTDIR)/ipad_buttond $(OUTDIR)/ipad_rotated $(OUTDIR)/hid_prefs_sync $(OUTDIR)/cameracaptured_h10 $(OUTDIR)/awc_enable $(OUTDIR)/pencil_pair $(OUTDIR)/pencil_hid_bridge $(OUTDIR)/kbd_power $(OUTDIR)/trackpad_bridge $(OUTDIR)/kpatch_cli $(OUTDIR)/AURotationShading.component $(OUTDIR)/TouchRotateServiceFilter.plugin $(OUTDIR)/WindowServerTransportAllow.feature $(TOOLSDIR)/da_block_mount
+SHIMS    := $(OUTDIR)/libagxa12_macos_glue.dylib $(OUTDIR)/agx_metal_proxy $(OUTDIR)/AGXMetalA12_x86_64 $(OUTDIR)/libAppleCVHWA_ipad.dylib $(OUTDIR)/libbt_btsync.dylib $(OUTDIR)/libbtleserver_stub.dylib $(OUTDIR)/libbtleserver_stub_bb.dylib $(OUTDIR)/libbtleserver_stub_sl.dylib $(OUTDIR)/libbtleserver_stub_vv.dylib $(OUTDIR)/AccessoryiAP2Shim $(OUTDIR)/apfs_boot_util $(OUTDIR)/absentd $(OUTDIR)/set_default_audio $(OUTDIR)/mt_probe $(OUTDIR)/smc_dump $(OUTDIR)/hdiutil_shim $(OUTDIR)/ipad_ramdiskd $(OUTDIR)/ipad_buttond $(OUTDIR)/ipad_rotated $(OUTDIR)/hid_prefs_sync $(OUTDIR)/cameracaptured_h10 $(OUTDIR)/awc_enable $(OUTDIR)/pencil_pair $(OUTDIR)/pencil_hid_bridge $(OUTDIR)/kbd_power $(OUTDIR)/trackpad_bridge $(OUTDIR)/kpatch_cli $(OUTDIR)/AURotationShading.component $(OUTDIR)/TouchRotateServiceFilter.plugin $(OUTDIR)/WindowServerTransportAllow.feature $(TOOLSDIR)/da_block_mount
+
+all: $(SHIMS)
+
+# Compiler flags live in this file, so an update of it has to rebuild the helpers.
+$(SHIMS) $(OUTDIR)/agx_bc_decode.o: Makefile
 
 $(OUTDIR) $(TOOLSDIR):
 	mkdir -p $@
@@ -147,8 +152,10 @@ $(OUTDIR)/agx_metal_proxy: agx_metal_proxy_daemon.m agx_metal_proxy_proto.h | $(
 	$(CC) $(CFLAGS) -fobjc-arc -framework Foundation -framework Metal -framework IOSurface -o $@ agx_metal_proxy_daemon.m
 	codesign -f -s - --timestamp=none $@
 
+# A dylib like the arm64e slice: codesign rejects a universal binary that mixes MH_DYLIB and MH_BUNDLE.
 $(OUTDIR)/AGXMetalA12_x86_64: agx_metal_x86_plugin.m agx_metal_proxy_proto.h metal_private.tbd | $(OUTDIR)
-	$(CC) -arch x86_64 $(MINVER) -O2 -Wall -Wextra -bundle -fobjc-arc \
+	$(CC) -arch x86_64 $(MINVER) -O2 -Wall -Wextra -dynamiclib -fobjc-arc \
+		-install_name /System/Library/Extensions/AGXMetalA12.bundle/Contents/MacOS/AGXMetalA12 \
 		agx_metal_x86_plugin.m metal_private.tbd \
 		-framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation \
 		-o $@

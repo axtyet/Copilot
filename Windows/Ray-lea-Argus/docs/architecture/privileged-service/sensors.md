@@ -54,6 +54,10 @@ GT／媒体活动率不覆盖 Windows 引擎利用率。核显 RAPL 功耗优先
 
 Intel 时序取自 IntelMCHBAR，AMD 时序取自 AMDFamily17 的 SMN 读取。访问 PCI 配置与 AMD 索引时持有 `Global\Access_PCI`。各代布局及来源见[内存控制器](../core/hardware.md#内存控制器)。
 
+在 X99 平台上，至强 E5 v3（Haswell-EP，Family 6 Model 3Fh）的主时序存放在各通道的 PCI 扩展配置空间。[Memtest86+](https://github.com/memtest86plus/memtest86plus/blob/627b565ace0023512776915846e2620b793132dc/system/imc/x86/intel_ep.c#L149-L162) 和 [CoreFreq](https://github.com/cyring/CoreFreq/blob/fb9fdb59616e16fdf1722594035b2d0708a59a03/x86_64/corefreqk.c#L6193-L6198) 选定通道后都读取偏移 `0x200`。[IntelMCHBAR](https://github.com/namazso/PawnIO.Modules/blob/40a95f0c812b09f78e05b2d5aa4614cbcef67b0a/IntelMCHBAR.p#L177-L237) 识别该型号后，尝试通过 `00:00.0` 的 `0x48` 和 `0x4C` 寄存器定位 32 KiB 的内存映射窗口。读命令仅接受窗口内的偏移，无法选择通道对应的 PCI 功能。因此 Argus 将该平台的实时内存时序标记为未适配。
+
+X299 平台的 [Core i9-7940X](https://github.com/Ray-lea/Argus/issues/1124)（Skylake-X，Family 6 Model 55h）也有此限制。[通道配置](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/drivers/edac/skx_base.c#L78-L80)与[主时序](https://github.com/memtest86plus/memtest86plus/blob/627b565ace0023512776915846e2620b793132dc/system/imc/x86/intel_ep.c#L71-L74)分属不同的 PCI 功能。处理器封装温度和能量取自 MSR，独立于内存时序。
+
 SmbusI801 与 SmbusPIIX4 的传输限于 DDR4、DDR5 传感器的身份、配置和温度寄存器。访问前等待 `Global\Access_SMBUS.HTP.Method` 最多 10 毫秒。AMD 仅读取主端口，其他端口跳过。驱动模块自行管理总线控制器的临时访问状态。服务不切换 SPD 页、不启用传感器、不写入内存条。
 
 Intel 服务器与 HEDT 平台（X99、X299、W790 及对应的至强）不扫描内存条传感器：这些平台的内存条挂在处理器内存控制器自己的 SMBus 上，芯片组总线上找不到。
@@ -70,9 +74,13 @@ Intel 服务器与 HEDT 平台（X99、X299、W790 及对应的至强）不扫�
 
 ## 双路至强
 
-Family 6 的 Haswell-EP（3Fh）与 Broadwell-EP（4Fh）支持两个插槽。`cpu/packages.rs` 读取 Windows [物理封装关系](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-processor_relationship)的所有处理器组掩码，按首个逻辑处理器的组号和组内编号排序。每个逻辑处理器须恰好属于一个封装，同一物理核心的全部线程须属于同一封装。拓扑不完整时保留未适配状态。
+Family 6 的 Haswell-EP（3Fh）、Broadwell-EP（4Fh）和至强可扩展处理器（55h，如 [Gold 6242R](https://github.com/Ray-lea/Argus/issues/1120)）支持两个插槽。55h 的封装能量计数器见 [Linux turbostat](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/tools/power/x86/turbostat/turbostat.c#L986-L999)。
+
+`cpu/packages.rs` 读取 Windows [物理封装关系](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-processor_relationship)的所有处理器组掩码，按首个逻辑处理器的组号和组内编号排序。每个逻辑处理器须恰好属于一个封装，同一物理核心的全部线程须属于同一封装。拓扑不完整时保留未适配状态。
 
 `intel_packages.rs` 逐个绑定到各插槽的首个逻辑处理器，分别读取温度目标 `0x1A2` 和封装热状态 `0x1B1`。每核工作线程读取 `0x19C`。读数范围参照 [LibreHardwareMonitor 的处理器分组](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/c511dc8cae1714c4f81bfb87f2997e5fd47acf51/LibreHardwareMonitorLib/Hardware/Cpu/CpuGroup.cs#L152)、[封装读取](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/c511dc8cae1714c4f81bfb87f2997e5fd47acf51/LibreHardwareMonitorLib/Hardware/Cpu/IntelCpu.cs#L624)与 [Linux coretemp](https://github.com/torvalds/linux/blob/db6b008457e987e362b61ad7770d1bccda300904/drivers/hwmon/coretemp.c#L498)。单插槽的 Ring、封装限制和主板探测路径在双路系统上跳过。
+
+[双路 E5-2696 v4 的实机反馈](https://github.com/Ray-lea/Argus/issues/953#issuecomment-8175512571)确认了两个插槽各自的 22 个物理核心。分别让单个插槽承担负载时，Argus 与 FanControl 记录的升温方向和插槽编号一致。
 
 `CpuInfo.coreSockets` 按物理核心编号记录所属插槽，`CpuSensors.socketCelsius` 按插槽编号记录温度。旧快照缺少这两个字段时按空列表处理。封装温度摘要取最高有效值。两个插槽分别读取 RAPL 单位和能量，独立维护差分基线，两路有效时才合计功耗。
 
@@ -84,7 +92,7 @@ Family 6 的 Haswell-EP（3Fh）与 Broadwell-EP（4Fh）支持两个插槽。`c
 
 ## SMU 与主板传感器
 
-SMU 按内嵌的 75 个精确版本布局解析，见 [CPU 布局目录](../../../crates/argus-service/vendor/cpu-layouts)。未知版本不套用相邻版本。字段经有限值与单位范围校验，总线繁忙时最多复用 3 秒内读数，APU 暂态拒绝更新时短暂等待后重试一次。
+SMU 按表的精确版本匹配 [CPU 布局目录](../../../crates/argus-service/vendor/cpu-layouts)中的条目。未知版本不套用相邻版本。字段经有限值与单位范围校验，总线繁忙时最多复用 3 秒内读数，APU 暂态拒绝更新时短暂等待后重试一次。
 
 周期读数只返回解析后的字段，完整表仅由[原始表采样](#原始表采样)返回。物理地址不进入 IPC。大型 Threadripper 表仅读取首个 4 KiB 页面。每核能量按物理核心计数，APERF／MPERF 按逻辑处理器采样后合并，SMT 共享功耗不重复相加。
 
@@ -92,11 +100,38 @@ Granite Ridge `0x00620205`（双 CCD 16 槽位）、`0x00620105`（单 CCD 8 槽
 
 含禁用核心的 CCD 通过现有 PawnIO 模块按 [ZenStates-Core 固定寄存器布局](https://github.com/irusanov/ZenStates-Core/blob/869b7e82572337e5a673e92230edc92bddf0e44b/Cpu.cs#L251) 读取禁用位图。服务逐 CCD 校验 CoreId 与槽位并跳过禁用槽位（零电压、100% CC6）；位图缺失或不一致时每核字段保留未知并重试，封装级读数照常显示。
 
+### Ryzen AI 9 HX 470
+
+[Ryzen AI 9 HX 470 的报告](https://github.com/Ray-lea/Argus/issues/1073)对应 Family 1Ah Model 24h 和表版本 `0x005D000C`。[OpenBlade](https://github.com/OpenBladeProject/openblade-core/blob/97c354cd011608706245dfd0966a97cbb6eb7769/src/OpenBlade.Protocol/CpuCurveNativeProfile.cs#L47-L59)列出的表长为 `0xD68`（3,432 字节）。常规采样经 [RyzenSMU 模块](https://github.com/namazso/PawnIO.Modules/blob/40a95f0c812b09f78e05b2d5aa4614cbcef67b0a/RyzenSMU.p#L735-L744)读取前 144 字节，覆盖 [SMUDebugTool](https://github.com/irusanov/SMUDebugTool/blob/63ffcf07f1ebc376e82aeb9b022691510c086d06/Utils/PowerLimitMap.cs#L142-L144)列出的六个单精度浮点数。
+
+| 指标 | 上限偏移 | 当前值偏移 | 单位 |
+| --- | --- | --- | --- |
+| PPT | `0x08` | `0x1C` | W |
+| TDC | `0x38` | `0x3C` | A |
+| EDC | `0x78` | `0x8C` | A |
+
+三项上限均取自当前采样。与 HWiNFO 核对时，分别记录 CPU PPT FAST、CPU PPT SLOW 和 APU STAPM 的项目名与电源模式。这三项的功耗上限可能不同。
+
+[前一版表的实测记录](https://github.com/dwdcth/mechrevo-xingyao14-linux-tweaks/blob/dd40f0f70a3074da05c37849c033e246f2f64df1/docs/notes/ryzen-smu-5d000b-pm-table.md#L16-L21)中，`0x1C` 处的值始终为 0。服务对本版的 PPT 当前值另作核对。读数须为正数，来自本轮采样，距核对时刻最多 250 ms。同期 MSR 封装能量的计量间隔须为 1 至 1,250 ms，涵盖默认的 1 秒轮询间隔及请求耗时。两者的功耗差在 0.5 W 或封装功耗的 5% 以内（取较大值）时，才显示 PPT 当前值和占比。
+
 ### Dragon Range
 
 `0x00540108` 与 `0x00540208` 限定在 Family 19h Model 61h，分别读取 1,724 和 2,256 字节。[7745HX 的六帧采样](https://github.com/Ray-lea/Argus/issues/1023)与 [7945HX 的原始表](https://github.com/irusanov/ZenTimings/issues/57#issuecomment-2507152441)中，SVI3 从 `0xBC` 开始，FCLK、UCLK、MCLK 位于 `0x11C`、`0x12C`、`0x13C`。两台电脑均配置 DDR5-5600，MCLK 为 2,800 MHz。
 
-[ZenStates-Core 的单 CCD 条目](https://github.com/irusanov/ZenStates-Core/blob/66af5ae4871a478e492cef1f65db83c0ce2c41f6/Hardware/PowerTable.cs#L323)在上述采样中的偏移提前了 4 字节，三个时钟均读作 0。VDDP 采用 `0x434`。功耗、电流和温度上限的字段另核对了 [RyzenAdj](https://github.com/FlyGoat/RyzenAdj/blob/44438e1ba2bd5882b7ce68b6d2cfae9599fcf2b8/lib/api.c#L1586)、[zensmu 的布局](https://github.com/brauliobo/zensmu/blob/fcd3de4d42fdd683957270088903a93608862113/crates/zensmu-core/src/ops/pm_table/layouts.rs#L239)及 [8940HX 实测](https://github.com/brauliobo/zensmu/issues/44)。每核数据沿用原有 MSR 读数。
+[ZenStates-Core 的单 CCD 条目](https://github.com/irusanov/ZenStates-Core/blob/66af5ae4871a478e492cef1f65db83c0ce2c41f6/Hardware/PowerTable.cs#L323)在上述采样中的偏移提前了 4 字节，三个时钟均读作 0。VDDP 采用 `0x434`。功耗、电流和温度上限的字段另核对了 [RyzenAdj](https://github.com/FlyGoat/RyzenAdj/blob/44438e1ba2bd5882b7ce68b6d2cfae9599fcf2b8/lib/api.c#L1586)、[zensmu 的布局](https://github.com/brauliobo/zensmu/blob/fcd3de4d42fdd683957270088903a93608862113/crates/zensmu-core/src/ops/pm_table/layouts.rs#L239)及 [8940HX 实测](https://github.com/brauliobo/zensmu/issues/44)。
+
+[8840HX 的首帧](https://github.com/Ray-lea/Argus/issues/1033#issuecomment-8175627510)出现重复数据。三路供电温度与处理器控制温度完全相同，SoC 和 Misc 电压相同，这两路的电流值又分别等于功耗值。服务在缓存前检查 `0x00540208` 的这组特征，全部吻合时舍弃该帧，沿用已有的短时缓存策略。
+
+[8940HX 的低负载与高负载采样](https://github.com/Ray-lea/Argus/issues/1033#issuecomment-8181605556)及 [7945HX](https://github.com/Ray-lea/Argus/issues/1086)、[8840HX](https://github.com/Ray-lea/Argus/issues/1033#issuecomment-8175627510)、[7745HX](https://github.com/Ray-lea/Argus/issues/1023) 的对照数据给出了每核数组的位置。下表的索引从 0 开始，每个单精度浮点数占 4 字节。
+
+| 表版本 | 槽位数 | 功耗 | 温度 | C0 | C1 | C6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `0x00540108` | 8 | 298 | 314 | 338 | 346 | 354 |
+| `0x00540208` | 16 | 298 | 330 | 378 | 394 | 410 |
+
+8840HX 样本中，禁用的第 2、3、10、12 号槽位仍有温度值。服务先核对核心映射。启用槽位须有有效电压，禁用槽位的功耗和电压须为 0，C0、C1、C6 驻留率须分别为 0%、0%、100%。映射不符时跳过每核数组，保留封装和 MSR 读数。
+
+每核功耗优先采用 MSR 能量差分，缺失时才读表。三个驻留率均须在 0% 至 100% 之间，合计在 98% 至 102% 之间时一同显示。每核电压字段仅用于核对槽位，频率沿用原有计数器。
 
 ### 主板监测芯片
 
@@ -106,32 +141,71 @@ Nuvoton 和 ITE 共用 `Global\Access_ISABUS.HTP.Method`，等待不超过 20 ms
 
 | 文件 | 识别条件 | 读取方法 |
 | --- | --- | --- |
-| `nct67xx.rs` | 厂商 ID 为 `0x5CA3` | 读 13 位计数，恢复原寄存器组和监测 I/O 门控 |
-| `nct6687.rs` | 逻辑设备 11 已启用，EC 客户 ID 属于微星 | 按启用位读取最多 16 个大端序转速值 |
+| `nct67xx.rs` | 厂商 ID 为 `0x5CA3` | 读 13 位或 16 位计数，恢复原寄存器组和临时调整的监测 I/O 门控 |
+| `nct668x.rs` | 逻辑设备 11 已启用，EC 客户 ID 已知 | 按启用位读取最多 16 个大端序转速值 |
 | `ite.rs` | 逻辑设备 4 已启用，寄存器 `58h` 为 `90h` | 按低字节、高字节的顺序读 16 位计数 |
 
-NCT6701D 的 [芯片 ID](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/1a3b6ccd8f70229815ba9a81ad254374e813a977/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/LpcIO.cs#L450) 与[七路风扇计数器](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/e96bbe31942261c8b7dc0493e5963526cdbc9d78/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/Nct677X.cs#L222)采用 LibreHardwareMonitor 的定义。NCT6687D 系列沿用 [Linux nct6683 驱动](https://github.com/torvalds/linux/blob/a9a8d1de2eb9efa8124ed24116273ce27e177d23/drivers/hwmon/nct6683.c)的 EC 端口 1。服务核对 `0x602` 的客户 ID，按 `0x1C0` 起各通道的最高位筛选输入，从 `0x140` 起读取转速。采样只写页选择和索引端口。
+#### Nuvoton 的计数器与 EC 固件
+
+NCT610xD、NCT6771F／NCT6775F 与 NCT6776F 按 [Linux nct6775 的配置寄存器](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/drivers/hwmon/nct6775-platform.c#L493-L565)筛选风扇引脚。只访问已启用的逻辑设备 11，保留固件设定的监测 I/O 门控。NCT610xD 在 [FEh 读取厂商 ID](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/ba9a4df0d5c0395bc993509d8bfc8520e393c3e2/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/Nct677X.cs#L84-L87)，其余型号使用 `4Fh`。
+
+NCT610xD 从 `0x20` 起、NCT6776F 从 `0x630` 起读取 13 位计数。NCT6771F／NCT6775F 从 `0x630` 起读取 16 位计数，另按 `0x506` 和 `0x507` 的[分频字段](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/drivers/hwmon/nct6775-core.c#L1332-L1349)逐路换算。每对计数器连续读取高、低字节，停转值与转速换算见 [Linux nct6775 的计数器定义](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/drivers/hwmon/nct6775-core.c#L1003-L1026)。
+
+NCT6701D 的 [芯片 ID](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/1a3b6ccd8f70229815ba9a81ad254374e813a977/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/LpcIO.cs#L450) 与[七路风扇计数器](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/e96bbe31942261c8b7dc0493e5963526cdbc9d78/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/Nct677X.cs#L222)采用 LibreHardwareMonitor 的定义。
+
+NCT668x 系列按 [LibreHardwareMonitor 的芯片修订号](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/ba9a4df0d5c0395bc993509d8bfc8520e393c3e2/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/LpcIO.cs#L328-L434)和 NCT6687D 原始 ID 识别，沿用 [Linux nct6683 驱动](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/drivers/hwmon/nct6683.c#L2056-L2076)的 EC 端口 1 与客户 ID 清单。服务核对 `0x602` 的客户 ID，按 `0x1C0` 起各通道的最高位筛选输入，从 `0x140` 起读取转速。每帧先复核客户 ID，采样只写页选择和索引端口。
+
+#### ITE 的配置模式与引脚选择
 
 ITE 探测先直接读芯片 ID。固件已让芯片停在配置模式时，服务保留该状态，跳过进入和退出序列。芯片未应答时才发送 ITE 的四字节序列，结束时经寄存器 `02h` 退出。这一做法与 [Linux it87 驱动](https://github.com/torvalds/linux/blob/c6f2b1764aa03c2dcb45c334075be198a270e33f/drivers/hwmon/it87.c)一致。部分主板的第二颗 ITE 芯片（IT8790E、IT8792E／IT8795E 与早期的 IT87952E）由固件置于配置模式，进入或退出配置模式会使整机卡死。
 
-IT8638E 与 IT8728F 分别读 2 路和 5 路。IT8689E 与 IT8696E 按 [IT87XX](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/4d6996658ff1e3081b6eccf85f826fbf41e2acd1/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/IT87XX.cs#L179) 和 [it87 扩展驱动](https://github.com/frankcrawford/it87/blob/2668ce9cc3f63b970e2348628d037afc0e46e269/it87.c#L969)读取最多 6 路。服务临时选择第 0 组，按 `0Ch` 的启用位筛选第 4 至第 6 路，读完恢复原组。所有型号都保留固件设定的风扇模式。
+IT8638E 与 IT8728F 分别读 2 路和 5 路。IT8686E、IT8688E、IT8689E 与 IT8696E 按 [IT87XX](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/ba9a4df0d5c0395bc993509d8bfc8520e393c3e2/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/IT87XX.cs#L165-L194) 和 [it87 扩展驱动](https://github.com/frankcrawford/it87/blob/2668ce9cc3f63b970e2348628d037afc0e46e269/it87.c#L920-L979)读取最多 6 路。服务临时选择第 0 组，按 `0Ch` 的启用位筛选第 4 至第 6 路，读完恢复原组。所有型号都保留固件设定的风扇模式。
+
+IT8603E、IT8607E、IT8620E、IT8622E、IT8628E、IT8686E、IT8732F、IT8771E、IT8772E 和 IT8786E 采用 [Linux it87 的引脚选择规则](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/drivers/hwmon/it87.c#L3142-L3423)。IT8688E 的引脚与 IT8686E 相同，见 [it87 扩展驱动的引脚定义](https://github.com/frankcrawford/it87/blob/2668ce9cc3f63b970e2348628d037afc0e46e269/it87.c#L6486-L6527)。探测时核对逻辑设备 7 中的引脚用途，采样时再按 `13h` 的第 4–6 位筛选前三路，按 `0Ch` 的第 4、5、2 位分别筛选后三路。
+
+IT8613E 的转速输入从第 2 路开始。按 [Linux it87 的引脚选择规则](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/drivers/hwmon/it87.c#L3167-L3198)读取逻辑设备 7 的 `27h`、`29h` 和 `2Ah`，排除另作他用的引脚。采样时按[输入启用位](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/drivers/hwmon/it87.c#L3616-L3632)筛选第 2 至第 5 路，保留硬件通道编号。
 
 ### 通道编号与主板接线
 
 风扇按硬件通道编号输出。服务按位记录曾经转动的通道，保留停转后的零值。读取失败时该帧缺测，空缺通道不影响后续编号。
 
-`board/wiring.rs` 按芯片 ID、主板厂商和型号选择接线。匹配后才读取主板电压和温度。电压使用对应分压，温度先核对多路复用源，再读取固定备用寄存器。电池监测沿用固件当前的启用状态。
+`board/wiring.rs` 按芯片 ID、主板厂商和完整型号选择接线，匹配后才读取主板电压和温度。华擎 X870E Nova WiFi 的两颗芯片与其他型号[共用 ID](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/issues/2005)，在该主板上将 `D802h` 和 `D42Ah` 分别识别为 NCT6796D-S 和 NCT5585D。B650M-HDV/M.2 的 `D802h` 也对应 NCT6796D-S。
+
+#### Nuvoton 的电压与温度
+
+[接线表](../../../crates/argus-service/vendor/cpu-layouts/nuvoton-boards.json)中的 `source` 指向 [LibreHardwareMonitor 的主板配置](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/ba9a4df0d5c0395bc993509d8bfc8520e393c3e2/LibreHardwareMonitorLib/Hardware/Motherboard/SuperIOHardware.cs#L8136-L10877)行号或 [lm-sensors 的板型文件](https://github.com/lm-sensors/lm-sensors/tree/cb9a02a34035bfac3029cc1f4d981d099586a2cf/configs)。NCT6776F 从 `20h` 起读取电压，待机与电池输入位于 `550h` 和 `551h`。其余已适配型号从 `480h` 起读取电压。每步 8 mV，按板型指定的输入编号和分压系数换算。电池监测沿用 `5Dh` 最低位的设置。
+
+温度先核对多路复用源，优先使用带半度位的读数，缺失时再读取同一来源的备用寄存器。NCT6701D 的主板与供电温度按[固定温度输入](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/ba9a4df0d5c0395bc993509d8bfc8520e393c3e2/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/Nct677X.cs#L254-L285)读取，使用 AUXTIN4 的型号另核对 `621h` 的来源。NCT6776F 的选择器与温度寄存器见 [Linux nct6775-core](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/drivers/hwmon/nct6775-core.c#L163-L179)。
+
+ROG MAXIMUS XI FORMULA 的 +12 V 和内存电压与[同一主板的对照读数](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/issues/2614)差异很大，接线表省略这两项。ROG STRIX X670E-A／E／F 的核心电压与终端电压分压仍待核对。
+
+#### NCT668x 的 EC 输入
+
+微星 NCT6687D 系列和华擎 NCT6686D 按[板型清单](../../../crates/argus-service/vendor/cpu-layouts/nct668x-boards.json)、芯片 ID 和固件客户 ID 选择接线。清单中的 `LHM`、`nct6687d` 和 `Argus` 分别指对应的上游项目和本仓库，井号后为反馈编号。板型依据包括 [LibreHardwareMonitor 的配置](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/ba9a4df0d5c0395bc993509d8bfc8520e393c3e2/LibreHardwareMonitorLib/Hardware/Motherboard/SuperIOHardware.cs#L424-L829)和 [nct6687d 的主板清单](https://github.com/Fred78290/nct6687d/blob/f18b0044537d6d2bfcf699fadfb8f3a7c1c4bf89/nct6687.c#L483-L560)。
+
+每次采样先核对 [EC 监测来源](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/drivers/hwmon/nct6683.c#L1947-L1985)。第 `i` 路的来源取 `0x1A0 + i` 的低 7 位，数值取 `0x100 + 2i` 的大端序字。电压用高 12 位表示毫伏，VIN0、VIN1 的分压系数分别为 12、5。VCC、VSB 与 VBAT 使用各自的直接输入。+12 V 和 +5 V 分别接受 8–16 V 和 3.5–6.5 V，排除[分压不匹配](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/issues/861)的异常值。
+
+温度的高字节为带符号的摄氏度，低字节的最高位为半度，换算见 [nct6687d 的采样代码](https://github.com/Fred78290/nct6687d/blob/f18b0044537d6d2bfcf699fadfb8f3a7c1c4bf89/nct6687.c#L877-L917)。微星的主板、供电和芯片组温度分别取第 1、2、3 路，从 0 起算。华擎 B850I Lightning WiFi 的第 2 路为外接测温接口，跳过这一项。单项来源或数值无效时，其余读数仍可用。
+
+风扇按 EC 硬件编号独立筛选。回放样本来自 [MEG Z690 UNIFY](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/issues/1306)、[MEG X870E GODLIKE X EDITION](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/issues/2418) 和 [B650E GAMING WIFI](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/issues/2668)。后两者的系统风扇使用靠后的硬件通道。
+
+#### 技嘉主板的 ITE 接线
+
+技嘉主板按 [LibreHardwareMonitor 的接线](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/ba9a4df0d5c0395bc993509d8bfc8520e393c3e2/LibreHardwareMonitorLib/Hardware/Motherboard/SuperIOHardware.cs#L1662-L6550)读取 VIN1、VIN2、VIN3 和 VIN7，分别对应 +3.3 V、+12 V、+5 V 与待机电压。每步为 12 mV，分压系数依次为板型指定值、6、2.5 和 2。IT8689E 和 IT8696E 另取[第 2 组的电压低位](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/blob/ba9a4df0d5c0395bc993509d8bfc8520e393c3e2/LibreHardwareMonitorLib/Hardware/Motherboard/Lpc/IT87XX.cs#L458-L470)，从 `2Dh` 补齐前三项的低两位，每步为 3 mV。该字节读取失败时保留待机电压、温度与转速。
+
+主板温度取第 0 组的 `29h`，供电与芯片组温度按板型取 `2Ah`、`2Dh` 或 `2Eh`。后两路按 [Linux it87 的输入选择位](https://github.com/torvalds/linux/blob/ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7/drivers/hwmon/it87.c#L3820-L3837)核对 `77h`，排除用作电压输入的通道。Intel 芯片组直接读数有效时覆盖主板提供的同一项。接线表的来源与复核方法见[核对技嘉主板接线](../../development/hardware-support.md#核对技嘉主板接线)。
 
 ## 原始表采样
 
 `SmuTableSample {}` 返回尚无布局的 SMU 表，供用户核对后附入[硬件适配报告](../../guide/hardware-support.md)。请求不带参数，只在用户打开报告或单击**重新采样**时发出，授权检查与其他传感器请求相同。
 
 - 仅在没有适用的布局、且表的大小已知时读取。大小来自 `amd-smu-candidates.json`，已有布局但处理器型号不匹配时取自 `amd-smu.json`。大小未知的版本只返回版本号。
-- 每次尝试读取 3 帧，间隔 500 ms，每帧最多为首个 4 KiB 页面。读取失败或全零的帧略过。同一时间只执行一次，两次之间至少间隔 10 秒。
+- 每次尝试读取 3 帧，间隔 500 ms，每帧最多为首个 4 KiB 页面。读取失败、总线繁忙或全零时记录原因，省略该帧。同一时间只执行一次，两次之间至少间隔 10 秒。
 - 以每帧读完的时刻为基准，复用常规读取线程的对照值。采集开始和结束都须在该时刻前后 250 ms 内。等待新值时释放总线锁，沿用读取线程原有的最短间隔。超时保留原始帧，对照值留空。温度沿用上次读数时略去对应的控制温度或整组 CCD 温度。
-- 只调用已有的刷新与读取入口，不增加写入操作，不返回物理地址。
+- 对照值保留核心和 CCD 编号。拓扑映射已核实且本帧每个核心的槽位都已知时，附加对应的 SMU 槽位。常规快照省略该数组。
+- 只调用已有的刷新与读取入口，不增加写入操作，不返回物理地址。反馈单项读数时复用客户端已有的数据。
 
-候选布局的试算在客户端进行，结果只写入报告，界面不显示。未知的 Super I/O 芯片只返回芯片 ID，不读取其他寄存器。
+客户端对 `0x00540208` 复用常规采样的供电字段重复检查，命中时保留原表并标注异常，跳过候选布局试算。其他帧的试算结果只写入报告。未知的 Super I/O 芯片只返回芯片 ID。已识别的 NCT668x 另用现有探测结果区分固件不匹配、未启用风扇输入和读取失败。
 
 ## 硬件探测的记录
 

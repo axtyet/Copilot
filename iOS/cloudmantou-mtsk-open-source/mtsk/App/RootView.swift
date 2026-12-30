@@ -3917,6 +3917,20 @@ private struct BookshelfVideoReaderView: View {
 
 // MARK: - View Extensions
 
+/// 阅读器呈现方式判定。
+///
+/// iOS 16.x 根栈是 path 驱动的 `NavigationStack`，页面内再挂隐藏的
+/// `NavigationLink(isActive:)` 属官方不支持的混用（见 `compatibleNestedNavigationDestination`
+/// 与 `PathBoundNavigationRoot` 注释）；详情页用该通路推入最重的阅读器时，真机
+/// （iOS 16.5.1）首帧冻结在 SwiftUI AttributeGraph / AutoLayout 并被 watchdog 终止。
+/// 这类系统上阅读器改走卡片式详情已在用的全屏模态通路，种子 ViewModel 与退出
+/// 回调不变；其余系统保持原导航推入。
+enum ReaderPresentationPolicy {
+    static func usesFullScreenCover(presentsReadersFullScreen: Bool, pathDrivenStack: Bool) -> Bool {
+        presentsReadersFullScreen || pathDrivenStack
+    }
+}
+
 extension View {
     /// 根栈路由目的地注册：由 `RootNavigationMechanism.current` 决定。iOS 16.x 用值注册
     /// （`navigationDestination(for:)`，与 `PathBoundNavigationRoot` 的 path 驱动配对）；

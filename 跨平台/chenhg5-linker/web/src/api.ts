@@ -623,6 +623,7 @@ export interface NetworkPolicy {
   match: NetworkMatch;
   mode?: string;
   select?: Record<string, string>;
+  hosts?: Record<string, string[]>; // DNS hosts on this network only, over dns.hosts
 }
 
 export interface NetworkInfo {
@@ -631,6 +632,7 @@ export interface NetworkInfo {
   policy?: string; // the matching policy
   mode?: string; // what it still sets
   select?: Record<string, string>;
+  hosts?: Record<string, string[]>;
   policies: NetworkPolicy[];
 }
 
@@ -788,6 +790,7 @@ export interface DNSQueryResult {
   reason_args?: Record<string, string>;
   hosts?: string[];
   alias?: string;
+  network_policy?: string; // the network policy whose hosts answered
   fake_ip: boolean;
   uncertain?: string[];
   live: boolean;

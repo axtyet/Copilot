@@ -137,7 +137,7 @@ struct SourceReplayDiagnostics: Codable, Hashable {
     let blockedStages: [String]
 
     init(stages: [SourceWorkflowStageResult]) {
-        let failed = stages.filter { $0.outcome != .success }
+        let failed = stages.filter { $0.outcome == .fail || $0.outcome == .blocked }
         let firstFailure = failed.first
         self.firstFailureStage = firstFailure?.stage
         self.firstFailureOutcome = firstFailure?.outcome
@@ -202,11 +202,11 @@ struct ReplaySourceWorkflowUseCase {
     private static let standardStages = ["search", "detail", "list", "content"]
 
     private let sourceRepository: SourceRepositoryProtocol
-    private let runner: SourceActionRunning
+    private let workflow: SourceReadingWorkflow
 
-    init(sourceRepository: SourceRepositoryProtocol, runner: SourceActionRunning) {
+    init(sourceRepository: SourceRepositoryProtocol, workflow: SourceReadingWorkflow) {
         self.sourceRepository = sourceRepository
-        self.runner = runner
+        self.workflow = workflow
     }
 
     @MainActor
@@ -215,273 +215,69 @@ struct ReplaySourceWorkflowUseCase {
         guard let stored = try await sourceRepository.resolveExecutionSource(alias: sourceAlias) else {
             throw ReaderError.sourceNotFound(sourceAlias)
         }
-        let normalized = stored.normalized
-
+        let keyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { throw ReaderError.emptySearchKeyword }
         var stages: [SourceWorkflowStageResult] = []
-        let trimmedKeyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedKeyword.isEmpty else {
-            throw ReaderError.emptySearchKeyword
+        func finish() -> SourceWorkflowReplayReport {
+            finalize(stored: stored, requestedAlias: requestedAlias, keyword: keyword, stages: stages)
+        }
+        func record(_ stage: String, failure: String? = nil, message: String? = nil,
+                    report: SourceRunReport, metrics: SourceWorkflowStageMetrics) {
+            stages.append(SourceWorkflowStageResult(stage: stage, outcome: failure == nil ? .success : .fail,
+                failureGroup: failure, message: message, report: report, metrics: metrics))
         }
 
-        var detailURL: String?
-        var pickedItem: SearchBookItem?
+        var pending = (stage: "search", group: "搜索失效")
         do {
-            let (items, report) = try await runner.runSearch(source: normalized, keyword: trimmedKeyword)
-            if let first = items.first {
-                detailURL = first.detailUrl
-                pickedItem = first
-                stages.append(
-                    SourceWorkflowStageResult(
-                        stage: "search",
-                        outcome: .success,
-                        message: "items=\(items.count)",
-                        report: report,
-                        metrics: SourceWorkflowStageMetrics(
-                            recordsCount: items.count,
-                            firstTitle: items.first?.bookName,
-                            secondTitle: items.dropFirst().first?.bookName,
-                            firstURL: items.first?.detailUrl,
-                            secondURL: items.dropFirst().first?.detailUrl,
-                            contentLength: nil,
-                            firstTwoURLContinuity: nil
-                        )
-                    )
-                )
-            } else {
-                stages.append(
-                    SourceWorkflowStageResult(
-                        stage: "search",
-                        outcome: .fail,
-                        failureGroup: "搜索失效",
-                        message: "search 返回为空",
-                        report: report,
-                        metrics: SourceWorkflowStageMetrics(
-                            recordsCount: items.count,
-                            firstTitle: nil,
-                            secondTitle: nil,
-                            firstURL: nil,
-                            secondURL: nil,
-                            contentLength: nil,
-                            firstTwoURLContinuity: nil
-                        )
-                    )
-                )
-                return finalize(stored: stored, requestedAlias: requestedAlias, keyword: trimmedKeyword, stages: stages)
+            let (items, searchReport) = try await workflow.probeSearch(source: stored, keyword: keyword)
+            let secondItem = items.dropFirst().first
+            record("search", failure: items.isEmpty ? "搜索失效" : nil,
+                   message: items.isEmpty ? "search 返回为空" : "items=\(items.count)", report: searchReport,
+                   metrics: .init(recordsCount: items.count, firstTitle: items.first?.bookName,
+                       secondTitle: secondItem?.bookName, firstURL: items.first?.detailUrl,
+                       secondURL: secondItem?.detailUrl, contentLength: nil, firstTwoURLContinuity: nil))
+            guard let item = items.first else { return finish() }
+
+            pending = ("detail", "详情失效")
+            let probe = try await workflow.probeDetail(source: stored, url: item.detailUrl, item: item)
+            record("detail", failure: probe.catalog.url.isEmpty ? "目录失效" : nil,
+                   message: probe.catalog.url.isEmpty ? "detail 缺少 chapterListUrl" : nil, report: probe.report,
+                   metrics: .init(recordsCount: nil, firstTitle: probe.detail.title, secondTitle: nil,
+                       firstURL: trimmedNonEmptyString(probe.catalog.url), secondURL: nil, contentLength: nil,
+                       firstTwoURLContinuity: nil))
+            guard !probe.catalog.url.isEmpty else { return finish() }
+
+            pending = ("list", "目录失效")
+            let (chapters, listReport) = try await workflow.probeCatalog(source: stored, context: probe.catalog)
+            let first = chapters.first
+            let second = chapters.dropFirst().first
+            record("list", failure: first == nil ? "目录失效" : nil,
+                   message: first == nil ? "chapterList 返回为空" : "chapters=\(chapters.count)", report: listReport,
+                   metrics: .init(recordsCount: chapters.count, firstTitle: first?.title, secondTitle: second?.title,
+                       firstURL: first?.url, secondURL: second?.url, contentLength: nil,
+                       firstTwoURLContinuity: chapterURLContinuity(firstURL: first?.url, secondURL: second?.url)))
+            guard let request = probe.catalog.firstRequest(in: chapters) else { return finish() }
+
+            pending = ("content", "正文失效")
+            let (response, readable) = try await workflow.probeChapter(source: stored, context: probe.catalog, request: request)
+            record("content", failure: readable ? nil : "正文失效",
+                   message: readable ? nil : "正文为空或不可读", report: response.report,
+                   metrics: .init(recordsCount: nil, firstTitle: response.content.title, secondTitle: nil,
+                       firstURL: request.url, secondURL: nil,
+                       contentLength: response.content.cleanContent.trimmingCharacters(in: .whitespacesAndNewlines).count,
+                       firstTwoURLContinuity: nil))
+        } catch {
+            if error is CancellationError || Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                throw CancellationError()
             }
-        } catch {
-            stages.append(
-                SourceWorkflowStageResult(
-                    stage: "search",
-                    outcome: SourceExecutionOutcomeClassifier.classify(error),
-                    failureGroup: failureGroup(for: error, fallback: "搜索失效"),
-                    message: error.sourceRuleDiagnosticMessage,
-                    report: nil,
-                    metrics: nil
-                )
-            )
-            return finalize(stored: stored, requestedAlias: requestedAlias, keyword: trimmedKeyword, stages: stages)
+            let outcome = SourceExecutionOutcomeClassifier.classify(error)
+            stages.append(SourceWorkflowStageResult(
+                stage: pending.stage, outcome: outcome,
+                failureGroup: outcome == .blocked ? "访问受限" : failureGroup(for: error, fallback: pending.group),
+                message: error.sourceRuleDiagnosticMessage, report: nil, metrics: nil
+            ))
         }
-
-        guard let resolvedDetailURL = detailURL else {
-            stages.append(SourceWorkflowStageResult(stage: "detail", outcome: .fail, failureGroup: "搜索失效", message: "缺少 detailUrl", report: nil, metrics: nil))
-            return finalize(stored: stored, requestedAlias: requestedAlias, keyword: trimmedKeyword, stages: stages)
-        }
-
-        var chapterListURL: String?
-        var bookContext = SourceProbeBookContext.search(pickedItem)
-        do {
-            let (detail, report) = try await runner.runBookDetail(
-                source: normalized,
-                inputURL: resolvedDetailURL,
-                book: bookContext
-            )
-            if let listURL = detail.chapterListUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !listURL.isEmpty {
-                chapterListURL = listURL
-                bookContext = SourceProbeBookContext.catalog(bookContext, detail: detail, chapterListURL: listURL)
-                bookContext["tocHtml"] = trimmedNonEmptyString(detail.tocHtml)
-                stages.append(
-                    SourceWorkflowStageResult(
-                        stage: "detail",
-                        outcome: .success,
-                        message: nil,
-                        report: report,
-                        metrics: SourceWorkflowStageMetrics(
-                            recordsCount: nil,
-                            firstTitle: detail.title,
-                            secondTitle: nil,
-                            firstURL: listURL,
-                            secondURL: nil,
-                            contentLength: nil,
-                            firstTwoURLContinuity: nil
-                        )
-                    )
-                )
-            } else {
-                stages.append(
-                    SourceWorkflowStageResult(
-                        stage: "detail",
-                        outcome: .fail,
-                        failureGroup: "目录失效",
-                        message: "detail 缺少 chapterListUrl",
-                        report: report,
-                        metrics: SourceWorkflowStageMetrics(
-                            recordsCount: nil,
-                            firstTitle: detail.title,
-                            secondTitle: nil,
-                            firstURL: nil,
-                            secondURL: nil,
-                            contentLength: nil,
-                            firstTwoURLContinuity: nil
-                        )
-                    )
-                )
-                return finalize(stored: stored, requestedAlias: requestedAlias, keyword: trimmedKeyword, stages: stages)
-            }
-        } catch {
-            stages.append(
-                SourceWorkflowStageResult(
-                    stage: "detail",
-                    outcome: SourceExecutionOutcomeClassifier.classify(error),
-                    failureGroup: failureGroup(for: error, fallback: "目录失效"),
-                    message: error.sourceRuleDiagnosticMessage,
-                    report: nil,
-                    metrics: nil
-                )
-            )
-            return finalize(stored: stored, requestedAlias: requestedAlias, keyword: trimmedKeyword, stages: stages)
-        }
-
-        guard let resolvedChapterListURL = chapterListURL else {
-            stages.append(SourceWorkflowStageResult(stage: "list", outcome: .fail, failureGroup: "目录失效", message: "缺少 chapterListUrl", report: nil, metrics: nil))
-            return finalize(stored: stored, requestedAlias: requestedAlias, keyword: trimmedKeyword, stages: stages)
-        }
-
-        var chapterURL: String?
-        var chapterTitle: String?
-        var nextChapterURL: String?
-        var chapterVariables: [String: String] = [:]
-        do {
-            let (chapters, report) = try await runner.runChapterList(
-                source: normalized,
-                inputURL: resolvedChapterListURL,
-                book: bookContext,
-                runPreUpdateJs: true
-            )
-            let readableChapters = chapters.filter { !$0.isVolume }
-            if let first = readableChapters.first {
-                chapterURL = first.url
-                chapterTitle = first.title
-                chapterVariables = first.ruleVariables
-                if let base = first.baseUrl ?? first.detailUrl {
-                    bookContext["chapterBaseUrl"] = base
-                }
-                if let bookUrl = first.bookUrl {
-                    bookContext["bookUrl"] = bookUrl
-                }
-                let secondChapter = readableChapters.dropFirst().first
-                nextChapterURL = secondChapter?.url
-                let firstURL = first.url
-                let secondURL = secondChapter?.url
-                stages.append(
-                    SourceWorkflowStageResult(
-                        stage: "list",
-                        outcome: .success,
-                        message: "chapters=\(chapters.count)",
-                        report: report,
-                        metrics: SourceWorkflowStageMetrics(
-                            recordsCount: chapters.count,
-                            firstTitle: first.title,
-                            secondTitle: secondChapter?.title,
-                            firstURL: firstURL,
-                            secondURL: secondURL,
-                            contentLength: nil,
-                            firstTwoURLContinuity: chapterURLContinuity(firstURL: firstURL, secondURL: secondURL)
-                        )
-                    )
-                )
-            } else {
-                stages.append(
-                    SourceWorkflowStageResult(
-                        stage: "list",
-                        outcome: .fail,
-                        failureGroup: "目录失效",
-                        message: "chapterList 返回为空",
-                        report: report,
-                        metrics: SourceWorkflowStageMetrics(
-                            recordsCount: chapters.count,
-                            firstTitle: nil,
-                            secondTitle: nil,
-                            firstURL: nil,
-                            secondURL: nil,
-                            contentLength: nil,
-                            firstTwoURLContinuity: nil
-                        )
-                    )
-                )
-                return finalize(stored: stored, requestedAlias: requestedAlias, keyword: trimmedKeyword, stages: stages)
-            }
-        } catch {
-            stages.append(
-                SourceWorkflowStageResult(
-                    stage: "list",
-                    outcome: SourceExecutionOutcomeClassifier.classify(error),
-                    failureGroup: failureGroup(for: error, fallback: "目录失效"),
-                    message: error.sourceRuleDiagnosticMessage,
-                    report: nil,
-                    metrics: nil
-                )
-            )
-            return finalize(stored: stored, requestedAlias: requestedAlias, keyword: trimmedKeyword, stages: stages)
-        }
-
-        guard let resolvedChapterURL = chapterURL else {
-            stages.append(SourceWorkflowStageResult(stage: "content", outcome: .fail, failureGroup: "目录失效", message: "缺少 chapter url", report: nil, metrics: nil))
-            return finalize(stored: stored, requestedAlias: requestedAlias, keyword: trimmedKeyword, stages: stages)
-        }
-
-        do {
-            let (content, report) = try await runner.runChapterContent(
-                source: normalized,
-                inputURL: resolvedChapterURL,
-                maxPageCount: 3,
-                nextChapterURL: nextChapterURL,
-                chapterTitle: chapterTitle,
-                book: bookContext,
-                chapterVariables: chapterVariables
-            )
-            let hasContent = !content.cleanContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            stages.append(
-                SourceWorkflowStageResult(
-                    stage: "content",
-                    outcome: hasContent ? .success : .fail,
-                    failureGroup: hasContent ? nil : "正文失效",
-                    message: hasContent ? nil : "content 为空",
-                    report: report,
-                    metrics: SourceWorkflowStageMetrics(
-                        recordsCount: nil,
-                        firstTitle: content.title,
-                        secondTitle: nil,
-                        firstURL: resolvedChapterURL,
-                        secondURL: nil,
-                        contentLength: content.cleanContent.trimmingCharacters(in: .whitespacesAndNewlines).count,
-                        firstTwoURLContinuity: nil
-                    )
-                )
-            )
-        } catch {
-            stages.append(
-                SourceWorkflowStageResult(
-                    stage: "content",
-                    outcome: SourceExecutionOutcomeClassifier.classify(error),
-                    failureGroup: failureGroup(for: error, fallback: "正文失效"),
-                    message: error.sourceRuleDiagnosticMessage,
-                    report: nil,
-                    metrics: nil
-                )
-            )
-        }
-
-        return finalize(stored: stored, requestedAlias: requestedAlias, keyword: trimmedKeyword, stages: stages)
+        return finish()
     }
 
     private func finalize(
@@ -491,14 +287,10 @@ struct ReplaySourceWorkflowUseCase {
         stages: [SourceWorkflowStageResult]
     ) -> SourceWorkflowReplayReport {
         let existing = Dictionary(stages.map { ($0.stage, $0) }, uniquingKeysWith: { _, latest in latest })
-        let hasBlocked = stages.contains(where: { $0.outcome == .blocked })
-        let fallbackOutcome: SourceExecutionOutcome = hasBlocked ? .blocked : .fail
-        let upstreamFailureGroup = stages.first(where: { $0.outcome != .success })?.failureGroup
         let normalizedStages = Self.standardStages.map { stageID in
             existing[stageID] ?? SourceWorkflowStageResult(
                 stage: stageID,
-                outcome: fallbackOutcome,
-                failureGroup: upstreamFailureGroup,
+                outcome: .skipped,
                 message: "未执行（上游阶段未通过）",
                 report: nil,
                 metrics: nil

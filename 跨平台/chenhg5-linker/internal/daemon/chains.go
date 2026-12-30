@@ -71,6 +71,24 @@ func (s *Service) SetChain(req api.ChainSet) (api.Change, error) {
 	if _, err := s.resolve(p); err != nil {
 		return api.Change{}, errorf(api.CodeInvalid, "the entry is a line, group or chain; the exit is a line (`linker node list`)", "%v", err)
 	}
+	if req.Old == "" {
+		// A new chain is a line to choose at once, as imported lines are
+		// (#602): it joins the main group, which Home and the Lines page
+		// show. Not when that would be a loop (the entry is that group,
+		// or leads to it).
+		g := p.MainGroup()
+		for i := range p.Groups {
+			if p.Groups[i].Name != g || slices.Contains(p.Groups[i].Proxies, line) {
+				continue
+			}
+			q := p.Clone()
+			q.Groups[i].Proxies = append(q.Groups[i].Proxies, line)
+			if _, err := s.resolve(q); err == nil {
+				p = q
+				sm = sum(api.SumChainAddedTo, "chain %q added: %s → %s, in group %s", "name", line, "entry", c.Entry, "exit", c.Exit, "group", g)
+			}
+		}
+	}
 	if err := s.chainNamesFree(p); err != nil {
 		return api.Change{}, err
 	}

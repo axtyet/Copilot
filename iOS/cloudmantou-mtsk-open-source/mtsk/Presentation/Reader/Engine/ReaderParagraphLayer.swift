@@ -5,6 +5,9 @@ struct ReaderParagraphMark: Equatable, Sendable {
     let end: Int
     let text: String
     let count: Int?
+    var data: String? = nil
+
+    var paragraph: ParagraphReviewChapter.Count { .init(index: index, count: count, data: data) }
 
     static func resolve(in text: String, indexes: Set<Int>, counts: [Int: Int] = [:]) async -> [Self] {
         make(in: text, indexes: indexes, counts: counts)

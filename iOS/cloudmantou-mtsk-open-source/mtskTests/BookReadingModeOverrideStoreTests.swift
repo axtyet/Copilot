@@ -344,7 +344,7 @@ final class BookReadingModeOverrideStoreTests: XCTestCase {
             finalURL: "https://example.com/novel/ch1"
         )
         XCTAssertTrue(
-            SourceCheckService.isProbeChapterContentReadable(
+            SourceChapterResponse.isReadable(
                 novelContent,
                 chapterURL: "https://example.com/novel/ch1",
                 expectedKind: "text"
@@ -360,7 +360,7 @@ final class BookReadingModeOverrideStoreTests: XCTestCase {
             finalURL: "https://cdn.example.com/play/123.m3u8"
         )
         XCTAssertTrue(
-            SourceCheckService.isProbeChapterContentReadable(
+            SourceChapterResponse.isReadable(
                 mislabeledVideo,
                 chapterURL: "https://example.com/ep/1",
                 expectedKind: "text"
@@ -384,7 +384,7 @@ final class BookReadingModeOverrideStoreTests: XCTestCase {
             finalURL: "https://comic.example.com/ch1"
         )
         XCTAssertTrue(
-            SourceCheckService.isProbeChapterContentReadable(
+            SourceChapterResponse.isReadable(
                 mislabeledComic,
                 chapterURL: "https://comic.example.com/ch1",
                 expectedKind: "text"
@@ -400,7 +400,7 @@ final class BookReadingModeOverrideStoreTests: XCTestCase {
             finalURL: "https://example.com/ch1"
         )
         XCTAssertFalse(
-            SourceCheckService.isProbeChapterContentReadable(
+            SourceChapterResponse.isReadable(
                 loginGate,
                 chapterURL: "https://example.com/ch1",
                 expectedKind: "text"
@@ -409,7 +409,7 @@ final class BookReadingModeOverrideStoreTests: XCTestCase {
 
         // 明确标记为漫画的书源返回无图文本错误页时仍判定失效
         XCTAssertFalse(
-            SourceCheckService.isProbeChapterContentReadable(
+            SourceChapterResponse.isReadable(
                 novelContent,
                 chapterURL: "https://example.com/comic/ch1",
                 expectedKind: "comic"

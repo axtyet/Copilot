@@ -30,8 +30,6 @@ struct LegadoAnalyzeURLRuntime {
 
     // MARK: - Static compiled regex
     private static let pageVariantRegex = try! NSRegularExpression(pattern: #"<([^<>]+)>"#)
-    private static let requestJSRegex = try! NSRegularExpression(pattern: #"<js>([\s\S]*?)</js>|@js:([\s\S]*)"#, options: [.caseInsensitive])
-    private static let inlineJSRegex = try! NSRegularExpression(pattern: #"\{\{([\s\S]*?)\}\}"#)
 
     init(
         urlNormalizer: URLNormalizer,
@@ -903,7 +901,7 @@ struct LegadoAnalyzeURLRuntime {
     }
 
     private func prepareResolvedRuleURL(_ input: String, params: LegadoRuntimeParams, resultURL: String?) throws -> String {
-        var output = try expandEmbeddedRequestJavaScript(input, params: params, resultURL: resultURL)
+        var output = try expandEmbeddedRequestJavaScript(input, params: params)
         let deferredPlaceholders = deferURLPlaceholders(in: output, params: params)
         output = deferredPlaceholders.text
         output = try expandInlineJavaScript(output, params: params)
@@ -951,35 +949,22 @@ struct LegadoAnalyzeURLRuntime {
         return (output, replacements)
     }
 
-    private func expandEmbeddedRequestJavaScript(_ input: String, params: LegadoRuntimeParams, resultURL: String?) throws -> String {
-        let regex = Self.requestJSRegex
-        let ns = input as NSString
-        let matches = regex.matches(in: input, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return input }
+    private func expandEmbeddedRequestJavaScript(_ input: String, params: LegadoRuntimeParams) throws -> String {
+        guard input.range(of: "<js>", options: .caseInsensitive) != nil
+                || input.range(of: "@js:", options: .caseInsensitive) != nil else { return input }
         var result = input
         var start = input.startIndex
-        for match in matches {
-            if let matchStart = Range(match.range, in: input)?.lowerBound, matchStart > start {
-                let prefix = String(input[start..<matchStart]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !prefix.isEmpty {
-                    result = prefix.replacingOccurrences(of: "@result", with: result)
-                }
+        while let span = LegadoScriptScanner.nextScript(in: input, from: start, inRequestURL: true) {
+            let prefix = input[start..<span.range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefix.isEmpty {
+                result = prefix.replacingOccurrences(of: "@result", with: result)
             }
-            let scriptRange = match.range(at: 2).location != NSNotFound ? match.range(at: 2) : match.range(at: 1)
-            let script = ns.substring(with: scriptRange)
-            let output = try scriptEvaluator.evaluate(script, result, params)
-            result = stringValue(output)
-            if let matchEnd = Range(match.range, in: input)?.upperBound {
-                start = matchEnd
-            }
+            result = stringValue(try scriptEvaluator.evaluate(String(input[span.body]), result, params))
+            start = span.range.upperBound
         }
-        if start < input.endIndex {
-            let suffix = String(input[start...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !suffix.isEmpty {
-                result = suffix.replacingOccurrences(of: "@result", with: result)
-            }
-        }
-        return result
+        guard start != input.startIndex else { return input }
+        let suffix = input[start...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return suffix.isEmpty ? result : suffix.replacingOccurrences(of: "@result", with: result)
     }
 
     private func expandPageVariants(_ input: String, page: Int) throws -> String {
@@ -999,14 +984,13 @@ struct LegadoAnalyzeURLRuntime {
     }
 
     private func expandInlineJavaScript(_ input: String, params: LegadoRuntimeParams) throws -> String {
-        var output = input
-        let regex = Self.inlineJSRegex
-        let ns = output as NSString
-        let matches = regex.matches(in: output, range: NSRange(location: 0, length: ns.length))
-        var evaluatedReplacements: [(NSRange, String)] = []
+        let matches = LegadoScriptScanner.templates(in: input, inRequestURL: true)
+        guard !matches.isEmpty else { return input }
+        var output = ""
+        var cursor = input.startIndex
         for match in matches {
-            guard match.numberOfRanges == 2 else { continue }
-            let script = ns.substring(with: match.range(at: 1))
+            output += input[cursor..<match.range.lowerBound]
+            let script = String(input[match.body])
             // Android `AnalyzeUrl.replaceKeyPageJs` 对每个 `{{…}}` 块做的是**就地替换**：
             // `innerRule("{{","}}") { evalJS(it) ?: "" }`，块外的字面量原样保留。
             // 只有副作用的块（`{{url=source.getKey(); cookie.removeCookie(url)}}`）在 Rhino 下
@@ -1020,33 +1004,34 @@ struct LegadoAnalyzeURLRuntime {
             }()
             let replacement: String
             if isURLVariableSideEffect {
-                let withoutBlock = ns.replacingCharacters(in: match.range, with: "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if withoutBlock.isEmpty {
-                    let assigned = try scriptEvaluator.evaluate(script + "\nurl;", output, params)
+                let onlyBlock = input[..<match.range.lowerBound].allSatisfy(\.isWhitespace)
+                    && input[match.range.upperBound...].allSatisfy(\.isWhitespace)
+                if onlyBlock {
+                    let assigned = try scriptEvaluator.evaluate(script + "\nurl;", input, params)
                     replacement = stringValue(assigned)
                 } else {
-                    _ = try scriptEvaluator.evaluate(script, output, params)
+                    _ = try scriptEvaluator.evaluate(script, input, params)
                     replacement = ""
                 }
             } else {
-                let value = try scriptEvaluator.evaluate(script, output, params)
-                replacement = stringValue(value)
+                replacement = stringValue(try scriptEvaluator.evaluate(script, input, params))
             }
-            evaluatedReplacements.append((match.range, replacement))
+            output += replacement
+            cursor = match.range.upperBound
         }
-        for (range, replacement) in evaluatedReplacements.reversed() {
-            output = (output as NSString).replacingCharacters(in: range, with: replacement)
-        }
+        output += input[cursor...]
         return output
     }
 
     private func isJavaScriptRequestRule(_ ruleURL: String) -> Bool {
         let trimmed = ruleURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowered = trimmed.lowercased()
-        return lowered.hasPrefix("@js:")
-            || (lowered.hasPrefix("<js>") && lowered.hasSuffix("</js>"))
-            || (lowered.hasPrefix("js\n") && lowered.hasSuffix("\n/js"))
+        if lowered.hasPrefix("<js>") && lowered.hasSuffix("</js>") {
+            // A single block can return a descriptor object. Adjacent blocks
+            // must instead receive each preceding block's result in order.
+            return LegadoScriptScanner.nextScript(in: trimmed, from: trimmed.startIndex)?.range.upperBound == trimmed.endIndex
+        }
+        return lowered.hasPrefix("@js:") || (lowered.hasPrefix("js\n") && lowered.hasSuffix("\n/js"))
     }
 
     private func sourceHeaderDictionary(source: LegadoBookSource, params: LegadoRuntimeParams) throws -> [String: String] {

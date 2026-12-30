@@ -13,6 +13,9 @@ final class LoginUIVoiceSelectionCoordinator: @unchecked Sendable {
 
     private let lock = NSLock()
     private var tails: [UUID: Task<Void, Error>] = [:]
+#if DEBUG
+    private var debugEnqueuedCounts: [UUID: Int] = [:]
+#endif
 
     /// 把一次音色切换追加到指定语音包的串行队列末尾。
     /// 前一个切换失败不会阻断后一个；返回的 Task 可 await 结果或取消等待。
@@ -29,6 +32,9 @@ final class LoginUIVoiceSelectionCoordinator: @unchecked Sendable {
             try await operation()
         }
         tails[profileID] = task
+#if DEBUG
+        debugEnqueuedCounts[profileID, default: 0] += 1
+#endif
         lock.unlock()
         return task
     }
@@ -38,6 +44,13 @@ final class LoginUIVoiceSelectionCoordinator: @unchecked Sendable {
         let tail = lock.withLock { tails[profileID] }
         _ = await tail?.result
     }
+
+#if DEBUG
+    /// 测试用：指定语音包累计登记入队的次数（含已完成任务），用于确认选择确实已提交。
+    func debugEnqueuedCount(profileID: UUID) -> Int {
+        lock.withLock { debugEnqueuedCounts[profileID] ?? 0 }
+    }
+#endif
 
     /// 是否应该把这次点击追加进串行队列。
     /// 存在在途选择时不能用“持久化值已经等于目标”去重：A→B→A 中 B 尚未完成时

@@ -134,8 +134,24 @@ enum KillSwitch {
     }
 }
 
-/// What iOS does with the tunnel by itself (connect on demand), for the
-/// kill switch and for the Wi-Fi networks where Linker is off. It is
+/// "Always on" (Settings): while Linker is on, iOS connects the tunnel again
+/// by itself (OnDemand) when it drops and after the phone restarts. Unlike
+/// the kill switch, which includes it, it does not send everything through
+/// the tunnel: while the tunnel is down, apps go around it. Turning Linker
+/// off stops it.
+enum AlwaysOn {
+    static let key = "alwaysOn"
+
+    static var on: Bool { UserDefaults.standard.bool(forKey: key) }
+
+    static func set(_ on: Bool) async throws {
+        UserDefaults.standard.set(on, forKey: key)
+        try await OnDemand.settingsChanged()
+    }
+}
+
+/// What iOS does with the tunnel by itself (connect on demand), for "Always
+/// on", the kill switch and the Wi-Fi networks where Linker is off. It is
 /// "armed" (isOnDemandEnabled) from the moment Linker is turned on until it
 /// is turned off, also while iOS keeps the tunnel off on such a network.
 /// The rules stay in the configuration while Linker is off, so the widget
@@ -145,7 +161,7 @@ enum OnDemand {
     /// (the caller saves it).
     static func apply(to manager: NETunnelProviderManager, armed: Bool) -> Bool {
         guard let proto = manager.protocolConfiguration as? NETunnelProviderProtocol else { return false }
-        let rules = WiFiOff.rules(off: WiFiOff.names, killSwitch: KillSwitch.on)
+        let rules = WiFiOff.rules(off: WiFiOff.names, alwaysOn: AlwaysOn.on, killSwitch: KillSwitch.on)
         let armed = armed && !rules.isEmpty
         if proto.includeAllNetworks == KillSwitch.on, proto.excludeLocalNetworks,
            manager.isOnDemandEnabled == armed, read(manager.onDemandRules ?? []) == rules {
@@ -206,7 +222,8 @@ enum OnDemand {
             // With connect on demand iOS may already be reconnecting it.
             try? manager.connection.startVPNTunnel()
         } else if waiting, !manager.isOnDemandEnabled {
-            // The last network left the list: nothing would bring Linker back.
+            // Always on went off, or the last network left the list: nothing
+            // would bring Linker back.
             try manager.connection.startVPNTunnel()
         }
     }

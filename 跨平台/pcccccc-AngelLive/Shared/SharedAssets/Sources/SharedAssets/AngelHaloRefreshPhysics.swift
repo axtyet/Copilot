@@ -458,6 +458,61 @@ public struct AngelHaloPalette: Equatable, Sendable {
     }
 }
 
+/// 只累计越过真实顶边后手指在窗口坐标系里的下移量。布局变化或松手会切断上一次的基准。
+public struct AngelHaloPullGesture: Sendable {
+    private var anchor: (translation: Double, exposure: Double, inset: Double, size: CGSize)?
+
+    public init() {}
+
+    public mutating func distance(tracking: Bool, translation: Double, exposure: Double,
+                                  topInset: Double, size: CGSize) -> Double {
+        guard tracking else {
+            anchor = nil
+            return 0
+        }
+        guard let anchor, anchor.inset == topInset, anchor.size == size, exposure > 0 else {
+            anchor = (translation, max(0, exposure), topInset, size)
+            return 0
+        }
+        // 已在回弹中的槽位不能借用触摸前的距离，滚回顶部以前的手势位移也不计入。
+        return max(0, min(exposure - anchor.exposure, translation - anchor.translation))
+    }
+}
+
+/// 大标题折叠会反过来缩小 inset，向上限位必须在收起前确定。
+public struct AngelHaloNativeRetraction: Sendable {
+    private var limit: (offsetY: CGFloat, size: CGSize, deadline: TimeInterval)?
+    public var isActive: Bool { limit != nil }
+
+    public init() {}
+
+    public mutating func begin(restingTopInset: CGFloat, adjustedTopInset: CGFloat, offsetY: CGFloat,
+                               size: CGSize, isInteracting: Bool, now: TimeInterval) {
+        limit = nil
+        // 仅保护在顶部停稳、刷新槽仍可见的列表。已滚走的内容保持原有阅读位置。
+        guard !isInteracting, offsetY <= -adjustedTopInset + 2,
+              -(offsetY + restingTopInset) >= AngelHaloPhysicsState.silentCompletionSlotThreshold else { return }
+        limit = (-restingTopInset, size, now + AngelHaloPhysicsState.retractionWindow)
+    }
+
+    public mutating func correction(offsetY: CGFloat, size: CGSize, isInteracting: Bool, now: TimeInterval) -> CGFloat? {
+        guard let limit else { return nil }
+        guard !isInteracting, size == limit.size, now < limit.deadline else {
+            self.limit = nil
+            return nil
+        }
+        return offsetY > limit.offsetY ? limit.offsetY : nil
+    }
+
+    /// UIKit 停止滚动后才检查剩余的下拉距离。刷新槽还没撤掉、内容已经滚走时都不写偏移。
+    public func remainingTarget(offsetY: CGFloat, adjustedTopInset: CGFloat, size: CGSize,
+                                isInteracting: Bool, isAnimating: Bool) -> CGFloat? {
+        guard let limit, size == limit.size, !isInteracting, !isAnimating,
+              -adjustedTopInset >= limit.offsetY - 0.5, offsetY < limit.offsetY - 0.5 else { return nil }
+        return limit.offsetY
+    }
+}
+
 /// 3D Angel Halo v5 纯 Swift 确定性物理与状态机：
 /// - 方案 A「微星织环（Silk Orbit Weave）」0→1 连续真零渐显；
 /// - 115pt/圈 1:1 跟手转星（拉距单调正转、回推优雅倒转，`.pulling`/`.armed` 零自主公转）；
@@ -475,6 +530,7 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
     public static let orbitPullStartTravel: Double = 46.0
     public static let orbitPointsPerRevolution: Double = 115.0
     public static let restingSlotHeight: Double = 60.0
+    static let retractionWindow: TimeInterval = 0.65
     public static let targetPitchDegrees: Double = 73.5
     public static let restingTiltDegrees: Double = -7.0
     /// 刷新态稳态角速度（rad/s）。
@@ -623,14 +679,15 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
         return restingSlotHeight * 0.5 + clampedRB
     }
 
-    /// 判断 `retractGuard` 在收起窗口期内是否应立即放行（用户拖拽、主动上滑惯性或向上脱手速度）。
+    /// 原生收起通过独立的单向限位保护顶位，始终跳过这里的旧位回写和二次弹簧。
     public static func shouldReleaseRetractGuard(
         isDragging: Bool,
         isDecelerating: Bool,
         panVelocityY: Double,
-        contentOffsetDeltaY: Double
+        contentOffsetDeltaY: Double,
+        usesNativeRetraction: Bool = false
     ) -> Bool {
-        if isDragging || isDecelerating { return true }
+        if usesNativeRetraction || isDragging || isDecelerating { return true }
         // 手指向上滑（浏览列表）时 panVelocityY < 0；伴随 contentOffset.y 正向增大。
         if panVelocityY < -15.0 { return true }
         if contentOffsetDeltaY > 4.0 && panVelocityY < -5.0 { return true }
@@ -652,6 +709,11 @@ public struct AngelHaloPhysicsState: Equatable, Sendable {
         dt rawDT: Double = 1.0 / 60.0,
         reduceMotion: Bool
     ) -> [AngelHaloHapticEvent] {
+        // 已经开始的刷新继续跟随原生槽位。普通回弹和布局变化不能创建或维持下拉。
+        if !isDragging && (phase == .idle || phase == .pulling || phase == .armed) {
+            if phase != .idle { resetToIdle() }
+            return []
+        }
         let clampedDistance = max(0, distance.isFinite ? distance : 0)
         let previousDistance = pullDistance
         let dt = min(max(rawDT.isFinite ? rawDT : (1.0 / 60.0), 0.002), 0.1)
@@ -1368,6 +1430,7 @@ public final class AngelHaloDragCoordinator {
 
     private struct ScrollViewRecord {
         var isDragging: Bool = false
+        var touchInProgress: (@MainActor () -> Bool)?
         var lastDragEndedAt: ContinuousClock.Instant?
         var isSettling: Bool = false
         var activeToken: UInt64 = 0
@@ -1381,6 +1444,11 @@ public final class AngelHaloDragCoordinator {
     private var nextToken: UInt64 = 1
 
     private init() {}
+
+    /// pan 已经结束时 UIScrollView 可能还在跟踪触摸，且松手不一定再产生偏移通知。
+    func observeTouch(for scrollViewID: ObjectIdentifier, _ isTouching: @escaping @MainActor () -> Bool) {
+        records[scrollViewID, default: ScrollViewRecord()].touchInProgress = isTouching
+    }
 
     public func beginDrag(for scrollViewID: ObjectIdentifier) {
         var rec = records[scrollViewID] ?? ScrollViewRecord()
@@ -1447,7 +1515,8 @@ public final class AngelHaloDragCoordinator {
     }
 
     public func isDragging(for scrollViewID: ObjectIdentifier) -> Bool {
-        records[scrollViewID]?.isDragging ?? false
+        guard let record = records[scrollViewID], record.isActiveOnScreen else { return false }
+        return record.touchInProgress?() ?? record.isDragging
     }
 
     public func isSettling(for scrollViewID: ObjectIdentifier) -> Bool {
@@ -1471,14 +1540,10 @@ public final class AngelHaloDragCoordinator {
         return !rec.isActiveOnScreen || rec.exposedSlot < AngelHaloPhysicsState.silentCompletionSlotThreshold
     }
 
-    public func waitUntilReleased(
-        for scrollViewID: ObjectIdentifier,
-        timeout: Duration = .seconds(4)
-    ) async {
-        guard isDragging(for: scrollViewID) else { return }
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        while isDragging(for: scrollViewID) && clock.now < deadline && !Task.isCancelled {
+    public func waitUntilReleased(for scrollViewID: ObjectIdentifier, timeout: Duration? = nil) async {
+        let deadline = timeout.map { ContinuousClock.now.advanced(by: $0) }
+        while isDragging(for: scrollViewID) && !Task.isCancelled {
+            if let deadline, ContinuousClock.now >= deadline { return }
             try? await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -1526,8 +1591,13 @@ public enum AngelHaloRefreshPacing {
             let coordinator = AngelHaloDragCoordinator.shared
             let svID = scrollViewIDProvider?()
 
-            if let svID {
+            if let svID, coordinator.isDragging(for: svID) {
+                // 请求已经完成。松手直接交还原生收起，不再从松手时重新等待一轮悬停。
                 await coordinator.waitUntilReleased(for: svID)
+                onWillComplete?(outcome)
+                return
+            }
+            if let svID {
                 await coordinator.waitUntilSettled(for: svID)
             }
 
@@ -1578,10 +1648,10 @@ public enum AngelHaloRefreshPacing {
                         }
                     }
                 }
-                // 边界 3：完成释放槽位瞬间若用户手指正按住屏幕，等待松手再归位，不抢夺 contentOffset。
-                if let svID, coordinator.isDragging(for: svID) {
-                    await coordinator.waitUntilReleased(for: svID)
-                }
+            }
+            // 包含静默完成和刷新期间才附着的列表。以当前绑定为准。
+            if let current = scrollViewIDProvider?() {
+                await coordinator.waitUntilReleased(for: current)
             }
         }
         await work.value

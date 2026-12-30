@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"time"
 
@@ -29,9 +30,12 @@ func isFakeIP(s string) bool {
 // DNSQuery explains which DNS server answers a name and, while the core
 // runs, asks it.
 func (s *Service) DNSQuery(ctx context.Context, req api.DNSQuery) (*api.DNSQueryResult, error) {
+	// With the overlay: the network policy's hosts and the modules' DNS
+	// settings are what the core answers with.
 	s.mu.Lock()
-	r, err := s.resolve(s.prof)
+	r, err := s.resolve(s.withOverlay(s.prof))
 	c := s.core
+	pol, polHosts := s.netOv.policy, s.netOv.hosts
 	s.mu.Unlock()
 	if err != nil {
 		return nil, errorf(api.CodeInvalid, "", "%v", err)
@@ -39,6 +43,10 @@ func (s *Service) DNSQuery(ctx context.Context, req api.DNSQuery) (*api.DNSQuery
 	ex, err := route.ExplainDNS(r, req.Name, req.Type)
 	if err != nil {
 		return nil, errorf(api.CodeBadRequest, "", "%v", err)
+	}
+	if _, mine := polHosts[ex.Match]; mine && (ex.Step == route.DNSStepHosts || ex.Step == route.DNSStepAlias) {
+		ex.NetworkPolicy = pol
+		ex.Reason += fmt.Sprintf(" (network policy %q)", pol)
 	}
 	out := &api.DNSQueryResult{DNSExplanation: *ex}
 	d, ok := c.(core.DNSResolver)

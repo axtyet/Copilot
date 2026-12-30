@@ -1,0 +1,73 @@
+// What a notification card does when it is clicked, and when its sender's app comes to the front.
+#pragma once
+
+#include "notice.h"
+#include "pinned_app.h"
+#include "shell/messengers.h"
+#include "win32_path.h"
+
+#include <windows.h>
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace atrium {
+
+class IconPack;
+class Notifications;
+struct TaskItem;
+class TaskModel;
+class TrayModel;
+struct TrayIcon;
+class WeChatSource;
+
+bool TrayIconMatchesNotice(const TrayIcon& icon, const Notice& n);
+
+enum class NoticeAppRoute {
+    OpenStartupApps,
+    OpenSystemNotificationCenter,
+    ActivateTitleWindow,
+    WeChatOpenChat,
+    ClickTrayIcon,
+    ShowAppWindow,
+    ActivateAumid,
+    ShellOpen
+};
+
+struct NoticeAppRouteInput {
+    bool hasMatchingTitleWindow = false, isWeChatChat = false, hasTrayIcon = false, trayFlashing = false, hasAppWindow = false, isPackagedAumid = false,
+         systemNotice = false;
+};
+
+bool IsSystemNotice(std::wstring_view source, std::wstring_view appId);
+bool NoticeMatchesExecutable(std::wstring_view foldedAppId, const std::wstring& exe);
+NoticeAppRoute ChooseNoticeAppRoute(const NoticeAppRouteInput& in, std::wstring_view foldedAppId = {});
+
+enum class NoticeTaskMatch { None, Messenger, Exact };
+
+NoticeTaskMatch MatchNoticeTaskItem(const TaskItem& item, const PinnedApp& pin, std::wstring_view foldedAumid, Messenger messenger,
+                                    const std::function<std::wstring(const std::wstring&)>& fileLocation = {});
+const TaskItem* FindNoticeTaskItem(const std::vector<TaskItem>& snapshot, const std::function<PinnedApp(const std::wstring&)>& pinFor,
+                                   const std::function<std::wstring(const std::wstring&)>& fileLocation, std::wstring_view foldedAumid,
+                                   std::wstring_view foldedApp, Messenger messenger);
+
+struct NoticeActionEnv {
+    TrayModel* tray = nullptr;
+    TaskModel* tasks = nullptr;
+    WeChatSource* wechat = nullptr;
+    void (*openSettings)(const wchar_t* page) = nullptr;
+    // The active icon pack: notification app logos use its pictures before the Windows icons
+    // (docs/ICON-PACKS.md). Tray icons and Atrium's own notifications keep their own.
+    std::shared_ptr<IconPack> iconPack;
+};
+bool RunNoticeAction(const NoticeActionEnv& env, const Notice& n);
+IconImage ResolveNoticeIcon(const NoticeActionEnv& env, const Notice& n);
+bool IsMessengerMainWindow(HWND h, Messenger m);
+bool HasOtherMessengerMainPid(Messenger m, DWORD pid, const TrayModel* tray = nullptr, const TaskModel* tasks = nullptr, const WeChatSource* wechat = nullptr);
+bool WithdrawForegroundMessenger(MessengerAlerts& alerts, Notifications* notes, MessengerBadgeTracker* badges = nullptr, WeChatSource* wechat = nullptr,
+                                 const TrayModel* tray = nullptr, const TaskModel* tasks = nullptr);
+Notice BuildMessengerCardNotice(Messenger m, DWORD pid, const MessengerSourceMeta& meta);
+} // namespace atrium

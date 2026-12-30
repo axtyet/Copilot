@@ -49,6 +49,7 @@ struct OverviewDashboardView: View {
     @ObservedObject private var agentSync = AppLibraryAgentSync.shared
     @ObservedObject private var taskCenter = MigrationTaskCenter.shared
     @ObservedObject private var appStoreInstall = AppStoreExternalInstallSettings.shared
+    @ObservedObject private var pendingFinderStore = PendingFinderMigrationStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var expandedCategories: Set<OverviewDashboardModel.CategoryKind>
@@ -450,6 +451,10 @@ struct OverviewDashboardView: View {
         }
         .onAppear {
             observedActiveTaskIDs = Set(taskCenter.jobs.filter { !$0.status.isFinished }.map(\.id))
+            consumePendingFolderPrompt()
+        }
+        .onChange(of: pendingFinderStore.folderPromptRevision) { _ in
+            consumePendingFolderPrompt()
         }
         .onChange(of: diskEjection.yieldRevision) { _ in
             guard isTargetSuppressed else { return }
@@ -959,7 +964,14 @@ struct OverviewDashboardView: View {
                         warnings.append(error.localizedDescription)
                     }
                 }
-                return warnings.isEmpty ? nil : warnings.joined(separator: "\n\n")
+                guard warnings.isEmpty else {
+                    throw NSError(
+                        domain: "AppPorts.RetainedCleanup",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: warnings.joined(separator: "\n\n")]
+                    )
+                }
+                return nil
             },
             completion: {
                 onRefreshAll()
@@ -1083,7 +1095,14 @@ struct OverviewDashboardView: View {
                         dashboardModel.errorMessage = warnings.joined(separator: "\n")
                     }
                 }
-                return warnings.isEmpty ? nil : warnings.joined(separator: "\n\n")
+                guard warnings.isEmpty else {
+                    throw NSError(
+                        domain: "AppPorts.RetainedCleanup",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: warnings.joined(separator: "\n\n")]
+                    )
+                }
+                return nil
             },
             completion: {
                 onRefreshAll()
@@ -1362,13 +1381,13 @@ struct OverviewDashboardView: View {
     // MARK: - Drag & Drop Overlay & Handlers
 
     private var canAcceptDropNow: Bool {
-        guard externalDriveURL != nil,
-              model.drive?.isOnline == true,
+        guard let externalDriveURL,
               !operations.blocksInteraction,
               !isTargetSuppressed else {
             return false
         }
-        return true
+        return model.drive?.isOnline == true
+            || (model.drive == nil && FileManager.default.fileExists(atPath: externalDriveURL.path))
     }
 
     private var overviewDropOverlay: some View {
@@ -1441,6 +1460,20 @@ struct OverviewDashboardView: View {
     private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
         let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         guard !fileProviders.isEmpty else { return false }
+        guard ensureCanAcceptIncomingMigration() else { return false }
+
+        Task {
+            let urls = await Self.extractDroppedFileURLs(from: fileProviders)
+            guard !urls.isEmpty else { return }
+            await MainActor.run {
+                handleIncomingFileURLs(urls)
+            }
+        }
+        return true
+    }
+
+    @MainActor
+    private func ensureCanAcceptIncomingMigration() -> Bool {
         guard canAcceptDropNow else {
             if externalDriveURL == nil {
                 model.errorMessage = "请先选择外置存储，再拖入应用或文件夹。".localized
@@ -1451,40 +1484,47 @@ struct OverviewDashboardView: View {
             }
             return false
         }
-
-        Task {
-            let urls = await Self.extractDroppedFileURLs(from: fileProviders)
-            guard !urls.isEmpty else { return }
-            let result = OverviewDropClassifier.classify(
-                urls: urls,
-                externalDriveURL: externalDriveURL,
-                existingCustomDirConfigs: CustomDirConfigStore.shared.configs
-            )
-            await MainActor.run {
-                let rejectedNotice = result.rejected.isEmpty
-                    ? nil
-                    : OverviewDropClassifier.rejectedSummary(result.rejected)
-                if !result.applications.isEmpty {
-                    onDropApplications(result.applications)
-                    if !result.folders.isEmpty {
-                        activeSheet = .dropFolders(DropFoldersPrompt(
-                            folders: result.folders,
-                            rejectedNotice: rejectedNotice
-                        ))
-                    } else if rejectedNotice != nil {
-                        model.statusNotice = "已跳过 %d 项不支持的对象".localizedFormat(result.rejected.count)
-                    }
-                } else if !result.folders.isEmpty {
-                    activeSheet = .dropFolders(DropFoldersPrompt(
-                        folders: result.folders,
-                        rejectedNotice: rejectedNotice
-                    ))
-                } else if let rejectedNotice {
-                    model.errorMessage = rejectedNotice
-                }
-            }
-        }
         return true
+    }
+
+    @MainActor
+    private func consumePendingFolderPrompt() {
+        guard let prompt = pendingFinderStore.consumeFolderPrompt() else { return }
+        activeSheet = .dropFolders(DropFoldersPrompt(
+            folders: prompt.folders,
+            rejectedNotice: prompt.rejectedNotice
+        ))
+    }
+
+    @MainActor
+    private func handleIncomingFileURLs(_ urls: [URL]) {
+        guard !urls.isEmpty, ensureCanAcceptIncomingMigration() else { return }
+        let result = OverviewDropClassifier.classify(
+            urls: urls,
+            externalDriveURL: externalDriveURL,
+            existingCustomDirConfigs: CustomDirConfigStore.shared.configs
+        )
+        let rejectedNotice = result.rejected.isEmpty
+            ? nil
+            : OverviewDropClassifier.rejectedSummary(result.rejected)
+        if !result.applications.isEmpty {
+            onDropApplications(result.applications)
+            if !result.folders.isEmpty {
+                activeSheet = .dropFolders(DropFoldersPrompt(
+                    folders: result.folders,
+                    rejectedNotice: rejectedNotice
+                ))
+            } else if rejectedNotice != nil {
+                model.statusNotice = "已跳过 %d 项不支持的对象".localizedFormat(result.rejected.count)
+            }
+        } else if !result.folders.isEmpty {
+            activeSheet = .dropFolders(DropFoldersPrompt(
+                folders: result.folders,
+                rejectedNotice: rejectedNotice
+            ))
+        } else if let rejectedNotice {
+            model.errorMessage = rejectedNotice
+        }
     }
 
     private static func extractDroppedFileURLs(from providers: [NSItemProvider]) async -> [URL] {
@@ -2227,12 +2267,13 @@ struct OverviewDashboardView: View {
     private func speedBenchmarkRow(drive: OverviewDashboardModel.DriveSnapshot, driveURL: URL) -> some View {
         let sampleLabel = ExternalDriveSpeedBenchmark.sampleSizeLabel(for: drive.fileSystem)
         let cached = model.currentBenchmarkResult(for: driveURL, suppressVolumeAccess: isTargetSuppressed)
+        let rating = cached?.speedRating(isNetworkFileSystem: drive.fileSystem?.isNetworkFileSystem == true)
         let detailText: String = {
-            if let cached {
+            if let cached, let rating {
                 return String(
-                    format: "上次测速：%@ · 按需测速（%@ 临时文件），不后台占用硬盘".localized,
-                    cached.formattedRelativeAge(),
-                    sampleLabel
+                    format: "%@ · 上次测速：%@".localized,
+                    rating.summary,
+                    cached.formattedRelativeAge()
                 )
             }
             return String(format: "按需测速（%@ 临时文件），不后台占用硬盘".localized, sampleLabel)
@@ -2245,6 +2286,7 @@ struct OverviewDashboardView: View {
                 Text(detailText)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
+                    .lineLimit(2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -2260,6 +2302,22 @@ struct OverviewDashboardView: View {
                     }
                     .buttonStyle(.bordered)
                 } else {
+                    if let rating {
+                        let tint: Color = {
+                            switch rating.tier {
+                            case .veryFast: return .green
+                            case .fast: return .accentColor
+                            case .moderate: return .secondary
+                            case .slow: return .orange
+                            }
+                        }()
+                        Text(rating.badgeTitle)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(tint)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(tint.opacity(0.12), in: Capsule())
+                    }
                     Text(cached?.formattedSummary ?? "尚未测试".localized)
                         .font(.system(size: 13, weight: cached == nil ? .regular : .medium))
                         .foregroundStyle(cached == nil ? .secondary : .primary)

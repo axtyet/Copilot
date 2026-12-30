@@ -381,7 +381,7 @@ Linker's DNS checks, in this order:
 2. `dns.policy` (the chosen server's real answer);
 3. in enhanced mode with Fake IP: local names (`.lan`, `.local`, `.localdomain`, `.home.arpa`, `.ts.net`);
 4. names that `DOMAIN`, `DOMAIN-SUFFIX` or `GEOSITE` rules send `DIRECT`: the direct resolver;
-5. with Fake IP and IP rules: the direct resolver, keeping its answer only when an IP rule covers it;
+5. with Fake IP and IP rules: the direct resolver, keeping its answer only when an IP rule covers it. On phones it gets 1 second: a resolver that is slower, or does not answer, no longer holds the lookup (it used to wait up to 10 seconds), and the name gets a fake address (computers have public servers behind the direct resolver after 400 ms instead);
 6. with Fake IP: a fake address; otherwise the remote resolver (or direct, without one).
 
 So hosts and per-domain names always get real answers, never fake ones (an alias gets a fake IP on purpose, see above). `linker dns query --name <domain>` (also in Settings and over MCP) shows which step answers a name, the server, the answer and whether it is a fake IP. `GEOSITE` and `RULE-SET` entries cannot be checked offline; the explanation lists them.
@@ -733,7 +733,7 @@ The value must be a node or group, not `DIRECT` or `REJECT` (remove the entry to
 
 ### Chained lines
 
-A chained line is a line made of two: traffic goes to the **entry** first and leaves the internet through the **exit**, so the exit's server sees the entry's address, not yours (a home line reached through a fast relay, say). Unlike `via`, the exit itself is left as it is: the chain is a new line beside it, which groups, rules, Home and selections use like any other line.
+A chained line is a line made of two: traffic goes to the **entry** first and leaves the internet through the **exit**, so the exit's server sees the entry's address, not yours (a home line reached through a fast relay, say). Unlike `via`, the exit itself is left as it is: the chain is a new line beside it, which groups, rules, Home and selections use like any other line. A chain added on the Policies page or with `linker chain add` joins the main group (the first select group: what Home and the Lines page offer), so it can be chosen at once; it does not when its entry is that group or leads to it, as that would be a loop. Add it to other groups like any line (Edit group, or `linker group set`).
 
 ```yaml
 chains:
@@ -847,6 +847,9 @@ network_policies:
     match:
       cidr: [10.20.0.0/16]            # this computer's address is in this range
     select: {Proxy: hk-03}            # group -> member
+    hosts:                            # DNS hosts on this network only
+      bi.example.com: [10.20.0.33]
+      +.internal.example.com: [10.20.0.33]
 ```
 
 Conditions:
@@ -859,7 +862,9 @@ Conditions:
 | `ssid` | the Wi-Fi name, `*` and `?` wildcards | macOS 14 and later hide the Wi-Fi name from programs without Location permission; Windows 11 24H2 does too. A hidden name never matches. |
 | `type` | `wifi`, `ethernet` or `other` | |
 
-A policy sets `mode`, `select` or both. What it sets is applied on top of your own settings and never saved: leaving the network brings back your own mode and the lines you picked. A choice you make by hand on that network wins until the network changes. Changing lines takes effect at once without restarting connections that do not use the group; changing the mode reloads the core once. With enhanced mode or a VPN on, the network is the one under the tunnel.
+A policy sets `mode`, `select`, `hosts` or any of them. What it sets is applied on top of your own settings and never saved: leaving the network brings back your own mode and the lines you picked. A choice you make by hand on that network wins until the network changes. Changing lines takes effect at once without restarting connections that do not use the group; changing the mode reloads the core once. With enhanced mode or a VPN on, the network is the one under the tunnel.
+
+`hosts` are [DNS hosts](#dns) for that network only, for split-horizon names: an office service that resolves to its LAN address inside the office and to a public one elsewhere. Names and values are written as in `dns.hosts` (addresses, or one domain as an alias; `*.` and `+.` wildcards). While the policy matches they are laid over `dns.hosts`, a name in both answering with the policy's addresses; when the network changes they go away, and `dns.hosts` itself is never changed. Adding or removing them reloads the core once. `linker dns query --name bi.example.com` says when a policy's entry answered (`network_policy`). On the command line: `linker netpolicy set --name Office --cidr 10.20.0.0/16 --host bi.example.com=10.20.0.33`. `netpolicy set` replaces the whole policy, so give every `--host` (and `--mode`, `--select`) it should keep; leaving them all out removes the policy's hosts.
 
 Linker looks at the network every few seconds, and again right after the computer wakes from sleep; `linker network show` shows what it sees and which policy applies, and the event log (`linker event list`) records each switch.
 

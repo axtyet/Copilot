@@ -59,6 +59,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 "peak": peak.withLock { $0 },
                 "available": os_proc_available_memory(),
             ]
+        case Shared.messageMode:
+            do {
+                try await takeMode()
+                reply = [:]
+            } catch { reply = ["error": error.localizedDescription] }
         default:
             return nil
         }
@@ -80,6 +85,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         try await core.call("core.init", ["home": try Shared.home().path])
         try await core.call("network.update", ["dnsServers": [resolver.address]])
         let applied = try await core.call("config.apply", ["source": ["replay": [:] as [String: Any]]], timeout: 45)
+        do { try await takeMode() } catch {
+            log.error("mode: \(error.localizedDescription, privacy: .public)")
+        }
         do {
             try await core.watchEvents { [weak self] event in
                 ScriptNotice.post(event)
@@ -100,6 +108,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         try await startTun(options)
         try listen(digest: applied["digest"] as? String)
         startMonitor()
+    }
+
+    /// The Core keeps it with the profile, for the next replay too.
+    private func takeMode() async throws {
+        guard let mode = ModeWish.tunnel.take() else { return }
+        try await core.call("config.patch", ["mode": mode])
     }
 
     private func readOptions() throws -> TunnelOptions {

@@ -104,6 +104,8 @@
     <string name="loc_undone">Снова используется %1$s</string>
     <string name="loc_undo_stale">Сервер с тех пор сменился, поэтому отмена не выполнена</string>
     <string name="undo">Отменить</string>
+    <string name="report_title">Поделиться отчётом о проблеме</string>
+    <string name="report_hint">Версия, настройки, названия серверов и последние журналы. Без паролей и адресов серверов, но в журналах могут быть открытые вами сайты.</string>
     <string name="sub_notes">Сообщать о проблемах</string>
     <string name="sub_notes_hint">Linker обновляет подписки и когда он закрыт и сообщает, если трафик или срок тарифа подходит к концу или подписка не обновляется.</string>
     <string name="sub_notes_denied">Система не разрешает Linker показывать уведомления. Разрешите их в настройках системы.</string>
@@ -585,6 +587,7 @@
     <string name="chg_node_via">%1$s теперь подключается через %2$s</string>
     <string name="chg_node_via_direct">%1$s теперь подключается напрямую</string>
     <string name="chg_chain_added">Добавлена цепочка %1$s: %2$s → %3$s</string>
+    <string name="chg_chain_added_to">Добавлена цепочка %1$s: %2$s → %3$s, в группе %4$s</string>
     <string name="chg_chain_changed">Цепочка %1$s теперь %2$s → %3$s</string>
     <string name="chg_chain_removed">Цепочка %1$s удалена</string>
     <string name="chg_profile_replaced">Конфигурация заменена</string>

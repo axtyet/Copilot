@@ -21,8 +21,13 @@ enum SourceExecutionOutcome: String, Codable, Hashable {
 
 enum SourceExecutionOutcomeClassifier {
     static func classify(_ error: Error) -> SourceExecutionOutcome {
+        switch error as? ReaderError {
+        case .sourceBlocked?, .sourceAccessDenied?: return .blocked
+        default: break
+        }
         let message = error.localizedDescription.lowercased()
         let blockedHints = [
+            "http 401",
             "http 403",
             "http 429",
             "forbidden",

@@ -26,6 +26,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% include head_custom.html %}
   <title>{{ title | escape }}</title>
   <meta name="description" content="{{ description | escape }}">
   <link rel="canonical" href="{{ url }}">
@@ -42,7 +43,6 @@
   {% endunless %}{% endfor %}
   <meta name="twitter:title" content="{{ title | escape }}">
   <meta name="twitter:description" content="{{ description | escape }}">
-  {% include head_custom.html %}
   <link rel="stylesheet" href="/assets/css/product.css?v={{ site.github.build_revision | slice: 0, 10 }}">
   {% if page.kind == 'library' or page.kind == 'guide' or page.kind == 'support' %}
   {% include page-schema.html %}
@@ -146,7 +146,8 @@
       <a href="/terms.html">{{ t.terms }}</a>
       <a href="https://github.com/NavoMessenger/Navo-Client">GitHub</a>
       <a href="https://github.com/NavoMessenger/Navo-Client/blob/main/docs/BUILD{% unless page.lang == 'en' %}.{{ page.lang }}{% endunless %}.md">BUILD.md</a>
-      <a href="https://github.com/iebb/mithka">♡ Mithka</a>
+      <a href="https://github.com/iebb/mithka">♡ Mithka</a>{% if page.view == 'index' %}
+      <a href="https://ton.app/app/navo" target="_blank" rel="noopener" dir="auto">{{ t.tonApp | escape }}</a>{% endif %}
     </nav>
   </div>
 </footer>

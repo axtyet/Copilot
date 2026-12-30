@@ -120,6 +120,8 @@ const KEYS = {
   "loc.undone": "loc_undone",
   "loc.undoStale": "loc_undo_stale",
   "ovr.undo": "undo",
+  "phone.report": "report_title",
+  "phone.report.hint": "report_hint",
   "phone.subNotes": "sub_notes",
   "phone.subNotes.hint": "sub_notes_hint",
   "set.note.denied": "sub_notes_denied",

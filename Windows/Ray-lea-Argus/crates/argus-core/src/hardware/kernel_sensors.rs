@@ -228,11 +228,17 @@ pub struct CpuMetric {
 #[serde(default, rename_all = "camelCase")]
 pub struct CpuCoreSensors {
     pub core: u32,
+    /// Service-local. Only an explicit support sample carries the verified map.
+    #[serde(skip)]
+    pub smu_slot: Option<u8>,
     pub group: u16,
     pub processor: u8,
     pub celsius: Option<f32>,
     pub distance_to_limit: Option<f32>,
     pub clock_mhz: Option<f32>,
+    /// Client-local provenance for clocks filled from the Windows snapshot.
+    #[serde(skip)]
+    pub clock_from_windows: bool,
     pub effective_mhz: Option<f32>,
     pub watts: Option<f32>,
     /// Requested voltage, never presented as a measured supply voltage.
@@ -467,6 +473,8 @@ pub struct CpuSensors {
     /// The ID of a Super I/O chip that is found but not supported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unknown_board_chip: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board_probe_failure: Option<super::BoardProbeFailure>,
     pub board_fans: Vec<CpuFanReading>,
     pub board_metrics: Vec<BoardMetric>,
     pub limits: Vec<CpuLimitStatus>,

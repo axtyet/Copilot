@@ -33,41 +33,83 @@ enum XBSMediaContent {
         var isUnavailablePage = false
     }
 
+    /// 按页转换 JSParser 返回的对象，保留分页控制字段。只把媒体地址和该组请求头写入正文。
+    static func chapterPage(_ value: Any?, type: String) -> Any? {
+        guard type == "comic" || type == "audio" || type == "video", let value else { return value }
+        var page = value as? [String: Any] ?? [:]
+        let content = page["content"]
+        let outerHeaders = stringHeaders(page["httpHeaders"] ?? page["headers"])
+        var media: [String: Any] = [:]
+        if let text = content as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if outerHeaders.isEmpty { return value }
+            let first = text.first { !$0.isWhitespace }
+            let parsed = first == "{" || first == "[" ? jsonObject(text) : nil
+            if let wrapped = parsed as? [String: Any] {
+                media = wrapped
+            } else if type == "comic" {
+                media["urls"] = parsed as? [Any] ?? lines(text)
+            } else {
+                guard playableURL(text) != nil else { return value }
+                media["url"] = text
+            }
+        } else if let wrapped = content as? [String: Any] {
+            media = wrapped
+        } else if type == "comic", let list = (content ?? value) as? [Any] {
+            media["urls"] = list
+        } else {
+            media = page
+        }
+        var payload: [String: Any] = [:]
+        if type == "comic" {
+            let urls = comicURLs(media)
+            guard !urls.isEmpty else { return value }
+            payload["urls"] = urls
+        } else {
+            guard let url = media["url"] as? String, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return value }
+            payload["url"] = url
+        }
+        let headers = mergedHeaders(outerHeaders, media)
+        if !headers.isEmpty { payload["httpHeaders"] = headers }
+        guard JSONSerialization.isValidJSONObject(payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes])
+        else { return value }
+        page["content"] = String(decoding: data, as: UTF8.self)
+        return page
+    }
+
     // MARK: - 漫画
 
     static func comicImages(from content: String, host: String, syntax: Syntax) -> [Item] {
         let input = syntax == .nativeXBS ? content : content.trimmingCharacters(in: .whitespacesAndNewlines)
-        var headers: [String: String] = [:]
-        var entries: [Any] = []
-        if input.hasPrefix("{") {
-            let records: [[String: Any]]
-            if let object = jsonObject(input) as? [String: Any] {
-                records = [object]
-            } else {
-                // Some chapters return one JSON object per line, each listing one or more pages.
-                records = input.split(whereSeparator: \.isNewline).compactMap { jsonObject(String($0)) as? [String: Any] }
+        func items(_ entries: [Any], headers: [String: String] = [:]) -> [Item] {
+            entries.compactMap { entry -> Item? in
+                let dict = entry as? [String: Any]
+                guard let text = (dict?["url"] ?? entry) as? String,
+                      let url = resolved(text, host: host, syntax: syntax) else {
+                    return syntax == .nativeXBS ? unavailableItem : nil
+                }
+                return Item(url: url, headers: dict.map { mergedHeaders(headers, $0) } ?? headers)
             }
-            headers = stringHeaders(records.lazy.compactMap { $0["httpHeaders"] }.first)
-            entries = records.isEmpty ? lines(input) : records.flatMap(comicURLs)
-        } else if input.hasPrefix("["), let list = jsonObject(input) as? [Any] {
-            entries = list
-        } else if syntax == .extended,
-                  input.range(of: "<img", options: .caseInsensitive) != nil,
-                  let imgURLs = extractedImageTagURLs(from: input), !imgURLs.isEmpty {
-            entries = imgURLs
-        } else {
-            entries = lines(input)
         }
-        return entries.compactMap { entry -> Item? in
-            if syntax == .extended, let dict = entry as? [String: Any] {
-                guard let url = (dict["url"] as? String).flatMap({ resolved($0, host: host, syntax: syntax) }) else { return nil }
-                return Item(url: url, headers: headers.merging(stringHeaders(dict["httpHeaders"])) { $1 })
+        func group(_ text: String) -> [Item]? {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.first == "{" || trimmed.first == "[" else { return nil }
+            let json = jsonObject(trimmed)
+            if let dict = json as? [String: Any] {
+                return items(comicURLs(dict), headers: mergedHeaders([:], dict))
             }
-            guard let text = entry as? String, let url = resolved(text, host: host, syntax: syntax) else {
-                return syntax == .nativeXBS ? unavailableItem : nil
-            }
-            return Item(url: url, headers: headers)
+            if let array = json as? [Any] { return items(array) }
+            return nil
         }
+        // 先识别跨行 JSON。分页合并后每行可以是独立的 JSON 对象、数组或直接地址。
+        if let pages = group(input) { return pages }
+        if syntax == .extended, input.range(of: "<img", options: .caseInsensitive) != nil,
+           let images = extractedImageTagURLs(from: input), !images.isEmpty {
+            return items(images)
+        }
+        let parts = input.components(separatedBy: "\n")
+        guard input.contains("{") || input.contains("[") else { return items(parts) }
+        return parts.flatMap { group($0) ?? items([$0]) }
     }
 
     /// 转成现有漫画清单认的 `<img>` 标签：请求头以 Legado 的 `url,{"headers":{…}}` 选项带上，
@@ -120,7 +162,7 @@ enum XBSMediaContent {
         }
         var headers: [String: String] = [:]
         if text.hasPrefix("{"), let object = jsonObject(text) as? [String: Any] {
-            headers = stringHeaders(object["httpHeaders"] ?? (syntax == .extended ? object["headers"] : nil))
+            headers = stringHeaders(object["httpHeaders"] ?? object["headers"])
             text = (object["url"] as? String) ?? ""
         } else if syntax == .extended, let (url, options) = legadoOptions(text) {
             // Legado 写法 `url,{"headers":{…}}`。
@@ -135,7 +177,7 @@ enum XBSMediaContent {
     static func playableURL(_ string: String) -> URL? {
         let url = URL(string: string) ?? string.addingPercentEncoding(withAllowedCharacters: urlAllowed).flatMap { URL(string: $0) }
         guard let url, let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https", url.host != nil else { return nil }
+              scheme == "http" || scheme == "https", url.host?.isEmpty == false else { return nil }
         return url
     }
 
@@ -174,9 +216,10 @@ enum XBSMediaContent {
     }
 
     private static func comicURLs(_ object: [String: Any]) -> [Any] {
-        let value = object["urls"] ?? object["url"]
-        if let list = value as? [Any] { return list }
-        if let text = value as? String { return lines(text) }
+        for key in ["urls", "url"] {
+            if let list = object[key] as? [Any] { return list }
+            if let text = object[key] as? String { return lines(text) }
+        }
         return []
     }
 
@@ -204,10 +247,16 @@ enum XBSMediaContent {
     }
 
     private static func stringHeaders(_ value: Any?) -> [String: String] {
-        guard let dict = value as? [String: Any] else { return [:] }
-        var result: [String: String] = [:]
-        for (key, value) in dict where !(value is NSNull) {
-            result[key] = XBSRuleEvaluator.stringValue(value)
+        value.map(XBSValue.headers) ?? [:]
+    }
+
+    private static func mergedHeaders(_ defaults: [String: String], _ item: [String: Any]) -> [String: String] {
+        var result = defaults
+        for (key, value) in stringHeaders(item["httpHeaders"] ?? item["headers"]) {
+            if let old = result.keys.first(where: { $0.caseInsensitiveCompare(key) == .orderedSame }) {
+                result.removeValue(forKey: old)
+            }
+            result[key] = value
         }
         return result
     }

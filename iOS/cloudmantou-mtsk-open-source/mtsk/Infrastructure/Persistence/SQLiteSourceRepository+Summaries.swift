@@ -116,7 +116,7 @@ extension SQLiteSourceRepository {
             let database = database
             task = Task {
                 let rows = try await database.query("""
-                    SELECT alias, source_name, source_url, source_group, enable, weight,
+                    SELECT alias, source_name, source_url, source_group, enable, weight, custom_order,
                            created_at, updated_at, list_metadata
                     FROM sources ORDER BY custom_order ASC, weight ASC;
                     """)
@@ -148,6 +148,7 @@ extension SQLiteSourceRepository {
             return SourceSummary(alias: row.string("alias"), name: row.string("source_name"),
                 sourceURL: row.string("source_url"), group: row.optionalString("source_group"),
                 isEnabled: row.integer("enable") != 0, weight: Int(row.integer("weight")),
+                customOrder: Int(row.integer("custom_order")),
                 importedAt: Date(timeIntervalSince1970: row.double("created_at")),
                 updatedAt: Date(timeIntervalSince1970: row.double("updated_at")), metadata: metadata)
         }

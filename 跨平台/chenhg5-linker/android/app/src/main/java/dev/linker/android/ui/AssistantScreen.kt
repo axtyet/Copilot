@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import dev.linker.android.ApiException
 import dev.linker.android.AppState
 import dev.linker.android.R
+import dev.linker.android.listPlaces
 import dev.linker.android.linkerLang
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -181,12 +182,13 @@ private fun named(context: Context, name: String, vararg args: Any): String? {
 // A card's title: past tense once applied; until then what Apply will do
 // (as on the desktop's card: proposedText in web/src/errors.ts).
 private fun proposalTitle(context: Context, p: AsstProposal): String {
-    val past = if (p.titleCode.isNotEmpty()) filled(context, "chg_" + p.titleCode.replace('.', '_'), p.titleArgs) ?: p.title else p.title
+    val args = listPlaces(p.titleCode, p.titleArgs)
+    val past = if (p.titleCode.isNotEmpty()) filled(context, "chg_" + p.titleCode.replace('.', '_'), args) ?: p.title else p.title
     if (p.status == "applied") return past
     var code = p.titleCode
     if ((code == "rule.added" || code == "rule.added_replacing") && p.titleArgs["pos"] == "0") code += "_top"
     if (code.isNotEmpty()) {
-        filled(context, "asst_will_" + code.replace('.', '_'), p.titleArgs)?.let { return it }
+        filled(context, "asst_will_" + code.replace('.', '_'), args)?.let { return it }
     }
     return context.getString(R.string.asst_will_other, past)
 }

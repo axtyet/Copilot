@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../domain/content_filter.dart';
 import '../../../domain/recommendation_settings.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -63,6 +64,18 @@ final savedRecommendationsProvider = Provider<RecommendationSettings?>((ref) {
       ?.recommendations;
 });
 
+// Filtering must not hide rows or advance pagination for a failed write.
+final savedCommentFilterProvider = _savedFilter((s) => s.commentFilter);
+final savedDynamicFilterProvider = _savedFilter((s) => s.dynamicFilter);
+
+Provider<ContentFilter> _savedFilter(
+  ContentFilter Function(AppSettings) read,
+) => Provider((ref) {
+  ref.watch(settingsControllerProvider);
+  final saved = ref.read(settingsControllerProvider.notifier)._persisted;
+  return read(saved ?? ref.watch(settingsDefaultsProvider));
+});
+
 // Only prune retained messages once disabling retention has been saved.
 final savedKeepLiveSuperChatsProvider = Provider<bool>((ref) {
   ref.watch(settingsControllerProvider);
@@ -123,15 +136,18 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
 
   @override
   Future<AppSettings> build() async {
-    ++_revision;
+    final revision = ++_revision;
     _interfaceRevision = 0;
     await _writeQueue;
     var loaded = await ref.read(settingsRepositoryProvider).load();
+    // A slow startup read can finish after the user retried it.
+    if (!ref.mounted || revision != _revision) return loaded;
     iconRestoreFailed = false;
     try {
       final actual = await ref
           .read(appIconServiceProvider)
           .restore(loaded.appIcon);
+      if (!ref.mounted || revision != _revision) return loaded;
       if (actual != loaded.appIcon) {
         loaded = loaded.copyWith(appIcon: actual);
         await ref.read(settingsRepositoryProvider).save(loaded);
@@ -139,9 +155,10 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
     } on Exception {
       // An icon failure must not prevent the rest of the app from starting.
       // Settings exposes the failure and lets the user retry explicitly.
+      if (!ref.mounted || revision != _revision) return loaded;
       iconRestoreFailed = true;
     }
-    _persisted = loaded;
+    if (ref.mounted && revision == _revision) _persisted = loaded;
     return loaded;
   }
 
@@ -174,6 +191,9 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(theme: value));
   Future<void> setOrientation(AppOrientationPreference value) =>
       update((current) => current.copyWith(orientation: value));
+
+  Future<void> setFullScreenDirection(FullScreenDirection value) =>
+      update((current) => current.copyWith(fullScreenDirection: value));
   Future<void> setAppIcon(AppIconPreference value) async {
     await _updateSettings((current) => current, appIcon: value);
   }
@@ -397,6 +417,12 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(preferredVideoCodec: value));
   Future<void> setMediaCdn(MediaCdnPreference value) =>
       update((current) => current.copyWith(mediaCdn: value));
+  Future<void> setSuperResolution(SuperResolution value) =>
+      update((current) => current.copyWith(superResolution: value));
+  Future<void> setAnimeOnlySuperResolution(bool value) =>
+      update((current) => current.copyWith(animeOnlySuperResolution: value));
+  Future<void> setFrameInterpolation(bool value) =>
+      update((current) => current.copyWith(frameInterpolation: value));
   Future<void> setVideoDecoding(VideoDecodingPreference value) =>
       update((current) => current.copyWith(videoDecoding: value));
   Future<void> setWindowsHdrSwitch(WindowsHdrSwitch value) => _updateSettings(

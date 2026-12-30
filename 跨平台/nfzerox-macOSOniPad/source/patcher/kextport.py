@@ -1846,7 +1846,7 @@ def port_kexts(
     # Drop replaced & reclaimed stock kexts from _PrelinkInfoDictionary (and LC_FILESET_ENTRY below).
     # On iPadOS (!XNU_TARGET_OS_OSX), OSMetaClass::postModLoad panics on duplicate class names
     # (e.g. AppleSEPKeyStore vs AppleVPKeyStore) and duplicate MAC policies (stock vs macOS Sandbox).
-    neuter_bids = set(reclaim_bids)
+    neuter_bids = set(reclaim_bids) | set(EXTRA_RECLAIM_BIDS)
     if neuter_bids:
         kept = []
         for d in pl_list:

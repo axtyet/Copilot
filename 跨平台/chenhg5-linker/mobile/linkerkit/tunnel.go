@@ -47,6 +47,9 @@ type Tunnel struct {
 	ln   net.Listener
 	srv  *http.Server
 	mu   sync.Mutex
+	perf *perfSaver
+	cfg  []byte   // the config the core last started from, as given
+	v6   *v6Watch // iOS: refuse public IPv6 while the network has none
 }
 
 // StartTunnel starts the core from dir's ConfigFile with p as its
@@ -56,11 +59,16 @@ func StartTunnel(dir string, p Platform) (*Tunnel, error) {
 	if p == nil {
 		return nil, errors.New("linkerkit: no platform")
 	}
+	pl := newPlatform(p)
+	t := &Tunnel{dir: dir}
 	if runtime.GOOS == "ios" {
 		debug.SetMemoryLimit(MemoryLimit)
 		debug.SetGCPercent(50)
+		// Android leaves IPv6 off the VPN instead (the daemon).
+		t.v6 = newV6Watch(dir, t.reloadV6)
+		pl.onDefault = t.v6.defaultInterface
 	}
-	return startTunnel(dir, singbox.NewWithPlatform(newPlatform(p)))
+	return t.start(singbox.NewWithPlatform(pl))
 }
 
 // loadConfig reads the tunnel config. Tests replace it to swap the TUN
@@ -70,14 +78,21 @@ var loadConfig = func(dir string) ([]byte, error) {
 }
 
 func startTunnel(dir string, c *singbox.Core) (*Tunnel, error) {
+	return (&Tunnel{dir: dir}).start(c)
+}
+
+func (t *Tunnel) start(c *singbox.Core) (*Tunnel, error) {
+	dir := t.dir
 	cfg, err := loadConfig(dir)
 	if err != nil {
 		return nil, fmt.Errorf("read the tunnel config (open Linker once): %w", err)
 	}
-	if err := c.Start(cfg); err != nil {
+	t.core = c
+	t.perf = startPerf(dir, c) // before the core starts its samples
+	if err := t.startCore(cfg); err != nil {
+		t.v6.stop()
 		return nil, err
 	}
-	t := &Tunnel{dir: dir, core: c}
 	sock := filepath.Join(dir, SocketFile)
 	_ = os.Remove(sock) // left behind by a tunnel that was killed
 	ln, err := net.Listen("unix", sock)
@@ -87,7 +102,7 @@ func startTunnel(dir string, c *singbox.Core) (*Tunnel, error) {
 	}
 	_ = os.Chmod(sock, 0o600)
 	t.ln = ln
-	srv := &http.Server{Handler: remote.Handler(tunnelCore{c}), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: remote.Handler(tunnelCore{c, t}), ReadHeaderTimeout: 10 * time.Second}
 	t.srv = srv
 	go func() { _ = srv.Serve(ln) }() // not t.srv: Close clears it
 	return t, nil
@@ -102,9 +117,30 @@ func (t *Tunnel) Reload() error {
 	if err != nil {
 		return err
 	}
-	err = t.core.Start(cfg)
+	err = t.startCore(cfg)
 	debug.FreeOSMemory()
 	return err
+}
+
+// startCore starts the core from cfg, with public IPv6 refused while the
+// network has none (v6Watch). Callers hold t.mu, or own t alone.
+func (t *Tunnel) startCore(cfg []byte) error {
+	t.cfg = cfg
+	if t.v6.refuse() {
+		cfg = withNoIPv6(cfg)
+	}
+	return t.core.Start(cfg)
+}
+
+// reloadV6 restarts the core from its config when the network gained or
+// lost IPv6.
+func (t *Tunnel) reloadV6() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.cfg == nil || !t.core.Running() {
+		return
+	}
+	_ = t.startCore(t.cfg)
 }
 
 // Running reports whether the core runs: after a Reload that failed, the
@@ -118,13 +154,17 @@ func (t *Tunnel) Running() bool {
 
 // Sleep is NEPacketTunnelProvider.sleep (or the device going idle):
 // give memory back.
-func (t *Tunnel) Sleep() { debug.FreeOSMemory() }
+func (t *Tunnel) Sleep() {
+	t.perf.save()
+	debug.FreeOSMemory()
+}
 
 // Wake is NEPacketTunnelProvider.wake.
 func (t *Tunnel) Wake() {}
 
 // Close stops the socket and the core.
 func (t *Tunnel) Close() error {
+	t.v6.stop()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.srv != nil {
@@ -134,16 +174,28 @@ func (t *Tunnel) Close() error {
 		t.srv = nil
 		_ = os.Remove(filepath.Join(t.dir, SocketFile))
 	}
-	return t.core.Stop()
+	err := t.core.Stop()
+	t.perf.save()
+	return err
 }
 
 // tunnelCore is the core as the control socket offers it. Stopping it
 // alone would leave the VPN up with nothing behind it, so the app ends the
 // VPN instead (Host.StopVPN). Start reloads.
-type tunnelCore struct{ *singbox.Core }
+type tunnelCore struct {
+	*singbox.Core
+	t *Tunnel
+}
 
 func (tunnelCore) Stop() error {
 	return errors.New("stop the VPN instead of the core")
+}
+
+// Start is the app's new config: as Reload, with the tunnel's own choices.
+func (c tunnelCore) Start(cfg []byte) error {
+	c.t.mu.Lock()
+	defer c.t.mu.Unlock()
+	return c.t.startCore(cfg)
 }
 
 var _ core.Core = tunnelCore{}

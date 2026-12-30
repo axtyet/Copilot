@@ -12,9 +12,15 @@ enum TTSProviderFactory {
         for profile: TTSProviderProfile,
         secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared,
         urlSession: URLSession = .shared,
-        consent: CloudTTSConsentStore = .shared
+        consent: CloudTTSConsentStore = .shared,
+        environment: AppEnvironment = .current
     ) -> any TTSProvider {
-        let provider = makeUncheckedProvider(for: profile, secureStore: secureStore, urlSession: urlSession)
+        let provider = makeUncheckedProvider(
+            for: profile,
+            secureStore: secureStore,
+            urlSession: urlSession,
+            environment: environment
+        )
         guard profile.kind.isCloudProvider else { return provider }
         return ConsentCheckingTTSProvider(base: provider, profile: profile, consent: consent)
     }
@@ -22,7 +28,8 @@ enum TTSProviderFactory {
     private static func makeUncheckedProvider(
         for profile: TTSProviderProfile,
         secureStore: any SecureCredentialStoring,
-        urlSession: URLSession
+        urlSession: URLSession,
+        environment: AppEnvironment
     ) -> any TTSProvider {
         if profile.isOfficial { return OfficialCloudTTSProvider(profile: profile) }
         switch profile.kind {
@@ -41,7 +48,12 @@ enum TTSProviderFactory {
         case .fishAudio:
             return FishTTSProvider(profile: profile, secureStore: secureStore, urlSession: urlSession)
         case .httpTTS:
-            return HTTPTTSProvider(profile: profile, secureStore: secureStore, urlSession: urlSession)
+            return HTTPTTSProvider(
+                profile: profile,
+                secureStore: secureStore,
+                urlSession: urlSession,
+                environment: environment
+            )
         case .localModel:
             return LocalModelTTSProvider(profile: profile)
         }

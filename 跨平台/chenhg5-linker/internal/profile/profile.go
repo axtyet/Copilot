@@ -476,6 +476,9 @@ func (p *Profile) applyDefaults() {
 		p.DNS.Direct = []string{"system"}
 	}
 	p.DNS.Normalize()
+	for i := range p.NetworkPolicies {
+		p.NetworkPolicies[i].Hosts = normalizeHosts(p.NetworkPolicies[i].Hosts)
+	}
 }
 
 // Marshal encodes the profile as YAML.

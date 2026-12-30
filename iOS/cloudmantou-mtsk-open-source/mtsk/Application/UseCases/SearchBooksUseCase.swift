@@ -291,7 +291,7 @@ enum SearchKeywordVariant {
 struct SearchBooksUseCase {
     private let environment: AppEnvironment
     private let sourceRepository: SourceRepositoryProtocol
-    private let runner: SourceActionRunning
+    private let workflow: SourceReadingWorkflow
     private let deduplicator: SearchResultDeduplicator
     /// Set by the container; per-search summaries land in exports when present.
     private let appLogger: AppLogger?
@@ -322,7 +322,7 @@ struct SearchBooksUseCase {
     ) {
         self.environment = environment
         self.sourceRepository = sourceRepository
-        self.runner = runner
+        self.workflow = SourceReadingWorkflow(runner: runner, environment: environment)
         self.deduplicator = deduplicator
         self.appLogger = appLogger
         self.progressRepository = progressRepository
@@ -1020,27 +1020,10 @@ struct SearchBooksUseCase {
         usesXBSKeywordPrefilter: Bool,
         timeout: TimeInterval
     ) async throws -> ([SearchBookItem], SourceRunReport) {
-        let runner = self.runner
+        let workflow = self.workflow
         return try await withSearchSourceTimeout(seconds: timeout) {
-            // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission 注释），
-            // 旧系统通过普通参数传递过滤策略，避免触发 TaskLocal 写操作。
-            if #available(iOS 17.0, *) {
-                return try await XBSSearchKeywordFilter.$isEnabled.withValue(usesXBSKeywordPrefilter) {
-                    try await runner.runSearch(
-                        source: source,
-                        keyword: keyword,
-                        page: page,
-                        usesXBSKeywordPrefilter: usesXBSKeywordPrefilter
-                    )
-                }
-            } else {
-                return try await runner.runSearch(
-                    source: source,
-                    keyword: keyword,
-                    page: page,
-                    usesXBSKeywordPrefilter: usesXBSKeywordPrefilter
-                )
-            }
+            try await workflow.search(source: source, keyword: keyword, page: page,
+                                      usesXBSKeywordPrefilter: usesXBSKeywordPrefilter)
         }
     }
 
@@ -1516,20 +1499,20 @@ enum SourceCheckMode: String, Codable, Hashable, Sendable, CaseIterable, Identif
 
 struct SourceCheckService {
     private let sourceRepository: SourceRepositoryProtocol
-    private let runner: SourceActionRunning
+    private let workflow: SourceReadingWorkflow
     private let defaultKeyword: String
     private let timeout: TimeInterval
     private let options: SourceCheckOptions
 
     init(
         sourceRepository: SourceRepositoryProtocol,
-        runner: SourceActionRunning,
+        workflow: SourceReadingWorkflow,
         defaultKeyword: String = "我的",
         timeout: TimeInterval = 180,
         options: SourceCheckOptions = SourceCheckOptions()
     ) {
         self.sourceRepository = sourceRepository
-        self.runner = runner
+        self.workflow = workflow
         self.defaultKeyword = defaultKeyword
         self.timeout = timeout
         self.options = options
@@ -1577,6 +1560,19 @@ struct SourceCheckService {
             )
             lastTick = now
             lock.unlock()
+        }
+
+        /// 拒绝访问会抛错，调用方只有在成功返回后才记录正常阶段。
+        /// 在这里记录真正中断的阶段，不保存登录地址等请求信息。
+        func run<T>(_ stage: String, _ operation: () async throws -> T) async throws -> T {
+            do {
+                return try await operation()
+            } catch {
+                if !Task.isCancelled, SourceExecutionOutcomeClassifier.classify(error) == .blocked {
+                    report(stage: stage, outcome: .blocked, message: "访问受限")
+                }
+                throw error
+            }
         }
 
         func snapshot() -> [SourceCheckStageReport] {
@@ -1713,7 +1709,6 @@ struct SourceCheckService {
             return try await checkQuickFlow(source: source, collector: collector)
         }
         let keyword = checkKeyword(for: source)
-        let normalized = source.normalized
         var failureGroups: [String] = []
         // Reading samples one flow: search when the source can search,
         // otherwise discovery. Full runs both (honoring custom toggles).
@@ -1723,7 +1718,9 @@ struct SourceCheckService {
 
         if runSearchFlow {
             if canSearch {
-                let searchOutput = try await runner.runSearch(source: normalized, keyword: keyword, page: 1)
+                let searchOutput = try await collector.run("search") {
+                    try await workflow.probeSearch(source: source, keyword: keyword)
+                }
                 try Task.checkCancellation()
                 if let searchItem = searchOutput.0.first {
                     collector.report(stage: "search", outcome: .success)
@@ -1753,15 +1750,11 @@ struct SourceCheckService {
                 failureGroups.append("发现规则为空")
                 collector.report(stage: "discovery", outcome: .fail, message: "发现规则为空")
             } else {
-                let discoveryOutput = try await runner.runBookWorld(
-                    source: normalized,
-                    category: discoveryAction.category,
-                    filterKey: nil,
-                    filterValue: nil,
-                    extraFilters: [:],
-                    actionOverride: discoveryAction.action,
-                    pageIndex: 1
-                )
+                let discoveryOutput = try await collector.run("discovery") {
+                    try await workflow.probeDiscovery(
+                        source: source, category: discoveryAction.category, action: discoveryAction.action
+                    )
+                }
                 try Task.checkCancellation()
                 if let discoveryItem = discoveryOutput.0.first {
                     collector.report(stage: "discovery", outcome: .success)
@@ -1807,9 +1800,10 @@ struct SourceCheckService {
         collector: SourceCheckStageCollector
     ) async throws -> SourceCheckResult {
         let keyword = checkKeyword(for: source)
-        let normalized = source.normalized
         if hasSearchRule(source) {
-            let output = try await runner.runSearch(source: normalized, keyword: keyword, page: 1)
+            let output = try await collector.run("search") {
+                try await workflow.probeSearch(source: source, keyword: keyword)
+            }
             try Task.checkCancellation()
             if output.0.first != nil {
                 collector.report(stage: "search", outcome: .success)
@@ -1822,15 +1816,11 @@ struct SourceCheckService {
             collector.report(stage: "discovery", outcome: .fail, message: "发现规则为空")
             return failureResult(source: source, keyword: keyword, group: "发现规则为空", stages: collector.snapshot())
         }
-        let output = try await runner.runBookWorld(
-            source: normalized,
-            category: discoveryAction.category,
-            filterKey: nil,
-            filterValue: nil,
-            extraFilters: [:],
-            actionOverride: discoveryAction.action,
-            pageIndex: 1
-        )
+        let output = try await collector.run("discovery") {
+            try await workflow.probeDiscovery(
+                source: source, category: discoveryAction.category, action: discoveryAction.action
+            )
+        }
         try Task.checkCancellation()
         if output.0.first != nil {
             collector.report(stage: "discovery", outcome: .success)
@@ -1877,89 +1867,28 @@ struct SourceCheckService {
         guard options.checkInfo else {
             return []
         }
-        let normalized = source.normalized
-        let searchBookContext = SourceProbeBookContext.search(item)
-        let detailOutput = try await runner.runBookDetail(
-            source: normalized,
-            inputURL: item.detailUrl,
-            book: searchBookContext
-        )
-        try Task.checkCancellation()
-        collector.report(stage: "\(stagePrefix).detail", outcome: .success)
-
-        guard options.checkCategory, !isFileSource(source) else {
-            return []
+        let probe = try await collector.run("\(stagePrefix).detail") {
+            try await workflow.probeDetail(source: source, url: item.detailUrl, item: item)
         }
-
-        let detail = detailOutput.0
-        let chapterListURL = (detail.chapterListUrl ?? detail.url ?? item.detailUrl)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !chapterListURL.isEmpty else {
+        collector.report(stage: "\(stagePrefix).detail", outcome: .success)
+        guard options.checkCategory, !isFileSource(source) else { return [] }
+        guard !probe.catalog.url.isEmpty else {
             collector.report(stage: "\(stagePrefix).chapterList", outcome: .fail, message: "目录 URL 为空")
             return ["\(groupPrefix)目录失效"]
         }
 
-        let bookContext = SourceProbeBookContext.catalog(searchBookContext, detail: detail, chapterListURL: chapterListURL)
-        let chapterOutput = try await runner.runChapterList(
-            source: normalized,
-            inputURL: chapterListURL,
-            book: bookContext,
-            runPreUpdateJs: true
-        )
-        try Task.checkCancellation()
-        let readableChapters = chapterOutput.0.filter { !$0.isVolume }
-        guard let firstChapter = readableChapters.first else {
+        let (chapters, _) = try await collector.run("\(stagePrefix).chapterList") {
+            try await workflow.probeCatalog(source: source, context: probe.catalog)
+        }
+        guard let request = probe.catalog.firstRequest(in: chapters) else {
             collector.report(stage: "\(stagePrefix).chapterList", outcome: .fail, message: "目录为空")
             return ["\(groupPrefix)目录失效"]
         }
-        collector.report(stage: "\(stagePrefix).chapterList", outcome: .success, message: "chapters=\(readableChapters.count)")
-
-        guard options.checkContent else {
-            return []
+        collector.report(stage: "\(stagePrefix).chapterList", outcome: .success, message: "chapters=\(chapters.count)")
+        guard options.checkContent else { return [] }
+        let (_, readable) = try await collector.run("\(stagePrefix).chapterContent") {
+            try await workflow.probeChapter(source: source, context: probe.catalog, request: request)
         }
-
-        let nextChapterURL = readableChapters.dropFirst().first?.url ?? firstChapter.url
-        let runtimeKind = await BookRuntimeKindStore.shared.automaticSourceType(
-            sourceID: source.alias, urls: [item.detailUrl, detail.url, chapterListURL]
-        )
-        let itemKind = (item.sourceType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        // 列表解析时按书声明的类型可能是别名或数字，统一与 BookSourceKind 对齐后再参与探测。
-        let declaredItemKind: String? = {
-            guard !itemKind.isEmpty else { return nil }
-            let normalized = normalizedSourceType(itemKind)
-            guard isKnownCanonicalSourceType(normalized) else { return nil }
-            return BookSourceKind(stringValue: normalized).stringValue
-        }()
-        let kind = runtimeKind ?? declaredItemKind ?? normalized.sourceType.lowercased()
-        try Task.checkCancellation()
-        // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission 注释）。
-        // 老系统跳过：正文按默认 decodeInlineImages（true）解析，漫画封面探测行为略有差异但不崩。
-        let runChapterContentForProbe: () async throws -> (ChapterContentModel, SourceRunReport) = {
-            try await runner.runChapterContent(
-                source: normalized,
-                inputURL: firstChapter.url,
-                maxPageCount: 2,
-                nextChapterURL: nextChapterURL,
-                chapterTitle: firstChapter.title,
-                book: bookContext,
-                chapterVariables: firstChapter.ruleVariables
-            )
-        }
-        let contentOutput: (ChapterContentModel, SourceRunReport)
-        if #available(iOS 17.0, *) {
-            contentOutput = try await ChapterContentManifestOptions.$decodeInlineImages.withValue(kind != "comic") {
-                try await runChapterContentForProbe()
-            }
-        } else {
-            contentOutput = try await runChapterContentForProbe()
-        }
-        try Task.checkCancellation()
-        let readable = Self.isProbeChapterContentReadable(
-            contentOutput.0,
-            report: contentOutput.1,
-            chapterURL: firstChapter.url,
-            expectedKind: kind
-        )
         guard readable else {
             collector.report(stage: "\(stagePrefix).chapterContent", outcome: .fail, message: "正文为空或不可读")
             return ["\(groupPrefix)正文失效"]
@@ -1967,51 +1896,6 @@ struct SourceCheckService {
         collector.report(stage: "\(stagePrefix).chapterContent", outcome: .success)
 
         return []
-    }
-
-    static func isProbeChapterContentReadable(
-        _ content: ChapterContentModel,
-        report: SourceRunReport? = nil,
-        chapterURL: String,
-        expectedKind: String
-    ) -> Bool {
-        let normalizedKind = expectedKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        switch normalizedKind {
-        case "audio", "video":
-            let url = URL(string: content.cleanContent.trimmingCharacters(in: .whitespacesAndNewlines))
-            return ["http", "https"].contains(url?.scheme?.lowercased() ?? "") && url?.host?.isEmpty == false
-        case "comic":
-            if case .success(let images) = ComicImageListExtractor.extract(
-                from: content.rawContent, chapterURL: content.finalURL ?? chapterURL
-            ) {
-                return !images.isEmpty
-            }
-            return false
-        default:
-            if ReadingDataHealth.isReadableChapterContent(content, requestedURL: chapterURL) {
-                return true
-            }
-            guard let detected = BookContentModeDetector.detect(
-                content: content,
-                chapterURL: chapterURL,
-                report: report
-            ) else {
-                return false
-            }
-            switch detected {
-            case .audio, .video:
-                return true
-            case .comic:
-                if case .success(let images) = ComicImageListExtractor.extract(
-                    from: content.rawContent, chapterURL: content.finalURL ?? chapterURL
-                ) {
-                    return !images.isEmpty
-                }
-                return false
-            case .text, .file:
-                return false
-            }
-        }
     }
 
     private func hasSearchRule(_ source: StoredSource) -> Bool {
@@ -2088,21 +1972,16 @@ struct SourceCheckService {
         error: Error? = nil,
         stages: [SourceCheckStageReport] = []
     ) -> SourceCheckResult {
-        let outcome: SourceCheckOutcome
-        switch error as? ReaderError {
-        case .sourceBlocked?, .sourceAccessDenied?:
-            outcome = .blocked
-        default:
-            outcome = SourceCheckOutcome(executionOutcome: SourceExecutionOutcomeClassifier.classify(error ?? ReaderError.parserFailure(group)))
-        }
+        let outcome = SourceCheckOutcome(executionOutcome:
+            SourceExecutionOutcomeClassifier.classify(error ?? ReaderError.parserFailure(group)))
         return SourceCheckResult(
             sourceAlias: source.alias,
             sourceName: source.source.sourceName,
             keyword: keyword,
             outcome: outcome,
-            failureGroup: group,
+            failureGroup: outcome == .blocked ? "访问受限" : group,
             stages: stages.isEmpty
-                ? [SourceCheckStageReport(stage: "check", outcome: .fail, message: error?.localizedDescription ?? group)]
+                ? [SourceCheckStageReport(stage: "check", outcome: outcome, message: error?.localizedDescription ?? group)]
                 : stages
         )
     }

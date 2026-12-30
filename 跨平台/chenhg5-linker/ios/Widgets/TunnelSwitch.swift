@@ -38,8 +38,8 @@ enum TunnelSwitch {
         #else
         guard let manager = try await manager() else { throw NotSetUp() }
         if on {
-            // The app's rules for the kill switch and the Wi-Fi networks
-            // where Linker is off (OnDemand in the app) hold again.
+            // The app's rules for Always on, the kill switch and the Wi-Fi
+            // networks where Linker is off (OnDemand in the app) hold again.
             let rules = !(manager.onDemandRules ?? []).isEmpty
             if !manager.isEnabled || manager.isOnDemandEnabled != rules {
                 manager.isEnabled = true

@@ -166,6 +166,27 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         } else {
             enableValue = storedSource.source.enable == 0 ? 0 : 1
         }
+        // `custom_order` 列是手动顺序的权威值（与 enable 同理）：覆盖导入、
+        // 分组重存、恢复备份都保留已有行的值，文件里的 customOrder 不冲掉
+        // 用户排好的顺序。新行带显式 customOrder（阅读导出/安卓顺序）时沿用；
+        // 没带且库里已建立手动顺序时追加到末尾；全库未排序时保持 0，
+        // 管理页继续按权重/名称展示，不因导入新源改变既有显示。
+        let customOrderValue: Int
+        if let existing {
+            let rows = try await database.query(
+                "SELECT custom_order FROM sources WHERE id = ?;",
+                bindings: [.text(existing.id)]
+            )
+            customOrderValue = Int(rows.first?.integer("custom_order") ?? 0)
+        } else if Self.hasExplicitCustomOrder(storedSource) {
+            customOrderValue = Self.extractCustomOrder(from: storedSource)
+        } else {
+            let rows = try await database.query(
+                "SELECT COALESCE(MAX(custom_order), 0) AS max_order FROM sources;"
+            )
+            let maxOrder = Int(rows.first?.integer("max_order") ?? 0)
+            customOrderValue = maxOrder == 0 ? 0 : maxOrder + SourceManualOrderPolicy.step
+        }
 
         statements.append(SQLiteStatement(
             """
@@ -183,7 +204,7 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
                 .text(storedSource.source.sourceUrl),
                 .integer(enableValue),
                 .integer(Int64(storedSource.normalized.weight)),
-                .integer(Int64(Self.extractCustomOrder(from: storedSource))),
+                .integer(Int64(customOrderValue)),
                 .text(finalRawJSON),
                 .text(String(bytes: normalizedData, encoding: .utf8) ?? ""),
                 .double(existing?.importedAt.timeIntervalSince1970 ?? storedSource.importedAt.timeIntervalSince1970),
@@ -392,6 +413,43 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
                 bindings: bindings
             ))
             start += chunkSize
+        }
+        try await database.executeTransaction(statements)
+    }
+
+    /// 手动排序落库：单事务批量写 `custom_order`，按主键 id 精确匹配。
+    /// 不动 `updated_at`——顺序不是规则变更，检测提交的乐观并发守卫
+    /// （alias + updated_at + raw_json）不应被排序打断。
+    /// 任一 alias 不存在即整体失败（fail-closed），不写撕裂顺序。
+    func updateCustomOrders(_ orders: [(alias: String, order: Int)]) async throws {
+        let unique = Dictionary(orders.map { ($0.alias, $0.order) }, uniquingKeysWith: { first, _ in first })
+        guard !unique.isEmpty, unique.count == orders.count,
+              unique.keys.allSatisfy({ !$0.isEmpty }) else {
+            throw ReaderError.storageFailure("手动排序数据不完整，未保存")
+        }
+        invalidateExecutionIndex()
+        defer { invalidateExecutionIndex() }
+        let aliases = Array(unique.keys)
+        var existingCount = 0
+        var start = 0
+        while start < aliases.count {
+            let chunk = Array(aliases[start..<min(start + 900, aliases.count)])
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            let rows = try await database.query(
+                "SELECT COUNT(*) AS total FROM sources WHERE id IN (\(placeholders));",
+                bindings: chunk.map(SQLiteValue.text)
+            )
+            existingCount += Int(rows.first?.integer("total") ?? 0)
+            start += 900
+        }
+        guard existingCount == unique.count else {
+            throw ReaderError.storageFailure("书源已被删除，手动排序未保存")
+        }
+        let statements = orders.map { entry in
+            SQLiteStatement(
+                "UPDATE sources SET custom_order = ? WHERE id = ?;",
+                bindings: [.integer(Int64(entry.order)), .text(entry.alias)]
+            )
         }
         try await database.executeTransaction(statements)
     }

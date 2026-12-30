@@ -1,0 +1,38 @@
+{
+  "_说明": "README「版本线」图的内容：挑重要的变化，一条一站，按先后排；每站写它落在哪个版本（version，要和 CHANGELOG 里的版本号一致）、一个标题、两行短话（lines）。",
+  "stops": [
+    {
+      "version": "1.0.0",
+      "zh": {
+        "title": "1.0 正式版",
+        "lines": ["独立品牌与跨宿主架构", "百千级工作流稳定运行"]
+      },
+      "en": {
+        "title": "1.0 Release",
+        "lines": ["Independent cross-host stack", "Scales to 1000+ workflows"]
+      }
+    },
+    {
+      "version": "1.1.0",
+      "zh": {
+        "title": "1.1 自动更新",
+        "lines": ["双层检测与 SHA-256 同步", "零 N+1 与 60fps 独立画布"]
+      },
+      "en": {
+        "title": "1.1 Auto-Update",
+        "lines": ["Dual-layer update & pack sync", "Zero N+1 & 60fps Studio"]
+      }
+    },
+    {
+      "version": "1.2.0",
+      "zh": {
+        "title": "步骤模型",
+        "lines": ["每步独立选模型", "进度与用量可查"]
+      },
+      "en": {
+        "title": "Step models",
+        "lines": ["Choose per step", "Track runs and usage"]
+      }
+    }
+  ]
+}

@@ -15,6 +15,7 @@ import Observation
     var forceHardwareDecodeEnabled = PlaybackHardwareDecodePolicy.defaultValue
     var playerThreeZoneVerticalGestureEnabled = false
     var playerPinchFullscreenGestureEnabled = false
+    var portraitNativeSwipeBackEnabled = true
     var hidesLockedSpeedBoostIndicator = false
     var playbackCDNPreference: PlaybackCDNPreference = .automatic
     var playbackCustomCDNHost: String?
@@ -30,6 +31,7 @@ import Observation
         CurrentValueSubject<PlaybackStreamSourcePreference, Never>(LibraryStore.defaultPlaybackStreamSourcePreference)
     @ObservationIgnored let playerThreeZoneVerticalGestureEnabledSubject = CurrentValueSubject<Bool, Never>(false)
     @ObservationIgnored let playerPinchFullscreenGestureEnabledSubject = CurrentValueSubject<Bool, Never>(false)
+    @ObservationIgnored let portraitNativeSwipeBackEnabledSubject = CurrentValueSubject<Bool, Never>(true)
 }
 
 extension LibraryStore {
@@ -136,10 +138,12 @@ extension LibraryStore {
         let resolved = preference.resolvedForCurrentDevice
         updateValue(playbackState, \.videoCodecPreference, resolved)
         userDefaults.set(resolved.rawValue, forKey: Self.videoCodecPreferenceKey)
+        if userDefaults === UserDefaults.standard { VideoCodecPreference.invalidateStandardCache() }
         PlayerSettings.shared.reload()
     }
     func setForceHardwareDecodeEnabled(_ isEnabled: Bool) {
         store(playbackState, \.forceHardwareDecodeEnabled, isEnabled, key: Self.forceHardwareDecodeKey)
+        if userDefaults === UserDefaults.standard { PlaybackHardwareDecodePolicy.invalidateStandardCache() }
         PlayerSettings.shared.reload()
     }
     func setPlayerThreeZoneVerticalGestureEnabled(_ isEnabled: Bool) {
@@ -153,6 +157,12 @@ extension LibraryStore {
             playbackState, \.playerPinchFullscreenGestureEnabled, isEnabled,
             key: Self.playerPinchFullscreenGestureKey,
             subject: playbackState.playerPinchFullscreenGestureEnabledSubject)
+    }
+    func setPortraitNativeSwipeBackEnabled(_ isEnabled: Bool) {
+        store(
+            playbackState, \.portraitNativeSwipeBackEnabled, isEnabled,
+            key: Self.portraitNativeSwipeBackEnabledKey,
+            subject: playbackState.portraitNativeSwipeBackEnabledSubject)
     }
     func setHidesLockedSpeedBoostIndicator(_ isEnabled: Bool) {
         store(
@@ -201,6 +211,7 @@ extension LibraryStore {
     }
     func setPrefersBackupAudioURL(_ isEnabled: Bool) {
         store(playbackState, \.prefersBackupAudioURL, isEnabled, key: Self.prefersBackupAudioURLKey)
+        if userDefaults === UserDefaults.standard { PlaybackAudioURLPolicy.invalidateStandardCache() }
     }
     func effectivePreferredVideoQuality(for networkClass: PlaybackEnvironment.NetworkClass) -> Int? {
         Self.effectivePreferredVideoQuality(

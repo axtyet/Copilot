@@ -201,6 +201,24 @@ func normalizeHostName(n string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(n)), ".")
 }
 
+// normalizeHosts lower-cases hosts names and trims their values.
+func normalizeHosts(h map[string]HostValue) map[string]HostValue {
+	if len(h) == 0 {
+		return h
+	}
+	hosts := make(map[string]HostValue, len(h))
+	for k, v := range h {
+		vals := make(HostValue, 0, len(v))
+		for _, s := range v {
+			if s = strings.TrimSpace(s); s != "" {
+				vals = append(vals, s)
+			}
+		}
+		hosts[normalizeHostName(k)] = vals
+	}
+	return hosts
+}
+
 // Normalize lower-cases hosts names and rewrites DNS policy matches to
 // Linker's spelling (see NormalizeDNSMatch).
 func (d *DNS) Normalize() {
@@ -210,19 +228,7 @@ func (d *DNS) Normalize() {
 	if d.RemoteDetour == DNSRemoteProxy {
 		d.RemoteDetour = ""
 	}
-	if len(d.Hosts) > 0 {
-		hosts := make(map[string]HostValue, len(d.Hosts))
-		for k, v := range d.Hosts {
-			vals := make(HostValue, 0, len(v))
-			for _, s := range v {
-				if s = strings.TrimSpace(s); s != "" {
-					vals = append(vals, s)
-				}
-			}
-			hosts[normalizeHostName(k)] = vals
-		}
-		d.Hosts = hosts
-	}
+	d.Hosts = normalizeHosts(d.Hosts)
 	for i := range d.Policy {
 		d.Policy[i].Match = NormalizeDNSMatch(d.Policy[i].Match)
 		d.Policy[i].Server = strings.TrimSpace(d.Policy[i].Server)

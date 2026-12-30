@@ -497,3 +497,59 @@ func TestNetWatchStepNotesWaking(t *testing.T) {
 		t.Fatal("waking noted twice")
 	}
 }
+
+// A policy's DNS hosts apply on its network only (#607): laid over
+// dns.hosts in the built config (one reload), explained as the policy's,
+// gone when the network changes; dns.hosts itself is never rewritten.
+func TestNetworkPolicyHosts(t *testing.T) {
+	s, c, home := newPolicyService(t)
+	for name, ip := range map[string]string{"bi.example.com": "203.0.113.9", "nas.example.com": "203.0.113.10"} {
+		if _, err := s.SetDNSHost(api.DNSHostSet{Name: name, Addresses: profile.HostValue{ip}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pol := profile.NetworkPolicy{Name: "Office", Match: netinfo.Matcher{CIDR: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}},
+		Hosts: map[string]profile.HostValue{"bi.example.com": {"10.20.0.33"}, "+.internal.example.com": {"10.20.0.34"}}}
+	if _, err := s.SetNetworkPolicy(api.NetworkPolicyRequest{Policy: pol}); err != nil {
+		t.Fatal(err)
+	}
+	last := func() string { return c.cfgs[len(c.cfgs)-1] }
+	if strings.Contains(last(), "10.20.0.33") {
+		t.Fatal("the policy's hosts off its network")
+	}
+	starts := c.starts
+	s.setNetwork(officeNet)
+	if c.starts != starts+1 || !strings.Contains(last(), "10.20.0.33") || !strings.Contains(last(), "10.20.0.34") || strings.Contains(last(), "203.0.113.9") || !strings.Contains(last(), "203.0.113.10") {
+		t.Fatalf("office: starts %d->%d\n%s", starts, c.starts, last())
+	}
+	if n := s.NetworkInfo(); n.Policy != "Office" || n.Hosts["bi.example.com"][0] != "10.20.0.33" {
+		t.Fatalf("network: %+v", n)
+	}
+	q, err := s.DNSQuery(context.Background(), api.DNSQuery{Name: "bi.example.com"})
+	if err != nil || q.NetworkPolicy != "Office" || len(q.Hosts) != 1 || q.Hosts[0] != "10.20.0.33" || !strings.Contains(q.Reason, `network policy "Office"`) {
+		t.Fatalf("explain bi: %v %+v", err, q)
+	}
+	if q, _ := s.DNSQuery(context.Background(), api.DNSQuery{Name: "app.internal.example.com"}); q == nil || q.NetworkPolicy != "Office" || q.Hosts[0] != "10.20.0.34" {
+		t.Fatalf("explain a subdomain: %+v", q)
+	}
+	if q, _ := s.DNSQuery(context.Background(), api.DNSQuery{Name: "nas.example.com"}); q == nil || q.NetworkPolicy != "" || q.Hosts[0] != "203.0.113.10" {
+		t.Fatalf("explain dns.hosts' own: %+v", q)
+	}
+	if ev := eventText(s.Events(20)); !strings.Contains(ev, `on the network of "Office": 2 DNS hosts`) {
+		t.Fatalf("events: %s", ev)
+	}
+
+	// Another network: one reload, back to dns.hosts.
+	s.setNetwork(cafeNet)
+	if c.starts != starts+2 || strings.Contains(last(), "10.20.0.33") || !strings.Contains(last(), "203.0.113.9") {
+		t.Fatalf("cafe: starts %d\n%s", c.starts, last())
+	}
+	if q, _ := s.DNSQuery(context.Background(), api.DNSQuery{Name: "bi.example.com"}); q == nil || q.NetworkPolicy != "" || q.Hosts[0] != "203.0.113.9" {
+		t.Fatalf("explain off the network: %+v", q)
+	}
+	b, _ := os.ReadFile(filepath.Join(home, "profile.yaml"))
+	p, err := profile.Parse(b)
+	if err != nil || p.DNS.Hosts["bi.example.com"][0] != "203.0.113.9" || p.NetworkPolicies[1].Hosts["bi.example.com"][0] != "10.20.0.33" {
+		t.Fatalf("saved: %v\n%s", err, b)
+	}
+}

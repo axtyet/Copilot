@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../shared/ui/app_dialog.dart';
+import '../../../shared/ui/full_screen_direction_setting.dart';
+import '../../../shared/ui/settings_group.dart';
 import '../../../core/presentation/television_scope.dart';
 import '../../../shared/ui/television_step_slider.dart';
 import '../../../shared/ui/video_continuation_setting.dart';
@@ -25,15 +27,25 @@ Future<void> showPlayerSettings(
   BuildContext context, {
   int tab = 0,
   PlaybackSession? session,
+  ValueNotifier<FullScreenDirection>? directionOverride,
 }) => showAppDialog<void>(
   context: context,
-  builder: (_) => _PlayerSettingsDialog(tab: tab, session: session),
+  builder: (_) => _PlayerSettingsDialog(
+    tab: tab,
+    session: session,
+    directionOverride: directionOverride,
+  ),
 );
 
 class _PlayerSettingsDialog extends ConsumerStatefulWidget {
-  const _PlayerSettingsDialog({required this.tab, this.session});
+  const _PlayerSettingsDialog({
+    required this.tab,
+    this.session,
+    this.directionOverride,
+  });
   final int tab;
   final PlaybackSession? session;
+  final ValueNotifier<FullScreenDirection>? directionOverride;
   @override
   ConsumerState<_PlayerSettingsDialog> createState() =>
       _PlayerSettingsDialogState();
@@ -164,6 +176,20 @@ class _PlayerSettingsDialogState extends ConsumerState<_PlayerSettingsDialog> {
                   children: [
                     ListView(
                       children: [
+                        if (widget.directionOverride case final direction?)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: ValueListenableBuilder(
+                              valueListenable: direction,
+                              builder: (_, value, _) =>
+                                  FullScreenDirectionSetting(
+                                    value: value,
+                                    globalDirection: s.fullScreenDirection,
+                                    onChanged: (choice) =>
+                                        direction.value = choice,
+                                  ),
+                            ),
+                          ),
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 16),
                           child: PlayerControlsModeSetting(
@@ -182,6 +208,39 @@ class _PlayerSettingsDialogState extends ConsumerState<_PlayerSettingsDialog> {
                             ),
                           ),
                         ),
+                        if (widget.session case final session?
+                            when session.supportsVideoEnhancements)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: ListenableBuilder(
+                              listenable: session,
+                              builder: (context, _) => SettingChoice(
+                                title: '当前视频超分辨率',
+                                subtitle: '仅本次播放有效，切换视频或分集后恢复全局设置。',
+                                value:
+                                    session.videoEnhancements.superResolution,
+                                choices: const {
+                                  SuperResolution.off: '关闭',
+                                  SuperResolution.efficiency: '效率',
+                                  SuperResolution.quality: '画质',
+                                },
+                                onChanged: session.setCurrentSuperResolution,
+                              ),
+                            ),
+                          ),
+                        if (widget.session?.supportsVideoEnhancements ?? true)
+                          SwitchListTile(
+                            title: const Text('插帧（实验性）'),
+                            subtitle: const Text(
+                              '全局设置，仅在支持显示同步的 SDR 点播画面中混合相邻帧。',
+                            ),
+                            value: s.frameInterpolation,
+                            onChanged: (value) => unawaited(
+                              _update(
+                                (c) => c.copyWith(frameInterpolation: value),
+                              ),
+                            ),
+                          ),
                         _switch(
                           '自动播放',
                           s.autoPlay,

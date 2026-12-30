@@ -217,7 +217,7 @@ import UIKit
         private weak var containerView: VideoDetailCommentsTableContainerView?
         private weak var tableView: VideoDetailCommentsTableView?
         private var dataSource: UITableViewDiffableDataSource<Int, Item>?
-        private var storeCancellable, translationCancellable, likeCancellable: AnyCancellable?
+        private var storeCancellable, translationCancellable, likeCancellable, memoryWarningCancellable: AnyCancellable?
         private var cachedLongPressActionsEnabled = false
         private var cachedInteractionAccountScope = "guest"
         private var deferredSeedTask: Task<Void, Never>?
@@ -234,6 +234,8 @@ import UIKit
         private var lastHeaderSignature: HeaderSignature?
         private var lastFooterSignature: FooterSignature?
         private var lastSelectedSort: CommentSort?
+        private var lastAppliedItemsRevision: Int?
+        private var lastContentState: CommentsSectionContentState?
         private var appliedTopInset: CGFloat = 0
         private var lastAdjustmentToken: Int?
         private var pendingScrollAdjustment: VideoDetailScrollAdjustment?
@@ -242,11 +244,13 @@ import UIKit
         private var lastReportedVirtualOffset: CGFloat?
         private var lastPhase: ScrollPhase = .idle
         private var requestedLoadMoreToken: Int?
+        private var requestedLoadMoreAt: CFTimeInterval = 0
+        private var requestedFoldCardOffset: String?
         private var previousLoadMoreState: LoadingState = .idle
         private var consecutiveLoadMoreFailures = 0
         private var cachedRowHeights: [Item: CGFloat] = [:]
         private var seededHeights: [Item: CGFloat] = [:]
-        private var measuredCommentLayouts: [Int: VideoDetailCommentNativeMeasuredLayout] = [:]
+        private var measuredCommentLayouts = VideoDetailCommentMeasuredLayoutCache<VideoDetailCommentNativeMeasuredLayout>()
         private var commentTypographyCache: VideoDetailCommentNativeTypographyCache?
         private var lastCachedWidth: CGFloat = 0
         private var lastEmptyStateMinimumHeight: CGFloat = 0
@@ -255,6 +259,7 @@ import UIKit
         var lastPrefetchBatchIDsForTesting: [Int] { mediaPrefetcher.lastRequest?.commentIDs ?? [] }
         var seededHeightCountForTesting: Int { seededHeights.count }
         var cachedHeightCountForTesting: Int { cachedRowHeights.count }
+        var measuredCommentLayoutCountForTesting: Int { measuredCommentLayouts.count }
         func seededHeightForTesting(commentID: Int) -> CGFloat? { seededHeights[.comment(commentID)] }
         init(props: Props) {
             self.props = props
@@ -331,6 +336,12 @@ import UIKit
             syncTabSwipeRegistration(tableView: view, container: container, resetTransform: false)
             refreshInteractionContextCache()
             subscribeToStore()
+            memoryWarningCancellable?.cancel()
+            memoryWarningCancellable = NotificationCenter.default
+                .publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+                .sink { [weak self] _ in
+                    self?.handleMemoryWarning()
+                }
             refreshSnapshot(reloadData: true)
             lastSelectedSort = props.store.selectedSort
             if !props.usesAutomaticSheetSafeArea {
@@ -349,6 +360,8 @@ import UIKit
             translationCancellable = nil
             likeCancellable?.cancel()
             likeCancellable = nil
+            memoryWarningCancellable?.cancel()
+            memoryWarningCancellable = nil
             deferredSeedTask?.cancel()
             deferredSeedTask = nil
             mediaPrefetcher.cancel()
@@ -417,6 +430,8 @@ import UIKit
                 lastSelectedSort = props.store.selectedSort
                 lastHeaderSignature = nil
                 lastFooterSignature = nil
+                lastAppliedItemsRevision = nil
+                lastContentState = nil
                 refreshSnapshot(reloadData: true)
             } else if showsInlineHeaderChanged {
                 cachedRowHeights[.header] = nil
@@ -458,6 +473,7 @@ import UIKit
             if activeChanged {
                 if props.isActive {
                     relayoutForVisibilityIfNeeded(forceEvenIfInactive: false)
+                    triggerPaginationIfFooterVisibleOrShort()
                 } else {
                     deferredSeedTask?.cancel()
                     deferredSeedTask = nil
@@ -525,10 +541,11 @@ import UIKit
                 if Self.logsHeightDebug {
                     NSLog("CILICILI-HEIGHT loadMore failed streak=%d", consecutiveLoadMoreFailures)
                 }
-            } else if state == .loaded, previous.isLoading {
+            } else if previous.isLoading {
                 consecutiveLoadMoreFailures = 0
             }
             requestedLoadMoreToken = nil
+            requestedLoadMoreAt = 0
         }
         private func scheduleSnapshotRefresh() {
             guard !refreshScheduled else { return }
@@ -570,6 +587,73 @@ import UIKit
             guard let dataSource else { return }
             refreshInteractionContextCache()
             let store = props.store
+            let sortChanged = lastSelectedSort != nil && lastSelectedSort != store.selectedSort
+            let headerSignature = HeaderSignature(
+                replyCountText: store.replyCountText, selectedSort: store.selectedSort,
+                inputDisable: store.inputDisable, inputDisableText: store.inputDisableText)
+            let footerSignature = FooterSignature(
+                loadMoreState: store.loadMoreState, hasMoreComments: store.hasMoreComments,
+                foldCard: store.foldCard, isLoadingFoldedComments: store.isLoadingFoldedComments)
+            let headerChanged = lastHeaderSignature != nil && lastHeaderSignature != headerSignature
+            let footerChanged = lastFooterSignature != nil && lastFooterSignature != footerSignature
+            let shouldShowLoadingPlaceholder =
+                store.state.isLoading || (store.state == .idle && !store.didCompleteInitialLoad)
+            let currentContentState = CommentsSectionContentState(
+                store: store, shouldShowLoadingPlaceholder: shouldShowLoadingPlaceholder)
+
+            // O(1) fast path: when comment items haven't changed and the list remains in .loaded state,
+            // only reconfigure .header / .footer without rebuilding or diffing all N comments.
+            if !reloadData, !sortChanged,
+                lastAppliedItemsRevision == store.itemsRevision,
+                lastContentState == .loaded, currentContentState == .loaded
+            {
+                evictStructuralHeights(
+                    headerChanged: headerChanged || !props.showsInlineHeader,
+                    footerChanged: footerChanged)
+                var reconfiguredTargets: [Item] = []
+                if props.showsInlineHeader, headerChanged {
+                    reconfiguredTargets.append(.header)
+                }
+                if footerChanged {
+                    reconfiguredTargets.append(.footer)
+                }
+                if !reconfiguredTargets.isEmpty {
+                    let canSeedNow = VideoDetailCommentHeightSeedingPolicy.shouldSeedOffscreen(
+                        isActive: props.isActive || props.tabSwipeDriver?.isTransitionActive == true,
+                        width: tableView?.bounds.width ?? 0)
+                    if canSeedNow, let tableView, tableView.bounds.width > 10 {
+                        for target in reconfiguredTargets where seededHeights[target] == nil {
+                            measureSeedHeight(for: target, width: tableView.bounds.width)
+                        }
+                    }
+                    var snapshot = dataSource.snapshot()
+                    let validTargets = reconfiguredTargets.filter { snapshot.indexOfItem($0) != nil }
+                    if !validTargets.isEmpty {
+                        snapshot.reconfigureItems(validTargets)
+                        dataSource.apply(snapshot, animatingDifferences: false)
+                        diffableApplyCountForTesting += 1
+                        if let tableView {
+                            UIView.performWithoutAnimation {
+                                tableView.beginUpdates()
+                                tableView.endUpdates()
+                            }
+                        }
+                    }
+                }
+                lastHeaderSignature = headerSignature
+                lastFooterSignature = footerSignature
+                if let requestedToken = requestedLoadMoreToken, requestedToken != store.comments.count {
+                    requestedLoadMoreToken = nil
+                    requestedLoadMoreAt = 0
+                }
+                if store.foldCard == nil {
+                    requestedFoldCardOffset = nil
+                }
+                lastSelectedSort = store.selectedSort
+                triggerPaginationIfFooterVisibleOrShort()
+                return
+            }
+
             let newItemsByID = Self.makeItemsByID(store.commentItems)
             let previousItemsByID = itemsByID
             itemsByID = newItemsByID
@@ -582,15 +666,6 @@ import UIKit
                     + " bounds=\(Int(tableView?.bounds.height ?? 0))"
                     + " insetTop=\(Int(tableView?.contentInset.top ?? 0))"
                     + " width=\(Int(tableView?.bounds.width ?? 0))")
-            let sortChanged = lastSelectedSort != nil && lastSelectedSort != store.selectedSort
-            let headerSignature = HeaderSignature(
-                replyCountText: store.replyCountText, selectedSort: store.selectedSort,
-                inputDisable: store.inputDisable, inputDisableText: store.inputDisableText)
-            let footerSignature = FooterSignature(
-                loadMoreState: store.loadMoreState, hasMoreComments: store.hasMoreComments,
-                foldCard: store.foldCard, isLoadingFoldedComments: store.isLoadingFoldedComments)
-            let headerChanged = lastHeaderSignature != nil && lastHeaderSignature != headerSignature
-            let footerChanged = lastFooterSignature != nil && lastFooterSignature != footerSignature
             evictStructuralHeights(
                 headerChanged: reloadData || sortChanged || headerChanged || !props.showsInlineHeader,
                 footerChanged: reloadData || sortChanged || footerChanged)
@@ -690,9 +765,26 @@ import UIKit
             }
             lastHeaderSignature = headerSignature
             lastFooterSignature = footerSignature
+            lastAppliedItemsRevision = store.itemsRevision
+            lastContentState = currentContentState
+            if reloadData || sortChanged {
+                requestedLoadMoreToken = nil
+                requestedLoadMoreAt = 0
+                requestedFoldCardOffset = nil
+                consecutiveLoadMoreFailures = 0
+            } else {
+                if let requestedToken = requestedLoadMoreToken, requestedToken != store.comments.count {
+                    requestedLoadMoreToken = nil
+                    requestedLoadMoreAt = 0
+                }
+                if store.foldCard == nil {
+                    requestedFoldCardOffset = nil
+                }
+            }
             if sortChanged { scheduleLayoutAdjustment() }
             lastSelectedSort = store.selectedSort
             preheatViewportMedia(items: items)
+            triggerPaginationIfFooterVisibleOrShort()
         }
         private static func makeItemsByID(_ commentItems: [VideoDetailCommentDisplayItem]) -> [Int:
             VideoDetailCommentDisplayItem]
@@ -740,7 +832,7 @@ import UIKit
                     let resolvedWidth = max(
                         tableView.bounds.width > 10 ? tableView.bounds.width : lastCachedWidth, 320)
                     let layout =
-                        measuredCommentLayouts[id]
+                        measuredCommentLayouts.value(forKey: id)
                         ?? measureNativeCommentLayout(for: id, displayItem: displayItem, width: resolvedWidth)
                     let actions = props.actions
                     rowCell.configure(
@@ -761,6 +853,9 @@ import UIKit
                             ? nil : { [weak self] in self?.expandCommentText(id) },
                         onTranslationStateChanged: { [weak self] in
                             self?.invalidateAndReloadCommentHeight(id)
+                        },
+                        onEmotesLoaded: { [weak self] in
+                            self?.handleCommentEmotesLoaded(id)
                         })
                 }
                 return cell
@@ -865,6 +960,27 @@ import UIKit
         private func expandCommentText(_ id: Int) {
             guard expandedCommentIDs.insert(id).inserted else { return }
             invalidateAndReloadCommentHeight(id)
+        }
+        private func handleCommentEmotesLoaded(_ id: Int) {
+            let item = Item.comment(id)
+            let previousHeight = cachedRowHeights[item] ?? seededHeights[item]
+            measuredCommentLayouts.removeValue(forKey: id)
+            guard let displayItem = itemsByID[id], let tableView, tableView.bounds.width > 10 else {
+                cachedRowHeights[item] = nil
+                seededHeights[item] = nil
+                return
+            }
+            let updatedLayout = measureNativeCommentLayout(
+                for: id, displayItem: displayItem, width: tableView.bounds.width)
+            let updatedHeight = max(updatedLayout.totalHeight.rounded(.up), 1)
+            seededHeights[item] = updatedHeight
+            if let previousHeight, abs(previousHeight - updatedHeight) > 0.5 {
+                cachedRowHeights[item] = updatedHeight
+                UIView.performWithoutAnimation {
+                    tableView.beginUpdates()
+                    tableView.endUpdates()
+                }
+            }
         }
         private func invalidateAndReloadCommentHeight(_ id: Int) {
             let item = Item.comment(id)
@@ -1068,12 +1184,75 @@ import UIKit
         }
         private func requestLoadMorePage() {
             let store = props.store
-            guard !store.loadMoreState.isLoading else { return }
+            guard props.isActive, store.hasMoreComments, !store.state.isLoading, !store.loadMoreState.isLoading
+            else { return }
+            if case .failed = store.loadMoreState { return }
             let token = store.comments.count
-            guard requestedLoadMoreToken != token else { return }
+            let now = CACurrentMediaTime()
+            if requestedLoadMoreToken == token,
+                !VideoDetailCommentPaginationTriggerPolicy.shouldAllowLoadMoreRetryAfterStaleToken(
+                    elapsedSinceRequest: now - requestedLoadMoreAt)
+            {
+                return
+            }
             requestedLoadMoreToken = token
+            requestedLoadMoreAt = now
             if Self.logsHeightDebug { NSLog("CILICILI-HEIGHT loadMoreRequest count=%d", token) }
             props.actions.loadMoreCommentsAction()
+        }
+        private func requestFoldedCommentsPageIfNeeded() {
+            let store = props.store
+            let isLoadMoreFailed: Bool = {
+                if case .failed = store.loadMoreState { return true }
+                return false
+            }()
+            guard
+                VideoDetailCommentPaginationTriggerPolicy.shouldAutoExpandMainListFoldCard(
+                    hasMoreComments: store.hasMoreComments,
+                    foldCard: store.foldCard,
+                    isLoadingMore: store.loadMoreState.isLoading,
+                    isLoadingFoldedComments: store.isLoadingFoldedComments,
+                    isLoadMoreFailed: isLoadMoreFailed,
+                    lastRequestedOffset: requestedFoldCardOffset,
+                    isActive: props.isActive),
+                let offset = store.foldCard?.offset
+            else { return }
+            requestedFoldCardOffset = offset
+            props.actions.loadFoldedCommentsAction()
+        }
+        private func isFooterCurrentlyVisible() -> Bool {
+            guard let tableView, let dataSource, let visible = tableView.indexPathsForVisibleRows else {
+                return false
+            }
+            return visible.contains { dataSource.itemIdentifier(for: $0) == .footer }
+        }
+        private func triggerPaginationIfFooterVisibleOrShort() {
+            guard props.isActive else { return }
+            let store = props.store
+            let footerVisible = isFooterCurrentlyVisible()
+            if store.hasMoreComments {
+                guard footerVisible, !store.comments.isEmpty, consecutiveLoadMoreFailures == 0 else { return }
+                requestLoadMorePage()
+            } else if store.foldCard != nil {
+                let isShortList =
+                    store.comments.count < VideoDetailCommentPaginationTriggerPolicy.mainListMinimumCommentsForEarlyTrigger
+                guard isShortList || footerVisible else { return }
+                requestFoldedCommentsPageIfNeeded()
+            }
+        }
+        private func triggerPaginationIfNearBottom(in scrollView: UIScrollView) {
+            guard props.isActive else { return }
+            let nearBottom = VideoDetailCommentPaginationTriggerPolicy.isNearBottom(
+                contentOffsetY: scrollView.contentOffset.y,
+                contentHeight: scrollView.contentSize.height,
+                boundsHeight: scrollView.bounds.height,
+                bottomInset: scrollView.contentInset.bottom)
+            guard nearBottom || isFooterCurrentlyVisible() else { return }
+            if props.store.hasMoreComments {
+                requestLoadMorePage()
+            } else if props.store.foldCard != nil {
+                requestFoldedCommentsPageIfNeeded()
+            }
         }
         func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
             guard let item = dataSource?.itemIdentifier(for: indexPath) else { return UITableView.automaticDimension }
@@ -1106,18 +1285,28 @@ import UIKit
                     message: "commentsRow \(String(describing: item)) height=\(cell.frame.height)")
             }
             if case .footer = item {
-                requestLoadMorePage()
-            } else if case .comment = item,
-                VideoDetailCommentPaginationTriggerPolicy.shouldTriggerMainListEarlyLoadMore(
+                if props.store.hasMoreComments {
+                    requestLoadMorePage()
+                } else {
+                    requestFoldedCommentsPageIfNeeded()
+                }
+            } else if case .comment = item {
+                let totalRowCount = tableView.numberOfRows(inSection: indexPath.section)
+                if VideoDetailCommentPaginationTriggerPolicy.shouldTriggerMainListEarlyLoadMore(
                     rowIndex: indexPath.row,
-                    totalRowCount: tableView.numberOfRows(inSection: indexPath.section),
+                    totalRowCount: totalRowCount,
                     commentCount: props.store.comments.count,
                     hasMoreComments: props.store.hasMoreComments,
                     isLoadingMore: props.store.loadMoreState.isLoading,
                     consecutiveFailures: consecutiveLoadMoreFailures,
                     isActive: props.isActive)
-            {
-                requestLoadMorePage()
+                {
+                    requestLoadMorePage()
+                } else if !props.store.hasMoreComments, props.store.foldCard != nil,
+                    indexPath.row >= max(0, totalRowCount - 1 - VideoDetailCommentPaginationTriggerPolicy.mainListLeadRows)
+                {
+                    requestFoldedCommentsPageIfNeeded()
+                }
             }
             guard case .comment = item, props.isActive, let seed = seededHeights[item] else { return }
             let height = cell.frame.height
@@ -1162,8 +1351,11 @@ import UIKit
                 inlineReplyExpandThreshold: props.cellEnvironment.commentInlineReplyExpandThreshold,
                 videoDurationSeconds: props.cellEnvironment.commentTimestampJumpContext?.videoDurationSeconds,
                 displayScale: displayScale)
-            measuredCommentLayouts[id] = layout
+            measuredCommentLayouts.setValue(layout, forKey: id)
             return layout
+        }
+        private func handleMemoryWarning() {
+            measuredCommentLayouts.removeAll()
         }
         private func measureSeedHeight(for item: Item, width: CGFloat) {
             guard width > 10 else { return }
@@ -1176,7 +1368,7 @@ import UIKit
                     return
                 }
                 let layout =
-                    measuredCommentLayouts[id]
+                    measuredCommentLayouts.value(forKey: id)
                     ?? measureNativeCommentLayout(for: id, displayItem: displayItem, width: width)
                 seededHeights[item] = max(layout.totalHeight.rounded(.up), 1)
             case .header:
@@ -1386,6 +1578,9 @@ import UIKit
             guard !isApplyingSwipeScrollOffset else { return }
             if containerView?.sheetChrome.coordinateInnerDidScroll(scrollView) == true { return }
             reportScrollOffset(in: scrollView)
+            if scrollView.isDragging || scrollView.isDecelerating {
+                triggerPaginationIfNearBottom(in: scrollView)
+            }
         }
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             containerView?.sheetChrome.handleInnerWillBeginDragging(scrollView)
@@ -1407,11 +1602,89 @@ import UIKit
     }
 }
 
+nonisolated struct VideoDetailCommentMeasuredLayoutCache<Value> {
+    static var defaultMaxEntries: Int { 160 }
+    let maxEntries: Int
+    private var storage: [Int: Value] = [:]
+    private var recencyOrder: [Int] = []
+
+    init(maxEntries: Int = Self.defaultMaxEntries) {
+        self.maxEntries = max(1, maxEntries)
+    }
+
+    var count: Int { storage.count }
+    var isEmpty: Bool { storage.isEmpty }
+    var keysInRecencyOrder: [Int] { recencyOrder }
+
+    func peek(_ key: Int) -> Value? {
+        storage[key]
+    }
+
+    mutating func value(forKey key: Int) -> Value? {
+        guard let value = storage[key] else { return nil }
+        touch(key)
+        return value
+    }
+
+    mutating func setValue(_ value: Value, forKey key: Int) {
+        storage[key] = value
+        touch(key)
+        evictIfNeeded()
+    }
+
+    mutating func removeValue(forKey key: Int) {
+        guard storage.removeValue(forKey: key) != nil else { return }
+        if let index = recencyOrder.firstIndex(of: key) {
+            recencyOrder.remove(at: index)
+        }
+    }
+
+    mutating func removeAll() {
+        storage.removeAll()
+        recencyOrder.removeAll()
+    }
+
+    private mutating func touch(_ key: Int) {
+        if recencyOrder.last == key { return }
+        if let index = recencyOrder.firstIndex(of: key) {
+            recencyOrder.remove(at: index)
+        }
+        recencyOrder.append(key)
+    }
+
+    private mutating func evictIfNeeded() {
+        guard recencyOrder.count > maxEntries else { return }
+        let overflow = recencyOrder.count - maxEntries
+        for key in recencyOrder.prefix(overflow) {
+            storage.removeValue(forKey: key)
+        }
+        recencyOrder.removeFirst(overflow)
+    }
+}
+
 nonisolated enum VideoDetailCommentPaginationTriggerPolicy {
     static let mainListLeadRows = 5
     static let mainListMinimumCommentsForEarlyTrigger = 6
     static let threadListLeadRows = 4
     static let threadListMinimumRepliesForAutoTrigger = 6
+    static let bottomProximityThreshold: CGFloat = 240
+    static let staleLoadMoreTokenResetSeconds: CFTimeInterval = 0.6
+
+    static func isNearBottom(
+        contentOffsetY: CGFloat,
+        contentHeight: CGFloat,
+        boundsHeight: CGFloat,
+        bottomInset: CGFloat,
+        threshold: CGFloat = bottomProximityThreshold
+    ) -> Bool {
+        guard boundsHeight > 0, contentHeight > 0 else { return false }
+        let visibleBottom = contentOffsetY + boundsHeight - bottomInset
+        return visibleBottom >= contentHeight - threshold
+    }
+
+    static func shouldAllowLoadMoreRetryAfterStaleToken(elapsedSinceRequest: CFTimeInterval) -> Bool {
+        elapsedSinceRequest >= staleLoadMoreTokenResetSeconds
+    }
 
     static func shouldTriggerMainListEarlyLoadMore(
         rowIndex: Int,
@@ -1445,6 +1718,36 @@ nonisolated enum VideoDetailCommentPaginationTriggerPolicy {
         else { return false }
         let thresholdRow = max(0, totalRowCount - 1 - threadListLeadRows)
         return rowIndex >= thresholdRow
+    }
+
+    static func shouldAutoExpandMainListFoldCard(
+        hasMoreComments: Bool,
+        foldCard: CommentFoldCard?,
+        isLoadingMore: Bool,
+        isLoadingFoldedComments: Bool,
+        isLoadMoreFailed: Bool,
+        lastRequestedOffset: String?,
+        isActive: Bool
+    ) -> Bool {
+        guard isActive, !hasMoreComments, let foldCard, !foldCard.offset.isEmpty,
+            !isLoadingMore, !isLoadingFoldedComments, !isLoadMoreFailed
+        else { return false }
+        return lastRequestedOffset != foldCard.offset
+    }
+
+    static func shouldAutoExpandThreadFoldCard(
+        hasMoreReplies: Bool,
+        foldCard: CommentFoldCard?,
+        isLoading: Bool,
+        isLoadingFoldedReplies: Bool,
+        isFailed: Bool,
+        isTreeLoadingAll: Bool,
+        lastRequestedOffset: String?
+    ) -> Bool {
+        guard !hasMoreReplies, let foldCard, !foldCard.offset.isEmpty,
+            !isLoading, !isLoadingFoldedReplies, !isFailed, !isTreeLoadingAll
+        else { return false }
+        return lastRequestedOffset != foldCard.offset
     }
 }
 

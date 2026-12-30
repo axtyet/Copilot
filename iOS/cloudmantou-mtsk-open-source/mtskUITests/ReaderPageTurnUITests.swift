@@ -65,7 +65,8 @@ final class ReaderPageTurnUITests: XCTestCase {
     }
 
     private func enterReader(mode: Int, reduced: Bool, follows: Bool, tapAnimation: Bool,
-                             longChapters: Bool, paragraphs: Bool, scrollDatabase: String? = nil) throws {
+                             longChapters: Bool, paragraphs: Bool, scrollDatabase: String? = nil,
+                             jsParagraphs: Bool = false) throws {
         continueAfterFailure = false
         let layout: [String: Any] = [
             "tr_turnPageType": mode, "tr_fontSize": 22,
@@ -79,6 +80,7 @@ final class ReaderPageTurnUITests: XCTestCase {
                                "-ui.homeDock.mode.v2", "1",
                                "-discover.displayMode", "curated"]
         if longChapters { app.launchArguments.append("-ui-test-long-reader-pages") }
+        if jsParagraphs { app.launchArguments.append("-ui-test-js-paragraph-fixture") }
         if paragraphs { app.launchArguments.append("-ui-test-paragraph-fixture") }
         if scrollDatabase != nil { app.launchArguments.append("-ui-test-scroll-stability-fixture") }
         app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = scrollDatabase ?? "mtsk-reading-flow-\(UUID().uuidString).sqlite"
@@ -218,6 +220,57 @@ final class ReaderPageTurnUITests: XCTestCase {
         XCTAssertEqual(restored.chapter, moved.chapter)
         XCTAssertEqual(restored.slice, moved.slice)
         XCTAssertEqual(restored.offset, moved.offset)
+    }
+
+    func testJSParagraphReviewRepliesPaginationAndClose() throws {
+        try enterReader(mode: 0, reduced: false, follows: true, tapAnimation: true,
+                        longChapters: true, paragraphs: false, jsParagraphs: true)
+        let page = try waitForPage(chapter: 0, index: 0, timeout: 20)
+        XCTAssertTrue(page.text.contains("第一章正文"))
+        let bubble = app.buttons["reader.paragraph.0"].firstMatch
+        XCTAssertTrue(bubble.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.buttons["reader.paragraph.1"].exists)
+        bubble.tap()
+        let comment = app.buttons["paragraph.replies"].firstMatch
+        XCTAssertTrue(comment.waitForExistence(timeout: 8))
+        XCTAssertTrue(comment.label.contains("林中客"))
+        XCTAssertTrue(comment.label.contains("窗前有雨"))
+        XCTAssertTrue(comment.isHittable)
+        XCTAssertFalse(app.staticTexts["第二页短评"].exists)
+        comment.tap()
+        XCTAssertTrue(app.staticTexts["也听见屋檐下的雨了"].waitForExistence(timeout: 8))
+        app.buttons["paragraph.more"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["第二页短评"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["paragraph.more"].exists)
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = "js-paragraph-replies"
+        image.lifetime = .keepAlways
+        add(image)
+        app.buttons["关闭"].firstMatch.tap()
+        XCTAssertEqual(try waitForPage(chapter: 0, index: 0), page)
+    }
+
+    func testJSChapterReviewsFromSourceMenu() throws {
+        try enterReader(mode: 0, reduced: false, follows: true, tapAnimation: true,
+                        longChapters: true, paragraphs: false, jsParagraphs: true)
+        let page = try waitForPage(chapter: 0, index: 0, timeout: 20)
+        XCTAssertTrue(app.buttons["reader.paragraph.0"].waitForExistence(timeout: 12))
+        let sources = app.buttons["reader.floating.paragraphReviews"].firstMatch
+        if !sources.exists || !sources.isHittable {
+            let canvas = try XCTUnwrap(canvases.first(where: { $0.isHittable }))
+            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(sources.waitForExistence(timeout: 6))
+        sources.tap()
+        let current = app.buttons["当前书源的段评"].firstMatch
+        XCTAssertTrue(current.waitForExistence(timeout: 8))
+        current.tap()
+        XCTAssertTrue(app.navigationBars["章评"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["整章的短评"].waitForExistence(timeout: 8))
+        app.navigationBars["章评"].buttons["关闭"].firstMatch.tap()
+        XCTAssertTrue(current.waitForExistence(timeout: 8))
+        app.navigationBars["段评来源"].buttons["关闭"].firstMatch.tap()
+        XCTAssertEqual(try waitForPage(chapter: 0, index: 0), page)
     }
 
     func testXBSParagraphReviewWithoutRepagination() throws {
