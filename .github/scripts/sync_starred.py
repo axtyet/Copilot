@@ -169,7 +169,7 @@ def api(path):
     req = urllib.request.Request(
         f"https://api.github.com{path}",
         headers={"Accept": "application/vnd.github+json",
-                 "User-Agent": "copilot-starred-sync"})
+                 "User-Agent": "nexusgather-starred-sync"})
     token = os.environ.get("GITHUB_TOKEN")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
@@ -222,7 +222,7 @@ def esc(text):
 
 
 def write_readme(backed, excluded):
-    lines = ["# copilot", "",
+    lines = ["# NexusGather", "",
              "开源应用备份：自动收录 GitHub 上标了 star 的应用仓库，按平台分目录，每天同步一次。",
              "资源/列表类 star 只收录链接、不备份；🟢 已备份，🟡 不再拉取。", ""]
     for platform in PLATFORMS:
