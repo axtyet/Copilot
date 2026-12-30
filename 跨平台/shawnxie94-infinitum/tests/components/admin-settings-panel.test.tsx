@@ -1,3 +1,4 @@
+import { DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE } from "@/lib/settings/ai-config";
 import type { ReactNode } from "react";
 import { fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -904,6 +905,27 @@ describe("AdminSettingsPanel", () => {
     });
   });
 
+  it("places item filtering before understanding and submits the editable scope under its stable key", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ error: "未保存" }, { status: 400 }));
+    vi.stubGlobal("fetch", fetchMock);
+    renderWithProviders(<AdminSettingsPanel initialSettings={buildInitialSettings()} />);
+    await user.click(screen.getByRole("tab", { name: "提示词" }));
+    const filter = screen.getByRole("button", { name: "条目初筛" });
+    expect(filter.nextElementSibling).toBe(screen.getByRole("button", { name: "条目理解" }));
+    await user.click(filter);
+    await user.click(screen.getAllByRole("button", { name: /创建配置/ })[0]);
+    const scope = screen.getByRole("textbox", { name: "关注范围" });
+    expect(scope).toHaveValue(DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE);
+    expect(scope).not.toHaveAttribute("readonly");
+    await user.type(screen.getByLabelText(/配置名称/), "测试范围");
+    await user.click(screen.getByRole("button", { name: "创建" }));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      type: "item_filter", userPrompt: DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE,
+      prompt: DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE, isDefault: false, modelApiConfigId: null,
+    });
+  });
+
   it("hides internal input placeholders from prompt configuration", async () => {
     const user = userEvent.setup();
 
@@ -1777,6 +1799,7 @@ describe("AdminSettingsPanel", () => {
             ...buildInitialSettings().contentExtraction,
             jinaEnabled: true,
             timeoutMs: 20000,
+            maxChars: 1200,
           },
         }),
       ),
@@ -1791,6 +1814,13 @@ describe("AdminSettingsPanel", () => {
     const panel = screen.getByRole("tabpanel");
     expect(within(panel).getByText("正文解析")).toBeInTheDocument();
 
+    expect(within(panel).queryByLabelText("最小有效字符数")).not.toBeInTheDocument();
+    const maximum = within(panel).getByLabelText("最大保留字符数");
+    const save = within(panel).getByRole("button", { name: "保存配置" });
+    expect(save).toBeDisabled();
+    await user.clear(maximum);
+    await user.type(maximum, "1200");
+    expect(save).toBeEnabled();
     await user.selectOptions(within(panel).getByLabelText("解析策略"), "jina");
     await user.type(within(panel).getByLabelText("API Key"), "jina_test_key");
     await user.clear(within(panel).getByLabelText("请求超时"));
@@ -1812,12 +1842,13 @@ describe("AdminSettingsPanel", () => {
           concurrency: 1,
           rpmLimit: 10,
           maxPerRun: 20,
-          minChars: 500,
-          maxChars: 32000,
+          maxChars: 1200,
         }),
       });
     });
     await screen.findByText("正文解析设置已保存。");
+    expect(maximum).toHaveValue(1200);
+    expect(save).toBeDisabled();
     await waitForElementToBeRemoved(() => screen.queryByText("正文解析设置已保存。"), { timeout: 4000 });
   });
 

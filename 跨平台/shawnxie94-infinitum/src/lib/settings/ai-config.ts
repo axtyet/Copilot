@@ -6,12 +6,18 @@ import {
   DEFAULT_ENTITY_ALIAS_CHECK_USER_PROMPT_TEMPLATE,
   DEFAULT_ITEM_UNDERSTANDING_USER_PROMPT_TEMPLATE,
 } from "@/config/prompts";
-import type { PromptConfigType } from "@/lib/settings/types";
+import type { ConfigurablePromptType } from "@/lib/settings/types";
+
+export const DEFAULT_ITEM_FILTER_MAX_TOKENS = 512;
+export const DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE = `关注软件开发与工具、开源、基础设施、网络安全、AI、芯片、计算硬件，以及有具体用途的软件应用与数字外设。
+保留相关研究、实践、评测、观点及成本、开发者生态或用户权益信息。普通商品的上市、售价或性能参数本身不算相关。
+合集有一项相关就保留，只有全部内容明确无关才按领域过滤，信息不足时返回不确定。`;
 
 export const PROMPT_TYPE_OPTIONS: Array<{
-  value: PromptConfigType;
+  value: ConfigurablePromptType;
   label: string;
 }> = [
+  { value: "item_filter", label: "条目初筛" },
   { value: "item_understanding", label: "条目理解" },
   { value: "cluster_summary", label: "聚合摘要" },
   { value: "cluster_match", label: "归组判定" },
@@ -20,12 +26,14 @@ export const PROMPT_TYPE_OPTIONS: Array<{
   { value: "daily_report_review", label: "AI 日报审核" },
 ];
 
-export function getPromptTypeLabel(type: PromptConfigType): string {
+export function getPromptTypeLabel(type: ConfigurablePromptType): string {
   return PROMPT_TYPE_OPTIONS.find((option) => option.value === type)?.label ?? type;
 }
 
-export function getDefaultPromptConfigName(type: PromptConfigType): string {
+export function getDefaultPromptConfigName(type: ConfigurablePromptType): string {
   switch (type) {
+    case "item_filter":
+      return "默认条目初筛提示词";
     case "item_understanding":
       return "默认条目理解提示词";
     case "cluster_summary":
@@ -43,8 +51,10 @@ export function getDefaultPromptConfigName(type: PromptConfigType): string {
   }
 }
 
-export function getDefaultPromptTemplate(type: PromptConfigType): string {
+export function getDefaultPromptTemplate(type: ConfigurablePromptType): string {
   switch (type) {
+    case "item_filter":
+      return DEFAULT_ITEM_FILTER_USER_PROMPT_TEMPLATE;
     case "item_understanding":
       return DEFAULT_ITEM_UNDERSTANDING_USER_PROMPT_TEMPLATE;
     case "cluster_summary":
@@ -62,12 +72,14 @@ export function getDefaultPromptTemplate(type: PromptConfigType): string {
   }
 }
 
-export function getDefaultPromptSampling(type: PromptConfigType): {
+export function getDefaultPromptSampling(type: ConfigurablePromptType): {
   temperature: number | null;
   maxTokens: number | null;
   topP: number | null;
 } {
   switch (type) {
+    case "item_filter":
+      return { temperature: 0, maxTokens: DEFAULT_ITEM_FILTER_MAX_TOKENS, topP: null };
     case "item_understanding":
       return {
         temperature: 0,

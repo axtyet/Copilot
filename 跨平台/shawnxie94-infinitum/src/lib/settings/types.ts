@@ -1,4 +1,5 @@
 export const PROMPT_CONFIG_TYPES = [
+  "item_filter",
   "item_understanding",
   "cluster_summary",
   "cluster_match",
@@ -8,10 +9,13 @@ export const PROMPT_CONFIG_TYPES = [
   "entity_alias_check",
 ] as const;
 
-export type PromptConfigType = typeof PROMPT_CONFIG_TYPES[number];
+export type ConfigurablePromptType = typeof PROMPT_CONFIG_TYPES[number];
+// The shared provider handles the original single-stage contracts.
+export type PromptConfigType = Exclude<ConfigurablePromptType, "item_filter">;
 
 // 后台提示词配置可编辑的类型；entity_alias_check 是内部机制提示词（契约常量固化），不对后台开放
 export const ADMIN_PROMPT_CONFIG_TYPES = [
+  "item_filter",
   "item_understanding",
   "cluster_summary",
   "cluster_match",
@@ -59,7 +63,7 @@ export type AdminModelApiConfigDetail = AdminModelApiConfig;
 export type AdminPromptConfig = {
   id: string;
   name: string;
-  type: PromptConfigType;
+  type: ConfigurablePromptType;
   prompt: string;
   userPrompt?: string | null;
   systemPrompt: string | null;

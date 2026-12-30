@@ -247,7 +247,14 @@ struct CoverStoreProxyFallbackTests {
             )
         }
         let a = Task { await store.cacheCoverIfNeeded(remoteURLString: Self.directURL) }
-        try await Task.sleep(nanoseconds: 80_000_000)
+        // 先等请求真的进入 URLProtocol 再取消：若请求还没 startLoading 就被取消，
+        // 它可能在后面的 reset 之后才补记一条，重试后的请求数会被误算成 2。
+        var waitTicks = 0
+        while StubURLProtocol.requests().isEmpty && waitTicks < 100 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+            waitTicks += 1
+        }
+        #expect(StubURLProtocol.requests().count == 1)
         a.cancel()
         #expect(await a.value == nil)
         #expect(await store.cachedPath(forRemoteURL: Self.directURL) == nil)

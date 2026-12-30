@@ -20,7 +20,7 @@ import { SelectField } from "@/components/ui/select-field";
 import { TextArea } from "@/components/ui/text-area";
 import { TextInput } from "@/components/ui/text-input";
 import { useToast } from "@/components/ui/toast";
-import type { AdminEventBriefingChannel, AdminSettingsSnapshot, PromptConfigType } from "@/lib/settings/types";
+import type { AdminEventBriefingChannel, AdminSettingsSnapshot, ConfigurablePromptType } from "@/lib/settings/types";
 import { DEFAULT_SCHEDULE_TIMEZONE, DEFAULT_DAILY_REPORT_RECENT_TOPIC_LOOKBACK_DAYS, MAX_CLEANUP_RETENTION_DAYS, MAX_AGGREGATION_SPLIT_MAX_EVENTS, MAX_DAILY_REPORT_OFFSET_DAYS, MAX_FULL_TEXT_FETCH_THRESHOLD, MAX_SOURCE_CONCURRENCY, MIN_CLEANUP_RETENTION_DAYS, MIN_AGGREGATION_SPLIT_MAX_EVENTS, MIN_DAILY_REPORT_OFFSET_DAYS, MIN_FULL_TEXT_FETCH_THRESHOLD, MIN_SOURCE_CONCURRENCY, MAX_PER_SOURCE_ITEM_LIMIT, MAX_DAILY_REPORT_CANDIDATE_LIMIT, MIN_DAILY_REPORT_CANDIDATE_LIMIT, MIN_DAILY_REPORT_RECENT_TOPIC_LOOKBACK_DAYS, MIN_PER_SOURCE_ITEM_LIMIT, MIN_PROCESSING_WINDOW_DAYS, MAX_PROCESSING_WINDOW_DAYS } from "@/lib/tasks/scheduler";
 import { cx } from "@/lib/ui/cx";
 
@@ -31,7 +31,7 @@ type AdminSettingsPanelProps = {
   onRefresh?: () => void;
   embedMode?: boolean;
   activeSection?: AdminSettingsSection;
-  initialPromptType?: PromptConfigType;
+  initialPromptType?: ConfigurablePromptType;
   initialOpenEntitySuggestions?: boolean;
 };
 
@@ -184,9 +184,6 @@ export function AdminSettingsPanel({
   );
   const [contentExtractionMaxPerRun, setContentExtractionMaxPerRun] = useState(
     String(initialSettings.contentExtraction.maxPerRun),
-  );
-  const [contentExtractionMinChars, setContentExtractionMinChars] = useState(
-    String(initialSettings.contentExtraction.minChars),
   );
   const [contentExtractionMaxChars, setContentExtractionMaxChars] = useState(
     String(initialSettings.contentExtraction.maxChars),
@@ -1001,8 +998,7 @@ export function AdminSettingsPanel({
     const parsedConcurrency = Number.parseInt(contentExtractionConcurrency.trim(), 10);
     const parsedRpmLimit = Number.parseInt(contentExtractionRpmLimit.trim(), 10);
     const parsedMaxPerRun = Number.parseInt(contentExtractionMaxPerRun.trim(), 10);
-    const parsedMinChars = Number.parseInt(contentExtractionMinChars.trim(), 10);
-    const parsedMaxChars = Number.parseInt(contentExtractionMaxChars.trim(), 10);
+    const parsedMaxChars = Number(contentExtractionMaxChars.trim());
 
     if (!contentExtractionBaseUrl.trim()) {
       showToast("请填写 Jina Reader API 地址。", "error");
@@ -1014,7 +1010,6 @@ export function AdminSettingsPanel({
       [parsedConcurrency, 1, 5, "Jina 并发"],
       [parsedRpmLimit, 1, 500, "每分钟调用上限"],
       [parsedMaxPerRun, 0, 200, "单次任务调用上限"],
-      [parsedMinChars, 0, 10_000, "最小有效字符数"],
       [parsedMaxChars, 1_000, 100_000, "最大保留字符数"],
     ];
 
@@ -1023,11 +1018,6 @@ export function AdminSettingsPanel({
         showToast(`${label}需为 ${min}-${max} 的整数。`, "error");
         return;
       }
-    }
-
-    if (parsedMaxChars <= parsedMinChars) {
-      showToast("最大保留字符数必须大于最小有效字符数。", "error");
-      return;
     }
 
     startTransition(async () => {
@@ -1047,7 +1037,6 @@ export function AdminSettingsPanel({
           concurrency: parsedConcurrency,
           rpmLimit: parsedRpmLimit,
           maxPerRun: parsedMaxPerRun,
-          minChars: parsedMinChars,
           maxChars: parsedMaxChars,
         });
 
@@ -1060,7 +1049,6 @@ export function AdminSettingsPanel({
         setContentExtractionConcurrency(String(config.concurrency));
         setContentExtractionRpmLimit(String(config.rpmLimit));
         setContentExtractionMaxPerRun(String(config.maxPerRun));
-        setContentExtractionMinChars(String(config.minChars));
         setContentExtractionMaxChars(String(config.maxChars));
         showToast("正文解析设置已保存。", "success");
       } catch (error) {
@@ -1251,7 +1239,6 @@ export function AdminSettingsPanel({
     contentExtractionConcurrency.trim() !== String(contentExtractionSnapshot.concurrency) ||
     contentExtractionRpmLimit.trim() !== String(contentExtractionSnapshot.rpmLimit) ||
     contentExtractionMaxPerRun.trim() !== String(contentExtractionSnapshot.maxPerRun) ||
-    contentExtractionMinChars.trim() !== String(contentExtractionSnapshot.minChars) ||
     contentExtractionMaxChars.trim() !== String(contentExtractionSnapshot.maxChars);
   const eventBriefingIsDirty =
     eventBriefingMinRankScore.trim() !== String(eventBriefingSnapshot.config.minRankScore) ||
@@ -2573,22 +2560,6 @@ export function AdminSettingsPanel({
                   </div>
 
                   <div className="space-y-1.5">
-                    <label htmlFor="content-extraction-min-chars" className="block text-sm text-[var(--muted)]">
-                      最小有效字符数
-                    </label>
-                    <TextInput
-                      id="content-extraction-min-chars"
-                      type="number"
-                      inputMode="numeric"
-                      min={0}
-                      max={10000}
-                      step={1}
-                      value={contentExtractionMinChars}
-                      onChange={(event) => setContentExtractionMinChars(event.target.value)}
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
                     <label htmlFor="content-extraction-max-chars" className="block text-sm text-[var(--muted)]">
                       最大保留字符数
                     </label>
@@ -2598,7 +2569,7 @@ export function AdminSettingsPanel({
                       inputMode="numeric"
                       min={1000}
                       max={100000}
-                      step={1000}
+                      step={1}
                       value={contentExtractionMaxChars}
                       onChange={(event) => setContentExtractionMaxChars(event.target.value)}
                     />

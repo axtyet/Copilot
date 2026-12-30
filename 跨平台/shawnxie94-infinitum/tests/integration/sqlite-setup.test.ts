@@ -1,5 +1,8 @@
+// @vitest-environment node
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+// @ts-expect-error node:sqlite ships with Node 22, but @types/node@20 lacks declarations.
+import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
 
@@ -50,7 +53,42 @@ afterEach(() => {
   }
 });
 
+const pipelineIndexes = [
+  "background_task_runs_startedAt_idx", "items_moderationStatus_updatedAt_idx",
+  "items_aggregationParseStatus_updatedAt_idx", "cluster_decisions_kind_createdAt_idx",
+];
+
+function expectPipelineIndexes(dbPath: string) {
+  for (const index of pipelineIndexes) {
+    expect(runSqlite(dbPath, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='${index}'`)).toBe("1");
+  }
+}
+
 describe("sqlite setup", () => {
+  it("adds nullable recovery columns before creating the receipt index on legacy databases", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "infinitum-receipt-"));
+    tempDirs.push(dir);
+    const db = path.join(dir, "legacy.db");
+    const setup = () => execFileSync("node", ["scripts/setup-sqlite.mjs", db]);
+    setup();
+    const index = "ai_request_receipts_taskRunId_stepId_logicalCallSlot_status_idx";
+    const columns = ["logicalCallSlot", "reuseFingerprint", "stepAttempt", "eligibleAttempt",
+      "claimedAttempt", "responseDigest", "parseSucceeded"];
+    runSqlite(db, `
+      DROP INDEX "${index}";
+      ${columns.map(key => `ALTER TABLE ai_request_receipts DROP COLUMN "${key}";`).join("\n")}
+      INSERT INTO ai_request_receipts
+        (id,requestId,operation,attemptType,model,configFingerprint,promptFingerprint,status,responseRaw,updatedAt)
+        VALUES ('old','old','item_understanding','initial','m','c','p','succeeded','{}',CURRENT_TIMESTAMP);
+    `);
+    for (let i = 0; i < 2; i++) {
+      setup();
+      expect(runSqlite(db, `SELECT count(*) FROM ai_request_receipts WHERE responseRaw='{}'
+        AND ${columns.map(key => `${key} IS NULL`).join(" AND ")}`)).toBe("1");
+      expect(runSqlite(db, `SELECT count(*) FROM sqlite_master WHERE name='${index}'`)).toBe("1");
+    }
+  }, 30_000);
+
   it("initializes the current schema and runtime objects from the Prisma snapshot", () => {
     const tempDir = mkdtempSync(path.join(os.tmpdir(), "infinitum-sqlite-snapshot-"));
     const dbPath = path.join(tempDir, "fresh.db");
@@ -62,6 +100,11 @@ describe("sqlite setup", () => {
       encoding: "utf8",
     });
 
+    expectPipelineIndexes(dbPath);
+    for (let pass = 0; pass < 2; pass++) {
+      execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath]);
+      expectPipelineIndexes(dbPath);
+    }
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'table' AND name = 'items'`)).toBe("1");
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'table' AND name = 'items_fts'`)).toBe("1");
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'table' AND name = '_prisma_migrations'`)).toBe("0");
@@ -588,6 +631,7 @@ describe("sqlite setup", () => {
       `,
     );
 
+    runSqlite(dbPath, pipelineIndexes.map((index) => `DROP INDEX IF EXISTS "${index}";`).join("\n"));
     const snapshotBefore = snapshotProtectedData(dbPath);
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -599,6 +643,8 @@ describe("sqlite setup", () => {
       expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE type = 'table' AND name IN ('briefing_preference_configs', 'briefing_preference_suggestions', 'curator_behavior_events', 'curator_behavior_dimensions')`)).toBe("0");
       expect(runSqlite(dbPath, "PRAGMA foreign_key_check")).toBe("");
       // 内容级一致：不只是行数，快照包含受保护行的关键字段值。
+      expectPipelineIndexes(dbPath);
+      expect(runSqlite(dbPath, `SELECT COUNT(*) FROM items_fts WHERE rowid=(SELECT rowid FROM items WHERE id='item-legacy')`)).toBe("1");
       expect(snapshotProtectedData(dbPath)).toBe(snapshotBefore);
       expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sources" WHERE "id" = 'source-legacy'`)).toBe("1");
       expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "items" WHERE "id" = 'item-legacy' AND "status" = 'filtered' AND "moderationStatus" = 'filtered'`)).toBe("1");
@@ -787,6 +833,7 @@ describe("sqlite setup", () => {
       PRAGMA trusted_schema = ON;
       DROP INDEX "items_publishedAtKnown_publishedAt_idx";
       DROP INDEX "items_publishedAtKnown_createdAt_idx";
+      ALTER TABLE "items" DROP COLUMN "interestFilterJson";
       ALTER TABLE "items" DROP COLUMN "publishedAtKnown";
       INSERT INTO "sources" (
         "id", "name", "rssUrl", "siteUrl", "updatedAt"
@@ -811,6 +858,8 @@ describe("sqlite setup", () => {
     });
 
     expect(runSqlite(dbPath, `SELECT "originalTitle" FROM "items" WHERE "id" = 'item-published-at-upgrade'`)).toBe("Existing item");
+    execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath]);
+    expect(runSqlite(dbPath, `SELECT "interestFilterJson" IS NULL FROM "items" WHERE "id" = 'item-published-at-upgrade'`)).toBe("1");
     expect(runSqlite(dbPath, `SELECT "publishedAtKnown" FROM "items" WHERE "id" = 'item-published-at-upgrade'`)).toBe("1");
   }, 30_000);
 
@@ -1315,4 +1364,95 @@ describe("sqlite setup", () => {
     expect(lastUsedSortPlan).not.toContain("TEMP B-TREE");
   }, 30_000);
 
+});
+
+describe("offline item_filter rollback", () => {
+  function fixture() {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "infinitum rollback-"));
+    tempDirs.push(dir);
+    const input = path.join(dir, "input.db");
+    runSqlite(input, `BEGIN;
+${readFileSync("prisma/schema.sql", "utf8")}
+COMMIT;`);
+    runSqlite(input, `
+      INSERT INTO model_api_configs(id,name,baseUrl,modelName,updatedAt)
+        VALUES ('m','model','https://fixture.invalid','fixture',123);
+      INSERT INTO prompt_configs(id,name,type,prompt,updatedAt)
+        VALUES ('keep','existing','cluster_summary','kept',123);
+    `);
+    return { input, parked: path.join(dir, "park.db"), output: path.join(dir, "out.db") };
+  }
+
+  function convert(mode: string, from: string, to: string) {
+    return execFileSync(process.execPath, ["scripts/rollback-item-filter.mjs", mode, from, to],
+      { encoding: "utf8", stdio: "pipe" }).trim();
+  }
+
+  function addFilter(db: string, id: string, enabled: number, selected: number) {
+    runSqlite(db, `
+      INSERT INTO prompt_configs (id,name,type,prompt,userPrompt,systemPrompt,templateJson,
+        temperature,maxTokens,topP,modelApiConfigId,isEnabled,isDefault,templateMigrationAuditJson,updatedAt)
+      VALUES ('${id}','${id}','item_filter','秘密''文本'||char(10),'用户','系统','{}',
+        0.3,512,0.8,'m',${enabled},${selected},'[]',1700000000000);
+    `);
+  }
+
+  it.each([[], [0], [1], [1, 0, 1]].map(flags => ({ flags })))("round trips $flags", ({ flags }) => {
+    const { input, parked, output } = fixture();
+    flags.forEach((flag, i) => addFilter(input, String(i), flag, Number(i === 0)));
+    const query = "SELECT * FROM prompt_configs ORDER BY id";
+    const before = runSqlite(input, query);
+    expect(convert("park", input, parked)).toBe(`park ok item_filter=${flags.length}`);
+    expect(runSqlite(input, query)).toBe(before);
+    expect(runSqlite(parked, "SELECT id FROM prompt_configs")).toBe("keep");
+    runSqlite(parked, "UPDATE prompt_configs SET prompt='delta' WHERE id='keep'");
+    convert("park", parked, parked + ".again");
+    expect(convert("restore", parked + ".again", output)).toBe(`restore ok item_filter=${flags.length}`);
+    expect(runSqlite(output, query)).toBe(before.replace("kept", "delta"));
+    expect(runSqlite(output, "PRAGMA integrity_check; PRAGMA foreign_key_check")).toBe("ok");
+    expect(() => convert("park", input, output)).toThrow(/output-exists/);
+    expect(runSqlite(output, query)).toBe(before.replace("kept", "delta"));
+  });
+
+  it.each([
+    ["UPDATE prompt_configs SET type='future'", "unknown-type"],
+    ["UPDATE prompt_configs SET id='f'", "id-conflict"],
+    ["UPDATE model_api_configs SET name='changed'", "archive-or-model"],
+    ["DELETE FROM model_api_configs", "archive-or-model"],
+    ["DELETE FROM infinitum_item_filter_v1", "archive-or-model"],
+    ["UPDATE infinitum_item_filter_v1 SET prompt='changed'", "archive-or-model"],
+    ["DROP TABLE infinitum_item_filter_manifest_v1", "partial-archive"],
+    ["UPDATE prompt_configs SET type='item_filter'", "active-conflict"],
+  ])("refuses %s without publishing", (sql, reason) => {
+    const { input, parked, output } = fixture();
+    addFilter(input, "f", 0, 1);
+    convert("park", input, parked);
+    runSqlite(parked, sql);
+    expect(() => convert("restore", parked, output)).toThrow(reason);
+    expect(existsSync(output)).toBe(false);
+  });
+
+  it("rejects ambiguous defaults before parking", () => {
+    const { input, parked } = fixture();
+    addFilter(input, "f", 1, 1);
+    addFilter(input, "g", 0, 1);
+    expect(() => convert("park", input, parked)).toThrow(/multiple-defaults/);
+    expect(existsSync(parked)).toBe(false);
+  });
+
+  it("captures committed WAL frames and excludes an unfinished write", () => {
+    const { input, parked, output } = fixture();
+    const db = new DatabaseSync(input);
+    try {
+      db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+      addFilter(input, "wal", 1, 1);
+      db.exec("BEGIN; UPDATE prompt_configs SET prompt='uncommitted'");
+      convert("park", input, parked);
+      convert("restore", parked, output);
+      expect(runSqlite(output, "SELECT id FROM prompt_configs ORDER BY id")).toBe("keep\nwal");
+      expect(runSqlite(output, "SELECT prompt FROM prompt_configs WHERE id='keep'")).toBe("kept");
+    } finally {
+      db.close();
+    }
+  });
 });

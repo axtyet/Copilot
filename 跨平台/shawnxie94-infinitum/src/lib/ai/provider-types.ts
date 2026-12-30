@@ -30,9 +30,6 @@ export type AiEventSignature = {
 
 export type AiEnrichment = {
   translatedTitle: string | null;
-  moderationStatus: "allowed" | "filtered" | "restored";
-  moderationReason: "marketing" | "low_quality" | "duplicate_noise" | "rule_filter" | "rule_blacklist" | "stale_content" | "other" | null;
-  moderationDetail: string | null;
   qualityScore: number;
   qualityRationale: string;
   eventSignature: AiEventSignature;
@@ -152,9 +149,14 @@ export type EntityAliasCheckDecision = {
 };
 
 export type AiProvider = {
+  filterPolicyHash?: string;
+  filterItem?: import("./protocols/item-filter").ItemFilter;
   understandItem(
     inputText: string,
     metadata: {
+      /** Stable ingestion identity, never included in the prompt. */
+      urlHash?: string;
+      onBillableCall?: (billable: boolean) => void;
       title: string;
       sourceName?: string;
       author?: string | null;

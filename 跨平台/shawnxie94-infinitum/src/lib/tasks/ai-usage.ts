@@ -1,6 +1,6 @@
 import type { AiProvider } from "@/lib/ai/provider-types";
 import type { AiCallUsage } from "@/lib/ai/provider-types";
-import { getAiTaskContract } from "@/lib/ai/contracts";
+import { getAiTaskContract } from "@/lib/ai/configured-contracts";
 import { AI_OPERATION_REGISTRY } from "@/lib/ai/operations";
 import { createUsageLedger } from "@infinitum/ai/provider/usage-ledger";
 import type {
@@ -18,6 +18,7 @@ export type TaskAiUsageSnapshot = {
 
 function getContractTypeForUsageKey(key: TaskAiCallBreakdownKey) {
   return key === "daily_report_review" ? "daily_report_review" as const :
+    key === "item_filter" ? "item_filter" as const :
     key === "item_understanding" ? "item_understanding" as const :
       key === "cluster_summary" ? "cluster_summary" as const :
         key === "cluster_match" ? "cluster_match" as const :
@@ -95,9 +96,26 @@ export function createTaskAiUsageTracker(
       },
     ): AiProvider {
       return {
+        filterPolicyHash: aiProvider.filterPolicyHash,
+        filterItem: aiProvider.filterItem && ((input) => {
+          ledger.recordCall("item_filter");
+          return aiProvider.filterItem!(input);
+        }),
         async understandItem(inputText, metadata) {
-          ledger.recordCall("item_understanding", options?.understandItemEstimated ?? true);
-          return aiProvider.understandItem(inputText, metadata);
+          // Legacy/custom providers count a logical call by default. An audited
+          // provider takes over accounting until its first real dispatch.
+          let billable = true;
+          try {
+            return await aiProvider.understandItem(inputText, {
+              ...metadata,
+              onBillableCall(value) {
+                billable = value;
+                metadata.onBillableCall?.(value);
+              },
+            });
+          } finally {
+            if (billable) ledger.recordCall("item_understanding", options?.understandItemEstimated ?? true);
+          }
         },
         async summarizeCluster(inputText, metadata) {
           ledger.recordCall("cluster_summary", options?.summarizeClusterEstimated ?? true);

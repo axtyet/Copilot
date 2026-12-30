@@ -40,8 +40,11 @@ function loadSchemaSql() {
   return readFileSync(prebuiltSchemaSqlPath, "utf8");
 }
 
+const pipelineIndexes = /^CREATE INDEX "(?:items_(?:moderationStatus|aggregationParseStatus)_updatedAt|background_task_runs_startedAt|cluster_decisions_kind_createdAt)_idx".*;$/gm;
+
 function makeSqliteSchemaIdempotent(sql) {
   return sql
+    .replace(pipelineIndexes, "")
     .replace(/^CREATE INDEX "content_clusters_status_latestCreatedAt_idx".*;\n?/gm, "")
     .replace(/^CREATE INDEX "content_clusters_status_earliestCreatedAt_idx".*;\n?/gm, "")
     .replace(/^CREATE INDEX "content_clusters_status_displayQualityScore_idx".*;\n?/gm, "")
@@ -57,6 +60,7 @@ function makeSqliteSchemaIdempotent(sql) {
     // its index after applyAdditiveSchemaUpgrades() so legacy volumes do not
     // fail before the column can be added.
     .replace(/^CREATE INDEX "daily_reports_currentRevisionId_idx".*;\n?/gm, "")
+    .replace(/^CREATE INDEX "ai_request_receipts_taskRunId_stepId_logicalCallSlot_status_idx".*;\n?/gm, "")
     .replace(/^CREATE TABLE /gm, "CREATE TABLE IF NOT EXISTS ")
     .replace(/^CREATE UNIQUE INDEX /gm, "CREATE UNIQUE INDEX IF NOT EXISTS ")
     .replace(/^CREATE INDEX /gm, "CREATE INDEX IF NOT EXISTS ");
@@ -718,6 +722,7 @@ function applyAdditiveSchemaUpgrades() {
   addColumnIfMissing("items", "processingAttemptCount", "INTEGER NOT NULL DEFAULT 0");
   addColumnIfMissing("items", "nextProcessingRetryAt", "DATETIME");
   addColumnIfMissing("items", "lastProcessingError", "TEXT");
+  addColumnIfMissing("items", "interestFilterJson", "TEXT");
   addColumnIfMissing("items", "publishedAtKnown", "BOOLEAN NOT NULL DEFAULT true");
 
   addColumnIfMissing("prompt_configs", "templateJson", "TEXT");
@@ -734,6 +739,18 @@ function applyAdditiveSchemaUpgrades() {
   addColumnIfMissing("task_schedules", "dailyReportPlanningBatchSize", "INTEGER");
   addColumnIfMissing("task_schedules", "dailyReportRecentTopicLookbackDays", "INTEGER NOT NULL DEFAULT 7");
   addColumnIfMissing("background_task_runs", "pipelineCheckpointJson", "TEXT");
+  if (tableExists("ai_request_receipts")) {
+    addColumnIfMissing("ai_request_receipts", "logicalCallSlot", "TEXT");
+    addColumnIfMissing("ai_request_receipts", "reuseFingerprint", "TEXT");
+    addColumnIfMissing("ai_request_receipts", "stepAttempt", "INTEGER");
+    addColumnIfMissing("ai_request_receipts", "eligibleAttempt", "INTEGER");
+    addColumnIfMissing("ai_request_receipts", "claimedAttempt", "INTEGER");
+    addColumnIfMissing("ai_request_receipts", "responseDigest", "TEXT");
+    addColumnIfMissing("ai_request_receipts", "parseSucceeded", "BOOLEAN");
+    runSqlite([dbPath], {
+      input: 'CREATE INDEX IF NOT EXISTS "ai_request_receipts_taskRunId_stepId_logicalCallSlot_status_idx" ON "ai_request_receipts"("taskRunId", "stepId", "logicalCallSlot", "status");\n',
+    });
+  }
   addColumnIfMissing("prompt_configs", "templateMigrationAuditJson", "TEXT");
   addColumnIfMissing("daily_reports", "currentRevisionId", "TEXT");
   // Both daily_quality tables and their indexes are additive in the idempotent
@@ -1063,13 +1080,20 @@ try {
     || (tableExists("content_clusters") && tableColumnExists("content_clusters", "feedTagsJson"))
   );
 
-  const sql = `${sqliteRuntimePragmas}\n${makeSqliteSchemaIdempotent(loadSchemaSql())}\n${sqliteRuntimePragmas}\n`;
+  const schema = loadSchemaSql();
+  const sql = `${sqliteRuntimePragmas}\n${makeSqliteSchemaIdempotent(schema)}\n${sqliteRuntimePragmas}\n`;
   runSqlite([dbPath], {
     input: sql,
   });
   dropLegacyCuratorPreferenceTables();
   dropClusterDecisionPromptHashColumn();
   applyAdditiveSchemaUpgrades();
+  const deferred = schema.match(pipelineIndexes) ?? [];
+  if (deferred.length) {
+    runSqlite([dbPath], {
+      input: deferred.join("\n").replace(/^CREATE INDEX /gm, "CREATE INDEX IF NOT EXISTS "),
+    });
+  }
   migrateProcessingWindowDays();
   if (shouldBackfillEntities) {
     applyEntityItemBackfill();

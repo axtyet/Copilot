@@ -1,10 +1,10 @@
+import { DEFAULT_ITEM_UNDERSTANDING_PROMPT, PREVIOUS_UNDERSTANDING_PROTOCOL } from "@/config/item-understanding";
 import { JSDOM } from "jsdom";
 import { PromptConfigType } from "@prisma/client";
 
 import {
   DEFAULT_CLUSTER_MERGE_PROMPT,
   DEFAULT_ENTITY_ALIAS_CHECK_PROMPT,
-  DEFAULT_ITEM_UNDERSTANDING_PROMPT,
   LEGACY_DEFAULT_CLUSTER_MERGE_PROMPT,
   LEGACY_DEFAULT_ITEM_UNDERSTANDING_PROMPT,
   PREVIOUS_DEFAULT_CLUSTER_MERGE_PROMPT,
@@ -24,8 +24,8 @@ import {
 import {
   getAiTaskContract,
   isLegacyDefaultAiUserInstruction,
-  normalizeAiUserInstruction,
-} from "@/lib/ai/contracts";
+} from "@/lib/ai/configured-contracts";
+import { normalizeAiUserInstruction } from "@/lib/ai/contracts";
 import { ensureEventTypesRegistrySeeded } from "@/lib/event-types/registry";
 import { prisma } from "@/lib/db";
 import {
@@ -41,7 +41,7 @@ import { getDefaultPromptConfigName, getDefaultPromptSampling, getDefaultPromptT
 import type {
   AdminModelApiConfig,
   AdminPromptConfig,
-  PromptConfigType as PromptConfigTypeValue,
+  ConfigurablePromptType as PromptConfigTypeValue,
   ResolvedSourceMetadata,
 } from "@/lib/settings/types";
 import { normalizeKeyword, normalizeText, normalizeUrl } from "@/lib/utils/text";
@@ -581,6 +581,9 @@ export async function validatePromptConfigInput(
   if (!normalizeText(input.name)) {
     throw new Error("请填写提示词配置名称。");
   }
+  if (input.type === "item_filter" && input.isEnabled && !normalizeAiUserInstruction(input.userPrompt ?? input.prompt ?? "")) {
+    throw new Error("请填写关注范围。");
+  }
   validateClusterMergePromptProtocol(input);
 
   if (input.temperature != null && (input.temperature < 0 || input.temperature > 2)) {
@@ -616,7 +619,7 @@ export async function validatePromptConfigInput(
       },
     });
 
-    if (existingDefault && !input.isEnabled && input.type !== PromptConfigType.daily_report_review) {
+    if (existingDefault && !input.isEnabled && input.type !== PromptConfigType.daily_report_review && input.type !== PromptConfigType.item_filter) {
       throw new Error("默认提示词配置不能被保存为禁用状态。");
     }
   }
@@ -666,6 +669,8 @@ async function deleteRemovedPromptConfigTypes() {
 
 function resolveSystemPromptByType(type: PromptConfigType, fileConfig: RuntimeConfig): string {
   switch (type) {
+    case PromptConfigType.item_filter:
+      return getAiTaskContract(type).systemPrompt;
     case PromptConfigType.item_understanding:
       return fileConfig.prompts.itemUnderstanding;
     case PromptConfigType.cluster_summary:
@@ -898,7 +903,7 @@ async function upgradePreviousDefaultItemUnderstandingPrompt() {
     where: {
       type: PromptConfigType.item_understanding,
       isDefault: true,
-      systemPrompt: { in: PREVIOUS_DEFAULT_ITEM_UNDERSTANDING_PROMPT_VARIANTS },
+      systemPrompt: { in: [PREVIOUS_UNDERSTANDING_PROTOCOL, ...PREVIOUS_DEFAULT_ITEM_UNDERSTANDING_PROMPT_VARIANTS] },
     },
     data: {
       systemPrompt: DEFAULT_ITEM_UNDERSTANDING_PROMPT,

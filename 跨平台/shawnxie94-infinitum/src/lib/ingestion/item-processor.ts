@@ -17,14 +17,23 @@ import {
 import { shouldTranslateTitle, stripHtmlTags } from "@/lib/feed/presentation";
 import { shouldSkipJinaForUrl } from "@/lib/ingestion/article";
 import { buildDedupeKeys, shouldFetchFullText } from "@/lib/ingestion/dedupe";
+import { startInterestFilter } from "./interest-filter";
 import { evaluateRuleFilter } from "@/lib/ingestion/filtering";
 import {
   evaluateStaleContent,
   STALE_CONTENT_MODERATION_REASON,
 } from "@/lib/ingestion/staleness";
-import { buildItemUnderstandingInput } from "@/lib/ingestion/content-input";
 import {
-  classifyItemProcessingRecoveryReasons,
+  articleEvidence,
+  buildItemUnderstandingInput,
+  hasUsableUnderstanding,
+  MISSING_ARTICLE_BODY,
+  UNDERSTANDING_BLOCKED,
+  UNDERSTANDING_FAILED,
+  understandingFailure,
+} from "@/lib/ingestion/content-input";
+import { classifyItemProcessingRecoveryReasons } from "@/lib/items/processing-recovery";
+import {
   clearItemProcessingRetryState,
   degradeExhaustedAggregationItem,
   scheduleItemProcessingRetry,
@@ -279,12 +288,9 @@ function isCompletedExistingItem(existing?: {
     return false;
   }
 
+  if (existing.status === "filtered") return true;
   if (hasRetriableAggregationParse(existing)) {
     return false;
-  }
-
-  if (existing.status === "filtered") {
-    return true;
   }
 
   return existing.status === "processed" && hasSucceededSummary(existing) && hasSucceededAnalysis(existing);
@@ -298,7 +304,12 @@ export function canReuseExistingByUrl(
     existing &&
       lookup &&
       existing.urlHash === lookup.dedupeKeys.urlHash &&
-      isCompletedExistingItem(existing),
+      (isCompletedExistingItem(existing) ||
+        existing.errorMessage?.startsWith(UNDERSTANDING_BLOCKED) ||
+        (existing.status === "failed" && existing.errorMessage?.startsWith(UNDERSTANDING_FAILED)) ||
+        (existing.status === "failed" && existing.errorMessage === MISSING_ARTICLE_BODY &&
+          existing.originalTitle === lookup.originalTitle && existing.rssContent === lookup.rssContent &&
+          existing.rssExcerpt === lookup.rssExcerpt)),
   );
 }
 
@@ -472,7 +483,7 @@ export async function processFeedItem({
       invalidateFeedCache();
     }
   };
-  const contentForFullTextDecision = fullText || rssContent || rssExcerpt || "";
+  const contentForFullTextDecision = articleEvidence(fullText) || articleEvidence(rssContent) || articleEvidence(rssExcerpt);
   const canReuseExistingByUrlResult = Boolean(
     canReuseExistingByUrl(existing, lookup),
   );
@@ -570,11 +581,23 @@ export async function processFeedItem({
     };
   }
 
-  const shouldFetchBecauseContentIsShort = shouldFetchFullText(contentForFullTextDecision, fullTextFetchThreshold);
+  let unusableBody = Boolean(fullText && !articleEvidence(fullText));
+  if (unusableBody) fullText = null;
+  const interest = aiParsingEnabled && aiProvider.filterItem && !existing?.restoredByAdminAt &&
+    existing?.moderationStatus !== "restored" && !hasActiveSplitChildren
+    ? await startInterestFilter({
+        run: aiProvider.filterItem, policyHash: aiProvider.filterPolicyHash,
+        item, title: originalTitle, source: sourceName, rssContent, rssExcerpt, fullText,
+        threshold: fullTextFetchThreshold, checkpoint: existing?.interestFilterJson, signal,
+      })
+    : null;
+  signal?.throwIfAborted();
+  const fetchForEvidence = interest?.needsEvidence && fullTextFetchThreshold > 0;
   const shouldFetchBecauseRssHtml =
     contentExtraction.jinaEnabled &&
     !shouldSkipJinaForUrl(originalUrl) &&
     looksLikeHtmlContent(rssContent);
+  const fetchForUnderstanding = shouldFetchBecauseRssHtml || shouldFetchFullText(contentForFullTextDecision, fullTextFetchThreshold);
   const fullTextFetchReason = shouldFetchBecauseRssHtml ? "rss_html" as const : "short_content" as const;
   let fullTextFetchAttempted = false;
   const fullTextFetchMetrics = {
@@ -583,7 +606,22 @@ export async function processFeedItem({
     used: null as "local" | "jina" | null,
   };
 
-  if (!fullText && (shouldFetchBecauseContentIsShort || shouldFetchBecauseRssHtml)) {
+  async function saveCheckpoint(interestFilterJson?: string) {
+    const checkpoint = await prisma.item.upsert({
+      where: { urlHash: dedupeKeys.urlHash },
+      create: {
+        sourceId, originalUrl, canonicalUrl: dedupeKeys.canonicalUrl, urlHash: dedupeKeys.urlHash,
+        originalTitle, author, publishedAt: resolvedPublishedAt.value, publishedAtKnown: resolvedPublishedAt.known,
+        rssExcerpt, rssContent, fullText, interestFilterJson, status: fullText ? "fetched" : "new",
+      },
+      update: { fullText, interestFilterJson },
+      select: { id: true },
+    });
+    storedItemId = checkpoint.id;
+  }
+
+  // Share one attempt even when screening gets no usable text.
+  if (!interest?.rejected && !fullText && (fetchForEvidence || fetchForUnderstanding)) {
     fullTextFetchAttempted = true;
     const fetchStartedAt = Date.now();
     try {
@@ -596,38 +634,17 @@ export async function processFeedItem({
       };
       const fetchedFullText = await articleFetcher(originalUrl, fetchContext);
       addElapsed(timings, "fullTextFetchMs", fetchStartedAt);
-      fullText = fetchedFullText;
+      fullText = articleEvidence(fetchedFullText) ? fetchedFullText : null;
+      unusableBody ||= Boolean(fetchedFullText && !fullText);
       status = "fetched";
-      fullTextFetched = Boolean(fetchedFullText && fetchedFullText.trim());
+      fullTextFetched = Boolean(fullText);
     } catch (error) {
       addElapsed(timings, "fullTextFetchMs", fetchStartedAt);
       if (signal?.aborted) throw error;
       appendIssue(issues, error, "Unknown article fetch error");
     }
-    if (fullTextFetched && fullText) {
-        // Persist before invoking AI: a later cancellation or worker crash must
-        // not force another network fetch for text already retrieved.
-        const checkpoint = await prisma.item.upsert({
-          where: { urlHash: dedupeKeys.urlHash },
-          create: {
-            sourceId,
-            originalUrl,
-            canonicalUrl: dedupeKeys.canonicalUrl,
-            urlHash: dedupeKeys.urlHash,
-            originalTitle,
-            author,
-            publishedAt: resolvedPublishedAt.value,
-            publishedAtKnown: resolvedPublishedAt.known,
-            rssExcerpt,
-            rssContent,
-            fullText,
-            status: "fetched",
-          },
-          update: { fullText },
-          select: { id: true },
-        });
-        storedItemId = checkpoint.id;
-    }
+    // Save before a follow-up. Otherwise combine text and verdict in the pre-understanding checkpoint.
+    if (fullTextFetched && (!interest || interest.needsEvidence || signal?.aborted)) await saveCheckpoint();
   }
 
   signal?.throwIfAborted();
@@ -641,15 +658,33 @@ export async function processFeedItem({
   });
   addElapsed(timings, "ruleFilterMs", ruleFilterStartedAt);
 
-  if (ruleFilter.filtered) {
+  const screening = await interest?.finish(fullText, ruleFilter.filtered);
+  const interestFilterJson = screening?.json;
+  signal?.throwIfAborted();
+  const rejection = screening?.rejection;
+  if (ruleFilter.filtered || rejection) {
     status = "filtered";
     summaryStatus = "pending";
     analysisStatus = "pending";
-    filterReason = ruleFilter.reason;
+    filterReason = ruleFilter.filtered ? ruleFilter.reason : rejection ?? null;
     moderationStatus = "filtered";
-    moderationReason = "rule_filter";
-    moderationDetail = ruleFilter.detail;
+    moderationReason = ruleFilter.filtered ? "rule_filter" : rejection === "marketing" ? "marketing"
+      : rejection === "noise" ? "low_quality" : "other";
+    moderationDetail = ruleFilter.filtered ? ruleFilter.detail : rejection === "marketing" ? "条目初筛：纯营销"
+      : rejection === "noise" ? "条目初筛：主体无实质内容" : "条目初筛：不在关注范围内";
+    if (rejection) aggregationParseStatus = null;
+  } else if (!hasActiveSplitChildren && !existing?.restoredByAdminAt && !fullText &&
+      !articleEvidence(rssContent) && !articleEvidence(rssExcerpt) &&
+      (unusableBody || Boolean(rssContent || rssExcerpt) || !articleEvidence(originalTitle) ||
+        /^(?:详情|点击查看|阅读全文|无标题|untitled|read more)$/i.test(originalTitle))) {
+    status = "failed";
+    summaryStatus = analysisStatus = "failed";
+    summaryFailed = analysisFailed = true;
+    issues.splice(0, issues.length, MISSING_ARTICLE_BODY);
   } else if (aiParsingEnabled) {
+    if (interestFilterJson && (interestFilterJson !== existing?.interestFilterJson || (fullTextFetched && !interest?.needsEvidence))) {
+      await saveCheckpoint(interestFilterJson);
+    }
     signal?.throwIfAborted();
     const translateTitle = shouldTranslateTitle(originalTitle);
     const understandingInput = buildItemUnderstandingInput({
@@ -660,8 +695,10 @@ export async function processFeedItem({
     });
     const understandingStartedAt = Date.now();
 
+    let receivedUnderstanding = false;
     try {
       const understanding = await aiProvider.understandItem(understandingInput, {
+        urlHash: dedupeKeys.urlHash,
         title: originalTitle,
         sourceName,
         author,
@@ -669,6 +706,9 @@ export async function processFeedItem({
         publishedAt: resolvedPublishedAt.value.toISOString().slice(0, 10),
         translateTitle,
       });
+      signal?.throwIfAborted();
+      if (!hasUsableUnderstanding(understanding)) throw new Error("无有效摘要或分析");
+      receivedUnderstanding = true;
       addElapsed(timings, "analysisMs", understandingStartedAt);
 
       summaryText = understanding.diagnostics.summaryValid
@@ -682,9 +722,6 @@ export async function processFeedItem({
         if (translateTitle) {
           translatedTitle = understanding.translatedTitle?.trim() || originalTitle;
         }
-        moderationStatus = understanding.moderationStatus === "restored" ? "allowed" : understanding.moderationStatus;
-        moderationReason = understanding.moderationReason;
-        moderationDetail = understanding.moderationDetail;
         qualityScore = understanding.qualityScore;
         qualityRationale = understanding.qualityRationale;
         eventSignature = understanding.eventSignature;
@@ -746,7 +783,7 @@ export async function processFeedItem({
         const events = understanding.aggregation.events;
         const preUpsertStartedAt = Date.now();
         const preUpsert = await upsertItem(
-          { id: existing?.id, urlHash: dedupeKeys.urlHash },
+          { id: storedItemId ?? undefined, urlHash: dedupeKeys.urlHash },
           {
             sourceId,
             originalUrl,
@@ -834,9 +871,27 @@ export async function processFeedItem({
     } catch (error) {
       addElapsed(timings, "analysisMs", understandingStartedAt);
       if (signal?.aborted) throw error;
-      appendIssue(issues, error, "Unknown item understanding error");
+      if (!receivedUnderstanding) {
+        const diagnosis = understandingFailure(error);
+        issues.unshift(diagnosis);
+        // A failed refresh must not replace an earlier result, detach its
+        // cluster, or re-evaluate live split children.
+        if (existing && (hasActiveSplitChildren || existing.restoredByAdminAt ||
+            existing.moderationStatus === "restored" || hasSucceededSummary(existing) || hasSucceededAnalysis(existing))) {
+          const retained = await prisma.item.update({
+            where: { id: existing.id },
+            data: { errorMessage: issues.join(" | ") },
+          });
+          return {
+            id: retained.id, status: retained.status, isNew, fullTextFetched, errorMessage: retained.errorMessage,
+            metrics: { summaryFailed: true, analysisFailed: true, timings: finalizeTimings() },
+          };
+        }
+      } else {
+        appendIssue(issues, error, "Unknown item understanding error");
+      }
       summaryStatus = "failed";
-      summaryText = existing?.summaryText ?? buildFallbackSummary(rssExcerpt);
+      summaryText = receivedUnderstanding ? existing?.summaryText ?? buildFallbackSummary(rssExcerpt) : null;
       summaryFailed = true;
       analysisStatus = "failed";
       analysisFailed = true;
@@ -849,7 +904,7 @@ export async function processFeedItem({
       }
     }
 
-    status = moderationStatus === "filtered" ? "filtered" : "processed";
+    status = moderationStatus === "filtered" ? "filtered" : receivedUnderstanding ? "processed" : "failed";
   } else {
     if (shouldTranslateTitle(originalTitle)) {
       translatedTitle = originalTitle;
@@ -858,9 +913,11 @@ export async function processFeedItem({
     summaryText = buildFallbackSummary(rssExcerpt);
     summaryStatus = "pending";
     analysisStatus = "pending";
-    moderationStatus = "allowed";
-    moderationReason = null;
-    moderationDetail = null;
+    if (moderationStatus !== "restored") {
+      moderationStatus = "allowed";
+      moderationReason = null;
+      moderationDetail = null;
+    }
     qualityScore = 50;
     qualityRationale = "AI parsing disabled for this source";
     eventSignature = null;
@@ -894,6 +951,7 @@ export async function processFeedItem({
       summaryStatus,
       analysisStatus,
       filterReason,
+      interestFilterJson,
       moderationStatus,
       moderationReason,
       moderationDetail,
@@ -909,8 +967,8 @@ export async function processFeedItem({
       aggregationCheckedAt,
       aggregationParseStatus,
       aiProcessedAt: analysisStatus === "succeeded" ? new Date() : null,
-      clusterId: moderationStatus === "filtered" || isAggregation ? null : existing?.clusterId ?? null,
-      manualClusterAssignedAt: moderationStatus === "filtered" || isAggregation ? null : existing?.manualClusterAssignedAt ?? null,
+      clusterId: status !== "processed" || isAggregation ? null : existing?.clusterId ?? null,
+      manualClusterAssignedAt: status !== "processed" || isAggregation ? null : existing?.manualClusterAssignedAt ?? null,
       errorMessage: issues.length > 0 ? issues.join(" | ") : null,
     },
   );
@@ -929,7 +987,7 @@ export async function processFeedItem({
   }
 
   let affectedClusterId: string | null = null;
-  if (moderationStatus === "filtered" || isAggregation) {
+  if (status !== "processed" || isAggregation) {
     if (existing?.clusterId) {
       affectedClusterId = existing.clusterId;
     }
@@ -949,7 +1007,7 @@ export async function processFeedItem({
     }
   }
 
-  if (moderationStatus !== "filtered" && !isAggregation && (!existing?.manualClusterAssignedAt || !stored.clusterId || !affectedClusterId)) {
+  if (status === "processed" && moderationStatus !== "filtered" && !isAggregation && (!existing?.manualClusterAssignedAt || !stored.clusterId || !affectedClusterId)) {
     if (existing?.manualClusterAssignedAt && stored.clusterId) {
       await prisma.item.update({
         where: { id: stored.id },
@@ -1062,7 +1120,7 @@ export async function processFeedItem({
       aggregationEventCount,
       analysisCompleted,
       analysisFailed,
-      analysisFiltered: analysisCompleted && moderationStatus === "filtered",
+      analysisFiltered: Boolean(screening?.rejection) || (analysisCompleted && moderationStatus === "filtered"),
       updatedExisting: !isNew && moderationStatus !== "filtered",
       fullTextFetchAttempted,
       fullTextFetchReason: fullTextFetchAttempted ? fullTextFetchReason : undefined,

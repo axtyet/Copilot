@@ -112,8 +112,8 @@ final class SourceManualOrderTests: XCTestCase {
         let (database, cleanup) = try makeTempDatabase(prefix: "manual-order-upsert")
         defer { cleanup() }
         let repository = SQLiteSourceRepository(database: database)
-        _ = try await repository.upsert(makeStoredSource(alias: "a", rawJSON: "{}"))
-        _ = try await repository.upsert(makeStoredSource(alias: "b", rawJSON: "{}"))
+        _ = try await repository.upsert(makeStoredSource(alias: "a", rawJSON: legadoRawJSON(alias: "a")))
+        _ = try await repository.upsert(makeStoredSource(alias: "b", rawJSON: legadoRawJSON(alias: "b")))
         // 未建立手动顺序时新源保持 0（旧显示不变）。
         var summaries = try await repository.fetchSummaries()
         XCTAssertEqual(summaries.map(\.customOrder), [0, 0])
@@ -121,21 +121,21 @@ final class SourceManualOrderTests: XCTestCase {
         try await repository.updateCustomOrders([("b", 10), ("a", 20)])
         // 覆盖导入带不同 customOrder：保留已有手动顺序，不被文件冲掉。
         _ = try await repository.upsert(makeStoredSource(
-            alias: "a", rawJSON: #"{"customOrder":1}"#
+            alias: "a", rawJSON: legadoRawJSON(alias: "a", customOrder: 1)
         ))
         summaries = try await repository.fetchSummaries()
         XCTAssertEqual(summaries.map(\.alias), ["b", "a"])
         XCTAssertEqual(summaries.map(\.customOrder), [10, 20])
 
         // 已建立手动顺序后新导入无 customOrder 的源追加末尾。
-        _ = try await repository.upsert(makeStoredSource(alias: "c", rawJSON: "{}"))
+        _ = try await repository.upsert(makeStoredSource(alias: "c", rawJSON: legadoRawJSON(alias: "c")))
         summaries = try await repository.fetchSummaries()
         XCTAssertEqual(summaries.map(\.alias), ["b", "a", "c"])
         XCTAssertEqual(summaries.last?.customOrder, 30)
 
         // 新源显式带 customOrder（阅读导出再导入）：沿用文件值。
         _ = try await repository.upsert(makeStoredSource(
-            alias: "d", rawJSON: #"{"customOrder":15}"#
+            alias: "d", rawJSON: legadoRawJSON(alias: "d", customOrder: 15)
         ))
         summaries = try await repository.fetchSummaries()
         XCTAssertEqual(summaries.map(\.alias), ["b", "d", "a", "c"])
@@ -291,6 +291,14 @@ final class SourceManualOrderTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// 真实导入的 raw_json 是合法 Legado 书源（至少含 bookSourceName/bookSourceUrl）。
+    /// 覆盖导入时仓储要先解码旧行才能保留其 `custom_order`/`enable`，`{}` 这类占位
+    /// JSON 解不出来，旧行会被当成新源。
+    private func legadoRawJSON(alias: String, customOrder: Int? = nil) -> String {
+        let order = customOrder.map { #","customOrder":\#($0)"# } ?? ""
+        return #"{"bookSourceName":"\#(alias)","bookSourceUrl":"https://\#(alias).example"\#(order)}"#
+    }
 
     private func makeSummary(alias: String, weight: Int = 0, customOrder: Int = 0) -> SourceSummary {
         var summary = SourceSummary(makeStoredSource(alias: alias, rawJSON: "{}", weight: weight))

@@ -1,4 +1,6 @@
+import type { Prisma } from "@prisma/client";
 import {
+  ITEM_PROCESSING_RECOVERY_BASE_DELAY_MS,
   ITEM_PROCESSING_RECOVERY_BATCH_SIZE,
   ITEM_PROCESSING_RECOVERY_LOOKBACK_MS,
   ITEM_PROCESSING_RECOVERY_MAX_ATTEMPTS,
@@ -6,10 +8,24 @@ import {
 import { RETRIABLE_AGGREGATION_PARSE_STATUSES } from "@/lib/aggregation/status";
 import { prisma } from "@/lib/db";
 import {
-  classifyItemProcessingRecoveryReasons,
+  classifyItemProcessingRecoveryReasons as classifyProcessedItem,
   type ItemProcessingRecoveryReason,
 } from "@/lib/items/processing-state";
-import { enqueueTaskRun } from "@/lib/tasks/service";
+import { RecoveryQueueBusyError } from "@/lib/tasks/repository";
+import { enqueueRecoveryTaskRunIfIdle } from "@/lib/tasks/service";
+import { UNDERSTANDING_FAILED, UNDERSTANDING_BLOCKED } from "@/lib/ingestion/content-input";
+
+export function classifyItemProcessingRecoveryReasons(
+  item: Parameters<typeof classifyProcessedItem>[0] & { errorMessage?: string | null },
+): ItemProcessingRecoveryReason[] {
+  if (item.errorMessage?.startsWith(UNDERSTANDING_BLOCKED)) return [];
+  if (item.status === "failed" && item.errorMessage?.startsWith(UNDERSTANDING_FAILED) &&
+      item.moderationStatus === "allowed" && item.source?.aiParsingEnabled && !item.hasActiveSplitChildren) {
+    // Never degrade a failed first understanding into a regular aggregation.
+    return ["summary_failed", "analysis_failed"];
+  }
+  return classifyProcessedItem(item);
+}
 
 export type RecoveryCandidate = {
   id: string;
@@ -34,43 +50,35 @@ export type RecoveryCandidate = {
   reasons: ItemProcessingRecoveryReason[];
 };
 
-export async function listRecoveryCandidates(now: Date): Promise<RecoveryCandidate[]> {
-  const since = new Date(now.getTime() - ITEM_PROCESSING_RECOVERY_LOOKBACK_MS);
-  const rows = await prisma.item.findMany({
-    where: {
-      status: "processed",
-      moderationStatus: { in: ["allowed", "restored"] },
-      parentItemId: null,
-      updatedAt: { gte: since },
-      processingAttemptCount: { lt: ITEM_PROCESSING_RECOVERY_MAX_ATTEMPTS },
+export const recoveryBaseWhere = {
+  moderationStatus: { in: ["allowed", "restored"] },
+  parentItemId: null,
+  AND: [
+    { OR: [
+      { status: "processed" },
+      { status: "failed", errorMessage: { startsWith: UNDERSTANDING_FAILED } },
+    ] },
+    {
       OR: [
-        { nextProcessingRetryAt: null },
-        { nextProcessingRetryAt: { lte: now } },
-      ],
-      AND: [
+        { summaryStatus: "failed" },
+        { analysisStatus: "failed" },
         {
-          OR: [
-            { summaryStatus: "failed" },
-            { analysisStatus: "failed" },
+          aggregationParseStatus: {
+            in: [...RETRIABLE_AGGREGATION_PARSE_STATUSES],
+          },
+        },
+        {
+          AND: [
+            { analysisStatus: "succeeded" },
+            { isAggregation: false },
             {
-              aggregationParseStatus: {
-                in: [...RETRIABLE_AGGREGATION_PARSE_STATUSES],
-              },
-            },
-            {
-              AND: [
-                { analysisStatus: "succeeded" },
-                { isAggregation: false },
+              OR: [
+                { eventSubject: null },
+                { eventObject: null },
                 {
-                  OR: [
-                    { eventSubject: null },
-                    { eventObject: null },
-                    {
-                      AND: [
-                        { eventAction: null },
-                        { eventType: null },
-                      ],
-                    },
+                  AND: [
+                    { eventAction: null },
+                    { eventType: null },
                   ],
                 },
               ],
@@ -78,43 +86,60 @@ export async function listRecoveryCandidates(now: Date): Promise<RecoveryCandida
           ],
         },
       ],
-      source: {
-        is: {
-          enabled: true,
-          aiParsingEnabled: true,
-        },
-      },
     },
+  ],
+  source: {
+    is: {
+      enabled: true,
+      aiParsingEnabled: true,
+    },
+  },
+} satisfies Prisma.ItemWhereInput;
+
+export const recoverySelect = {
+  id: true,
+  status: true,
+  errorMessage: true,
+  moderationStatus: true,
+  isAggregation: true,
+  aggregationParseStatus: true,
+  processingAttemptCount: true,
+  nextProcessingRetryAt: true,
+  summaryStatus: true,
+  analysisStatus: true,
+  eventType: true,
+  eventSubject: true,
+  eventAction: true,
+  eventObject: true,
+  eventDate: true,
+  _count: {
     select: {
-      id: true,
-      originalTitle: true,
-      clusterId: true,
-      status: true,
-      moderationStatus: true,
-      isAggregation: true,
-      aggregationParseStatus: true,
-      processingAttemptCount: true,
-      nextProcessingRetryAt: true,
-      summaryStatus: true,
-      analysisStatus: true,
-      eventType: true,
-      eventSubject: true,
-      eventAction: true,
-      eventObject: true,
-      eventDate: true,
-      _count: {
-        select: {
-          aggregationSplitChildren: true,
-        },
-      },
-      source: {
-        select: {
-          aiParsingEnabled: true,
-          aggregationDetectionEnabled: true,
-          aggregationEnabled: true,
-        },
-      },
+      aggregationSplitChildren: true,
     },
+  },
+  source: {
+    select: {
+      aiParsingEnabled: true,
+      aggregationDetectionEnabled: true,
+      aggregationEnabled: true,
+    },
+  },
+} satisfies Prisma.ItemSelect;
+
+export async function listRecoveryCandidates(now: Date): Promise<RecoveryCandidate[]> {
+  const since = new Date(now.getTime() - ITEM_PROCESSING_RECOVERY_LOOKBACK_MS);
+  const rows = await prisma.item.findMany({
+    where: {
+      ...recoveryBaseWhere,
+      NOT: { AND: [{ errorMessage: { not: null } }, { errorMessage: { startsWith: UNDERSTANDING_BLOCKED } }] },
+      updatedAt: { gte: since },
+      processingAttemptCount: { lt: ITEM_PROCESSING_RECOVERY_MAX_ATTEMPTS },
+      OR: [
+        { nextProcessingRetryAt: null },
+        { nextProcessingRetryAt: { lte: now } },
+      ],
+    },
+    select: { ...recoverySelect, originalTitle: true, clusterId: true },
     orderBy: [
       { updatedAt: "desc" },
       { nextProcessingRetryAt: "asc" },
@@ -138,37 +163,47 @@ export async function listRecoveryCandidates(now: Date): Promise<RecoveryCandida
     .slice(0, ITEM_PROCESSING_RECOVERY_BATCH_SIZE);
 }
 
-/**
- * Enqueue recovery only when explicitly needed.
- * Prefer calling with force=true after ingestion already observed recoverable failures,
- * so we do not scan candidates on every worker loop tick.
- */
-export async function enqueueItemProcessingRecoveryTask(input?: {
+type RecoveryRequest = {
   triggerType?: "scheduled" | "manual" | "admin_action";
   force?: boolean;
   now?: Date;
-}) {
-  const activeTaskCount = await prisma.backgroundTaskRun.count({
-    where: {
-      kind: "item_processing_recovery",
-      status: { in: ["queued", "running"] },
-    },
-  });
+};
 
-  if (activeTaskCount > 0) {
-    return null;
+async function enqueueRecovery({ triggerType = "manual", force, now = new Date() }: RecoveryRequest) {
+  if (!force && (await listRecoveryCandidates(now)).length === 0) return null;
+  return enqueueRecoveryTaskRunIfIdle(triggerType);
+}
+
+const DUE_RECOVERY_INTERVAL_MS = ITEM_PROCESSING_RECOVERY_BASE_DELAY_MS / 3;
+let lastCheckAt: number | undefined;
+let inFlight: ReturnType<typeof enqueueRecovery> | undefined;
+
+// Only automatic due scans share the throttle. Force skips candidate selection,
+// never the database check for an existing queued or running task.
+export function enqueueItemProcessingRecoveryTask(input: RecoveryRequest = {}) {
+  if (input.triggerType !== "scheduled") return enqueueRecovery(input);
+  if (input.force) return enqueueRecovery(input).catch(handleQueueContention);
+  if (inFlight) return inFlight;
+
+  const now = input.now ?? new Date();
+  const timestamp = now.getTime();
+  if (lastCheckAt !== undefined && timestamp >= lastCheckAt && timestamp - lastCheckAt < DUE_RECOVERY_INTERVAL_MS) {
+    return Promise.resolve(null);
   }
 
-  if (!input?.force) {
-    const candidates = await listRecoveryCandidates(input?.now ?? new Date());
-    if (candidates.length === 0) {
-      return null;
-    }
-  }
+  inFlight = enqueueRecovery({ ...input, now })
+    .then((run) => {
+      lastCheckAt = timestamp;
+      return run;
+    })
+    .catch(handleQueueContention)
+    .finally(() => {
+      inFlight = undefined;
+    });
+  return inFlight;
+}
 
-  return enqueueTaskRun({
-    kind: "item_processing_recovery",
-    triggerType: input?.triggerType ?? "manual",
-    label: "抓取失败补偿",
-  });
+function handleQueueContention(error: unknown) {
+  if (error instanceof RecoveryQueueBusyError) return null;
+  throw error;
 }
