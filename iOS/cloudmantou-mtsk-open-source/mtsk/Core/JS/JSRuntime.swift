@@ -148,40 +148,8 @@ protocol JSRuntimeDiagnosticObserver: AnyObject, Sendable {
     func recordEvent(_ event: JSRuntimeDiagnosticEvent)
 }
 
-/// Cancellation can arrive before the continuation is installed or while its
-/// DispatchQueue work is still waiting for a realm. Never terminate a running VM.
-final class JSRuntimeEvaluationCancellation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-    private var action: (() -> Void)?
-
-    var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
-    }
-
-    func install(_ action: @escaping () -> Void) {
-        lock.lock()
-        let shouldCancel = cancelled
-        if !shouldCancel { self.action = action }
-        lock.unlock()
-        if shouldCancel { action() }
-    }
-
-    func cancel() {
-        lock.lock()
-        cancelled = true
-        let action = action
-        self.action = nil
-        lock.unlock()
-        action?()
-    }
-
-    func checkCancellation() throws {
-        if isCancelled { throw CancellationError() }
-    }
-}
+/// 复用 `ScriptExecutionCancellation` 作为异步求值取消令牌。
+typealias JSRuntimeEvaluationCancellation = ScriptExecutionCancellation
 
 /// Immutable caller deadline for one async evaluate() task. Checked at
 /// worker start, after realm-lock acquisition, before evaluateScript, and
@@ -223,8 +191,7 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
     /// options.
     private let lowLevelHTTPBridgeHandler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
     private let logHandler: ((String) -> Void)?
-    private let asyncExecutionQueue = DispatchQueue(label: "mtsk.js.runtime.async", attributes: .concurrent)
-    private let sourceBrowserVerificationGate = DispatchSemaphore(value: 1)
+    private let verificationCoordinator: SourceBrowserVerificationCoordinator
     private let stateLock = NSRecursiveLock()
     private let httpCallbackQueue: OperationQueue = {
         let queue = OperationQueue()
@@ -564,46 +531,6 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
         }
     }
 
-    private final class EvaluationContinuation: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<Any, Error>?
-        private var timeoutWorkItem: DispatchWorkItem?
-
-        init(_ continuation: CheckedContinuation<Any, Error>) {
-            self.continuation = continuation
-        }
-
-        func setTimeoutWorkItem(_ item: DispatchWorkItem) {
-            lock.lock()
-            let isFinished = continuation == nil
-            if !isFinished { timeoutWorkItem = item }
-            lock.unlock()
-            if isFinished { item.cancel() }
-        }
-
-        @discardableResult
-        func resume(with result: Result<Any, Error>) -> Bool {
-            lock.lock()
-            guard let continuation else {
-                lock.unlock()
-                return false
-            }
-            self.continuation = nil
-            let item = timeoutWorkItem
-            timeoutWorkItem = nil
-            lock.unlock()
-            item?.cancel()
-
-            switch result {
-            case .success(let value):
-                continuation.resume(returning: value)
-            case .failure(let error):
-                continuation.resume(throwing: error)
-            }
-            return true
-        }
-    }
-
     /// Handler for WebView JS bridge operations (java.webView, java.webViewGetOverrideUrl, etc.)
     /// This is a simple struct to hold the result of webview operations
     struct WebViewResult: Sendable {
@@ -646,46 +573,15 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
         }
     }
 
-    private struct SourceBrowserAwaitResult: Sendable {
-        let body: String?
-        let action: SourceBrowserAction
-
-        static let cancelled = SourceBrowserAwaitResult(body: nil, action: .cancel)
-    }
-
-    private final class SourceBrowserAwaitBox: @unchecked Sendable {
-        private let semaphore = DispatchSemaphore(value: 0)
-        private let lock = NSLock()
-        private var value: SourceBrowserAwaitResult?
-
-        func set(_ newValue: SourceBrowserAwaitResult) {
-            lock.lock()
-            guard value == nil else {
-                lock.unlock()
-                return
-            }
-            value = newValue
-            lock.unlock()
-            semaphore.signal()
-        }
-
-        func wait(timeout: DispatchTime) -> SourceBrowserAwaitResult? {
-            guard semaphore.wait(timeout: timeout) == .success else { return nil }
-            lock.lock()
-            defer { lock.unlock() }
-            return value
-        }
-    }
-
     private final class SourceBrowserContinuationBox: @unchecked Sendable {
         private let lock = NSLock()
-        private var continuation: CheckedContinuation<SourceBrowserAwaitResult, Never>?
+        private var continuation: CheckedContinuation<SourceBrowserVerificationOutcome, Never>?
 
-        init(_ continuation: CheckedContinuation<SourceBrowserAwaitResult, Never>) {
+        init(_ continuation: CheckedContinuation<SourceBrowserVerificationOutcome, Never>) {
             self.continuation = continuation
         }
 
-        func resume(_ result: SourceBrowserAwaitResult) {
+        func resume(_ result: SourceBrowserVerificationOutcome) {
             lock.lock()
             guard let continuation else {
                 lock.unlock()
@@ -696,6 +592,12 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
             continuation.resume(returning: result)
         }
     }
+
+    /// 前台弹窗仲裁钩子（由装配层注入）：返回 `false` 表示前台已有登录弹窗，禁止抢占呈现。
+    var canPresentVerificationBrowser: (@MainActor () -> Bool)?
+
+    /// 测试或定制容器可注入同步浏览器验证呈现器；默认使用 `SourceBrowserViewController`。
+    var verificationBrowserPresenter: (@MainActor (SourceBrowserVerificationRequest) async -> SourceBrowserVerificationOutcome)?
 
     /// Async handler for WebView JS execution - set by the app container
     var webViewHandler: (@MainActor (_ request: WebViewRequest) async -> WebViewResult)?
@@ -729,7 +631,8 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
         httpTransport: LegadoHTTPTransport? = nil,
         httpBridgeHandler: ((URLRequest, Bool, Bool) throws -> (HTTPURLResponse, Data))? = nil,
         lowLevelHTTPBridgeHandler: ((URLRequest) throws -> (HTTPURLResponse, Data))? = nil,
-        logHandler: ((String) -> Void)? = nil
+        logHandler: ((String) -> Void)? = nil,
+        verificationCoordinator: SourceBrowserVerificationCoordinator = .shared
     ) {
         self.environment = environment
         self.cryptoBridge = cryptoBridge
@@ -744,6 +647,7 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
         self.httpBridgeHandler = httpBridgeHandler
         self.lowLevelHTTPBridgeHandler = lowLevelHTTPBridgeHandler
         self.logHandler = logHandler
+        self.verificationCoordinator = verificationCoordinator
         MemoryPressureCoordinator.shared.register(self)
     }
 
@@ -783,8 +687,10 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
                     )
                 }
 
-                let evaluation = EvaluationContinuation(continuation)
-                cancellation.install { evaluation.resume(with: .failure(CancellationError())) }
+                let evaluation = ScriptAsyncCompletion<Any>(continuation)
+                cancellation.addObserver {
+                    evaluation.finish(.failure(CancellationError()))
+                }
                 let timeoutWorkItem = DispatchWorkItem {
                     if isDiag {
                         self.recordDiagnostic(
@@ -794,7 +700,9 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
                             kind: .timerCallbackStarted
                         )
                     }
-                    let didResume = evaluation.resume(with: .failure(ReaderError.jsTimeout("\(timeout)s")))
+                    let didResume = evaluation.finish(.failure(ReaderError.jsTimeout("\(timeout)s")))
+                    // 取消观察者也会尝试结束调用，先让超时结果取得完成权。
+                    if didResume { cancellation.cancel() }
                     if didResume, isDiag {
                         self.recordDiagnostic(
                             taskId: taskId,
@@ -812,7 +720,7 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
                     }
                 }
                 evaluation.setTimeoutWorkItem(timeoutWorkItem)
-                asyncExecutionQueue.async {
+                ScriptWorkerPool.shared.submit({
                     if isDiag {
                         self.recordDiagnostic(
                             taskId: taskId,
@@ -835,7 +743,7 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
                                 detail: "fastDrop:workerStart"
                             )
                         }
-                        let didResume = evaluation.resume(with: .failure(ReaderError.jsTimeout("\(timeout)s")))
+                        let didResume = evaluation.finish(.failure(ReaderError.jsTimeout("\(timeout)s")))
                         if didResume, isDiag {
                             self.recordDiagnostic(
                                 taskId: taskId,
@@ -867,7 +775,7 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
                         if taskDeadline.isExpired {
                             throw ReaderError.jsTimeout("\(timeout)s")
                         }
-                        let didResume = evaluation.resume(with: .success(value))
+                        let didResume = evaluation.finish(.success(value))
                         if isDiag {
                             if didResume {
                                 self.recordDiagnostic(
@@ -888,7 +796,7 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
                             }
                         }
                     } catch {
-                        let didResume = evaluation.resume(with: .failure(error))
+                        let didResume = evaluation.finish(.failure(error))
                         if isDiag {
                             if didResume {
                                 self.recordDiagnostic(
@@ -909,7 +817,7 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
                             }
                         }
                     }
-                }
+                }, cancellation: cancellation)
                 DispatchQueue.global(qos: .userInitiated).asyncAfter(
                     deadline: .now() + .milliseconds(Int(timeout * 1000)),
                     execute: timeoutWorkItem
@@ -933,7 +841,7 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
         // failed context leaves our registry. Drain at the evaluation boundary;
         // converted output and deliberately pooled contexts retain their owners.
         try autoreleasepool {
-            try Task.checkCancellation()
+            try ScriptWorkerPool.checkCurrentCancellation()
             return try evaluateSynchronously(
                 script: script,
                 config: config,
@@ -1678,7 +1586,7 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
 
         // Checkpoint 2: drop expired tasks right after acquiring the realm
         // lock — release the lock immediately so waiters are not blocked.
-        if Task.isCancelled || deadline?.isExpired == true || deadline?.cancellation?.isCancelled == true {
+        if ScriptWorkerPool.isCurrentExecutionCancelled || deadline?.isExpired == true || deadline?.cancellation?.isCancelled == true {
             if isDiag {
                 recordDiagnostic(
                     taskId: diagnosticTaskId ?? "worker",
@@ -1697,7 +1605,7 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
                     jsLibRealms.removeValue(forKey: realm.key)
                 }
             }
-            try Task.checkCancellation()
+            try ScriptWorkerPool.checkCurrentCancellation()
             try deadline?.checkNotExpired()
         }
 
@@ -1721,11 +1629,20 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
         }
     }
 
-    private func releaseJSLibContext(_ realm: JSLibRealm, reusable: Bool, diagnosticTaskId: String? = nil) {
+    private func releaseJSLibContext(
+        _ realm: JSLibRealm,
+        reusable: Bool,
+        restoringExceptionHandler: ((JSContext?, JSValue?) -> Void)? = nil,
+        diagnosticTaskId: String? = nil
+    ) {
         if let pooledContext = realm.pooledContext {
             let context = pooledContext.context
-            context.exceptionHandler = nil
-            context.exception = nil
+            if let restoringExceptionHandler {
+                context.exceptionHandler = restoringExceptionHandler
+                context.exception = nil
+            } else {
+                JSContextExceptionSupport.resetExceptionHandler(on: context)
+            }
             if !reusable {
                 realm.pooledContext = nil
             }
@@ -1783,10 +1700,9 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
     }
 
     private func releaseReusableContext(_ pooledContext: PooledContext, reusable: Bool) {
-        guard reusable, let cleanupFunction = pooledContext.cleanupFunction else { return }
         let context = pooledContext.context
-        context.exceptionHandler = nil
-        context.exception = nil
+        JSContextExceptionSupport.resetExceptionHandler(on: context)
+        guard reusable, let cleanupFunction = pooledContext.cleanupFunction else { return }
         let cleanupResult = cleanupFunction.value.call(withArguments: [])
         let isClean = context.exception == nil && cleanupResult?.toBool() == true
         context.exception = nil
@@ -1855,23 +1771,42 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
                 releaseJSLibContext(
                     jsLibContext.realm,
                     reusable: shouldReturnContextToPool || isRealmReentry,
+                    restoringExceptionHandler: enclosingExceptionHandler,
                     diagnosticTaskId: diagnosticTaskId
                 )
-                if let enclosingExceptionHandler {
-                    context.exceptionHandler = enclosingExceptionHandler
-                }
             } else if let pooledContext {
                 releaseReusableContext(pooledContext, reusable: shouldReturnContextToPool)
+            } else {
+                JSContextExceptionSupport.resetExceptionHandler(on: context)
             }
         }
 
-        var runtimeError: Error?
+        // 仅在 exceptionHandler 内保存 JSValue 引用，避免在 JSC 异常回调栈中调用
+        // `toString()` 再次触发 `notifyException:` 形成无限递归；待 evaluateScript/call
+        // 退栈后再通过 C API 格式化异常文本。
+        var hasCapturedException = false
+        var capturedException: JSValue?
         context.exceptionHandler = { _, exception in
-            runtimeError = ReaderError.javaScriptExecutionFailed(exception?.toString() ?? "未知异常")
+            hasCapturedException = true
+            capturedException = exception
+        }
+        func makeExecutionError(missingResultMessage: String = "脚本未返回结果") -> Error {
+            guard hasCapturedException else {
+                return ReaderError.javaScriptExecutionFailed(missingResultMessage)
+            }
+            let exception = capturedException
+            capturedException = nil
+            hasCapturedException = false
+            let message = JSContextExceptionSupport.formatException(
+                exception,
+                in: context,
+                fallback: "未知异常"
+            )
+            return ReaderError.javaScriptExecutionFailed(message)
         }
 
         // Checkpoint 3: never initialize or enter JSContext for expired tasks.
-        try Task.checkCancellation()
+        try ScriptWorkerPool.checkCurrentCancellation()
         try deadline?.checkNotExpired()
 
         try injectConfigAndParams(
@@ -1898,7 +1833,7 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
         let factoryCache = (jsLibContext?.pooledContext ?? pooledContext)?.wrapperFactories.values
         let factoryKey = ScriptCacheKey(script)
 
-        try Task.checkCancellation()
+        try ScriptWorkerPool.checkCurrentCancellation()
         try deadline?.checkNotExpired()
 
         if isDiagnosticActive, let taskId = diagnosticTaskId {
@@ -1925,7 +1860,7 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
             // This preamble has observable effects if a rule removed the shim.
             // Run it on hits too, preserving the previous evaluation contract.
             context.evaluateScript(bridgedArrayNormalization)
-            functionValue = runtimeError == nil ? factory.call(withArguments: []) : nil
+            functionValue = !hasCapturedException ? factory.call(withArguments: []) : nil
         } else {
             let functionSource = """
             (function() {
@@ -1934,7 +1869,7 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
             """
             if let factoryCache {
                 let factory = context.evaluateScript("\(bridgedArrayNormalization)(function() { return \(functionSource); })")
-                if let factory, runtimeError == nil {
+                if let factory, !hasCapturedException {
                     factoryCache.setObject(CachedJSValue(factory), forKey: factoryKey, cost: script.utf8.count)
                     functionValue = factory.call(withArguments: [])
                 } else { functionValue = nil }
@@ -1943,13 +1878,11 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
             }
         }
 
-        guard let functionValue, runtimeError == nil else {
-            let err = runtimeError ?? ReaderError.javaScriptExecutionFailed("脚本未返回结果")
-            throw err
+        guard let functionValue, !hasCapturedException else {
+            throw makeExecutionError()
         }
-        guard let jsValue = functionValue.call(withArguments: []), runtimeError == nil else {
-            let err = runtimeError ?? ReaderError.javaScriptExecutionFailed("脚本未返回结果")
-            throw err
+        guard let jsValue = functionValue.call(withArguments: []), !hasCapturedException else {
+            throw makeExecutionError()
         }
         let output = convert(jsValue)
         shouldReturnContextToPool = jsLibContext != nil || pooledContext != nil
@@ -3563,7 +3496,12 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
                     guard let action, !action.isUndefined, !action.isNull else { return }
                     action.call(withArguments: [])
                     if let exc = currentCtx?.exception, !exc.isUndefined, !exc.isNull {
-                        throw ReaderError.javaScriptExecutionFailed(exc.toString() ?? "singleFlight action threw")
+                        let message = JSContextExceptionSupport.formatException(
+                            exc,
+                            in: currentCtx,
+                            fallback: "singleFlight action threw"
+                        )
+                        throw ReaderError.javaScriptExecutionFailed(message)
                     }
                 }
             } catch {
@@ -4071,12 +4009,26 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
         let sourceKey = currentSourceKey()
         let sourceName = currentSourceName()
         let semaphore = DispatchSemaphore(value: 0)
+        final class WeakVCBox: @unchecked Sendable {
+            weak var vc: UIViewController?
+        }
+        let vcBox = WeakVCBox()
         let lock = NSLock()
         var result = ""
+        let workerCancellation = ScriptWorkerPool.currentCancellation
 
         DispatchQueue.main.async {
-            guard let presenter = Self.topViewController() else {
-                self.openExternalURL(trimmed, mimeType: nil)
+            guard workerCancellation?.isCancelled != true else {
+                semaphore.signal()
+                return
+            }
+            guard let presenter = Self.topViewController(),
+                  !presenter.isBeingPresented,
+                  !presenter.isBeingDismissed,
+                  presenter.presentedViewController == nil else {
+                if Self.topViewController() == nil {
+                    self.openExternalURL(trimmed, mimeType: nil)
+                }
                 semaphore.signal()
                 return
             }
@@ -4102,10 +4054,21 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
                     semaphore.signal()
                 }
             )
+            vcBox.vc = vc
             presenter.present(vc, animated: true)
         }
 
-        _ = semaphore.wait(timeout: .now() + .seconds(120))
+        let activeDeadline = JSContext.current().flatMap { currentDeadline(for: $0) }
+        _ = ScriptWorkerPool.wait(
+            semaphore: semaphore,
+            until: DispatchTime.now() + .seconds(120),
+            isExpired: { activeDeadline?.isExpired == true },
+            onAbort: {
+                DispatchQueue.main.async {
+                    vcBox.vc?.dismiss(animated: true)
+                }
+            }
+        )
         lock.lock()
         let value = result
         lock.unlock()
@@ -4115,18 +4078,8 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
         #endif
     }
 
-    // MARK: - 内置浏览器验证闭环（对标 Android WebViewActivity + SourceVerificationHelp）
+    // MARK: - 内置浏览器验证闭环（由 SourceBrowserVerificationCoordinator 统一仲裁）
 
-    /// 内置 WKWebView 浏览器 —— 对标 Android startBrowser(useBrowser=true)
-    ///
-    /// 完整闭环：
-    /// ```
-    /// JS调用 → 弹出 SourceBrowserViewController(WKWebView)
-    ///       → 用户完成验证操作 → 点击"确定"
-    ///       → refetch=true → 用 cookie 重请求 URL 获取新 HTML
-    ///       → refetch=false → 取 outerHTML
-    ///       → setResult + unpark → 返回 StrResponse 给 JS
-    /// ```
     private func presentSourceBrowserAndWait(
         url: String,
         title: String,
@@ -4135,84 +4088,109 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
         userAgent: String? = nil
     ) -> JSValue? {
         let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeDeadline = JSContext.current().flatMap { currentDeadline(for: $0) }
+        let timeoutSeconds: TimeInterval = {
+            guard let activeDeadline else { return 120 }
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard activeDeadline.deadlineNanos > now else { return 0.05 }
+            return min(120, TimeInterval(activeDeadline.deadlineNanos - now) / 1_000_000_000)
+        }()
 
+        let customPresenter = verificationBrowserPresenter
         #if canImport(UIKit)
-        if Thread.isMainThread {
+        if customPresenter == nil && Thread.isMainThread {
             emitLog("[startBrowserAwait] 主线程不可用，回退到外部打开")
             openExternalURL(trimmedURL, mimeType: nil)
             guard let context = JSContext.current() else { return nil }
             let response = performNativeRequest(rawURL: url, baseHeaders: [:], defaultMethod: "GET", followRedirects: true)
             return httpResponseObject(response, in: context)
         }
-
-        guard sourceBrowserVerificationGate.wait(timeout: .now()) == .success else {
-            emitLog("[startBrowserAwait] 已有验证窗口在等待，跳过本次同步验证")
+        #else
+        if customPresenter == nil {
             guard let context = JSContext.current() else { return nil }
-            let response = NativeHTTPResponse(body: "", headers: [:], statusCode: nil, finalURL: trimmedURL)
+            let response = performNativeRequest(rawURL: url, baseHeaders: [:], defaultMethod: "GET", followRedirects: true)
             return httpResponseObject(response, in: context)
         }
-        defer {
-            sourceBrowserVerificationGate.signal()
-        }
-
-        // 对标 Android: IntentData.put(verificationResultKey, Thread.currentThread())
-        let sourceKey = currentSourceKey()
-        let sourceName = currentSourceName()
-        if !sourceKey.isEmpty {
-            SourceVerificationHelp.shared.clearResult(sourceKey: sourceKey)
-        }
-
-        let box = SourceBrowserAwaitBox()
-        Task {
-            let result = await self.presentSourceBrowser(
-                url: trimmedURL,
-                title: title,
-                sourceKey: sourceKey,
-                sourceName: sourceName,
-                verificationEnable: verificationEnable,
-                refetchAfterSuccess: refetchAfterSuccess,
-                userAgent: userAgent
-            )
-            box.set(result)
-        }
-
-        // JavaScriptCore 的 Legado bridge 仍需要同步返回；等待被限制在
-        // JS 后台线程，并且 UI 展示/回调已迁移到 async continuation。
-        let result = box.wait(timeout: .now() + .seconds(120))
-        if result == nil {
-            emitLog("[startBrowserAwait] 等待验证超时")
-        }
-        let body = result?.body
-        let action = result?.action ?? .cancel
-
-        switch action {
-        case .disableSource:
-            handleSourceAction(.disableSource)
-        case .deleteSource:
-            handleSourceAction(.deleteSource)
-        default:
-            break
-        }
-
-        if !sourceKey.isEmpty {
-            SourceVerificationHelp.shared.setResult(sourceKey: sourceKey, result: body ?? "")
-            SourceVerificationHelp.shared.checkResult(sourceKey: sourceKey)
-        }
-
-        // 构建返回值（对齐 Android StrResponse(url, body)）
-        guard let context = JSContext.current() else { return nil }
-        var response: NativeHTTPResponse
-        if action == .cancel && body == nil {
-            response = NativeHTTPResponse(body: "", headers: [:], statusCode: nil, finalURL: trimmedURL)
-        } else {
-            response = NativeHTTPResponse(body: body ?? "", headers: [:], statusCode: nil, finalURL: trimmedURL)
-        }
-        return httpResponseObject(response, in: context)
-        #else
-        guard let context = JSContext.current() else { return nil }
-        let response = performNativeRequest(rawURL: url, baseHeaders: [:], defaultMethod: "GET", followRedirects: true)
-        return httpResponseObject(response, in: context)
         #endif
+
+        let request = SourceBrowserVerificationRequest(
+            sourceKey: currentSourceKey(),
+            sourceName: currentSourceName(),
+            url: trimmedURL,
+            title: title,
+            verificationEnable: verificationEnable,
+            refetchAfterSuccess: refetchAfterSuccess,
+            userAgent: userAgent
+        )
+        let presenter: @MainActor (SourceBrowserVerificationRequest) async -> SourceBrowserVerificationOutcome = customPresenter ?? { [weak self] req in
+            #if canImport(UIKit)
+            guard let self else { return .cancelled }
+            return await self.presentSourceBrowser(req)
+            #else
+            return .cancelled
+            #endif
+        }
+
+        let resolution = verificationCoordinator.verifySynchronously(
+            request,
+            timeout: timeoutSeconds,
+            isCancelled: {
+                ScriptWorkerPool.isCurrentExecutionCancelled
+                    || activeDeadline?.isExpired == true
+                    || activeDeadline?.cancellation?.isCancelled == true
+            },
+            canPresentForeground: canPresentVerificationBrowser ?? { true },
+            present: presenter
+        )
+
+        guard let context = JSContext.current() else { return nil }
+        func failVerification(_ message: String) -> JSValue? {
+            context.exception = JSValue(newErrorFromMessage: message, in: context)
+            return nil
+        }
+        func makeResponse(body: String) -> JSValue? {
+            httpResponseObject(
+                NativeHTTPResponse(body: body, headers: [:], statusCode: nil, finalURL: trimmedURL),
+                in: context
+            )
+        }
+
+        switch resolution {
+        case .completed(let outcome):
+            if outcome.action == .disableSource { handleSourceAction(.disableSource) }
+            else if outcome.action == .deleteSource { handleSourceAction(.deleteSource) }
+            return makeResponse(body: outcome.body ?? "")
+
+        case .coalesced(let outcome, let leaderURL):
+            guard outcome.action == .confirm else {
+                emitLog("[startBrowserAwait] 同源验证未完成，结束合并等待")
+                return failVerification("验证已取消")
+            }
+            if trimmedURL == leaderURL, let body = outcome.body, !body.isEmpty {
+                return makeResponse(body: body)
+            }
+            if refetchAfterSuccess {
+                let response = performNativeRequest(rawURL: url, baseHeaders: [:], defaultMethod: "GET", followRedirects: true)
+                if let errorMessage = response.errorMessage {
+                    return failVerification(errorMessage)
+                }
+                return httpResponseObject(response, in: context)
+            }
+            return makeResponse(body: outcome.body ?? "")
+
+        case .busyWithOtherSource(let activeSourceName):
+            let activeDesc = activeSourceName.map { "「\($0)」" } ?? "其他书源"
+            emitLog("[startBrowserAwait] 已有验证窗口在等待（\(activeDesc)），拒绝并发弹窗")
+            return failVerification("已有\(activeDesc)正在进行验证，请先完成当前验证")
+
+        case .cancelled:
+            emitLog("[startBrowserAwait] 验证等待已取消")
+            return failVerification("验证已取消")
+
+        case .timedOut:
+            emitLog("[startBrowserAwait] 等待验证超时")
+            return failVerification("验证等待超时")
+        }
     }
 
     private func presentSourceBrowser(
@@ -4265,63 +4243,79 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
         #endif
     }
 
+    #if canImport(UIKit)
     @MainActor
     private func presentSourceBrowser(
-        url: String,
-        title: String,
-        sourceKey: String,
-        sourceName: String,
-        verificationEnable: Bool,
-        refetchAfterSuccess: Bool,
-        userAgent: String? = nil
-    ) async -> SourceBrowserAwaitResult {
-        await withCheckedContinuation { continuation in
-            let continuationBox = SourceBrowserContinuationBox(continuation)
-            guard let presenter = Self.topViewController() else {
-                openExternalURL(url, mimeType: nil)
-                continuationBox.resume(.cancelled)
-                return
-            }
-
-            let vc = SourceBrowserViewController(
-                url: url,
-                title: title,
-                sourceKey: sourceKey.isEmpty ? nil : sourceKey,
-                sourceName: sourceName,
-                verificationEnable: verificationEnable,
-                refetchAfterSuccess: refetchAfterSuccess,
-                presentationOptions: {
-                    var options = SourceBrowserOptions()
-                    options.userAgent = userAgent
-                    return options
-                }(),
-                httpHandler: { [weak self] rawURL in
-                    guard let self else {
-                        return SourceBrowserHTTPResult(body: "", headers: [:], statusCode: nil, finalURL: rawURL)
-                    }
-                    let resp = self.performNativeRequest(
-                        rawURL: rawURL,
-                        baseHeaders: [:],
-                        defaultMethod: "GET",
-                        followRedirects: true
-                    )
-                    return SourceBrowserHTTPResult(
-                        body: resp.body,
-                        headers: resp.headers,
-                        statusCode: resp.statusCode,
-                        finalURL: resp.finalURL
-                    )
-                },
-                completion: { body, action in
-                    continuationBox.resume(SourceBrowserAwaitResult(body: body, action: action))
+        _ request: SourceBrowserVerificationRequest
+    ) async -> SourceBrowserVerificationOutcome {
+        final class ControllerBox: @unchecked Sendable {
+            weak var controller: SourceBrowserViewController?
+        }
+        let controllerBox = ControllerBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let continuationBox = SourceBrowserContinuationBox(continuation)
+                if Task.isCancelled {
+                    continuationBox.resume(.cancelled)
+                    return
                 }
-            )
+                guard let presenter = Self.topViewController(),
+                      !presenter.isBeingPresented,
+                      !presenter.isBeingDismissed,
+                      presenter.presentedViewController == nil else {
+                    if Self.topViewController() == nil {
+                        openExternalURL(request.url, mimeType: nil)
+                    }
+                    continuationBox.resume(.cancelled)
+                    return
+                }
 
-            let nc = UINavigationController(rootViewController: vc)
-            nc.modalPresentationStyle = .fullScreen
-            presenter.present(nc, animated: true)
+                let vc = SourceBrowserViewController(
+                    url: request.url,
+                    title: request.title,
+                    sourceKey: request.sourceKey.isEmpty ? nil : request.sourceKey,
+                    sourceName: request.sourceName,
+                    verificationEnable: request.verificationEnable,
+                    refetchAfterSuccess: request.refetchAfterSuccess,
+                    presentationOptions: {
+                        var options = SourceBrowserOptions()
+                        options.userAgent = request.userAgent
+                        return options
+                    }(),
+                    httpHandler: { [weak self] rawURL in
+                        guard let self else {
+                            return SourceBrowserHTTPResult(body: "", headers: [:], statusCode: nil, finalURL: rawURL)
+                        }
+                        let resp = self.performNativeRequest(
+                            rawURL: rawURL,
+                            baseHeaders: [:],
+                            defaultMethod: "GET",
+                            followRedirects: true
+                        )
+                        return SourceBrowserHTTPResult(
+                            body: resp.body,
+                            headers: resp.headers,
+                            statusCode: resp.statusCode,
+                            finalURL: resp.finalURL
+                        )
+                    },
+                    completion: { body, action in
+                        continuationBox.resume(SourceBrowserVerificationOutcome(body: body, action: action))
+                    }
+                )
+                controllerBox.controller = vc
+
+                let nc = UINavigationController(rootViewController: vc)
+                nc.modalPresentationStyle = .fullScreen
+                presenter.present(nc, animated: true)
+            }
+        } onCancel: {
+            Task { @MainActor in
+                controllerBox.controller?.dismissForHostCancellation()
+            }
         }
     }
+    #endif
 
     // MARK: - 书源信息辅助
 
@@ -5943,19 +5937,15 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
         }
         task.resume()
         let timeout = DispatchTime.now() + .milliseconds(Int(max(environment.requestTimeout, 1) * 1000))
-        // 分片等待，调用任务被取消后尽快放手（同 LegadoHTTPTransport.performSyncOnce）。
-        while true {
-            if semaphore.wait(timeout: min(DispatchTime.now() + .milliseconds(100), timeout)) == .success { break }
-            if Task.isCancelled {
-                task.cancel()
-                invalidateNativeSessionIfNeeded(session, allowsInsecureSSL: allowsInsecureSSL)
-                throw CancellationError()
-            }
-            if DispatchTime.now() >= timeout {
-                task.cancel()
-                invalidateNativeSessionIfNeeded(session, allowsInsecureSSL: allowsInsecureSSL)
-                throw ReaderError.networkFailure("HTTP request timed out")
-            }
+        switch ScriptWorkerPool.wait(semaphore: semaphore, until: timeout, slice: .milliseconds(100), onAbort: { task.cancel() }) {
+        case .signaled:
+            break
+        case .cancelled:
+            invalidateNativeSessionIfNeeded(session, allowsInsecureSSL: allowsInsecureSSL)
+            throw CancellationError()
+        case .timedOut:
+            invalidateNativeSessionIfNeeded(session, allowsInsecureSSL: allowsInsecureSSL)
+            throw ReaderError.networkFailure("HTTP request timed out")
         }
         invalidateNativeSessionIfNeeded(session, allowsInsecureSSL: allowsInsecureSSL)
         if let error = box.errorSnapshot() {
@@ -6015,26 +6005,33 @@ final class JSRuntime: @unchecked Sendable, MemoryPressureReleasable {
             return WebViewResult()
         }
 
+        let activeDeadline = JSContext.current().flatMap { currentDeadline(for: $0) }
+        if ScriptWorkerPool.isCurrentExecutionCancelled || activeDeadline?.isExpired == true {
+            return WebViewResult()
+        }
+
         let semaphore = DispatchSemaphore(value: 0)
         let resultBox = WebViewResultBox()
         let timeoutSeconds = min(max(environment.requestTimeout, 1), 60)
+        let waitDeadline = DispatchTime.now() + .milliseconds(Int(timeoutSeconds * 1000))
 
         let task = Task { @MainActor in
-            guard !Task.isCancelled else {
-                semaphore.signal()
-                return
-            }
+            defer { semaphore.signal() }
+            guard !Task.isCancelled else { return }
             let output = await handler(request)
-            guard !Task.isCancelled else {
-                semaphore.signal()
-                return
-            }
+            guard !Task.isCancelled else { return }
             resultBox.set(output)
-            semaphore.signal()
         }
 
-        if semaphore.wait(timeout: .now() + .milliseconds(Int(timeoutSeconds * 1000))) == .timedOut {
-            task.cancel()
+        let waitResult = ScriptWorkerPool.wait(
+            semaphore: semaphore,
+            until: waitDeadline,
+            isExpired: { activeDeadline?.isExpired == true },
+            onAbort: { task.cancel() }
+        )
+        if waitResult == .cancelled {
+            emitLog("[webView] synchronous bridge cancelled")
+        } else if waitResult == .timedOut {
             emitLog("[webView] synchronous bridge timed out after \(timeoutSeconds)s")
         }
         return resultBox.get()

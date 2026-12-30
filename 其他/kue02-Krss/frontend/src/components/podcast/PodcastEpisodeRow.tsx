@@ -8,7 +8,8 @@ import { useAuthedImageUrl } from "@/lib/use-authed-image";
 import { getProxiedImageUrl } from "@/lib/image-proxy";
 import { formatRelativeTime } from "@/lib/date-utils";
 import { stripHtml } from "@/lib/html-utils";
-import { FeedIcon } from "@/components/ui/feed-icon";
+import { useFeedBadgeViewInStack } from "@/hooks/useFeedBadgeViewInStack";
+import { FeedIconBadges } from "@/components/feed/FeedIconBadges";
 import { HeadphonesIcon } from "@/components/ui/icons";
 import {
   ContextMenu,
@@ -190,6 +191,13 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
       onSelectFeedFromEntry(feed.id);
     },
     [feed, onSelectFeedFromEntry],
+  );
+  const avatarJump =
+    feed && onSelectFeedFromEntry ? () => onSelectFeedFromEntry(feed.id) : undefined;
+  const viewBadgeInEntryStack = useFeedBadgeViewInStack(
+    feed?.iconBadgeOverrides,
+    "entry",
+    showContentTypeBadge && Boolean(feed),
   );
 
   const handleQueueClick = useCallback(() => {
@@ -502,9 +510,18 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
           {hasMeta && (
             <div className="mt-1 flex min-w-0 items-center gap-1 text-xs text-muted-foreground sm:gap-1.5">
               {feed && (
-                <span className="hidden size-4 shrink-0 items-center justify-center rounded bg-secondary text-muted-foreground sm:flex">
-                  <FeedIcon className="size-2.5" />
-                </span>
+                <FeedIconBadges
+                  feed={feed}
+                  placement="entry"
+                  size={16}
+                  contentType={feed.type ?? "podcast"}
+                  showViewBadge={showContentTypeBadge}
+                  avatarTitle={
+                    feed.title ? t("entry.view_feed", { name: feed.title }) : undefined
+                  }
+                  onAvatarClick={avatarJump}
+                  className="shrink-0"
+                />
               )}
               {feed?.title &&
                 (onSelectFeedFromEntry && !preview ? (
@@ -541,7 +558,7 @@ export const PodcastEpisodeRow = memo(function PodcastEpisodeRow({
           {(showContentTypeBadge ||
             (entry.reasons && entry.reasons.length > 0)) && (
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
-              {showContentTypeBadge && (
+              {showContentTypeBadge && !viewBadgeInEntryStack && (
                 <ContentTypeBadge type={feed?.type ?? "podcast"} />
               )}
               <EntryReasonChips reasons={entry.reasons} />

@@ -30,8 +30,10 @@ type aiSettingsResponse struct {
 	RateLimit         int            `json:"rateLimit"`
 	// TranslateChannel：旧的单值通道（兼容用，缺失时后端会从 TranslateChannels 推导）
 	TranslateChannel string `json:"translateChannel"`
-	// TranslateChannels：免费翻译通道轮询列表（顺序即轮询顺序）；为空 = 翻译直接走模型
+	// TranslateChannels：翻译通道轮询列表（内置免 key + 插件通道，顺序即轮询顺序）；为空 = 翻译直接走模型
 	TranslateChannels []string `json:"translateChannels"`
+	// TranslationDisplayMode：译文展示方式 translated（仅译文，默认）| bilingual（双语对照）
+	TranslationDisplayMode string `json:"translationDisplayMode"`
 	// FallbackToModel：免费通道失败时是否自动切回模型
 	FallbackToModel bool `json:"fallbackToModel"`
 	// UseProxy：AI 调用是否走代理（含智能代理），默认 false（默认直连）
@@ -65,8 +67,10 @@ type aiSettingsRequest struct {
 	RateLimit         int            `json:"rateLimit"`
 	// TranslateChannel：旧的单值通道（兼容用，缺失时后端会从 TranslateChannels 推导）
 	TranslateChannel string `json:"translateChannel"`
-	// TranslateChannels：免费翻译通道轮询列表（顺序即轮询顺序）；为空 = 翻译直接走模型
+	// TranslateChannels：翻译通道轮询列表（内置免 key + 插件通道，顺序即轮询顺序）；为空 = 翻译直接走模型
 	TranslateChannels []string `json:"translateChannels"`
+	// TranslationDisplayMode：译文展示方式 translated（仅译文，默认）| bilingual（双语对照）
+	TranslationDisplayMode string `json:"translationDisplayMode"`
 	// FallbackToModel：免费通道失败时是否自动切回模型
 	FallbackToModel bool `json:"fallbackToModel"`
 	// UseProxy：AI 调用是否走代理（含智能代理），默认 false（默认直连）
@@ -214,7 +218,7 @@ type SettingsHandler struct {
 
 // isFreeTranslateChannel：免 key 翻译通道（直接复用 service/ai 的通道清单，避免两份硬编码漂移）
 func isFreeTranslateChannel(channel string) bool {
-	return ai.IsFreeTranslateChannel(channel)
+	return ai.IsTranslateChannel(channel)
 }
 
 func isBaseURLRequiredForProvider(provider string) bool {
@@ -291,20 +295,21 @@ func (h *SettingsHandler) GetAISettings(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, aiSettingsResponse{
-		Provider:          settings.Provider,
-		APIKey:            settings.APIKey,
-		BaseURL:           settings.BaseURL,
-		Model:             settings.Model,
-		RequestOptions:    settings.RequestOptions,
-		SummaryLanguage:   settings.SummaryLanguage,
-		AutoTranslate:     settings.AutoTranslate,
-		AutoSummary:       settings.AutoSummary,
-		EntryBriefEnabled: settings.EntryBriefEnabled,
-		RateLimit:         settings.RateLimit,
-		TranslateChannel:  settings.TranslateChannel,
-		TranslateChannels: settings.TranslateChannels,
-		FallbackToModel:   settings.FallbackToModel,
-		UseProxy:          settings.UseProxy,
+		Provider:               settings.Provider,
+		APIKey:                 settings.APIKey,
+		BaseURL:                settings.BaseURL,
+		Model:                  settings.Model,
+		RequestOptions:         settings.RequestOptions,
+		SummaryLanguage:        settings.SummaryLanguage,
+		AutoTranslate:          settings.AutoTranslate,
+		AutoSummary:            settings.AutoSummary,
+		EntryBriefEnabled:      settings.EntryBriefEnabled,
+		RateLimit:              settings.RateLimit,
+		TranslateChannel:       settings.TranslateChannel,
+		TranslateChannels:      settings.TranslateChannels,
+		TranslationDisplayMode: settings.TranslationDisplayMode,
+		FallbackToModel:        settings.FallbackToModel,
+		UseProxy:               settings.UseProxy,
 
 		Providers:        settings.Providers,
 		ActiveProviderID: settings.ActiveProviderID,
@@ -388,6 +393,7 @@ func (h *SettingsHandler) UpdateAISettings(c echo.Context) error {
 		RateLimit:                req.RateLimit,
 		TranslateChannel:         req.TranslateChannel,
 		TranslateChannels:        req.TranslateChannels,
+		TranslationDisplayMode:   req.TranslationDisplayMode,
 		SceneTranslate:           req.SceneTranslate,
 		SceneSummary:             req.SceneSummary,
 		SceneAutomation:          req.SceneAutomation,

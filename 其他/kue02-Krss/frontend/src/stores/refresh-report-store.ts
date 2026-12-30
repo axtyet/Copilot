@@ -1,6 +1,9 @@
 import { create } from "zustand";
 import type { RefreshFeedResult } from "@/api";
 
+/** 刷新进度与结果共用的底部 Toast 槽位（issue #31）：同一轮刷新只留一条，不叠加。 */
+export const REFRESH_TOAST_KEY = "refresh-feedback";
+
 /**
  * 刷新结果弹框的状态（用户 11-8）。
  *

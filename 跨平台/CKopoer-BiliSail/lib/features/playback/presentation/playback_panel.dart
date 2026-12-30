@@ -1675,6 +1675,21 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
                 !service.apple &&
                 await service.isSupported();
       if (!mounted || !_active || !identical(_miniRequest, request)) return;
+      if (systemPip && service.apple) {
+        final generation = _session.sourceGeneration;
+        final engine = _session.engine;
+        if (engine case VideoOutputSource(:final videoOutput)) {
+          if (videoOutput case PictureInPictureOutput pip) {
+            await pip.preparePictureInPicture();
+          }
+        }
+        if (!mounted || !_active || !identical(_miniRequest, request)) return;
+        if (generation != _session.sourceGeneration ||
+            !identical(engine, _session.engine)) {
+          await _exitMiniPlayer();
+          return;
+        }
+      }
       final box = context.findRenderObject();
       final rect = box is RenderBox && box.hasSize
           ? Rect.fromPoints(
@@ -2260,6 +2275,7 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
     _HeaderConstraints space,
     List<Widget> leading,
     List<Widget> buttons,
+    Widget? close,
     Widget more, {
     required bool smallWindow,
     required bool compact,
@@ -2308,11 +2324,12 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
           padding: const EdgeInsets.symmetric(vertical: 4),
           children: items,
         ),
-        more:
-            smallWindow ||
-                (!compact && capture != null && !geometry.showCapture)
-            ? more
-            : null,
+        trailing: [
+          ?close,
+          if (smallWindow ||
+              (!compact && capture != null && !geometry.showCapture))
+            more,
+        ],
         onLock:
             editing ||
                 completed ||
@@ -3122,6 +3139,13 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                       widget.onNavigate(actions.onHome),
                                   icon: const Icon(Icons.home_outlined),
                                 ),
+                              if (actions?.onClose case final close?
+                                  when !widget.fullScreen)
+                                IconButton(
+                                  tooltip: '关闭播放',
+                                  onPressed: () => widget.onNavigate(close),
+                                  icon: const Icon(Icons.close),
+                                ),
                               if (onOpenDetails != null)
                                 IconButton(
                                   tooltip: '进入视频详情',
@@ -3175,6 +3199,9 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                         hasOverlayToggle: overlayToggle != null,
                       );
                       final smallWindow = layout.compact && !widget.fullScreen;
+                      // Make room for guidance in place of the disabled timeline.
+                      final compactError =
+                          smallWindow && session.hasVideoPlaybackError;
                       Widget restorePicture() => ValueListenableBuilder(
                         valueListenable: widget.picture,
                         builder: (context, value, _) =>
@@ -3198,11 +3225,12 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                           child: _PlayerTopBar(
                             mobileBuilder: space == null
                                 ? null
-                                : (leading, buttons, more) {
+                                : (leading, buttons, close, more) {
                                     return _mobileHeader(
                                       space,
                                       leading,
                                       buttons,
+                                      close,
                                       more,
                                       smallWindow: smallWindow,
                                       compact: layout.compact,
@@ -3517,13 +3545,10 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                             ),
                                             const SizedBox(width: 8),
                                             Expanded(
-                                              child: Text(
+                                              child: _PlaybackErrorMessage(
                                                 error,
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  color: Colors.white,
-                                                ),
+                                                session,
+                                                compact: compactError,
                                               ),
                                             ),
                                             PopupMenuButton<String>(
@@ -3897,7 +3922,8 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
                                                       ),
                                                     ),
                                                   ),
-                                                if (!session.isLive)
+                                                if (!session.isLive &&
+                                                    !compactError)
                                                   ValueListenableBuilder(
                                                     valueListenable:
                                                         session.highEnergy,
@@ -4106,6 +4132,59 @@ class _PlayerViewState extends ConsumerState<_PlayerView>
         ),
       ),
     );
+  }
+}
+
+class _PlaybackErrorMessage extends StatelessWidget {
+  const _PlaybackErrorMessage(
+    this.message,
+    this.session, {
+    this.tv = false,
+    this.compact = false,
+  });
+
+  final String message;
+  final PlaybackSession session;
+  final bool tv;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final alignment = tv ? TextAlign.center : TextAlign.start;
+    final content = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: tv
+          ? CrossAxisAlignment.center
+          : CrossAxisAlignment.start,
+      children: [
+        Text(
+          message,
+          textAlign: alignment,
+          maxLines: tv ? 3 : 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: compact ? 13 : null,
+            height: compact ? 1.2 : null,
+          ),
+        ),
+        if (session.hasVideoPlaybackError)
+          Text(
+            session.contentTarget is OfflinePlaybackTarget
+                ? '可在「设置 → 画质与声音」切换视频输出方式'
+                : '可在「设置 → 画质与声音」切换视频编码或视频输出方式',
+            textAlign: alignment,
+            style: TextStyle(
+              color: Colors.white70,
+              fontSize: tv ? 16 : 12,
+              height: 1.2,
+            ),
+          ),
+      ],
+    );
+    return compact
+        ? MediaQuery.withClampedTextScaling(maxScaleFactor: 1.1, child: content)
+        : content;
   }
 }
 
@@ -5294,7 +5373,8 @@ class _PlayerRateButton extends StatelessWidget {
 }
 
 class _PlayerTopBar extends StatelessWidget {
-  final Widget Function(List<Widget>, List<Widget>, Widget)? mobileBuilder;
+  final Widget Function(List<Widget>, List<Widget>, Widget?, Widget)?
+  mobileBuilder;
   const _PlayerTopBar({
     this.mobileBuilder,
     required this.navigation,
@@ -5387,6 +5467,15 @@ class _PlayerTopBar extends StatelessWidget {
             () => onNavigate(openDetails),
           ),
       ];
+      // Keep Close outside the scrolling tools even when Cast is available.
+      final close = switch (actions?.onClose) {
+        final callback? when !fullScreen => _action(
+          '关闭播放',
+          Icons.close,
+          () => onNavigate(callback),
+        ),
+        _ => null,
+      };
       final buttons = <Widget>[
         if (MiniPlayerActions.maybeOf(context) case final mini?
             when mini.enabled)
@@ -5436,6 +5525,7 @@ class _PlayerTopBar extends StatelessWidget {
         return buildMobile(
           leading,
           buttons,
+          close,
           _action('更多播放选项', Icons.more_horiz, onMore),
         );
       }
@@ -5457,7 +5547,8 @@ class _PlayerTopBar extends StatelessWidget {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final navigationWidth =
-                  leading.length * _ControlsLayout.buttonWidth;
+                  (leading.length + (close == null ? 0 : 1)) *
+                  _ControlsLayout.buttonWidth;
               final toolsWidth = (constraints.maxWidth - navigationWidth).clamp(
                 0.0,
                 buttons.length * _ControlsLayout.buttonWidth,
@@ -5488,6 +5579,7 @@ class _PlayerTopBar extends StatelessWidget {
                     width: toolsWidth,
                     child: _ScrollablePlayerTools(children: buttons),
                   ),
+                  ?close,
                 ],
               );
             },

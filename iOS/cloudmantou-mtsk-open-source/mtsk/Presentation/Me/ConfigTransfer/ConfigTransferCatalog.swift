@@ -330,7 +330,6 @@ enum ConfigTransferCatalog {
         ConfigTransferSwitch("tr_showCpTitle", .bool, "显示章节名", .readerInteraction),
         ConfigTransferSwitch("tr_showProgress", .bool, "显示章节进度", .readerInteraction),
         ConfigTransferSwitch("tr_showFProgress", .bool, "显示全书进度", .readerInteraction),
-        ConfigTransferSwitch(ReaderPopGestureMode.comicPopGestureKey, .int, "侧滑返回手势", .readerInteraction),
         ConfigTransferSwitch("reader.tapZones", .string, "九宫格点按区域", .readerInteraction),
         ConfigTransferSwitch("reader.swipeGesture.showHint", .bool, "滑动手势提示", .readerInteraction),
         ConfigTransferSwitch("reader.swipeGesture.up", .string, "上拉手势动作", .readerInteraction),
@@ -425,7 +424,11 @@ enum ConfigTransferCatalog {
         ConfigTransferSwitch(ComicReaderSettings.Key.reversePageTurnDirection, .bool, "漫画反转翻页方向", .comic),
         ConfigTransferSwitch(ComicReaderSettings.Key.comicBackground, .string, "漫画背景", .comic,
                              validator: stringIn(Set(ComicBackgroundColor.allCases.map(\.rawValue)))),
-        ConfigTransferSwitch(ComicReaderSettings.Key.prefetchingEnabled, .bool, "漫画预加载", .comic),
+        ConfigTransferSwitch(ComicReaderSettings.Key.prefetchingEnabled, .bool, "漫画边读边自动缓存", .comic),
+        ConfigTransferSwitch(ReaderSwipeDirection.up.storageKey(for: .comic), .string, "漫画上拉手势动作", .comic),
+        ConfigTransferSwitch(ReaderSwipeDirection.down.storageKey(for: .comic), .string, "漫画下拉手势动作", .comic),
+        ConfigTransferSwitch(ReaderSwipeDirection.left.storageKey(for: .comic), .string, "漫画左拉手势动作", .comic),
+        ConfigTransferSwitch(ReaderSwipeDirection.right.storageKey(for: .comic), .string, "漫画右拉手势动作", .comic),
         ConfigTransferSwitch(ComicReaderSettings.Key.chapterFontSize, .double, "漫画章节名字号", .comic,
                              validator: doubleIn(Bounds.fontSize)),
         ConfigTransferSwitch(ComicReaderSettings.Key.chapterFontWeight, .double, "漫画章节名字重", .comic),
@@ -515,7 +518,8 @@ enum ConfigTransferCatalog {
         "reader.contentFilter.v1",
         "mtsk.cookie.store",
         // 旧版键：仅用于读取历史备份与首次启动迁移，不再面向用户。
-        "r_popGestureType"
+        "r_popGestureType",
+        ReaderPopGestureMode.comicPopGestureKey
     ]
 
     // MARK: 校验工具

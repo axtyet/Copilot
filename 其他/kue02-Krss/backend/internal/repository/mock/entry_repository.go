@@ -222,6 +222,21 @@ func (mr *MockEntryRepositoryMockRecorder) GetByID(ctx, id any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByID", reflect.TypeOf((*MockEntryRepository)(nil).GetByID), ctx, id)
 }
 
+// GetByIDs mocks base method.
+func (m *MockEntryRepository) GetByIDs(ctx context.Context, ids []int64) ([]model.Entry, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetByIDs", ctx, ids)
+	ret0, _ := ret[0].([]model.Entry)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetByIDs indicates an expected call of GetByIDs.
+func (mr *MockEntryRepositoryMockRecorder) GetByIDs(ctx, ids any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByIDs", reflect.TypeOf((*MockEntryRepository)(nil).GetByIDs), ctx, ids)
+}
+
 // GetExistingEntry mocks base method.
 func (m *MockEntryRepository) GetExistingEntry(ctx context.Context, feedID int64, hash, rawURL string) (*model.Entry, error) {
 	m.ctrl.T.Helper()
@@ -295,6 +310,21 @@ func (m *MockEntryRepository) List(ctx context.Context, filter repository.EntryL
 func (mr *MockEntryRepositoryMockRecorder) List(ctx, filter any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "List", reflect.TypeOf((*MockEntryRepository)(nil).List), ctx, filter)
+}
+
+// ListIDs mocks base method.
+func (m *MockEntryRepository) ListIDs(ctx context.Context, filter repository.EntryListFilter) ([]int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListIDs", ctx, filter)
+	ret0, _ := ret[0].([]int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListIDs indicates an expected call of ListIDs.
+func (mr *MockEntryRepositoryMockRecorder) ListIDs(ctx, filter any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListIDs", reflect.TypeOf((*MockEntryRepository)(nil).ListIDs), ctx, filter)
 }
 
 // ListPodcastProgress mocks base method.
@@ -531,6 +561,20 @@ func (m *MockEntryRepository) UpdateManyReadStatus(ctx context.Context, ids []in
 func (mr *MockEntryRepositoryMockRecorder) UpdateManyReadStatus(ctx, ids, read any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateManyReadStatus", reflect.TypeOf((*MockEntryRepository)(nil).UpdateManyReadStatus), ctx, ids, read)
+}
+
+// UpdateManyStarredStatus mocks base method.
+func (m *MockEntryRepository) UpdateManyStarredStatus(ctx context.Context, ids []int64, starred bool) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateManyStarredStatus", ctx, ids, starred)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdateManyStarredStatus indicates an expected call of UpdateManyStarredStatus.
+func (mr *MockEntryRepositoryMockRecorder) UpdateManyStarredStatus(ctx, ids, starred any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateManyStarredStatus", reflect.TypeOf((*MockEntryRepository)(nil).UpdateManyStarredStatus), ctx, ids, starred)
 }
 
 // UpdateReadStatus mocks base method.

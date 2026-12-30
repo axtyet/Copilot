@@ -6,7 +6,8 @@ import Security
 /// TLS client identity for classic ATC, built from the pairing record's
 /// HostCertificate / HostPrivateKey (same approach as WQGuard/iTimer).
 enum LegacyTLS {
-    private static func makeIdentity(pairingData: Data) throws -> SecIdentity {
+    private static func makeIdentity(pairingData: Data,
+                                     log: @escaping (String) -> Void) throws -> SecIdentity {
         guard let plist = (try? PropertyListSerialization.propertyList(from: pairingData, options: [], format: nil)) as? [String: Any],
               let certRaw = plist["HostCertificate"] as? Data,
               let keyRaw = plist["HostPrivateKey"] as? Data else {
@@ -24,7 +25,7 @@ enum LegacyTLS {
                 ?? SecKeyCreateWithData(keyRaw as CFData, ec as CFDictionary, nil) else {
             throw NSError(domain: "LegacyTLS", code: 3, userInfo: [NSLocalizedDescriptionKey: "HostPrivateKey 格式无法识别"])
         }
-        return try importIdentity(certificate: cert, privateKey: key)
+        return try importIdentity(certificate: cert, privateKey: key, log: log)
     }
 
     static func connect(host: String, port: UInt16, pairingData: Data,
@@ -44,7 +45,7 @@ enum LegacyTLS {
         var writeTimeout = timeval(tv_sec: 15, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &writeTimeout, socklen_t(MemoryLayout<timeval>.size))
 
-        let identity = try makeIdentity(pairingData: pairingData)
+        let identity = try makeIdentity(pairingData: pairingData, log: log)
 
         var readRef: Unmanaged<CFReadStream>?
         var writeRef: Unmanaged<CFWriteStream>?
@@ -68,6 +69,12 @@ enum LegacyTLS {
         CFWriteStreamSetProperty(writeStream, sslKey, settings as CFDictionary)
 
         guard CFReadStreamOpen(readStream), CFWriteStreamOpen(writeStream) else {
+            if let err = CFReadStreamCopyError(readStream) {
+                log("LegacyTLS 读流打开失败：\((err as Error).localizedDescription)")
+            }
+            if let err = CFWriteStreamCopyError(writeStream) {
+                log("LegacyTLS 写流打开失败：\((err as Error).localizedDescription)")
+            }
             CFReadStreamClose(readStream)
             CFWriteStreamClose(writeStream)
             throw NSError(domain: "LegacyTLS", code: 11, userInfo: [NSLocalizedDescriptionKey: "TLS ATC 流打开失败"])
@@ -78,6 +85,9 @@ enum LegacyTLS {
                 var buffer = [UInt8](repeating: 0, count: 4096)
                 let n = CFReadStreamRead(readStream, &buffer, buffer.count)
                 if n > 0 { return Data(buffer[0..<n]) }
+                if n < 0, let err = CFReadStreamCopyError(readStream) {
+                    log("LegacyTLS 读失败：\((err as Error).localizedDescription)")
+                }
                 return nil
             },
             writeChunk: { data in
@@ -88,7 +98,12 @@ enum LegacyTLS {
                         guard let base = buf.baseAddress else { return 0 }
                         return CFWriteStreamWrite(writeStream, base + sent, bytes.count - sent)
                     }
-                    if written <= 0 { return "TLS send timeout" }
+                    if written <= 0 {
+                        if let err = CFWriteStreamCopyError(writeStream) {
+                            log("LegacyTLS 写失败：\((err as Error).localizedDescription)")
+                        }
+                        return "TLS send timeout"
+                    }
                     sent += written
                 }
                 return nil
@@ -140,7 +155,8 @@ enum LegacyTLS {
     private static let lock = NSLock()
     private static let label = "com.sociart.fpsync.legacy.tls"
 
-    private static func importIdentity(certificate: SecCertificate, privateKey: SecKey) throws -> SecIdentity {
+    private static func importIdentity(certificate: SecCertificate, privateKey: SecKey,
+                                       log: @escaping (String) -> Void) throws -> SecIdentity {
         lock.lock(); defer { lock.unlock() }
         SecItemDelete([kSecClass: kSecClassCertificate, kSecAttrLabel: label] as CFDictionary)
         SecItemDelete([kSecClass: kSecClassKey, kSecAttrLabel: label] as CFDictionary)
@@ -152,14 +168,25 @@ enum LegacyTLS {
         guard addCert == errSecSuccess || addCert == errSecDuplicateItem else {
             throw NSError(domain: "LegacyTLS", code: 5, userInfo: [NSLocalizedDescriptionKey: "证书导入 Keychain 失败：\(addCert)"])
         }
-        var appLabel = (attrs as? [CFString: Any])?[kSecAttrApplicationLabel] as? Data
-        if appLabel == nil {
+        var certAttrs = attrs as? [CFString: Any]
+        if certAttrs == nil {
             var f: CFTypeRef?
             if SecItemCopyMatching([kSecClass: kSecClassCertificate, kSecAttrLabel: label,
                                     kSecReturnAttributes: true, kSecMatchLimit: kSecMatchLimitOne] as CFDictionary, &f) == errSecSuccess {
-                appLabel = (f as? [CFString: Any])?[kSecAttrApplicationLabel] as? Data
+                certAttrs = f as? [CFString: Any]
             }
         }
+        // An identity pairs the private key with the certificate when the key's
+        // kSecAttrApplicationLabel equals the certificate's public key hash
+        // (kSecAttrPublicKeyHash). Using the certificate's own
+        // kSecAttrApplicationLabel does not form an identity (seen on iOS 15.6.1:
+        // SecItemAdd succeeded but the kSecClassIdentity lookup returned
+        // errSecItemNotFound -> "无法取得 SecIdentity").
+        let publicKeyHash = certAttrs?[kSecAttrPublicKeyHash] as? Data
+        let certAppLabel = certAttrs?[kSecAttrApplicationLabel] as? Data
+        let appLabel = publicKeyHash ?? certAppLabel
+        log("LegacyTLS 证书属性：publicKeyHash=\(publicKeyHash?.count ?? 0) 字节 certificateAppLabel=\(certAppLabel?.count ?? 0) 字节 addCert=\(addCert)")
+
         var q: [CFString: Any] = [kSecClass: kSecClassKey, kSecValueRef: privateKey,
                                   kSecAttrLabel: label, kSecAttrKeyClass: kSecAttrKeyClassPrivate,
                                   kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
@@ -172,10 +199,41 @@ enum LegacyTLS {
         guard addKey == errSecSuccess || addKey == errSecDuplicateItem else {
             throw NSError(domain: "LegacyTLS", code: 6, userInfo: [NSLocalizedDescriptionKey: "私钥导入 Keychain 失败：\(addKey)"])
         }
+        log("LegacyTLS 私钥导入：addKey=\(addKey) appLabel=\(appLabel?.count ?? 0) 字节")
+
         var idRef: CFTypeRef?
-        if let appLabel, SecItemCopyMatching([kSecClass: kSecClassIdentity, kSecAttrApplicationLabel: appLabel,
-                                             kSecReturnRef: true, kSecMatchLimit: kSecMatchLimitOne] as CFDictionary, &idRef) == errSecSuccess,
-           let idRef { return unsafeBitCast(idRef, to: SecIdentity.self) }
+        var identityStatus = errSecItemNotFound
+        if let appLabel {
+            identityStatus = SecItemCopyMatching([kSecClass: kSecClassIdentity,
+                                                  kSecAttrApplicationLabel: appLabel,
+                                                  kSecReturnRef: true,
+                                                  kSecMatchLimit: kSecMatchLimitOne] as CFDictionary, &idRef)
+            if identityStatus == errSecSuccess, let idRef {
+                return unsafeBitCast(idRef, to: SecIdentity.self)
+            }
+        }
+        log("LegacyTLS identity 查询（按 appLabel）status=\(identityStatus)")
+
+        // Fallback: enumerate the app's identities and accept any that carries
+        // our certificate (or just the first one when the list is non-empty).
+        var all: CFTypeRef?
+        let allStatus = SecItemCopyMatching([kSecClass: kSecClassIdentity,
+                                             kSecReturnRef: true,
+                                             kSecMatchLimit: kSecMatchLimitAll] as CFDictionary, &all)
+        if allStatus == errSecSuccess, let array = all {
+            let cfArray = array as! CFArray
+            let count = CFArrayGetCount(cfArray)
+            log("LegacyTLS 枚举 identity：\(count) 条")
+            if count > 0, let raw = CFArrayGetValueAtIndex(cfArray, 0) {
+                let identity = unsafeBitCast(raw, to: SecIdentity.self)
+                var cert: SecCertificate?
+                if SecIdentityCopyCertificate(identity, &cert) == errSecSuccess {
+                    return identity
+                }
+            }
+        } else {
+            log("LegacyTLS 枚举 identity 失败 status=\(allStatus)")
+        }
         throw NSError(domain: "LegacyTLS", code: 7, userInfo: [NSLocalizedDescriptionKey: "无法取得 SecIdentity"])
     }
 }

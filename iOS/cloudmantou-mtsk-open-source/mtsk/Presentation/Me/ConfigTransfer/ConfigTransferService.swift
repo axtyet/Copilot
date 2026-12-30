@@ -766,6 +766,22 @@ enum ConfigTransferService {
                 changed += 1
             }
         }
+        // 共用索引由配置目录重置，分时壁纸、设备本地主题 UUID 与遗留全局外观键也必须同时还原。
+        let localAppearanceKeys = [
+            ReaderPreferencesStore.dayThemeCustomIDStorageKey,
+            ReaderPreferencesStore.nightThemeCustomIDStorageKey,
+            ReaderPreferencesStore.wallpaperVersionStorageKey,
+            ReaderPreferencesStore.wallpaperCustomIDStorageKey,
+            ReaderPreferencesStore.dayWallpaperIndexStorageKey,
+            ReaderPreferencesStore.dayWallpaperCustomIDStorageKey,
+            ReaderPreferencesStore.nightWallpaperIndexStorageKey,
+            ReaderPreferencesStore.nightWallpaperCustomIDStorageKey,
+            ReaderPreferencesStore.globalAppearanceStorageKey
+        ]
+        for key in localAppearanceKeys where defaults.object(forKey: key) != nil {
+            defaults.removeObject(forKey: key)
+            changed += 1
+        }
         for mapping in AppSettingLegacyNormalizer.mappings where defaults.object(forKey: mapping.legacyKey) != nil {
             defaults.removeObject(forKey: mapping.legacyKey)
             changed += 1

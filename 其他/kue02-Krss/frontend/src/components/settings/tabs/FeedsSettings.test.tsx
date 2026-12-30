@@ -293,10 +293,12 @@ describe("FeedsSettings 订阅源设置", () => {
       row.textContent?.includes("Miniflux 订阅"),
     )!;
     // 同步源改成图标右下角小角标：悬浮 / 读屏显示「同步源：Miniflux」，不再有文字徽标
-    const badge = managedRow.querySelector('[data-slot="sync-source-badge"]');
+    const avatar = managedRow.querySelector('[data-slot="feed-icon-badges"]');
+    expect(avatar).toBeTruthy();
+    expect(avatar?.getAttribute("aria-label")).toBe("同步源：Miniflux");
+    const badge = managedRow.querySelector('[data-badge-key="sync:miniflux"]');
     expect(badge).toBeTruthy();
     expect(badge?.getAttribute("aria-label")).toBe("同步源：Miniflux");
-    expect(badge?.getAttribute("title")).toBe("同步源：Miniflux");
     expect(within(managedRow).queryByText("同步源")).toBeNull();
 
     const managedCheckbox = within(managedRow).getAllByRole(

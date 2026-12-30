@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
 import 'support/native_hdr_display.dart';
+import 'support/native_playback_window.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized().framePolicy =
@@ -29,9 +30,20 @@ void main() {
     );
     final boundaryKey = GlobalKey();
     simulateSdrDisplay(tester);
+    final mode = NativeVideoOutputMode.values.byName(
+      Platform.environment['BILI_LAYER_MODE'] ?? 'compatible',
+    );
     final policy = MediaRequestPolicy();
     final audio = File('test/fixtures/media/audio.m4a').absolute.uri;
+    // The runner can restore a client area narrower than the reference.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.binding.waitUntilFirstFrameRasterized;
+    final window = NativePlaybackWindow(0);
+    final size = tester.view.physicalSize / tester.view.devicePixelRatio;
+    final expand =
+        !window.isMaximized && (size.width < 640 || size.height < 360);
     try {
+      if (expand) window.maximize();
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -68,7 +80,7 @@ void main() {
       );
       await _withFrames(
         tester,
-        engine.open(sdrSource, const OpenOptions(volume: 0)),
+        engine.open(sdrSource, OpenOptions(volume: 0, nativeVideoOutput: mode)),
       );
       final sdrDecoder = await engine.inspectHardwareDecoder();
 
@@ -85,11 +97,22 @@ void main() {
               ),
               audio: MediaTrack(uri: audio, requestPolicy: policy),
             ),
-            OpenOptions(play: false, volume: 0, videoDecoding: decoding),
+            OpenOptions(
+              play: false,
+              volume: 0,
+              videoDecoding: decoding,
+              nativeVideoOutput: mode,
+            ),
           ),
         );
         await tester.pump(const Duration(milliseconds: 500));
         final decoder = await engine.inspectHardwareDecoder();
+        final output = await engine.inspectNativeOutputConfiguration();
+        expect(output['textureCreated'], isTrue);
+        expect(output['videoOutput'], 'libmpv');
+        expect(output['videoSync'], 'audio');
+        final exporter = engine.videoOutput as VideoFrameExporter;
+        expect(exporter.canExportFrame.value, isTrue);
         debugPrint('DOVI_DECODER mode=${decoding.name} actual=$decoder');
         if (decoding == VideoDecodingMode.software) expect(decoder, 'no');
         final boundary =
@@ -143,7 +166,10 @@ void main() {
       // A new SDR source must not inherit the conversion or copy decoder.
       await _withFrames(
         tester,
-        engine.open(sdrSource, const OpenOptions(play: true, volume: 0)),
+        engine.open(
+          sdrSource,
+          OpenOptions(play: true, volume: 0, nativeVideoOutput: mode),
+        ),
       );
       expect(await engine.inspectHardwareDecoder(), sdrDecoder);
       debugPrint('DOVI_SDR_RESTORED decoder=$sdrDecoder');
@@ -163,6 +189,10 @@ void main() {
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       await engine.dispose();
+      if (expand) {
+        window.restore();
+        await tester.pump(const Duration(milliseconds: 350));
+      }
     }
   });
 

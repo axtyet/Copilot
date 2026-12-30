@@ -13,7 +13,7 @@ final class SpeechVoiceAudition: ObservableObject {
     private var auditioningOfficial = false
     private var officialStartedUptime: TimeInterval?
 
-    func start(profile: TTSProviderProfile, text: String) {
+    func start(profile: TTSProviderProfile, text: String, environment: AppEnvironment) {
         stop()
         do {
             try SpeechAccessPolicy.requireAccess(for: profile)
@@ -47,7 +47,10 @@ final class SpeechVoiceAudition: ObservableObject {
                 let sample = TTSSynthesisRequest(text: String(text.prefix(96)), voice: profile.voice, speed: options.speed,
                     pitch: options.pitch, emotion: options.emotion, language: options.language, format: options.format,
                     sampleRate: options.sampleRate, profileID: profile.id)
-                let audio = try await TTSProviderFactory.makeProvider(for: profile).synthesize(sample)
+                let audio = try await TTSProviderFactory.makeProvider(
+                    for: profile,
+                    environment: environment
+                ).synthesize(sample)
                 try Task.checkCancellation()
                 try player.play(source: audio)
                 if self.auditioningOfficial {

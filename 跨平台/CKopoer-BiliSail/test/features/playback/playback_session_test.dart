@@ -2267,6 +2267,49 @@ void main() {
       expect(session.danmaku.frame(), isEmpty);
     },
   );
+  test(
+    'video output defaults reach the player and respect saved overrides',
+    () async {
+      final engine = _FakeEngine()
+        ..nextOpenFailure = PlayerFailureKind.nativePlayback;
+      final session = PlaybackSession(
+        engine: engine,
+        repository: _FakeRepository(autoResolve: true),
+        progress: _FakeProgress(),
+        accountScope: () => 'guest',
+      );
+      addTearDown(session.close);
+      await session.open(_detail('one'), _part('one'));
+      expect(
+        engine.openOptions.single.nativeVideoOutput,
+        NativeVideoOutputMode.layered,
+      );
+      expect(
+        engine.openOptions.single.androidVideoOutput,
+        AndroidVideoOutputMode.layeredSurface,
+      );
+      expect(session.hasVideoPlaybackError, isTrue);
+      session.configureSettings(
+        AppSettings(
+          nativeVideoLayer: false,
+          androidVideoOutput: AndroidVideoOutputPreference.renderedTexture,
+        ),
+      );
+      engine.nextOpenFailure = PlayerFailureKind.audioOutput;
+      await session.retry();
+      expect(
+        engine.openOptions.last.nativeVideoOutput,
+        NativeVideoOutputMode.compatible,
+      );
+      expect(
+        engine.openOptions.last.androidVideoOutput,
+        AndroidVideoOutputMode.renderedTexture,
+      );
+      expect(session.error, 'fixture open failure');
+      expect(session.hasVideoPlaybackError, isFalse);
+    },
+  );
+
   for (final target in <ContentPlaybackTarget?>[
     null,
     const PgcPlaybackTarget('12'),
@@ -2290,6 +2333,7 @@ void main() {
         session.configureSettings(
           const AppSettings.defaults().copyWith(
             androidVideoOutput: AndroidVideoOutputPreference.directTexture,
+            nativeVideoLayer: true,
           ),
         );
         await session.open(_detail('one'), _part('one'), target: target);
@@ -2303,6 +2347,10 @@ void main() {
           );
           expect(source.audio?.isHdr, isFalse);
           expect(source.video.isDolbyVision, quality == 126);
+          expect(
+            engine.openOptions.last.nativeVideoOutput,
+            NativeVideoOutputMode.layered,
+          );
           expect(
             engine.openOptions.last.androidVideoOutput,
             AndroidVideoOutputMode.directTexture,
@@ -4866,6 +4914,27 @@ void main() {
       ),
     );
   });
+
+  test(
+    'failed first play after paused open retains the video error hint',
+    () async {
+      final engine = _FakeEngine()..playFailuresRemaining = 1;
+      final session = PlaybackSession(
+        engine: engine,
+        repository: _FakeRepository(autoResolve: true),
+        progress: _FakeProgress(),
+        accountScope: () => 'guest',
+      );
+      addTearDown(session.close);
+      await session.open(_detail('one'), _part('one'), desiredPlaying: false);
+      expect(engine.playCount, 0);
+      await session.play();
+      expect(session.hasVideoPlaybackError, isTrue);
+      await session.retry();
+      expect(session.hasVideoPlaybackError, isFalse);
+      expect(session.error, isNull);
+    },
+  );
 
   test('first audio decode failure leaves the selected source available for manual retry', () async {
     final engine = _FakeEngine()..playFailuresRemaining = 1;

@@ -12,6 +12,9 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 [ -f "$REPO/config.env" ] && source "$REPO/config.env" || source "$REPO/config.env.example"
+# RestoreRamDisk runs native iPadOS userland and only needs stock iPadOS USB/APFS drivers;
+# inheriting MACOSONIPAD_KEXTPORT=1 injects macOS KDK kexts that can break USB restore-mode enumeration.
+export MACOSONIPAD_KEXTPORT="${MACOSONIPAD_RAMDISK_KEXTPORT:-0}"
 
 IB="${IPAD_BUILD:?IPAD_BUILD unset}"
 NAME="${1:-${RAMDISK_NAME:-ramdisk${IPAD_VERSION:-27.3.1}-${BOARD}}}"
@@ -151,7 +154,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 
-from patcher.boards import get_board, resolve_paths
+from patcher.boards import get_board, ramdisk_bootargs, resolve_paths
 from patcher.devicetree_patch import patch_devicetree_for_macos
 from patcher.iboot_patch import patch_iboot
 from patcher.kernel_patches import apply_all_kernel_patches
@@ -161,6 +164,7 @@ repo, scratch_dir, rd_work, out = map(Path, sys.argv[1:5])
 board, bootargs, ibss_fb, ibec_fb, rd_tc_base = sys.argv[5:10]
 
 spec = get_board(board)
+bootargs = f"{bootargs} {ramdisk_bootargs(spec)}".strip()
 paths = resolve_paths(spec, scratch_dir)
 print(f"  Ramdisk target: {spec.board} ({spec.product} — {spec.name}, {spec.soc})")
 

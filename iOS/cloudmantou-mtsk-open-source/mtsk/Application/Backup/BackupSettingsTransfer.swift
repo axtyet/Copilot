@@ -293,11 +293,13 @@ enum BackupSettingsTransfer {
                         result.profile,
                         using: resolvedAppearanceLibrary
                     )
-                    var reconciledFallback = reconciled.fallback
-                    reconciledFallback.standardDayFellBack = globalAppearanceFallback.standardDayFellBack
-                    reconciledFallback.standardNightFellBack = globalAppearanceFallback.standardNightFellBack
-                    reconciledFallback.standardWallpaperFellBack = globalAppearanceFallback.standardWallpaperFellBack
-                    globalAppearanceFallback = reconciledFallback
+                    if result.profile.enabled {
+                        var reconciledFallback = reconciled.fallback
+                        reconciledFallback.standardDayFellBack = globalAppearanceFallback.standardDayFellBack
+                        reconciledFallback.standardNightFellBack = globalAppearanceFallback.standardNightFellBack
+                        reconciledFallback.standardWallpaperFellBack = globalAppearanceFallback.standardWallpaperFellBack
+                        globalAppearanceFallback = reconciledFallback
+                    }
                     let shouldPersist = reconciled.profile != result.profile
                         || (result.didBackfillLegacyFields && !result.hasDeferredVerticalWidgetMigration)
                     if shouldPersist,

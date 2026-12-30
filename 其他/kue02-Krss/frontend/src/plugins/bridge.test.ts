@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { waitFor } from "@testing-library/react";
 import { createPluginBridge } from "./bridge";
+import { registerHostEffect, resetHostEffects } from "./host-effects";
 
 /**
  * 56-25：宿主侧 bridge v2 的消息处理。
@@ -17,8 +18,11 @@ const mocks = vi.hoisted(() => ({
   deletePluginData: vi.fn(),
   fetchPluginSettings: vi.fn(),
   savePluginSettings: vi.fn(),
-  fetchPluginCredentials: vi.fn(),
+  fetchPluginCredentialBundle: vi.fn(),
   savePluginCredential: vi.fn(),
+  savePluginCredentialAccount: vi.fn(),
+  createPluginLoginVerifySession: vi.fn(),
+  resumePluginLoginVerify: vi.fn(),
   getEntry: vi.fn(),
   showToast: vi.fn(),
   fetchPluginContributions: vi.fn(),
@@ -26,6 +30,11 @@ const mocks = vi.hoisted(() => ({
   listEntries: vi.fn(),
   listFeeds: vi.fn(),
   listFolders: vi.fn(),
+  fetchPluginTasks: vi.fn(),
+  submitPluginTask: vi.fn(),
+  fetchPluginTask: vi.fn(),
+  cancelPluginTask: vi.fn(),
+  fetchPluginGrants: vi.fn(),
 }));
 
 vi.mock("./api", () => ({
@@ -35,10 +44,18 @@ vi.mock("./api", () => ({
   deletePluginData: mocks.deletePluginData,
   fetchPluginSettings: mocks.fetchPluginSettings,
   savePluginSettings: mocks.savePluginSettings,
-  fetchPluginCredentials: mocks.fetchPluginCredentials,
+  fetchPluginCredentialBundle: mocks.fetchPluginCredentialBundle,
   savePluginCredential: mocks.savePluginCredential,
+  savePluginCredentialAccount: mocks.savePluginCredentialAccount,
+  createPluginLoginVerifySession: mocks.createPluginLoginVerifySession,
+  resumePluginLoginVerify: mocks.resumePluginLoginVerify,
   fetchPluginContributions: mocks.fetchPluginContributions,
   invokePluginAction: mocks.invokePluginAction,
+  fetchPluginTasks: mocks.fetchPluginTasks,
+  submitPluginTask: mocks.submitPluginTask,
+  fetchPluginTask: mocks.fetchPluginTask,
+  cancelPluginTask: mocks.cancelPluginTask,
+  fetchPluginGrants: mocks.fetchPluginGrants,
 }));
 
 vi.mock("@/api", () => ({
@@ -183,6 +200,9 @@ describe("createPluginBridge", () => {
     expect(message.payload.pluginId).toBe("annotate");
     expect(message.payload.permissions).toEqual(["data", "entries:read"]);
     expect(message.payload.locale).toBe("zh");
+    // 宿主站点源（origin）随 init 下发；非浏览器环境回落空串
+    expect(message.payload.baseUrl).toBe(window.location.origin);
+    expect(typeof message.payload.baseUrl).toBe("string");
     // 主题是可序列化的「变量名 → 值」，插件据此跟宿主同一个配色
     expect(message.payload.theme["--foreground"]).toBe("#111111");
     expect(message.payload.theme["--background"]).toBe("#fafafa");
@@ -333,6 +353,27 @@ describe("createPluginBridge", () => {
     );
 
     expect(mocks.showToast).toHaveBeenCalledWith("已高亮");
+  });
+
+  it("⑤-2 host:init 注入 context；plugin:ui.close 调宿主关闭回调", () => {
+    const onRequestClose = vi.fn();
+    const { bridge, frame } = setup({
+      context: { targetType: "folder", targetId: 12 },
+      onRequestClose,
+    });
+    bridge.sendInit();
+    expect(frame.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "host:init",
+        payload: expect.objectContaining({
+          context: { targetType: "folder", targetId: 12 },
+        }),
+      }),
+      "*",
+    );
+
+    bridge.handleMessage(pluginMessage("plugin:ui.close", {}, frame.win));
+    expect(onRequestClose).toHaveBeenCalledTimes(1);
   });
 
   it("⑥ 宿主这边 10s 内没答完 → 回 error=timeout（默认超时可注入以便测试）", async () => {
@@ -570,8 +611,25 @@ describe("createPluginBridge · bridge v2 新方法", () => {
     );
   });
 
-  it("plugin:credentials.get site 非字符串 → 本地拒绝，不回读", async () => {
+  it("plugin:credentials.get 只认 credentials 权限：只有 settings 权限 → 拒绝且不打接口", async () => {
     const { bridge, frame } = setup({ permissions: ["settings"] });
+    bridge.handleMessage(
+      pluginMessage("plugin:credentials.get", { id: "c0", site: "bilibili" }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:credentials.result",
+          payload: { id: "c0", error: "permission denied: credentials" },
+        },
+        "*",
+      ),
+    );
+    expect(mocks.fetchPluginCredentialBundle).not.toHaveBeenCalled();
+  });
+
+  it("plugin:credentials.get site 非字符串 → 本地拒绝，不回读", async () => {
+    const { bridge, frame } = setup({ permissions: ["credentials"] });
     bridge.handleMessage(pluginMessage("plugin:credentials.get", { id: "c1", site: 123 }, frame.win));
     await waitFor(() =>
       expect(frame.postMessage).toHaveBeenCalledWith(
@@ -579,13 +637,18 @@ describe("createPluginBridge · bridge v2 新方法", () => {
         "*",
       ),
     );
+    expect(mocks.fetchPluginCredentialBundle).not.toHaveBeenCalled();
   });
 
   it("plugin:credentials.get 回该站点全部字段（cookie/token/apiKey 等任意字段通用）", async () => {
-    mocks.fetchPluginCredentials.mockResolvedValue({
-      "custom-site": { cookie: "cookie-val", apiKey: "key-9" },
+    mocks.fetchPluginCredentialBundle.mockResolvedValue({
+      sites: { "custom-site": { cookie: "cookie-val", apiKey: "key-9" } },
+      accounts: {
+        "custom-site": [{ site: "custom-site", id: "a1", name: "主号", primary: true }],
+      },
+      selection: {},
     });
-    const { bridge, frame } = setup({ permissions: ["settings"] });
+    const { bridge, frame } = setup({ permissions: ["credentials"] });
     bridge.handleMessage(
       pluginMessage("plugin:credentials.get", { id: "c2", site: "custom-site" }, frame.win),
     );
@@ -598,18 +661,88 @@ describe("createPluginBridge · bridge v2 新方法", () => {
         "*",
       ),
     );
-    expect(mocks.fetchPluginCredentials).toHaveBeenCalledWith("annotate");
+    expect(mocks.fetchPluginCredentialBundle).toHaveBeenCalledWith("annotate");
+    expect(mocks.savePluginCredentialAccount).not.toHaveBeenCalled();
+  });
+
+  it("plugin:credentials.get 多账号且未选择 → 弹宿主选账号弹层并保存选择后回值", async () => {
+    const accounts = [
+      { site: "bilibili", id: "a1", name: "主号", primary: true },
+      { site: "bilibili", id: "a2", name: "小号", primary: false },
+    ];
+    mocks.fetchPluginCredentialBundle.mockResolvedValue({
+      sites: { bilibili: { cookie: "default-cookie" } },
+      accounts: { bilibili: accounts },
+      selection: {},
+    });
+    mocks.savePluginCredentialAccount.mockResolvedValue({
+      sites: { bilibili: { cookie: "picked-cookie" } },
+      accounts: { bilibili: accounts },
+      selection: { bilibili: "a2" },
+    });
+    const pickCredentialAccount = vi.fn().mockResolvedValue("a2");
+    const { bridge, frame } = setup({
+      permissions: ["credentials"],
+      pickCredentialAccount,
+    });
+    bridge.handleMessage(
+      pluginMessage("plugin:credentials.get", { id: "c3", site: "bilibili" }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:credentials.result",
+          payload: { id: "c3", values: { cookie: "picked-cookie" } },
+        },
+        "*",
+      ),
+    );
+    expect(pickCredentialAccount).toHaveBeenCalledWith({
+      pluginId: "annotate",
+      site: "bilibili",
+      accounts,
+    });
+    expect(mocks.savePluginCredentialAccount).toHaveBeenCalledWith("annotate", "bilibili", "a2");
+  });
+
+  it("plugin:credentials.get 多账号弹层取消 → 返回错误，不保存选择", async () => {
+    const accounts = [
+      { site: "bilibili", id: "a1", name: "主号", primary: true },
+      { site: "bilibili", id: "a2", name: "小号", primary: false },
+    ];
+    mocks.fetchPluginCredentialBundle.mockResolvedValue({
+      sites: { bilibili: { cookie: "default-cookie" } },
+      accounts: { bilibili: accounts },
+      selection: {},
+    });
+    const { bridge, frame } = setup({
+      permissions: ["credentials"],
+      pickCredentialAccount: vi.fn().mockResolvedValue(null),
+    });
+    bridge.handleMessage(
+      pluginMessage("plugin:credentials.get", { id: "c4", site: "bilibili" }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:credentials.result",
+          payload: { id: "c4", error: "credential selection cancelled" },
+        },
+        "*",
+      ),
+    );
+    expect(mocks.savePluginCredentialAccount).not.toHaveBeenCalled();
   });
 
   it("plugin:credentials.set 透传任意字段 map，回写后回读该站点字段", async () => {
     mocks.savePluginCredential.mockResolvedValue({
       "custom-site": { cookie: "cookie-val", apiKey: "key-10" },
     });
-    const { bridge, frame } = setup({ permissions: ["settings"] });
+    const { bridge, frame } = setup({ permissions: ["credentials"] });
     bridge.handleMessage(
       pluginMessage(
         "plugin:credentials.set",
-        { id: "c3", site: "custom-site", values: { cookie: "cookie-val", apiKey: "key-10" } },
+        { id: "c5", site: "custom-site", values: { cookie: "cookie-val", apiKey: "key-10" } },
         frame.win,
       ),
     );
@@ -617,7 +750,7 @@ describe("createPluginBridge · bridge v2 新方法", () => {
       expect(frame.postMessage).toHaveBeenCalledWith(
         {
           type: "host:credentials.result",
-          payload: { id: "c3", values: { cookie: "cookie-val", apiKey: "key-10" } },
+          payload: { id: "c5", values: { cookie: "cookie-val", apiKey: "key-10" } },
         },
         "*",
       ),
@@ -626,5 +759,480 @@ describe("createPluginBridge · bridge v2 新方法", () => {
       cookie: "cookie-val",
       apiKey: "key-10",
     });
+  });
+
+  it("plugin:loginVerify 需要 credentials 权限：createSession / resume 无权限直接拒绝", async () => {
+    const { bridge, frame } = setup({ permissions: ["settings"] });
+    bridge.handleMessage(
+      pluginMessage(
+        "plugin:loginVerify.createSession",
+        { id: "v1", descriptor: { actionId: "login.verify", origin: "https://www.zhihu.com" } },
+        frame.win,
+      ),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:loginVerify.result",
+          payload: { id: "v1", error: "permission denied: credentials" },
+        },
+        "*",
+      ),
+    );
+    bridge.handleMessage(
+      pluginMessage(
+        "plugin:loginVerify.resume",
+        { id: "v2", token: "tok-1" },
+        frame.win,
+      ),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:loginVerify.result",
+          payload: { id: "v2", error: "permission denied: credentials" },
+        },
+        "*",
+      ),
+    );
+    expect(mocks.createPluginLoginVerifySession).not.toHaveBeenCalled();
+    expect(mocks.resumePluginLoginVerify).not.toHaveBeenCalled();
+  });
+
+  it("plugin:loginVerify.createSession 签发代理会话，resume 续扫回传结果", async () => {
+    mocks.createPluginLoginVerifySession.mockResolvedValue({
+      token: "tok",
+      url: "/api/plugin-login-verify/tok",
+      expiresAt: "2027-01-01T00:00:00Z",
+    });
+    mocks.resumePluginLoginVerify.mockResolvedValue({ kind: "qr", payload: { image: "data:image/png;base64,AA==", poll: { actionId: "login.poll", params: { qrcodeKey: "k2" } } } });
+    const { bridge, frame } = setup({ permissions: ["credentials"] });
+    bridge.handleMessage(
+      pluginMessage(
+        "plugin:loginVerify.createSession",
+        { id: "v3", descriptor: { actionId: "login.verify", origin: "https://www.zhihu.com" } },
+        frame.win,
+      ),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:loginVerify.result",
+          payload: { id: "v3", session: { token: "tok", url: "/api/plugin-login-verify/tok", expiresAt: "2027-01-01T00:00:00Z" } },
+        },
+        "*",
+      ),
+    );
+    expect(mocks.createPluginLoginVerifySession).toHaveBeenCalledWith("annotate", {
+      actionId: "login.verify",
+      origin: "https://www.zhihu.com",
+      lang: "zh",
+    });
+    bridge.handleMessage(
+      pluginMessage(
+        "plugin:loginVerify.resume",
+        { id: "v4", token: "tok" },
+        frame.win,
+      ),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:loginVerify.result",
+          payload: {
+            id: "v4",
+            result: { kind: "qr", payload: { image: "data:image/png;base64,AA==", poll: { actionId: "login.poll", params: { qrcodeKey: "k2" } } } },
+          },
+        },
+        "*",
+      ),
+    );
+    expect(mocks.resumePluginLoginVerify).toHaveBeenCalledWith("annotate", "tok");
+  });
+
+  it("plugin:tasks.submit 提交后台任务，回 host:tasks.result 的 task", async () => {
+    mocks.submitPluginTask.mockResolvedValue({ id: "t1", status: "queued" });
+    const { bridge, frame } = setup();
+    bridge.handleMessage(
+      pluginMessage("plugin:tasks.submit", { id: "k1", handler: "render", input: { a: 1 } }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:tasks.result", payload: { id: "k1", task: { id: "t1", status: "queued" } } },
+        "*",
+      ),
+    );
+    expect(mocks.submitPluginTask).toHaveBeenCalledWith("annotate", "render", { a: 1 });
+  });
+
+  it("plugin:tasks.get 按任务 id 查询状态", async () => {
+    mocks.fetchPluginTask.mockResolvedValue({ id: "t2", status: "done" });
+    const { bridge, frame } = setup();
+    bridge.handleMessage(
+      pluginMessage("plugin:tasks.get", { id: "k2", taskId: "t2" }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:tasks.result", payload: { id: "k2", task: { id: "t2", status: "done" } } },
+        "*",
+      ),
+    );
+    expect(mocks.fetchPluginTask).toHaveBeenCalledWith("annotate", "t2");
+  });
+
+  it("plugin:tasks.cancel 取消任务", async () => {
+    mocks.cancelPluginTask.mockResolvedValue(undefined);
+    const { bridge, frame } = setup();
+    bridge.handleMessage(
+      pluginMessage("plugin:tasks.cancel", { id: "k3", taskId: "t3" }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:tasks.result", payload: { id: "k3", task: { id: "t3", status: "cancelled" } } },
+        "*",
+      ),
+    );
+    expect(mocks.cancelPluginTask).toHaveBeenCalledWith("annotate", "t3");
+  });
+
+  it("plugin:tasks.list 回任务数组", async () => {
+    mocks.fetchPluginTasks.mockResolvedValue([{ id: "t4", status: "queued" }]);
+    const { bridge, frame } = setup();
+    bridge.handleMessage(pluginMessage("plugin:tasks.list", { id: "k4" }, frame.win));
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:tasks.result", payload: { id: "k4", tasks: [{ id: "t4", status: "queued" }] } },
+        "*",
+      ),
+    );
+    expect(mocks.fetchPluginTasks).toHaveBeenCalledWith("annotate");
+  });
+
+  it("plugin:tasks.submit 缺 handler → error；get/cancel 缺 taskId → error，都不打接口", async () => {
+    const { bridge, frame } = setup();
+    bridge.handleMessage(pluginMessage("plugin:tasks.submit", { id: "k5" }, frame.win));
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:tasks.result", payload: { id: "k5", error: "handler is required" } },
+        "*",
+      ),
+    );
+    bridge.handleMessage(pluginMessage("plugin:tasks.get", { id: "k6" }, frame.win));
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:tasks.result", payload: { id: "k6", error: "taskId is required" } },
+        "*",
+      ),
+    );
+    expect(mocks.submitPluginTask).not.toHaveBeenCalled();
+    expect(mocks.fetchPluginTask).not.toHaveBeenCalled();
+  });
+});
+
+describe("createPluginBridge · 沙箱桥原语（clipboard / external / file）", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("plugin:clipboard.write 走 execCommand 回退并回 value=true；超 1MiB 拒绝", async () => {
+    const execCommand = vi.fn(() => true);
+    Object.defineProperty(document, "execCommand", {
+      value: execCommand,
+      configurable: true,
+    });
+    const previousFocus = document.createElement("button");
+    document.body.appendChild(previousFocus);
+    previousFocus.focus();
+    const { bridge, frame } = setup();
+    bridge.handleMessage(
+      pluginMessage("plugin:clipboard.write", { id: "c1", text: "复制我" }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:data.result", payload: { id: "c1", value: true } },
+        "*",
+      ),
+    );
+    expect(execCommand).toHaveBeenCalledWith("copy");
+    expect(document.activeElement).toBe(previousFocus);
+    previousFocus.remove();
+
+    const big = "x".repeat(1024 * 1024 + 1);
+    bridge.handleMessage(
+      pluginMessage("plugin:clipboard.write", { id: "c2", text: big }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:data.result",
+          payload: { id: "c2", error: "text too large (max 1 MiB)" },
+        },
+        "*",
+      ),
+    );
+  });
+
+  it("plugin:clipboard.write 优先 navigator.clipboard.writeText（成功时不走 execCommand 回退）", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const execCommand = vi.fn(() => true);
+    Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
+    const { bridge, frame } = setup();
+    bridge.handleMessage(
+      pluginMessage("plugin:clipboard.write", { id: "c0", text: "hello" }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:data.result", payload: { id: "c0", value: true } },
+        "*",
+      ),
+    );
+    expect(writeText).toHaveBeenCalledWith("hello");
+    expect(execCommand).not.toHaveBeenCalled();
+  });
+
+  it("plugin:external.open 只放行 http/https 并以 noopener,noreferrer 打开（返回 null 也视为成功）", async () => {
+    // 按 HTML 规范，带 noopener 的 window.open 一律返回 null；不能因此判失败。
+    const open = vi.fn(() => null);
+    Object.defineProperty(window, "open", { value: open, configurable: true });
+    const { bridge, frame } = setup();
+    bridge.handleMessage(
+      pluginMessage("plugin:external.open", { id: "o1", url: "https://example.com/a" }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:data.result", payload: { id: "o1", value: true } },
+        "*",
+      ),
+    );
+    expect(open).toHaveBeenCalledWith("https://example.com/a", "_blank", "noopener,noreferrer");
+
+    bridge.handleMessage(
+      pluginMessage("plugin:external.open", { id: "o2", url: "javascript:alert(1)" }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:data.result",
+          payload: { id: "o2", error: "invalid url: only absolute http/https url is allowed" },
+        },
+        "*",
+      ),
+    );
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("plugin:file.save 触发 Blob 下载并清洗文件名；超 10MiB 拒绝", async () => {
+    let savedBlob: Blob | null = null;
+    const createObjectURL = vi.fn((blob: Blob) => {
+      savedBlob = blob;
+      return "blob:mock";
+    });
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { value: createObjectURL, configurable: true });
+    Object.defineProperty(URL, "revokeObjectURL", { value: revokeObjectURL, configurable: true });
+    const downloads: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      downloads.push(this.download);
+    });
+    const { bridge, frame } = setup();
+    bridge.handleMessage(
+      pluginMessage(
+        "plugin:file.save",
+        { id: "f1", filename: "../../notes/a:b?.md", content: "# hi", mime: "text/markdown" },
+        frame.win,
+      ),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:data.result", payload: { id: "f1", value: true } },
+        "*",
+      ),
+    );
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(downloads).toEqual(["a_b_.md"]);
+    expect((savedBlob as Blob | null)?.type).toBe("text/markdown");
+
+    const big = "x".repeat(10 * 1024 * 1024 + 1);
+    bridge.handleMessage(
+      pluginMessage("plugin:file.save", { id: "f2", filename: "big.txt", content: big }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:data.result",
+          payload: { id: "f2", error: "file too large (max 10 MiB)" },
+        },
+        "*",
+      ),
+    );
+    click.mockRestore();
+  });
+});
+
+describe("plugin:hostEffects.apply/read：宿主效果通用通道", () => {
+  const CAP = "test.cap";
+  const EFFECT = "test.effect";
+
+  function grantsFor(capability: string, granted: boolean, builtin = false) {
+    return {
+      builtin,
+      capabilities: [capability],
+      capabilityEntries: [{ value: capability, granted, source: granted ? "user" : null }],
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetHostEffects();
+    registerHostEffect({
+      effect: EFFECT,
+      capability: CAP,
+      apply: async () => ({ applied: 1, skipped: 0, failed: 0 }),
+      isApplied: () => false,
+      read: () => ({ hello: 1 }),
+    });
+  });
+
+  it("已声明且已授权 → apply 回 {applied, skipped, failed}", async () => {
+    const { bridge, frame } = setup({ permissions: [CAP] });
+    mocks.fetchPluginGrants.mockResolvedValue(grantsFor(CAP, true));
+    bridge.handleMessage(
+      pluginMessage("plugin:hostEffects.apply", { id: "h1", effect: EFFECT, input: { a: 1 } }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:hostEffects.result",
+          payload: { id: "h1", result: { applied: 1, skipped: 0, failed: 0 } },
+        },
+        "*",
+      ),
+    );
+  });
+
+  it("未声明权限 → permission denied，不查 grants", async () => {
+    const { bridge, frame } = setup({ permissions: [] });
+    bridge.handleMessage(
+      pluginMessage("plugin:hostEffects.apply", { id: "h2", effect: EFFECT }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:hostEffects.result",
+          payload: { id: "h2", error: `permission denied: ${CAP}` },
+        },
+        "*",
+      ),
+    );
+    expect(mocks.fetchPluginGrants).not.toHaveBeenCalled();
+  });
+
+  it("已声明但未授权 → permission denied", async () => {
+    const { bridge, frame } = setup({ permissions: [CAP] });
+    mocks.fetchPluginGrants.mockResolvedValue(grantsFor(CAP, false));
+    bridge.handleMessage(
+      pluginMessage("plugin:hostEffects.apply", { id: "h3", effect: EFFECT }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:hostEffects.result",
+          payload: { id: "h3", error: `permission denied: ${CAP}` },
+        },
+        "*",
+      ),
+    );
+  });
+
+  it("未知 effect → unknown effect", async () => {
+    const { bridge, frame } = setup({ permissions: [] });
+    bridge.handleMessage(
+      pluginMessage("plugin:hostEffects.apply", { id: "h4", effect: "no.such" }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:hostEffects.result",
+          payload: { id: "h4", error: "unknown effect" },
+        },
+        "*",
+      ),
+    );
+    expect(mocks.fetchPluginGrants).not.toHaveBeenCalled();
+  });
+
+  it("read 回读执行器当前入参", async () => {
+    const { bridge, frame } = setup({ permissions: [CAP] });
+    mocks.fetchPluginGrants.mockResolvedValue(grantsFor(CAP, true));
+    bridge.handleMessage(
+      pluginMessage("plugin:hostEffects.read", { id: "h5", effect: EFFECT }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:hostEffects.result",
+          payload: { id: "h5", input: { hello: 1 } },
+        },
+        "*",
+      ),
+    );
+  });
+
+  it("执行器无 read 能力 → input null", async () => {
+    resetHostEffects();
+    registerHostEffect({
+      effect: "no.read",
+      capability: CAP,
+      apply: async () => ({ applied: 0, skipped: 0, failed: 0 }),
+      isApplied: () => false,
+    });
+    const { bridge, frame } = setup({ permissions: [CAP] });
+    mocks.fetchPluginGrants.mockResolvedValue(grantsFor(CAP, true));
+    bridge.handleMessage(
+      pluginMessage("plugin:hostEffects.read", { id: "h9", effect: "no.read" }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:hostEffects.result",
+          payload: { id: "h9", input: null },
+        },
+        "*",
+      ),
+    );
+  });
+
+  it("授权查询按 bridge 实例缓存：连续两次 apply 只查一次 grants", async () => {
+    const { bridge, frame } = setup({ permissions: [CAP] });
+    mocks.fetchPluginGrants.mockResolvedValue(grantsFor(CAP, true));
+    bridge.handleMessage(
+      pluginMessage("plugin:hostEffects.apply", { id: "h6", effect: EFFECT }, frame.win),
+    );
+    bridge.handleMessage(
+      pluginMessage("plugin:hostEffects.apply", { id: "h7", effect: EFFECT }, frame.win),
+    );
+    await waitFor(() => expect(frame.postMessage).toHaveBeenCalledTimes(2));
+    expect(mocks.fetchPluginGrants).toHaveBeenCalledTimes(1);
+  });
+
+  it("缺 effect → error", async () => {
+    const { bridge, frame } = setup({ permissions: [] });
+    bridge.handleMessage(pluginMessage("plugin:hostEffects.apply", { id: "h8" }, frame.win));
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:hostEffects.result",
+          payload: { id: "h8", error: "effect is required" },
+        },
+        "*",
+      ),
+    );
   });
 });

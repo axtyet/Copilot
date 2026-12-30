@@ -1691,40 +1691,19 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         let adjHeightAfter = try XCTUnwrap(adjAfter.titleBlock?.height)
         XCTAssertEqual(adjHeightBefore - adjHeightAfter, 10, accuracy: 0.5)
 
-        // 7. Fullscreen preview uses true 1:1 presentation (scale=1, padding=0, cornerRadius=0, no auto-focus pan)
-        //    and shares ReaderSystemStatusBarPolicy with the real reader.
-        let fullscreenFit = ReaderLivePreviewView.canvasPresentation(
-            isFullscreen: true,
-            mode: .fitPage,
-            containerSize: CGSize(width: 393, height: 852),
-            referenceSize: CGSize(width: 393, height: 852)
-        )
-        XCTAssertEqual(fullscreenFit.scale, 1)
-        XCTAssertEqual(fullscreenFit.padding, 0)
-        XCTAssertEqual(fullscreenFit.cornerRadius, 0)
-        XCTAssertFalse(fullscreenFit.usesAutoFocusPan)
+        // 7. Inline editing & full-page inspection both use true 1:1 presentation
+        //    (scale=1, padding=0, cornerRadius=0); only inline editing enables auto-focus pan.
+        let fullscreenPresentation = ReaderLivePreviewView.canvasPresentation(isFullscreen: true)
+        XCTAssertEqual(fullscreenPresentation.scale, 1)
+        XCTAssertEqual(fullscreenPresentation.padding, 0)
+        XCTAssertEqual(fullscreenPresentation.cornerRadius, 0)
+        XCTAssertFalse(fullscreenPresentation.usesAutoFocusPan)
 
-        let fullscreenActual = ReaderLivePreviewView.canvasPresentation(
-            isFullscreen: true,
-            mode: .actualSize,
-            containerSize: CGSize(width: 393, height: 852),
-            referenceSize: CGSize(width: 393, height: 852)
-        )
-        XCTAssertEqual(fullscreenActual.scale, 1)
-        XCTAssertEqual(fullscreenActual.padding, 0)
-        XCTAssertEqual(fullscreenActual.cornerRadius, 0)
-        XCTAssertFalse(fullscreenActual.usesAutoFocusPan)
-
-        let editorFit = ReaderLivePreviewView.canvasPresentation(
-            isFullscreen: false,
-            mode: .fitPage,
-            containerSize: CGSize(width: 393, height: 420),
-            referenceSize: CGSize(width: 393, height: 852)
-        )
-        XCTAssertEqual(editorFit.padding, 12)
-        XCTAssertEqual(editorFit.cornerRadius, 10)
-        XCTAssertLessThan(editorFit.scale, 1)
-        XCTAssertFalse(editorFit.usesAutoFocusPan)
+        let editorPresentation = ReaderLivePreviewView.canvasPresentation(isFullscreen: false)
+        XCTAssertEqual(editorPresentation.scale, 1)
+        XCTAssertEqual(editorPresentation.padding, 0)
+        XCTAssertEqual(editorPresentation.cornerRadius, 0)
+        XCTAssertTrue(editorPresentation.usesAutoFocusPan)
 
         XCTAssertTrue(
             ReaderSystemStatusBarPolicy.resolved(
@@ -2134,4 +2113,352 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertTrue(msg.contains("已恢复本地书籍笔记 1 条"), "Expected local note restore summary in: \(msg)")
         XCTAssertTrue(msg.contains("全局白天自定义背景"), "Expected global appearance fallback notice in: \(msg)")
     }
+
+    func testInitialBookAppearanceScopeBindsSynchronouslyWithoutDefaultThemeFallback() async throws {
+        let bookID = ReaderBookAppearanceScope.onlineBookID("book-sync-open")
+        let setupStore = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        setupStore.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: bookID, systemIsDark: false))
+        let initialDraft = try await setupStore.editBookAppearance(using: library)
+        var draft = try XCTUnwrap(initialDraft)
+        draft.bookProfile.enabled = true
+        draft.bookProfile.mode = .night
+        try await setupStore.saveBookAppearance(draft)
+
+        let freshStore = ReaderPreferencesStore(
+            defaults: defaults,
+            premiumGate: nil,
+            initialBookAppearanceScope: ReaderBookAppearanceScope(bookID: bookID, systemIsDark: false)
+        )
+        XCTAssertTrue(freshStore.isPerBookAppearanceEnabled)
+        XCTAssertTrue(library.readingTheme(for: freshStore, systemScheme: .light).isDark)
+    }
+
+    func testHostAdoptReconciledChapterIdentityPreservesLayoutRevisionAndPage() throws {
+        let host = MTSKReaderEngineHostViewController()
+        host.requiresAttachedWindow = false
+        host.viewportInsets = UIEdgeInsets(top: 47, left: 0, bottom: 34, right: 0)
+        host.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        host.fontSize = 20
+        host.lineSpacing = 10
+        host.paragraphSpacing = 14
+        host.horizontalPadding = 20
+        let body = String(repeating: "这是一段用于测试目录对齐后保持排版与页码不重置的较长正文内容。\n", count: 80)
+
+        host.updateContent(
+            text: body,
+            contentRevision: "rev-0",
+            chapterTitle: "第1章",
+            chapterIndex: 0,
+            chapterID: "src::detail::ch1",
+            chapterURL: "https://example.com/ch/1",
+            sourceID: "src",
+            totalChapterCount: 1
+        )
+        host.view.layoutIfNeeded()
+        XCTAssertGreaterThan(host.totalPagesCount, 1)
+
+        host.gotoPage(at: 1, animated: false)
+        let revisionBefore = host.layoutRevision
+
+        host.adoptReconciledChapterIdentity(
+            chapterID: "src::catalog::ch1",
+            chapterIndex: 5,
+            chapterURL: "https://example.com/ch/1",
+            totalChapterCount: 100
+        )
+
+        XCTAssertEqual(host.layoutRevision, revisionBefore)
+        XCTAssertEqual(host.currentPageIndex, 1)
+        XCTAssertEqual(host.currentChapterID, "src::catalog::ch1")
+        XCTAssertEqual(host.currentChapterIndex, 5)
+        XCTAssertEqual(host.totalChapterCount, 100)
+    }
+
+    func testPageContainerKeepsTransparentBackgroundUntilPagesAreInstalled() {
+        let container = MTSKReadPageContainer.create(turnPageType: 0)
+        container.themeBackgroundColor = .systemGreen
+        container.loadViewIfNeeded()
+
+        XCTAssertEqual(container.view.backgroundColor, .clear)
+
+        let model = MTSKPageViewModel(
+            chapterIndex: 0,
+            chapterTitle: "第1章",
+            chapterID: "ch-1",
+            chapterURL: "https://example.com/ch/1",
+            sourceID: "src",
+            pageIndex: 0,
+            totalPages: 1,
+            attributedString: NSAttributedString(string: "正文第一页")
+        )
+        container.setChapterPages(models: [model], chapterIndex: 0, initialPageIndex: 0, animated: false)
+        XCTAssertEqual(container.view.backgroundColor, .systemGreen)
+
+        container.themeBackgroundImage = UIImage()
+        XCTAssertEqual(container.view.backgroundColor, .clear)
+    }
+
+    func testScrollContainerReconcileIdentityKeepsTableSectionsConsistentWhenIndexChanges() {
+        let container = MTSKReadScrollContainer()
+        container.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        container.loadViewIfNeeded()
+
+        let sliceA = MTSKReadScrollContainer.ChapterSlice(
+            chapterIndex: 0,
+            chapterID: "src::detail::ch1",
+            chapterTitle: "第1章",
+            slices: [MTSKTextSlice(attributedString: NSAttributedString(string: "第一章正文"), sourceUTF16Range: NSRange(location: 0, length: 5))],
+            heights: [600],
+            sourceID: "src",
+            chapterURL: "https://example.com/ch/1"
+        )
+        let sliceB = MTSKReadScrollContainer.ChapterSlice(
+            chapterIndex: 1,
+            chapterID: "src::detail::ch2",
+            chapterTitle: "第2章",
+            slices: [MTSKTextSlice(attributedString: NSAttributedString(string: "第二章正文"), sourceUTF16Range: NSRange(location: 0, length: 5))],
+            heights: [600],
+            sourceID: "src",
+            chapterURL: "https://example.com/ch/2"
+        )
+        container.setChapters([sliceA, sliceB], scrollToChapter: 0, initialPage: 0)
+        XCTAssertEqual(container.tableView.numberOfSections, 2)
+
+        container.reconcileCurrentChapterIdentity(
+            from: 0,
+            chapterID: "src::catalog::ch1",
+            chapterIndex: 5,
+            chapterURL: "https://example.com/ch/1"
+        )
+
+        XCTAssertEqual(container.chapters.count, 1)
+        XCTAssertEqual(container.tableView.numberOfSections, 1)
+        XCTAssertEqual(container.currentChapterIndex, 5)
+        XCTAssertEqual(container.chapters.first?.chapterID, "src::catalog::ch1")
+        XCTAssertEqual(container.chapters.first?.chapterIndex, 5)
+    }
+
+    func testMigrateEnabledGlobalAppearanceToStandardPreservesIndependentWallpapersAndLayout() async throws {
+        let store = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        store.fontSize = 19
+        store.lineSpacing = 8
+        store.setAppearanceMode(.day)
+
+        var draft = try await store.editGlobalAppearance(using: library, systemIsDark: false)
+        draft.globalProfile.enabled = true
+        draft.globalProfile.mode = .system
+        draft.globalProfile.separateWallpapers()
+        draft.globalProfile.day.themeIndex = 4
+        draft.globalProfile.day.wallpaperIndex = 22
+        draft.globalProfile.night.themeIndex = 11
+        draft.globalProfile.night.wallpaperIndex = 24
+        draft.globalProfile.day.layout.fontSize = 25
+        draft.globalProfile.day.layout.lineSpacing = 14
+        draft.globalProfile.night.layout = draft.globalProfile.day.layout
+        try await store.saveBookAppearance(draft, using: library)
+        XCTAssertTrue(store.hasEnabledGlobalAppearance)
+
+        XCTAssertTrue(store.migrateEnabledGlobalAppearanceToStandardIfNeeded(using: library))
+        XCTAssertFalse(store.hasEnabledGlobalAppearance)
+        XCTAssertEqual(store.standardAppearanceMode, .system)
+        XCTAssertEqual(store.standardDayThemeIndex, 4)
+        XCTAssertEqual(store.standardNightThemeIndex, 11)
+        XCTAssertEqual(store.defaultWallpaperIndex(isDark: false), 22)
+        XCTAssertEqual(store.defaultWallpaperIndex(isDark: true), 24)
+        XCTAssertEqual(store.fontSize, 25)
+        XCTAssertEqual(store.lineSpacing, 14)
+
+        // Idempotent on second call and persisted across fresh instances.
+        XCTAssertFalse(store.migrateEnabledGlobalAppearanceToStandardIfNeeded(using: library))
+        let reloaded = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        XCTAssertFalse(reloaded.hasEnabledGlobalAppearance)
+        XCTAssertEqual(reloaded.standardAppearanceMode, .system)
+        XCTAssertEqual(reloaded.standardDayThemeIndex, 4)
+        XCTAssertEqual(reloaded.standardNightThemeIndex, 11)
+        XCTAssertEqual(reloaded.defaultWallpaperIndex(isDark: false), 22)
+        XCTAssertEqual(reloaded.defaultWallpaperIndex(isDark: true), 24)
+        XCTAssertEqual(reloaded.fontSize, 25)
+        XCTAssertEqual(reloaded.lineSpacing, 14)
+    }
+
+    func testMigrateEnabledGlobalAppearanceWaitsWhenUnresolvedAndDisablesWithoutOverwriteWhenLocked() async throws {
+        // Seed an enabled legacy global profile and distinct standard defaults.
+        let seedStore = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        seedStore.fontSize = 18
+        seedStore.setAppearanceMode(.day)
+        var draft = try await seedStore.editGlobalAppearance(using: library, systemIsDark: false)
+        draft.globalProfile.enabled = true
+        draft.globalProfile.mode = .night
+        draft.globalProfile.day.layout.fontSize = 28
+        draft.globalProfile.night.layout = draft.globalProfile.day.layout
+        try await seedStore.saveBookAppearance(draft, using: library)
+
+        defaults.set(true, forKey: PremiumAvailability.entryVisibleKey)
+        let entitlements = EntitlementStore(client: EmptyAppearanceStoreClient())
+        let gate = PremiumGate(entitlements: entitlements, defaults: defaults)
+        let lockedStore = ReaderPreferencesStore(defaults: defaults, premiumGate: gate)
+
+        // Before StoreKit finishes resolving: defer migration without clearing legacy profile.
+        XCTAssertNil(gate.resolvedAccess(to: .readerBookAppearance))
+        XCTAssertFalse(lockedStore.migrateEnabledGlobalAppearanceToStandardIfNeeded(using: library))
+        let stillEnabled = try XCTUnwrap(
+            ReaderPreferencesStore.decodeAppearanceProfile(
+                defaults: defaults,
+                key: ReaderPreferencesStore.globalAppearanceStorageKey
+            )
+        )
+        XCTAssertTrue(stillEnabled.enabled)
+
+        // Once resolved as non-Pro: disable legacy override WITHOUT overwriting user's standard defaults.
+        await entitlements.refreshEntitlements()
+        XCTAssertEqual(gate.resolvedAccess(to: .readerBookAppearance), false)
+        XCTAssertTrue(lockedStore.migrateEnabledGlobalAppearanceToStandardIfNeeded(using: library))
+        XCTAssertEqual(lockedStore.standardAppearanceMode, .day)
+        XCTAssertEqual(lockedStore.fontSize, 18)
+        let inactive = try XCTUnwrap(ReaderPreferencesStore.decodeAppearanceProfile(
+            defaults: defaults, key: ReaderPreferencesStore.globalAppearanceStorageKey
+        ))
+        XCTAssertFalse(inactive.enabled)
+        XCTAssertEqual(inactive.unifiedLayout.fontSize, 28)
+        XCTAssertFalse(lockedStore.migrateEnabledGlobalAppearanceToStandardIfNeeded(using: library))
+    }
+
+    func testApplyCurrentBookToAllCopiesBothWallpapersAndKeepsOtherOverrides() async throws {
+        let store = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        let other = ReaderBookAppearanceScope(bookID: "other", systemIsDark: false)
+        store.bindBookAppearance(to: other)
+        try await store.setPerBookAppearanceEnabled(true, using: library)
+        store.fontSize = 19
+        store.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "current", systemIsDark: false))
+        try await store.setPerBookAppearanceEnabled(true, using: library)
+        store.fontSize = 26
+        _ = store.applyWallpaperSelection(index: 22, customID: nil, isDark: false)
+        _ = store.applyWallpaperSelection(index: 24, customID: nil, isDark: true)
+        try await store.applyCurrentBookAppearanceToAll(using: library)
+        XCTAssertFalse(store.isPerBookAppearanceEnabled)
+        XCTAssertEqual(store.fontSize, 26)
+        XCTAssertEqual(store.activeAppearanceSelection.wallpaperIndex(for: false), 22)
+        XCTAssertEqual(store.activeAppearanceSelection.wallpaperIndex(for: true), 24)
+        store.bindBookAppearance(to: other)
+        XCTAssertTrue(store.isPerBookAppearanceEnabled)
+        XCTAssertEqual(store.fontSize, 19)
+    }
+
+    func testSetPerBookAppearanceEnabledSeedsPreservesAndRestoresSavedProfile() async throws {
+        let store = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        store.fontSize = 19
+        store.setAppearanceMode(.day)
+        _ = store.applyColorThemeSelection(index: 3, isDark: false, customID: nil)
+        store.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-toggle-1", systemIsDark: false))
+
+        try await store.setPerBookAppearanceEnabled(true, using: library)
+        XCTAssertTrue(store.isPerBookAppearanceEnabled)
+        XCTAssertEqual(store.fontSize, 19)
+        XCTAssertEqual(store.activeAppearanceMode, .day)
+        XCTAssertEqual(store.activeAppearanceSelection.dayThemeIndex, 3)
+
+        // Modify per-book settings; standard defaults stay untouched.
+        store.fontSize = 26
+        store.setAppearanceMode(.night)
+        _ = store.applyColorThemeSelection(index: 11, isDark: true, customID: nil)
+        XCTAssertEqual(defaults.object(forKey: "tr_fontSize") as? Double, 19)
+
+        // Toggle OFF: reverts cleanly to standard defaults.
+        try await store.setPerBookAppearanceEnabled(false, using: library)
+        XCTAssertFalse(store.isPerBookAppearanceEnabled)
+        XCTAssertEqual(store.fontSize, 19)
+        XCTAssertEqual(store.activeAppearanceMode, .day)
+
+        // Toggle back ON: restores previously saved per-book settings.
+        try await store.setPerBookAppearanceEnabled(true, using: library)
+        XCTAssertTrue(store.isPerBookAppearanceEnabled)
+        XCTAssertEqual(store.fontSize, 26)
+        XCTAssertEqual(store.activeAppearanceMode, .night)
+        XCTAssertEqual(store.activeAppearanceSelection.nightThemeIndex, 11)
+    }
+
+    func testSetPerBookAppearanceEnabledRequiresProWhenLocked() async throws {
+        defaults.set(true, forKey: PremiumAvailability.entryVisibleKey)
+        let entitlements = EntitlementStore(client: EmptyAppearanceStoreClient())
+        await entitlements.refreshEntitlements()
+        let gate = PremiumGate(entitlements: entitlements, defaults: defaults)
+        let store = ReaderPreferencesStore(defaults: defaults, premiumGate: gate)
+        store.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-locked", systemIsDark: false))
+
+        do {
+            try await store.setPerBookAppearanceEnabled(true, using: library)
+            XCTFail("Expected PremiumRequiredError for locked .readerBookAppearance")
+        } catch let required as PremiumRequiredError {
+            XCTAssertEqual(required.feature, .readerBookAppearance)
+        }
+        XCTAssertFalse(store.isPerBookAppearanceEnabled)
+    }
+
+    func testNextImportedBackgroundTitleAvoidsCollisionsAndRenameThemePersists() async throws {
+        XCTAssertEqual(library.nextImportedBackgroundTitle(), "导入的背景 1")
+
+        let first = try await library.addTheme(title: library.nextImportedBackgroundTitle(), imageData: nil)
+        XCTAssertEqual(first.title, "导入的背景 1")
+        XCTAssertEqual(library.nextImportedBackgroundTitle(), "导入的背景 2")
+
+        let second = try await library.addTheme(title: library.nextImportedBackgroundTitle(), imageData: nil)
+        XCTAssertEqual(second.title, "导入的背景 2")
+
+        try library.renameTheme(first, to: "  雨夜宣纸  ")
+        let updated = try XCTUnwrap(library.themes.first(where: { $0.id == first.id }))
+        XCTAssertEqual(updated.title, "雨夜宣纸")
+        XCTAssertEqual(updated.storageIndex, first.storageIndex)
+        XCTAssertEqual(library.nextImportedBackgroundTitle(), "导入的背景 1")
+
+        // Persisted across fresh library instances without mutating id/storageIndex.
+        let reloaded = ReaderAppearanceLibrary(directory: libraryDir, defaults: defaults)
+        let persisted = try XCTUnwrap(reloaded.themes.first(where: { $0.id == first.id }))
+        XCTAssertEqual(persisted.title, "雨夜宣纸")
+        XCTAssertEqual(persisted.storageIndex, first.storageIndex)
+
+        // Reject blank and overly long (>40 chars) titles cleanly.
+        XCTAssertThrowsError(try reloaded.renameTheme(persisted, to: "   "))
+        XCTAssertThrowsError(try reloaded.renameTheme(persisted, to: String(repeating: "纸", count: 41)))
+    }
+
+    func testRestoreDisabledGlobalAppearanceWithMissingCustomThemeDoesNotEmitFallbackNotice() async throws {
+        let seedStore = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        let draft = try await seedStore.editGlobalAppearance(using: library, systemIsDark: false)
+        var disabledProfile = draft.globalProfile
+        disabledProfile.enabled = false
+        disabledProfile.day.themeIndex = -99
+        disabledProfile.day.customThemeID = UUID().uuidString
+        let json = try XCTUnwrap(String(data: try JSONEncoder().encode(disabledProfile), encoding: .utf8))
+
+        let restoredSuite = "ReaderGlobalAppearanceTests.disabledFallback.\(UUID().uuidString)"
+        let restoredDefaults = UserDefaults(suiteName: restoredSuite)!
+        defer { restoredDefaults.removePersistentDomain(forName: restoredSuite) }
+
+        let fallback = try BackupSettingsTransfer.apply(
+            [BackupSettingRecord(key: ReaderPreferencesStore.globalAppearanceStorageKey, kind: .string, value: json)],
+            userDefaults: restoredDefaults,
+            appearanceLibrary: library,
+            migrationSafeArea: BackupVerticalSafeArea(top: 47, bottom: 34)
+        )
+
+        XCTAssertFalse(fallback.hasFallback)
+        XCTAssertNil(fallback.noticeMessage)
+        let cleaned = try XCTUnwrap(
+            ReaderPreferencesStore.decodeAppearanceProfile(
+                defaults: restoredDefaults,
+                key: ReaderPreferencesStore.globalAppearanceStorageKey
+            )
+        )
+        XCTAssertFalse(cleaned.enabled)
+        XCTAssertEqual(cleaned.day.themeIndex, ReaderAppearanceLibrary.defaultDayFallbackThemeIndex)
+        XCTAssertNil(cleaned.day.customThemeID)
+    }
+}
+
+private actor EmptyAppearanceStoreClient: PremiumStoreClient {
+    nonisolated func currentEntitlements() async -> [PremiumTransactionSnapshot] { [] }
+    nonisolated func loadProducts(ids: [String]) async throws -> [PremiumProductInfo] { [] }
+    nonisolated func sync() async throws {}
+    nonisolated func purchase(productID: String) async throws -> PremiumPurchaseOutcome { .cancelled }
+    nonisolated func transactionUpdates() -> AsyncStream<PremiumTransactionDelivery> { AsyncStream { $0.finish() } }
 }

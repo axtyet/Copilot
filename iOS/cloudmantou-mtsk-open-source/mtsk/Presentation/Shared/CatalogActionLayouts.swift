@@ -10,7 +10,7 @@ struct CatalogReaderQuickActionLabel: View {
     var isDisabled: Bool = false
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             Image(systemName: systemImage)
                 .font(.system(size: 14, weight: .medium))
             if let title, !title.isEmpty {
@@ -22,7 +22,7 @@ struct CatalogReaderQuickActionLabel: View {
         }
         .foregroundStyle(foreground)
         .opacity(isDisabled ? 0.36 : 1)
-        .padding(.horizontal, title == nil ? 0 : 7)
+        .padding(.horizontal, title == nil ? 0 : 5)
         .appControlTarget()
     }
 }

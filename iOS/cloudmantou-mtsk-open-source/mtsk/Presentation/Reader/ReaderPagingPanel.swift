@@ -94,7 +94,7 @@ struct ReaderPagingPanel: View {
                     isOn: $pageTurnAnimationEnabled
                 )
                 .labelsHidden()
-                .tint(.orange)
+                .tint(AppSkinLayout.active.readerSettings.isInk ? InkReader.accent : ReaderSettingsStyle.accent)
             }
             .padding(.horizontal, AppSpacing.large)
             .padding(.vertical, 10)
@@ -111,7 +111,7 @@ struct ReaderPagingPanel: View {
                         isOn: $followsSystemReduceMotion
                     )
                     .labelsHidden()
-                    .tint(.orange)
+                    .tint(AppSkinLayout.active.readerSettings.isInk ? InkReader.accent : ReaderSettingsStyle.accent)
                     .accessibilityIdentifier("reader.paging.followSystemReduceMotion")
                 }
                 Text("关闭后，即使系统开启减弱动态效果，阅读器仍播放所选翻页动画。")

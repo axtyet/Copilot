@@ -10,6 +10,7 @@
 //
 
 import CryptoKit
+import Darwin
 import Foundation
 import ImageIO
 
@@ -114,7 +115,10 @@ actor ComicImageCache {
                 at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
+            // 同一份字节重写时保留显式离线标记，避免下载中的页被降级成临时缓存。
+            let provenance: DownloadProvenance = downloadFile(at: url)?.isOffline == true ? .offline : .temporary
             try data.write(to: url, options: [.atomic])
+            Self.writeDownloadOrigin(provenance, to: url)
             bytesWrittenSinceCheck += data.count
             if let budgetBytes, bytesWrittenSinceCheck >= pruneCheckIntervalBytes {
                 bytesWrittenSinceCheck = 0
@@ -129,6 +133,79 @@ actor ComicImageCache {
     func remove(key: ComicImageCacheKey, fileExtension: String) {
         try? fileManager.removeItem(at: fileURL(forKey: key, fileExtension: fileExtension))
     }
+
+    struct DownloadFile: Sendable {
+        let bytes: Int64
+        let updatedAt: Date
+        let provenance: DownloadProvenance
+
+        var isTemporary: Bool { provenance == .temporary }
+        var isOffline: Bool { provenance == .offline }
+    }
+
+    func downloadFile(key: ComicImageCacheKey, fileExtension: String) -> DownloadFile? {
+        downloadFile(at: fileURL(forKey: key, fileExtension: fileExtension))
+    }
+
+    /// 一次枚举整书分片，按文件键（不含扩展名）索引。全局列表用它替代逐页
+    /// `stat` + 逐页读扩展属性：同一本书页数再多也只遍历一次目录。
+    func downloadFiles(inBookShard shard: String) -> [String: DownloadFile] {
+        let directory = rootDirectory.appendingPathComponent(shard, isDirectory: true)
+        guard let enumerator = fileManager.enumerator(
+            at: directory,
+            includingPropertiesForKeys: Self.downloadFileKeys,
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+        ) else { return [:] }
+        var files: [String: DownloadFile] = [:]
+        for case let url as URL in enumerator {
+            guard let file = downloadFile(at: url) else { continue }
+            let key = url.deletingPathExtension().lastPathComponent
+            // 同一页可能因远端扩展名变化留下旧文件：以最新写入的为准。
+            if let existing = files[key], existing.updatedAt >= file.updatedAt { continue }
+            files[key] = file
+        }
+        return files
+    }
+
+    private static let downloadFileKeys: [URLResourceKey] = [
+        .isRegularFileKey, .fileSizeKey, .contentModificationDateKey
+    ]
+
+    private func downloadFile(at url: URL) -> DownloadFile? {
+        guard let values = try? url.resourceValues(forKeys: Set(Self.downloadFileKeys)),
+              values.isRegularFile == true, let size = values.fileSize, size > 0 else { return nil }
+        var raw: UInt8 = 0
+        let hasOrigin = getxattr(url.path, Self.originAttribute, &raw, 1, 0, 0) > 0
+        let provenance = hasOrigin ? (DownloadProvenance(rawValue: Int64(raw)) ?? .legacy) : .legacy
+        return DownloadFile(bytes: Int64(size),
+                            updatedAt: values.contentModificationDate ?? .distantPast,
+                            provenance: provenance)
+    }
+
+    func markDownloadFile(key: ComicImageCacheKey, fileExtension: String) {
+        guard verifyImageFile(forKey: key, fileExtension: fileExtension) else { return }
+        Self.writeDownloadOrigin(.offline, to: fileURL(forKey: key, fileExtension: fileExtension))
+    }
+
+    private static func writeDownloadOrigin(_ provenance: DownloadProvenance, to url: URL) {
+        var raw = UInt8(clamping: provenance.rawValue)
+        _ = setxattr(url.path, originAttribute, &raw, 1, 0, 0)
+    }
+
+    func removeDownloadFile(key: ComicImageCacheKey, fileExtension: String, temporaryOnly: Bool) throws -> Int64 {
+        guard let file = downloadFile(key: key, fileExtension: fileExtension), !temporaryOnly || file.isTemporary else { return 0 }
+        try fileManager.removeItem(at: fileURL(forKey: key, fileExtension: fileExtension))
+        return file.bytes
+    }
+
+    func downloadShards() -> Set<String> {
+        let folders = try? fileManager.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: [.isDirectoryKey])
+        return Set((folders ?? []).filter {
+            (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        }.map(\.lastPathComponent))
+    }
+
+    private static let originAttribute = "com.mtsk.comic-cache-origin"
 
     /// 校验文件是否存在且可被 ImageIO 解码，按需读取，无需整文件读入内存。
     func verifyImageFile(forKey key: ComicImageCacheKey, fileExtension: String) -> Bool {
@@ -170,11 +247,9 @@ actor ComicImageCache {
 
     /// 整书清理：只删本书分片目录，不影响其他书籍（PR-6 离线管理复用）。
     func removeBook(sourceID: String, bookID: String) {
-        let shard = ComicImageCacheKey(
-            sourceID: sourceID, bookID: bookID, chapterID: "",
-            pageIndex: 0, scriptSalt: "", authScope: ""
-        ).bookShard
-        try? fileManager.removeItem(at: rootDirectory.appendingPathComponent(shard, isDirectory: true))
+        try? fileManager.removeItem(
+            at: rootDirectory.appendingPathComponent(Self.bookShard(sourceID: sourceID, bookID: bookID), isDirectory: true)
+        )
     }
 
     /// 全库字节数（容量管理用）。

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Modal } from "@heroui/react";
+import { layerSlotStyle } from "@/lib/layer-slots";
 import { cn } from "@/lib/utils";
 import { PluginIcon } from "./icons";
 import { listenEscape, registerOpenModal } from "./modal-stack";
@@ -108,6 +109,8 @@ export function PluginModal({
       <Modal.Backdrop
         isDismissable={false}
         isKeyboardDismissDisabled
+        // 通用宿主浮层槽：插件模态框放在屏幕效果灰度/纸纹之上、染色/压暗之下（保持色样本色）。
+        style={layerSlotStyle("screenPanel")}
         data-testid={testId ? `${testId}-backdrop` : undefined}
       >
         <Modal.Container

@@ -373,23 +373,35 @@ bool EvaluateNonPathTerms(const VolumeStore& store, const FileRecord& rec, std::
     return true;
 }
 
+// Workers persist between searches. Keep only a small, reusable set of directory
+// buffers and invalidate them alongside the directory flags on query/volume changes.
+const DirPathEntry* ThreadScanState::BuildFoldedPath(const VolumeStore& store, const FileRecord& rec, std::string_view foldedName)
+{
+    constexpr size_t kPathCacheSlots = 256;
+    if (dirPaths.empty())
+        dirPaths.resize(kPathCacheSlots);
+    DirPathEntry& dir = dirPaths[(rec.parentIndex ^ (rec.parentIndex >> 8u)) % kPathCacheSlots];
+    if (dir.epoch != dirCacheEpoch || dir.parentIndex != rec.parentIndex) {
+        dir.epoch = 0;
+        if (!store.BuildFoldedDirectoryPathUtf8ByIndexInto(rec.parentIndex, dir.prefix))
+            return nullptr;
+        dir.prefix.push_back('\\');
+        dir.ascii = IsAsciiUtf8(dir.prefix);
+        dir.parentIndex = rec.parentIndex;
+        dir.epoch = dirCacheEpoch;
+    }
+    scratchFoldedPathUtf8.assign(dir.prefix);
+    scratchFoldedPathUtf8.append(foldedName);
+    return &dir;
+}
+
 bool EvaluatePathTerms(const VolumeStore& store, const FileRecord& rec, std::string_view foldedName, const ParsedQuery& query, ThreadScanState& state)
 {
-    auto it = state.dirPathUtf8Map.find(rec.parentIndex);
-    if (it == state.dirPathUtf8Map.end()) {
-        std::string foldedDir;
-        if (!store.BuildFoldedDirectoryPathUtf8ByIndexInto(rec.parentIndex, foldedDir))
-            return false;
-        if (state.dirPathUtf8Map.size() >= 65536)
-            state.dirPathUtf8Map.clear();
-        it = state.dirPathUtf8Map.emplace(rec.parentIndex, std::move(foldedDir)).first;
-    }
-
-    state.scratchFoldedPathUtf8.assign(it->second);
-    state.scratchFoldedPathUtf8.push_back('\\');
-    state.scratchFoldedPathUtf8.append(foldedName);
+    const auto* dir = state.BuildFoldedPath(store, rec, foldedName);
+    if (!dir)
+        return false;
     const bool isFolder = (rec.flags & kFlagFolder) != 0;
-    const bool pathAscii = (rec.flags & kFlagAscii) != 0 && IsAsciiUtf8(it->second);
+    const bool pathAscii = (rec.flags & kFlagAscii) != 0 && dir->ascii;
 
     return std::ranges::all_of(query.terms, [&state, isFolder, pathAscii](const QueryTerm& term) {
         if (!term.matchPath || !TermAppliesToKind(term.kindScope, isFolder))
@@ -405,18 +417,8 @@ int32_t ComputeRecordFrecencyBonus(const VolumeStore& store, const FileRecord& r
 {
     if (ctx.frecency == nullptr || !ctx.frecency->MightMatchLeaf(foldedName))
         return 0;
-    auto it = state.dirPathUtf8Map.find(rec.parentIndex);
-    if (it == state.dirPathUtf8Map.end()) {
-        std::string foldedDir;
-        if (!store.BuildFoldedDirectoryPathUtf8ByIndexInto(rec.parentIndex, foldedDir))
-            return 0;
-        if (state.dirPathUtf8Map.size() >= 65536)
-            state.dirPathUtf8Map.clear();
-        it = state.dirPathUtf8Map.emplace(rec.parentIndex, std::move(foldedDir)).first;
-    }
-    state.scratchFoldedPathUtf8.assign(it->second);
-    state.scratchFoldedPathUtf8.push_back('\\');
-    state.scratchFoldedPathUtf8.append(foldedName);
+    if (!state.BuildFoldedPath(store, rec, foldedName))
+        return 0;
     return ctx.frecency->BonusForFoldedPath(state.scratchFoldedPathUtf8, ctx.nowFileTime);
 }
 

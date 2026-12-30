@@ -15,8 +15,20 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-const mocks = vi.hoisted(() => ({ getEntry: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  getEntry: vi.fn(),
+  fetchPluginCredentialBundle: vi.fn(),
+  savePluginCredentialAccount: vi.fn(),
+}));
 vi.mock("@/api", () => ({ getEntry: mocks.getEntry, request: vi.fn() }));
+vi.mock("./api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./api")>();
+  return {
+    ...actual,
+    fetchPluginCredentialBundle: mocks.fetchPluginCredentialBundle,
+    savePluginCredentialAccount: mocks.savePluginCredentialAccount,
+  };
+});
 
 /** 一个挂了 spy 的 contentWindow（jsdom 里 iframe 的 window 是真的，改不了 postMessage 的实现，只能 spy） */
 function spyOnFrame(frame: HTMLElement): ReturnType<typeof vi.spyOn> {
@@ -117,6 +129,32 @@ describe("SandboxFrame", () => {
     });
   });
 
+  it("context 经 host:init 注入；未传时不带 context 字段；plugin:ui.close 触发 onRequestClose", () => {
+    const onRequestClose = vi.fn();
+    const { frame } = renderFrame({
+      context: { targetType: "folder", targetId: 12, targetName: "技术" },
+      onRequestClose,
+    });
+    const postMessage = spyOnFrame(frame);
+    fireEvent.load(frame);
+    const init = postMessage.mock.calls[0]?.[0] as
+      | { payload?: { context?: unknown } }
+      | undefined;
+    expect(init?.payload?.context).toEqual({
+      targetType: "folder",
+      targetId: 12,
+      targetName: "技术",
+    });
+    const win = (frame as HTMLIFrameElement).contentWindow as Window;
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: win,
+        data: { type: "plugin:ui.close", payload: {} },
+      }),
+    );
+    expect(onRequestClose).toHaveBeenCalledTimes(1);
+  });
+
   it("宿主切主题后发 host:event(type=theme)，插件只重新上色", async () => {
     document.documentElement.classList.remove("dark");
     const { frame } = renderFrame();
@@ -207,6 +245,60 @@ describe("SandboxFrame", () => {
     await waitFor(() =>
       expect(postMessage).toHaveBeenCalledWith(
         { type: "host:confirm.result", payload: { id: "req-9", confirmed: true } },
+        "*",
+      ),
+    );
+  });
+
+  it("plugin:credentials.get 多账号未选择 → 宿主弹选账号弹层，确认后保存并回凭证值", async () => {
+    const accounts = [
+      { site: "bilibili", id: "a1", name: "主号", primary: true },
+      { site: "bilibili", id: "a2", name: "小号", primary: false },
+    ];
+    mocks.fetchPluginCredentialBundle.mockResolvedValue({
+      sites: { bilibili: { cookie: "default-cookie" } },
+      accounts: { bilibili: accounts },
+      selection: {},
+    });
+    mocks.savePluginCredentialAccount.mockResolvedValue({
+      sites: { bilibili: { cookie: "picked-cookie" } },
+      accounts: { bilibili: accounts },
+      selection: { bilibili: "a2" },
+    });
+    const { frame } = renderFrame({ permissions: ["credentials"] });
+    const postMessage = spyOnFrame(frame);
+    const win = (frame as HTMLIFrameElement).contentWindow as Window;
+    fireEvent.load(frame);
+
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: win,
+        data: {
+          type: "plugin:credentials.get",
+          payload: { id: "cred-1", site: "bilibili" },
+        },
+      }),
+    );
+
+    // 选账号弹层出现，默认高亮站点默认账号
+    expect(await screen.findByText(/plugins\.credential_pick_title/)).toBeTruthy();
+    const radio = screen.getByRole("radio", { name: /小号/ });
+    fireEvent.click(radio);
+    fireEvent.click(screen.getByText("plugins.credential_pick_confirm"));
+
+    await waitFor(() =>
+      expect(mocks.savePluginCredentialAccount).toHaveBeenCalledWith(
+        "annotate",
+        "bilibili",
+        "a2",
+      ),
+    );
+    await waitFor(() =>
+      expect(postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:credentials.result",
+          payload: { id: "cred-1", values: { cookie: "picked-cookie" } },
+        },
         "*",
       ),
     );

@@ -73,6 +73,7 @@ extern CFTypeRef IOHIDEventSystemClientCopyProperty(
     IOHIDEventSystemClientRef client, CFStringRef key);
 extern CFArrayRef IOHIDEventSystemClientCopyServices(IOHIDEventSystemClientRef client);
 extern Boolean IOHIDServiceClientSetProperty(IOHIDServiceClientRef service, CFStringRef key, CFTypeRef value);
+extern CFTypeRef IOHIDServiceClientCopyProperty(IOHIDServiceClientRef service, CFStringRef key);
 
 extern uint32_t IOHIDEventGetType(IOHIDEventRef event);
 extern CFIndex IOHIDEventGetIntegerValue(IOHIDEventRef event, uint32_t field);
@@ -177,6 +178,9 @@ static void on_power_msg(void *refcon, io_service_t service, natural_t msg_type,
         break;
     case kIOMessageSystemWillPowerOn:
         g_in_sleep = false;
+        /* The timers go on during sleep. An overdue check would run now, before the cover event,
+         * and send an iPad that was just opened back to sleep. */
+        cover_check(COVER_RETRY_NS);
         g_last_wake_ts = now_ns();
         g_vol_up_down = false;
         g_vol_down_down = false;
@@ -639,6 +643,38 @@ static void on_hid_reset(void *target, void *refcon) {
     CFRunLoopStop(CFRunLoopGetCurrent());
 }
 
+/* With the cover sensors, AppleM68Buttons also holds down the key 0xFF:0x0A. macOS repeats it every
+ * HIDKeyRepeat for as long as it is held, and each repeat counts as user activity, which turns the
+ * display on and ends any sleep. So make it a telephony key, which macOS never repeats. */
+static void map_cover_key(IOHIDServiceClientRef svc) {
+    CFTypeRef cls = IOHIDServiceClientCopyProperty(svc, CFSTR("IOClass"));
+    bool buttons = cls && CFEqual(cls, CFSTR("AppleM68Buttons"));
+    if (cls) CFRelease(cls);
+    if (!buttons) return;
+
+    int64_t src = 0xFF0000000ALL, dst = 0xB0000FF0ALL;     /* usage page << 32 | usage */
+    const void *keys[] = { CFSTR("HIDKeyboardModifierMappingSrc"), CFSTR("HIDKeyboardModifierMappingDst") };
+    CFNumberRef n[] = { CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &src),
+                        CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &dst) };
+    CFDictionaryRef pair = CFDictionaryCreate(kCFAllocatorDefault, keys, (const void **)n, 2,
+                                              &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFTypeRef cur = IOHIDServiceClientCopyProperty(svc, CFSTR("UserKeyMapping"));
+    CFMutableArrayRef map = cur && CFGetTypeID(cur) == CFArrayGetTypeID()
+        ? CFArrayCreateMutableCopy(kCFAllocatorDefault, 0, cur)
+        : CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+    if (!CFArrayContainsValue(map, CFRangeMake(0, CFArrayGetCount(map)), pair)) {
+        CFArrayAppendValue(map, pair);
+        bool ok = IOHIDServiceClientSetProperty(svc, CFSTR("UserKeyMapping"), map);
+        fprintf(stderr, "ipad_buttond: cover key %s\n", ok ? "no longer repeats" : "could not be mapped");
+        fflush(stderr);
+    }
+    CFRelease(map);
+    if (cur) CFRelease(cur);
+    CFRelease(pair);
+    CFRelease(n[0]);
+    CFRelease(n[1]);
+}
+
 static void configure_button_repeat_delays(CFDictionaryRef match) {
     /* Without IOHIDSystem, macOS IOHIDEventSystem leaves HIDInitialKeyRepeat/HIDKeyRepeat
      * unset (0 ns), causing a single tap on AppleM68Buttons Volume Up/Down to repeat
@@ -678,6 +714,7 @@ static void configure_button_repeat_delays(CFDictionaryRef match) {
         CFIndex n = CFArrayGetCount(svcs);
         for (CFIndex i = 0; i < n; i++) {
             IOHIDServiceClientRef svc = (IOHIDServiceClientRef)CFArrayGetValueAtIndex(svcs, i);
+            map_cover_key(svc);
             IOHIDServiceClientSetProperty(svc, CFSTR("HIDInitialKeyRepeat"), n_init);
             IOHIDServiceClientSetProperty(svc, CFSTR("HIDKeyRepeat"), n_rep);
         }

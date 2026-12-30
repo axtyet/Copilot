@@ -1,7 +1,13 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { copyToClipboard, showToast, useToasts } from "./toast-store";
+import {
+  copyToClipboard,
+  dismissToast,
+  showKeyedToast,
+  showToast,
+  useToasts,
+} from "./toast-store";
 
 /**
  * 25-1 回归：普通用户用 `http://<NAS-IP>:8080`（**非安全上下文**）访问自建实例时，
@@ -190,5 +196,64 @@ describe("toast-store · 可点击动作（58-3）", () => {
     const matches = result.current.filter((item) => item.message === "新增 1 条新条目");
     expect(matches).toHaveLength(1);
     expect(matches[0]?.onClick).toBe(second);
+  });
+});
+
+/**
+ * issue #31：刷新进度与结果共用同一个 keyed 槽位，完成时只替换文案，不再叠第二条。
+ */
+describe("toast-store · showKeyedToast（issue #31）", () => {
+  beforeEach(() => {
+    const { result, unmount } = renderHook(() => useToasts());
+    act(() => {
+      for (const toast of [...result.current]) dismissToast(toast.id);
+    });
+    unmount();
+  });
+
+  it("同 key 复用同一条胶囊：id 不变、文案与 tone 更新、不新增", () => {
+    const { result } = renderHook(() => useToasts());
+
+    act(() => showKeyedToast("refresh", "正在刷新 3 个订阅"));
+    expect(result.current).toHaveLength(1);
+    const firstId = result.current[0]!.id;
+    expect(result.current[0]!.tone).toBe("default");
+
+    const onClick = vi.fn();
+    act(() =>
+      showKeyedToast("refresh", "刷新完成 · 2 个订阅失败", {
+        tone: "danger",
+        onClick,
+      }),
+    );
+    expect(result.current).toHaveLength(1);
+    expect(result.current[0]!.id).toBe(firstId);
+    expect(result.current[0]!.message).toBe("刷新完成 · 2 个订阅失败");
+    expect(result.current[0]!.tone).toBe("danger");
+    result.current[0]!.onClick?.();
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("出 keyed 提示前先收掉同文案的普通提示，避免两条一样的", () => {
+    const { result } = renderHook(() => useToasts());
+
+    act(() => showToast("刷新完成"));
+    act(() => showKeyedToast("refresh", "刷新完成"));
+    expect(result.current).toHaveLength(1);
+    expect(result.current[0]!.key).toBe("refresh");
+  });
+
+  it("定时结束后自动消失", () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useToasts());
+      act(() => showKeyedToast("refresh", "刷新完成"));
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(result.current).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

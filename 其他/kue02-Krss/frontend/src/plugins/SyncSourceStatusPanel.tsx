@@ -4,7 +4,7 @@ import { Button, Chip } from "@heroui/react";
 import { showToast } from "@/stores/toast-store";
 import { fetchSyncSourceStatus, triggerSyncSourceSync } from "./api";
 import type { SyncSourceStatus } from "./api";
-import { PluginIcon } from "./icons";
+import { PluginLogo } from "./plugin-icon";
 
 /** 同步中状态的轮询间隔（与后台任务面板同口径，秒级即可）。 */
 const POLL_INTERVAL_MS = 1500;
@@ -173,7 +173,7 @@ export function SyncSourceStatusPanel({
       className="space-y-2 rounded-lg border border-border/60 bg-card px-3 py-2.5"
     >
       <div className="flex items-center gap-2">
-        {icon && <PluginIcon name={icon} className="size-3.5 shrink-0" />}
+        {icon && <PluginLogo icon={icon} className="size-3.5 shrink-0 object-contain" />}
         {name && (
           <span className="truncate text-xs font-medium text-foreground">
             {name}

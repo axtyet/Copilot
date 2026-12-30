@@ -5,22 +5,38 @@ import XCTest
 @testable import bili
 
 final class AppleHIGPartTwentyOneCraftTests: XCTestCase {
-    func testTopScrollEdgePolicyUsesAutomaticRootAndSoftSheetWithMatchingBarBackground() {
+    @MainActor func testTopScrollEdgePolicyUsesAutomaticRootAndSoftPushedAndSheetWithMatchingBarBackground() {
         XCTAssertFalse(
-            TopScrollEdgePolicy.usesSoftTopScrollEdge(inSheetContainer: false),
-            "Root and pushed full-screen pages should use `.automatic` top scroll edge"
+            TopScrollEdgePolicy.usesSoftTopScrollEdge(inSheetContainer: false, isPresented: false),
+            "Root tabs should use `.automatic` top scroll edge"
         )
         XCTAssertTrue(
-            TopScrollEdgePolicy.hidesNavigationBarBackground(inSheetContainer: false),
-            "Root and pushed full-screen pages should keep `.toolbarBackground(.hidden, for: .navigationBar)`"
+            TopScrollEdgePolicy.hidesNavigationBarBackground(inSheetContainer: false, isPresented: false),
+            "Root tabs should keep `.toolbarBackground(.hidden, for: .navigationBar)`"
         )
         XCTAssertTrue(
-            TopScrollEdgePolicy.usesSoftTopScrollEdge(inSheetContainer: true),
-            "Modal sheet containers should retain `.soft` top scroll edge blur"
+            TopScrollEdgePolicy.usesSoftTopScrollEdge(inSheetContainer: false, isPresented: true),
+            "Pushed secondary pages should use `.soft` top scroll edge blur"
         )
         XCTAssertFalse(
-            TopScrollEdgePolicy.hidesNavigationBarBackground(inSheetContainer: true),
-            "Modal sheet containers should keep `.automatic` navigation bar background (Scheme C)"
+            TopScrollEdgePolicy.hidesNavigationBarBackground(inSheetContainer: false, isPresented: true),
+            "Pushed secondary pages should keep `.automatic` navigation bar background for `.soft` edge"
+        )
+        XCTAssertTrue(
+            TopScrollEdgePolicy.usesSoftTopScrollEdge(inSheetContainer: true, isPresented: false),
+            "Embedded sheet containers should retain `.soft` top scroll edge blur"
+        )
+        XCTAssertFalse(
+            TopScrollEdgePolicy.hidesNavigationBarBackground(inSheetContainer: true, isPresented: false),
+            "Embedded sheet containers should keep `.automatic` navigation bar background (Scheme C)"
+        )
+        XCTAssertTrue(
+            TopScrollEdgePolicy.usesSoftTopScrollEdge(inSheetContainer: true, isPresented: true),
+            "Presented modal sheet containers should retain `.soft` top scroll edge blur"
+        )
+        XCTAssertFalse(
+            TopScrollEdgePolicy.hidesNavigationBarBackground(inSheetContainer: true, isPresented: true),
+            "Presented modal sheet containers should keep `.automatic` navigation bar background (Scheme C)"
         )
     }
 
@@ -64,7 +80,11 @@ final class AppleHIGPartTwentyOneCraftTests: XCTestCase {
             "液态玻璃按钮未选中态必须显式绑定中性 .primary，防止继承根视图粉色主题 tint")
         XCTAssertEqual(
             VideoDetailActionStripPalette.buttonTintColor(isSelected: false, usesPlain: true, appTintColor: pink),
-            Color.secondary)
+            Color.secondary,
+            "普通样式未选中态对齐 App Store .gray() 浅灰底 + 次级灰 .secondary 图标")
+        XCTAssertEqual(
+            VideoDetailActionStripPalette.plainBackgroundColor(isSelected: false, colorScheme: .light, appTintColor: pink),
+            Color(uiColor: .tertiarySystemFill))
         XCTAssertEqual(
             VideoDetailActionStripPalette.buttonTintColor(isSelected: true, usesPlain: false, appTintColor: pink),
             pink)

@@ -58,8 +58,10 @@ type AISettings struct {
 	RateLimit         int  `json:"rateLimit"`
 	// TranslateChannel：旧的单值通道（兼容用，始终等于轮询列表的第一个）。空 = 用上面配置的模型。
 	TranslateChannel string `json:"translateChannel"`
-	// TranslateChannels：免费翻译通道轮询列表（顺序即轮询顺序）。为空 = 不走免费通道，翻译直接用模型。
+	// TranslateChannels：翻译通道轮询列表（内置免 key 通道 + 插件翻译通道，顺序即轮询顺序）。为空 = 不走通道，翻译直接用模型。
 	TranslateChannels []string `json:"translateChannels"`
+	// TranslationDisplayMode：译文展示方式 translated（仅译文，默认）| bilingual（双语对照：一段原文一段译文）。
+	TranslationDisplayMode string `json:"translationDisplayMode"`
 	// FallbackToModel：免费通道失败时是否自动切回模型（默认开）
 	FallbackToModel bool `json:"fallbackToModel"`
 	// UseProxy：AI 调用是否走代理（含智能代理），默认 false（默认直连）
@@ -198,10 +200,12 @@ const (
 	keyAIRateLimit         = "ai.rate_limit"
 	keyAITranslateChannel  = "ai.translate_channel"
 	keyAITranslateChannels = "ai.translate_channels"
-	keyAIFallbackToModel   = "ai.fallback_to_model"
-	keyAIUseProxy          = "ai.use_proxy"
-	keyAIProviders         = "ai.providers"
-	keyAIActiveProvider    = "ai.active_provider_id"
+	// keyAITranslationDisplayMode 译文展示方式：translated（仅译文，默认）| bilingual（原文 + 译文对照）。
+	keyAITranslationDisplayMode = "ai.translation_display_mode"
+	keyAIFallbackToModel        = "ai.fallback_to_model"
+	keyAIUseProxy               = "ai.use_proxy"
+	keyAIProviders              = "ai.providers"
+	keyAIActiveProvider         = "ai.active_provider_id"
 	// 分场景模型覆盖（50 批 1.2）：空 = 跟随当前提供商；provider:<id> = 用已保存的那份；free = 免费通道（翻译/摘要合法）；local = 本地规则（仅摘要合法）
 	keyAISceneTranslate  = "ai.scene_translate"
 	keyAISceneSummary    = "ai.scene_summary"
@@ -420,13 +424,13 @@ func (s *settingsService) GetAISettings(ctx context.Context) (*AISettings, error
 		if v := strings.TrimSpace(setting.Value); v != "" {
 			var channels []string
 			if jsonErr := json.Unmarshal([]byte(v), &channels); jsonErr == nil {
-				settings.TranslateChannels = ai.NormalizeFreeTranslateChannels(channels)
+				settings.TranslateChannels = ai.NormalizeTranslateChannels(channels)
 			}
 		}
 	}
 	// B 方案：老用户只有旧单值时只保留它，不再自动补其它通道。
 	if len(settings.TranslateChannels) == 0 {
-		settings.TranslateChannels = ai.EffectiveFreeTranslateChannels(nil, settings.TranslateChannel)
+		settings.TranslateChannels = ai.EffectiveTranslateChannels(nil, settings.TranslateChannel)
 	}
 	if settings.TranslateChannels == nil {
 		if !hasChannelsKey && !hasLegacyKey {
@@ -437,6 +441,10 @@ func (s *settingsService) GetAISettings(ctx context.Context) (*AISettings, error
 		}
 	}
 	settings.FallbackToModel = s.getBoolDefault(ctx, keyAIFallbackToModel, true)
+	settings.TranslationDisplayMode = "translated"
+	if val, err := s.getString(ctx, keyAITranslationDisplayMode); err == nil {
+		settings.TranslationDisplayMode = normalizeTranslationDisplayMode(val)
+	}
 	settings.UseProxy = s.getBoolDefault(ctx, keyAIUseProxy, false)
 	if val, err := s.getInt(ctx, keyAIRateLimit); err == nil && val > 0 {
 		settings.RateLimit = val
@@ -577,12 +585,13 @@ func (s *settingsService) SetAISettings(ctx context.Context, settings *AISetting
 	}
 	values[keyAIRateLimit] = fmt.Sprintf("%d", rateLimit)
 	values[keyAIFallbackToModel] = strconv.FormatBool(settings.FallbackToModel)
+	values[keyAITranslationDisplayMode] = normalizeTranslationDisplayMode(settings.TranslationDisplayMode)
 	values[keyAIUseProxy] = strconv.FormatBool(settings.UseProxy)
 
-	channels := ai.NormalizeFreeTranslateChannels(settings.TranslateChannels)
-	if len(channels) == 0 && ai.IsFreeTranslateChannel(settings.TranslateChannel) {
+	channels := ai.NormalizeTranslateChannels(settings.TranslateChannels)
+	if len(channels) == 0 && ai.IsTranslateChannel(settings.TranslateChannel) {
 		// 老调用方只给了单值：按旧值推导（仅保留该单值）
-		channels = ai.EffectiveFreeTranslateChannels(nil, settings.TranslateChannel)
+		channels = ai.EffectiveTranslateChannels(nil, settings.TranslateChannel)
 	}
 	if channels == nil {
 		channels = []string{}
@@ -1941,4 +1950,12 @@ func isValidShortToken(value string) bool {
 		}
 	}
 	return true
+}
+
+// normalizeTranslationDisplayMode 归一译文展示方式；未知 / 空值回落默认 translated（仅译文）。
+func normalizeTranslationDisplayMode(value string) string {
+	if strings.EqualFold(strings.TrimSpace(value), "bilingual") {
+		return "bilingual"
+	}
+	return "translated"
 }

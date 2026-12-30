@@ -93,7 +93,7 @@ extern void    *k_proc_ucred(void *p);
 extern uint32_t k_kauth_cred_getuid(void *cred);
 extern void    *k_proc_find(int pid);
 extern int      k_proc_rele(void *p);
-extern void     k_clock_get_calendar_microtime(uint32_t *secs, uint32_t *microsecs);
+extern void     k_clock_get_calendar_microtime(uint64_t *secs, uint32_t *microsecs); /* clock_sec_t is a long */
 extern int      bsd_tsleep(void *chan, int pri, const char *wmsg, int timo);
 extern void     bsd_wakeup(void *chan);
 extern void     k_selrecord(void *selector, void *sip, void *wql);
@@ -428,7 +428,7 @@ static int auditsdev_select(uint32_t dev, int which, void *wql, void *p) {
     return 0;
 }
 
-/* Register /dev/auditsessions once (called from PID 1 init_devfs_fdesc_once and lazily on first audit event) */
+/* Register /dev/auditsessions once (called from PID 1 rosetta_init_sysctl_once and lazily on first audit event) */
 void cave_auditsdev_init(void) {
     if (__atomic_exchange_n(&g_sdev_inited, 1u, __ATOMIC_ACQ_REL) != 0u) return;
     (void)sdev_ensure_state();
@@ -453,7 +453,8 @@ void cave_auditsdev_notify(uint32_t event, const struct auditinfo_addr_k *aia, v
     struct sdev_state *st = sdev_ensure_state();
     if (!st) return;
 
-    uint32_t sec = 0u, usec = 0u;
+    uint64_t sec = 0u;
+    uint32_t usec = 0u;
     k_clock_get_calendar_microtime(&sec, &usec);
 
     uint32_t pid = 0u, euid = 0u, ruid = 0u, egid = 0u, rgid = 0u;
@@ -475,7 +476,7 @@ void cave_auditsdev_notify(uint32_t event, const struct auditinfo_addr_k *aia, v
     rec[5] = 0x02u;
     put_be16(rec + 6, (uint16_t)event);
     put_be16(rec + 8, 0u);
-    put_be32(rec + 10, sec);
+    put_be32(rec + 10, (uint32_t)sec);
     put_be32(rec + 14, usec / 1000u);
 
     /* AUT_SUBJECT32 (37 B: 18..54) */

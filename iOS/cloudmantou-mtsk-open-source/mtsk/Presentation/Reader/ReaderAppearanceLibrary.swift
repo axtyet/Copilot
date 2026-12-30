@@ -505,14 +505,14 @@ final class ReaderAppearanceLibrary: ObservableObject {
         let requested = isDark ? selection.nightThemeIndex : selection.dayThemeIndex
         let paletteIndex = normalizedThemeIndex(requested, isDark: isDark)
         let palette = colorThemeForResolution(index: paletteIndex, isDark: isDark)
-        let wallpaper = resolvedWallpaper(for: selection)
+        let wallpaper = resolvedWallpaper(for: selection, isDark: isDark)
         return ReaderResolvedAppearance(isDark: isDark, palette: palette, wallpaper: wallpaper)
     }
 
-    private func resolvedWallpaper(for selection: ReaderAppearanceSelection) -> ReaderWallpaper? {
+    private func resolvedWallpaper(for selection: ReaderAppearanceSelection, isDark: Bool) -> ReaderWallpaper? {
         let rawIndex: Int?
         if selection.hasExplicitWallpaper {
-            rawIndex = selection.wallpaperIndex
+            rawIndex = selection.wallpaperIndex(for: isDark)
         } else {
             rawIndex = legacyProfileWallpaper(
                 dayThemeIndex: selection.dayThemeIndex,
@@ -561,6 +561,51 @@ final class ReaderAppearanceLibrary: ObservableObject {
         colorThemes(for: isDark).map(\.option)
     }
 
+    /// 外层快捷「阅读背景」5 张卡候选（在线与本地阅读器共用）：
+    /// 合并当前明暗纯色、纸张与我的图片；若当前已选中纸张/图片/跨明暗背景，将其置于首位并精确匹配勾选状态。
+    func quickBackgroundChoices(
+        for resolved: ReaderResolvedAppearance,
+        defaults: UserDefaults = .standard
+    ) -> [ReaderQuickThemeChoice] {
+        var available: [ReaderThemeOption] = paletteOptions(for: resolved.isDark)
+        var seen = Set(available.map(\.storageIndex))
+
+        let allWallpapers = imageWallpapers(custom: false) + imageWallpapers(custom: true)
+        for wallpaper in allWallpapers where seen.insert(wallpaper.storageIndex).inserted {
+            let preview = previewAppearance(
+                paletteIndex: resolved.palette.storageIndex,
+                wallpaper: wallpaper,
+                isDark: resolved.isDark
+            )
+            available.append(preview.quickBackgroundOption)
+        }
+
+        let currentOption = resolved.quickBackgroundOption
+        if seen.insert(currentOption.storageIndex).inserted {
+            available.append(currentOption)
+        }
+
+        let base = ReaderQuickThemeChoice.shortcuts(
+            current: currentOption,
+            available: available,
+            defaults: defaults
+        )
+        let activeIndex = resolved.activeBackgroundStorageIndex
+        let moreChoice = base.first(where: \.opensThemePanel)
+            ?? ReaderQuickThemeChoice(title: "更多", theme: currentOption, opensThemePanel: true)
+        var cards = base.filter { !$0.opensThemePanel }
+        if !cards.contains(where: { $0.theme.storageIndex == activeIndex }) {
+            let activeCard = ReaderQuickThemeChoice(title: resolved.activeBackgroundTitle, theme: currentOption)
+            cards.insert(activeCard, at: 0)
+        } else if resolved.wallpaper != nil,
+                  let idx = cards.firstIndex(where: { $0.theme.storageIndex == activeIndex }),
+                  idx > 0 {
+            let activeCard = cards.remove(at: idx)
+            cards.insert(activeCard, at: 0)
+        }
+        return cards + [moreChoice]
+    }
+
     /// 用当前配色主题预览某张壁纸：返回按当前模式浓度叠图后的组合渲染外观。
     func previewAppearance(paletteIndex: Int, wallpaper: ReaderWallpaper?, isDark: Bool) -> ReaderResolvedAppearance {
         let normalized = normalizedThemeIndex(paletteIndex, isDark: isDark)
@@ -573,62 +618,67 @@ final class ReaderAppearanceLibrary: ObservableObject {
     }
 
     /// 选择一款纯色配色主题：
-    /// - 与该模式生效明暗一致：只改该模式的主题槽并清空壁纸（纯色外观）；
-    /// - 与生效明暗相反（日间选夜间纯色 / 夜间选日间纯色）：作为纯色壁纸写入日夜共用的壁纸槽，
-    ///   按当前模式浓度叠在配色底色上（浅色夜间压暗、深色日间淡化），不改明暗模式与两套主题槽。
+    /// - 传入 `targetIsDark` 时只修改目标槽位（日间/夜间独立）；未传则按当前生效明暗处理。
+    /// - 与目标明暗一致：只改该模式的主题槽并清空该槽壁纸（纯色外观）；
+    /// - 与目标明暗相反：作为纯色壁纸写入该槽壁纸，按目标模式浓度适配，不改另一槽位与明暗模式。
     @discardableResult
     func selectColorTheme(_ theme: ReaderColorTheme, for preferences: ReaderPreferencesStore,
-                          systemScheme: ColorScheme?) async throws -> Bool {
+                          systemScheme: ColorScheme?, targetIsDark: Bool? = nil) async throws -> Bool {
         try Task.checkCancellation()
         if theme.requiresPro { try await requireWallpaperAccess() }
         let selection = preferences.activeAppearanceSelection
-        let isDark = preferences.bookAppearanceIsDark
+        let resolvedDark = targetIsDark
+            ?? preferences.bookAppearanceIsDark
             ?? Self.resolvedIsDark(mode: selection.mode, systemScheme: systemScheme)
-        if theme.isDark == isDark {
+        if theme.isDark == resolvedDark {
             let applied = preferences.applyColorThemeSelection(
                 index: theme.storageIndex,
-                isDark: isDark,
-                customID: theme.isCustom ? theme.customThemeID : nil
+                isDark: resolvedDark,
+                customID: theme.isCustom ? theme.customThemeID : nil,
+                clearsOnlyTargetWallpaper: targetIsDark != nil
             )
             if applied { preferences.recordQuickThemeUse(theme.storageIndex) }
             return applied
         }
         let solid = ReaderWallpaper(solidColorTheme: theme)
-        let applied = try await selectWallpaper(solid, for: preferences)
-        if applied { preferences.recordQuickThemeUse(theme.storageIndex) }
-        return applied
+        let target = selection.hasIndependentWallpapers ? resolvedDark : targetIsDark
+        return try await selectWallpaper(solid, for: preferences, targetIsDark: target)
     }
 
-    /// 选择壁纸：只改壁纸槽，不改明暗模式、不改配色主题与文字颜色。
+    /// 选择壁纸：传入 `targetIsDark` 时仅改该明暗槽位（日间/夜间独立）；不改明暗模式与配色主题。
     @discardableResult
-    func selectWallpaper(_ wallpaper: ReaderWallpaper, for preferences: ReaderPreferencesStore) async throws -> Bool {
+    func selectWallpaper(_ wallpaper: ReaderWallpaper, for preferences: ReaderPreferencesStore,
+                         targetIsDark: Bool? = nil) async throws -> Bool {
         try Task.checkCancellation()
         if wallpaper.requiresPro { try await requireWallpaperAccess() }
-        return preferences.applyWallpaperSelection(
+        let applied = preferences.applyWallpaperSelection(
             index: wallpaper.storageIndex,
-            customID: wallpaper.isCustom ? wallpaper.customThemeID : nil
+            customID: wallpaper.isCustom ? wallpaper.customThemeID : nil,
+            isDark: targetIsDark
         )
+        if applied { preferences.recordQuickThemeUse(wallpaper.storageIndex) }
+        return applied
     }
 
     /// 兼容旧入口：按索引把传入外观分派到「纯色配色主题」或「壁纸」，
     /// 不再改写明暗模式，也不会因选择浅色 / 深色而切换日夜间。
     func selectReadingTheme(_ selected: ReaderThemeOption, for preferences: ReaderPreferencesStore,
                             systemScheme: ColorScheme?) async throws {
-        if let theme = colorTheme(forAnyBrightness: selected.storageIndex) {
-            _ = try await selectColorTheme(theme, for: preferences, systemScheme: systemScheme)
-            return
-        }
-        if let wallpaper = wallpapers.first(where: { $0.storageIndex == selected.storageIndex }) {
-            _ = try await selectWallpaper(wallpaper, for: preferences)
-            return
-        }
-        try await requireThemeSelection(selected)
         let selection = preferences.activeAppearanceSelection
         let isDark = preferences.bookAppearanceIsDark
             ?? Self.resolvedIsDark(mode: selection.mode, systemScheme: systemScheme)
+        if let theme = colorTheme(forAnyBrightness: selected.storageIndex) {
+            _ = try await selectColorTheme(theme, for: preferences, systemScheme: systemScheme, targetIsDark: isDark)
+            return
+        }
+        if let wallpaper = wallpapers.first(where: { $0.storageIndex == selected.storageIndex }) {
+            _ = try await selectWallpaper(wallpaper, for: preferences, targetIsDark: isDark)
+            return
+        }
+        try await requireThemeSelection(selected)
         let theme = ReaderColorTheme(option: selected)
         if theme.isDark == isDark {
-            _ = try await selectColorTheme(theme, for: preferences, systemScheme: systemScheme)
+            _ = try await selectColorTheme(theme, for: preferences, systemScheme: systemScheme, targetIsDark: isDark)
         }
     }
 
@@ -663,11 +713,9 @@ final class ReaderAppearanceLibrary: ObservableObject {
         switch customThemeTarget(for: theme) {
         case .wallpaper(let wallpaper):
             try await requireThemeSelection(theme.option)
-            let applied = try await selectWallpaper(wallpaper, for: preferences)
-            if applied { preferences.recordQuickThemeUse(wallpaper.storageIndex) }
-            return applied
+            return try await selectWallpaper(wallpaper, for: preferences, targetIsDark: isDark)
         case .colorTheme(let palette):
-            return try await selectColorTheme(palette, for: preferences, systemScheme: isDark ? .dark : .light)
+            return try await selectColorTheme(palette, for: preferences, systemScheme: isDark ? .dark : .light, targetIsDark: isDark)
         case .none:
             try await requireThemeSelection(theme.option)
             return false
@@ -1179,8 +1227,41 @@ final class ReaderAppearanceLibrary: ObservableObject {
         return theme
     }
 
+    /// 为新导入的相册或无名背景生成不重名的默认名称（如「导入的背景 1」「导入的背景 2」）。
+    func nextImportedBackgroundTitle() -> String {
+        let base = String(localized: "导入的背景")
+        let existing = Set(themes.map(\.title))
+        var index = 1
+        while existing.contains("\(base) \(index)") {
+            index += 1
+        }
+        return "\(base) \(index)"
+    }
+
+    /// 重命名已导入的背景或 XMS 主题：保持 `id` 与 `storageIndex` 不变，所有引用自动刷新名称。
+    func renameTheme(_ theme: ReaderImportedTheme, to newTitle: String) throws {
+        guard loadError == nil else { throw ReaderAppearanceError.invalid(loadError!) }
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 40 else {
+            throw ReaderAppearanceError.invalid("主题名称请输入 1 到 40 个字。")
+        }
+        guard let index = themes.firstIndex(where: { $0.id == theme.id }) else {
+            throw ReaderAppearanceError.invalid("找不到要重命名的背景。")
+        }
+        guard themes[index].title != trimmed else { return }
+        var updated = themes
+        updated[index].title = trimmed
+        try save(fonts: fonts, themes: updated, nextIndex: nextThemeIndex)
+    }
+
     static let defaultDayFallbackThemeIndex = 12
     static let defaultNightFallbackThemeIndex = 11
+
+    private func profileReferencesWallpaper(_ profile: ReaderBookAppearanceProfile, target: Int) -> Bool {
+        guard profile.wallpaperVersion != nil else { return false }
+        let slots: [Int?] = [profile.wallpaperIndex, profile.day.wallpaperIndex, profile.night.wallpaperIndex]
+        return slots.contains(target)
+    }
 
     func themeReferences(for theme: ReaderImportedTheme, selectedIndex: Int? = nil) -> ReaderThemeReferenceReport {
         let target = theme.storageIndex
@@ -1188,12 +1269,16 @@ final class ReaderAppearanceLibrary: ObservableObject {
         let storedDay = defaults.object(forKey: ReaderPreferencesStore.dayThemeIndexStorageKey) as? Int
         let storedNight = defaults.object(forKey: ReaderPreferencesStore.nightThemeIndexStorageKey) as? Int
         let storedWallpaper = defaults.object(forKey: ReaderPreferencesStore.wallpaperIndexStorageKey) as? Int
+        let storedDayWallpaper = defaults.object(forKey: ReaderPreferencesStore.dayWallpaperIndexStorageKey) as? Int
+        let storedNightWallpaper = defaults.object(forKey: ReaderPreferencesStore.nightWallpaperIndexStorageKey) as? Int
+        let standardSlots: [Int?] = [storedDay, storedNight, storedWallpaper, storedDayWallpaper, storedNightWallpaper]
         let hasNewStandardKeys = defaults.object(forKey: ReaderPreferencesStore.appearanceModeStorageKey) != nil
-            || storedDay != nil || storedNight != nil || storedWallpaper != nil
+            || standardSlots.contains { $0 != nil }
         let legacyStoredDefault = defaults.object(forKey: ReaderPreferencesStore.themeIndexStorageKey) as? Int
         let usesStoredDefault = storedDay == target || storedNight == target
             || (!hasNewStandardKeys && legacyStoredDefault == target)
-        let usesDefaultWallpaper = storedWallpaper == target
+        let wallpaperSlots: [Int?] = [storedWallpaper, storedDayWallpaper, storedNightWallpaper]
+        let usesDefaultWallpaper = wallpaperSlots.contains(target)
 
         func variantReferences(_ profile: ReaderBookAppearanceProfile, _ variant: ReaderBookAppearanceProfile.Variant) -> Bool {
             guard variant.themeIndex == target else { return false }
@@ -1210,7 +1295,7 @@ final class ReaderAppearanceLibrary: ObservableObject {
         ) {
             usesGlobalDay = variantReferences(global, global.day)
             usesGlobalNight = variantReferences(global, global.night)
-            usesGlobalWallpaper = global.wallpaperVersion != nil && global.wallpaperIndex == target
+            usesGlobalWallpaper = profileReferencesWallpaper(global, target: target)
         }
 
         let prefix = ReaderPreferencesStore.bookAppearanceStoragePrefix
@@ -1228,7 +1313,7 @@ final class ReaderAppearanceLibrary: ObservableObject {
             if variantReferences(profile, profile.night) {
                 bookNightIDs.append(bookID)
             }
-            if profile.wallpaperVersion != nil, profile.wallpaperIndex == target {
+            if profileReferencesWallpaper(profile, target: target) {
                 bookWallpaperIDs.append(bookID)
             }
         }
@@ -1283,6 +1368,14 @@ final class ReaderAppearanceLibrary: ObservableObject {
             defaults.removeObject(forKey: ReaderPreferencesStore.wallpaperIndexStorageKey)
             defaults.removeObject(forKey: ReaderPreferencesStore.wallpaperCustomIDStorageKey)
         }
+        if (defaults.object(forKey: ReaderPreferencesStore.dayWallpaperIndexStorageKey) as? Int) == target {
+            defaults.removeObject(forKey: ReaderPreferencesStore.dayWallpaperIndexStorageKey)
+            defaults.removeObject(forKey: ReaderPreferencesStore.dayWallpaperCustomIDStorageKey)
+        }
+        if (defaults.object(forKey: ReaderPreferencesStore.nightWallpaperIndexStorageKey) as? Int) == target {
+            defaults.removeObject(forKey: ReaderPreferencesStore.nightWallpaperIndexStorageKey)
+            defaults.removeObject(forKey: ReaderPreferencesStore.nightWallpaperCustomIDStorageKey)
+        }
         if (defaults.object(forKey: ReaderPreferencesStore.themeIndexStorageKey) as? Int) == target {
             defaults.set(defaultFallback, forKey: ReaderPreferencesStore.themeIndexStorageKey)
         }
@@ -1305,10 +1398,22 @@ final class ReaderAppearanceLibrary: ObservableObject {
                 profile.night.customThemeID = nil
                 changed = true
             }
-            if profile.wallpaperVersion != nil, profile.wallpaperIndex == target {
-                profile.wallpaperIndex = nil
-                profile.wallpaperCustomID = nil
-                changed = true
+            if profile.wallpaperVersion != nil {
+                if profile.wallpaperIndex == target {
+                    profile.wallpaperIndex = nil
+                    profile.wallpaperCustomID = nil
+                    changed = true
+                }
+                if profile.day.wallpaperIndex == target {
+                    profile.day.wallpaperIndex = nil
+                    profile.day.wallpaperCustomID = nil
+                    changed = true
+                }
+                if profile.night.wallpaperIndex == target {
+                    profile.night.wallpaperIndex = nil
+                    profile.night.wallpaperCustomID = nil
+                    changed = true
+                }
             }
             return changed
         }
@@ -1449,9 +1554,12 @@ final class ReaderAppearanceLibrary: ObservableObject {
             if hasImage {
                 let wallpaper = wallpapers.first(where: { $0.storageIndex == theme.storageIndex })
                     ?? ReaderWallpaper(imported: theme, isLightTone: isLightTone(for: theme))
-                _ = store.applyWallpaperSelection(index: wallpaper.storageIndex, customID: wallpaper.customThemeID)
+                let dark = Self.resolvedIsDark(mode: store.activeAppearanceSelection.mode,
+                                               systemScheme: UITraitCollection.current.userInterfaceStyle == .dark ? .dark : .light)
+                _ = store.applyWallpaperSelection(index: wallpaper.storageIndex, customID: wallpaper.customThemeID, isDark: dark)
             } else if let palette = colorTheme(forAnyBrightness: theme.storageIndex) {
-                _ = store.applyColorThemeSelection(index: palette.storageIndex, isDark: palette.isDark, customID: palette.customThemeID)
+                _ = store.applyColorThemeSelection(index: palette.storageIndex, isDark: palette.isDark,
+                                                    customID: palette.customThemeID, clearsOnlyTargetWallpaper: true)
             } else {
                 defaults.set(theme.storageIndex, forKey: "reader.theme.index")
             }

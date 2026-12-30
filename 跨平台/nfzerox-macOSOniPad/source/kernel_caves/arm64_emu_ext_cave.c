@@ -38,11 +38,12 @@ extern void sleh_sync_clean_exit(void);
  * ARMv8.5-A FPRoundIntN(op, N, rmode):
  *   - N is 32 (is_64=0) or 64 (is_64=1).
  *   - rm is 0=RN (ties to even), 1=RP (+inf), 2=RM (-inf), 3=RZ (toward 0).
+ *   - fz (FPCR.FZ): subnormal numbers count as zero.
  *   - NaN, +/-Inf, and any value whose rounded result is outside
  *     [-2^(N-1), 2^(N-1) - 1] return exact -2^(N-1).
  *   - Zero preserves sign.
  */
-static uint64_t frintn_bits(uint64_t bits, int is_f64, int is_64, uint32_t rm) {
+static uint64_t frintn_bits(uint64_t bits, int is_f64, int is_64, uint32_t rm, uint32_t fz) {
     uint32_t ebits = is_f64 ? 11u : 8u;
     uint32_t mbits = is_f64 ? 52u : 23u;
     int32_t  bias  = is_f64 ? 1023 : 127;
@@ -71,7 +72,7 @@ static uint64_t frintn_bits(uint64_t bits, int is_f64, int is_64, uint32_t rm) {
     /* Subnormal: |x| < 2^(1-bias) < 0.5, nonzero */
     if (raw_exp == 0u) {
         int inc = (rm == 1u && !sign) || (rm == 2u && sign);
-        if (!inc) return sign << sign_shift;
+        if (!inc || fz != 0u) return sign << sign_shift;
         return (sign << sign_shift) | ((uint64_t)(uint32_t)bias << mbits);
     }
 
@@ -446,6 +447,7 @@ int emulate_arm64_ext_el0(void *state_ptr) {
 
     uint32_t fpcr = *(const volatile uint32_t *)(st + 0x344u);
     uint32_t fpcr_rm = (fpcr >> 22) & 3u;
+    uint32_t fz = (fpcr >> 24) & 1u;
 
     uint64_t s0 = srcn[0], s1 = srcn[1];
     uint64_t d0 = 0ULL, d1 = 0ULL;
@@ -456,7 +458,7 @@ int emulate_arm64_ext_el0(void *state_ptr) {
         int is_64 = (int)((w >> 16) & 1u);
         uint32_t rm = is_exact ? fpcr_rm : 3u;
         uint64_t in = is_f64 ? s0 : (s0 & 0xFFFFFFFFULL);
-        d0 = frintn_bits(in, is_f64, is_64, rm);
+        d0 = frintn_bits(in, is_f64, is_64, rm, fz);
     } else {
         int q = (int)((w >> 30) & 1u);
         int is_exact = (int)((w >> 29) & 1u);
@@ -465,15 +467,15 @@ int emulate_arm64_ext_el0(void *state_ptr) {
         if (is_f64 && !q) return 0; /* 1D reserved */
         uint32_t rm = is_exact ? fpcr_rm : 3u;
         if (is_f64) {
-            d0 = frintn_bits(s0, 1, is_64, rm);
-            d1 = frintn_bits(s1, 1, is_64, rm);
+            d0 = frintn_bits(s0, 1, is_64, rm, fz);
+            d1 = frintn_bits(s1, 1, is_64, rm, fz);
         } else {
-            uint64_t l0 = frintn_bits(s0 & 0xFFFFFFFFULL, 0, is_64, rm);
-            uint64_t l1 = frintn_bits(s0 >> 32,           0, is_64, rm);
+            uint64_t l0 = frintn_bits(s0 & 0xFFFFFFFFULL, 0, is_64, rm, fz);
+            uint64_t l1 = frintn_bits(s0 >> 32,           0, is_64, rm, fz);
             d0 = l0 | (l1 << 32);
             if (q) {
-                uint64_t l2 = frintn_bits(s1 & 0xFFFFFFFFULL, 0, is_64, rm);
-                uint64_t l3 = frintn_bits(s1 >> 32,           0, is_64, rm);
+                uint64_t l2 = frintn_bits(s1 & 0xFFFFFFFFULL, 0, is_64, rm, fz);
+                uint64_t l3 = frintn_bits(s1 >> 32,           0, is_64, rm, fz);
                 d1 = l2 | (l3 << 32);
             }
         }

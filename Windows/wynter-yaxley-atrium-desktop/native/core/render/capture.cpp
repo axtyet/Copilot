@@ -481,13 +481,28 @@ ID3D11Texture2D* DuplicationCapture::Acquire()
         Release(); // Pointer-only updates also own a frame.
         return nullptr;
     }
+    const float previousScale = sdrWhiteScale_;
     if (!RefreshCaptureColorInfo(monitor_, baselineAdvancedColor_, sdrWhiteScale_, colorCheckedMs_)) {
         state_ = State::Lost;
         Release();
         return nullptr;
     }
+    metadataBytes_ = state_ == State::Streaming && previousScale == sdrWhiteScale_ ? info.TotalMetadataBufferSize : 0;
     state_ = State::Streaming;
     return texture_.get();
+}
+
+bool DuplicationCapture::MayAffect(RECT region) const
+{
+    // Don't allocate for fragmented frames. The regular pixel comparison
+    // handles those, the first frame after a reopen, and HDR scale changes.
+    RECT dirty[64];
+    if (!acquired_ || !metadataBytes_ || metadataBytes_ > sizeof(dirty))
+        return true;
+    UINT bytes = 0;
+    if (FAILED(dup_->GetFrameDirtyRects(sizeof(dirty), dirty, &bytes)) || bytes != metadataBytes_)
+        return true;
+    return FrameMayAffect(region, metadataBytes_, std::span(dirty, bytes / sizeof(RECT)));
 }
 
 void DuplicationCapture::Release()

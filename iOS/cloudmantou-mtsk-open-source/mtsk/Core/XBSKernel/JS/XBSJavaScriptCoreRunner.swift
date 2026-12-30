@@ -65,7 +65,8 @@ final class XBSJSSession: XBSJSRunning {
     private weak var engine: XBSJSEngine?
     private var machine: JSVirtualMachine?
     private var context: JSContext?
-    private var thrown: String?
+    private var hasThrown = false
+    private var thrownException: JSValue?
 
     fileprivate init(engine: XBSJSEngine, machine: JSVirtualMachine, context: JSContext, nativeTool: XBSNativeTool) {
         self.engine = engine
@@ -73,16 +74,30 @@ final class XBSJSSession: XBSJSRunning {
         self.context = context
         self.nativeTool = nativeTool
         context.exceptionHandler = { [weak self] _, exception in
-            self?.thrown = exception?.toString() ?? "未知脚本错误"
+            self?.hasThrown = true
+            self?.thrownException = exception
         }
     }
 
     deinit { close() }
 
     func close() {
+        if let context {
+            JSContextExceptionSupport.resetExceptionHandler(on: context)
+        }
+        hasThrown = false
+        thrownException = nil
         context = nil
         if let machine { engine?.checkin(machine) }
         machine = nil
+    }
+
+    private func consumeThrownMessage(in context: JSContext) -> String? {
+        guard hasThrown else { return nil }
+        let exception = thrownException
+        hasThrown = false
+        thrownException = nil
+        return JSContextExceptionSupport.formatException(exception, in: context, fallback: "未知脚本错误")
     }
 
     func call(script: String, arguments: [Any], legacyFunction: String?) throws -> Any? {
@@ -99,9 +114,12 @@ final class XBSJSSession: XBSJSRunning {
             }
             return function.call(withArguments: withNativeTool(arguments))?.toObject()
         }
-        thrown = nil
+        hasThrown = false
+        thrownException = nil
         context.evaluateScript(script)
-        if let thrown { throw XBSJavaScriptError(message: thrown) }
+        if let message = consumeThrownMessage(in: context) {
+            throw XBSJavaScriptError(message: message)
+        }
         guard let function = context.objectForKeyedSubscript(XBSJSFunction.name),
               !function.isUndefined, !function.isNull else {
             throw XBSJavaScriptError(message: "找不到js函数:\(XBSJSFunction.name)")
@@ -109,16 +127,16 @@ final class XBSJSSession: XBSJSRunning {
         let callArguments = withNativeTool(arguments)
         var value = function.call(withArguments: callArguments)
         var remainingRetries = 4
-        while let currentThrown = thrown,
-              remainingRetries > 0,
-              let missingIdentifier = Self.extractUndeclaredNonASCIIIdentifier(from: currentThrown),
-              context.objectForKeyedSubscript(missingIdentifier)?.isUndefined != false {
+        while let currentThrown = consumeThrownMessage(in: context) {
+            guard remainingRetries > 0,
+                  let missingIdentifier = Self.extractUndeclaredNonASCIIIdentifier(from: currentThrown),
+                  context.objectForKeyedSubscript(missingIdentifier)?.isUndefined != false else {
+                throw XBSJavaScriptError(message: currentThrown)
+            }
             remainingRetries -= 1
-            thrown = nil
             context.setObject(missingIdentifier, forKeyedSubscript: missingIdentifier as NSString)
             value = function.call(withArguments: callArguments)
         }
-        if let thrown { throw XBSJavaScriptError(message: thrown) }
         guard let value, !value.isUndefined, !value.isNull else { return nil }
         return value.toObject()
     }

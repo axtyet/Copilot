@@ -1,13 +1,13 @@
-name: TTS unit tests
+name: iOS unit tests
 
-# 在 GitHub 的 macOS runner 上编译并运行单元测试（mtskTests）。
+# 在 GitHub 的 macOS runner 上编译并运行全量单元测试（mtskTests）。
 # Windows + xcross 不能跑单测（测试 target 会被跳过、模拟器只编译不运行），
 # 所以单测验证走这里。
 #
-# 触发：
-# - 指向 main 的 PR，改动 TTS 相关路径时自动运行。pull_request 事件会使用 PR
-#   合并提交里的 workflow，因此从 fork 提 PR 时上游同样会运行，不需要在 fork
-#   分支 push 上再触发一次（否则 fork 与上游会重复跑两条）；
+# 触发（文件名沿用 tts-unit-tests.yml 以保持既有引用兼容）：
+# - 指向 main 的 PR，只要改动 Swift 源码、测试、小组件、Vendor 或工程配置即自动运行，
+#   把编译错误和断言失败拦截在引入它的 PR，避免非 TTS 模块的问题积压到后续 TTS PR 才暴露；
+#   pull_request 事件会使用 PR 合并提交里的 workflow，从 fork 提 PR 时上游同样会运行；
 # - push 到 main 时运行，作为合入后的回归；
 # - Actions 页手动 Run workflow。
 
@@ -16,22 +16,22 @@ on:
     branches:
       - main
     paths:
-      - 'mtsk/Core/Speech/**'
-      - 'mtsk/Presentation/Speech/**'
-      - 'mtsk/App/ListeningActivityController.swift'
-      - 'mtskTests/Speech/**'
-      - 'mtskTests/ReadAloudPositionChoiceTests.swift'
+      - 'mtsk/**'
+      - 'mtskTests/**'
+      - 'mtskWidgets/**'
+      - 'WidgetShared/**'
       - 'mtsk.xcodeproj/**'
+      - 'Vendor/**'
       - '.github/workflows/tts-unit-tests.yml'
   pull_request:
     branches: [main]
     paths:
-      - 'mtsk/Core/Speech/**'
-      - 'mtsk/Presentation/Speech/**'
-      - 'mtsk/App/ListeningActivityController.swift'
-      - 'mtskTests/Speech/**'
-      - 'mtskTests/ReadAloudPositionChoiceTests.swift'
+      - 'mtsk/**'
+      - 'mtskTests/**'
+      - 'mtskWidgets/**'
+      - 'WidgetShared/**'
       - 'mtsk.xcodeproj/**'
+      - 'Vendor/**'
       - '.github/workflows/tts-unit-tests.yml'
   workflow_dispatch:
     inputs:
@@ -48,7 +48,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: tts-unit-tests-${{ github.event.pull_request.number || inputs.ref || github.ref }}
+  group: ios-unit-tests-${{ github.event.pull_request.number || inputs.ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -63,13 +63,65 @@ jobs:
           ref: ${{ inputs.ref || '' }}
           persist-credentials: false
 
-      - name: Show Xcode
+      - name: Configure test paths
         run: |
+          echo "SPM_DIR=$RUNNER_TEMP/SourcePackages" >> "$GITHUB_ENV"
+          echo "CAS_CACHE_DIR=$RUNNER_TEMP/CompilationCache.noindex" >> "$GITHUB_ENV"
+
+      - name: Show Xcode
+        id: xcode
+        run: |
+          XCODE_VER=$(xcodebuild -version | awk '/^Xcode / {print $2}')
+          XCODE_BUILD=$(xcodebuild -version | awk '/^Build version / {print $3}')
+          XCODE_MAJOR="${XCODE_VER%%.*}"
+          echo "version=${XCODE_VER}-${XCODE_BUILD}" >> "$GITHUB_OUTPUT"
+          echo "XCODE_MAJOR=${XCODE_MAJOR:-0}" >> "$GITHUB_ENV"
+          if [ "${XCODE_MAJOR:-0}" -ge 26 ]; then
+            echo "cas_supported=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cas_supported=false" >> "$GITHUB_OUTPUT"
+          fi
           xcodebuild -version
           xcodebuild -project mtsk.xcodeproj -scheme mtsk -showdestinations 2>/dev/null | grep 'iOS Simulator' | head -10
 
+      - name: Cache Swift Package Manager dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SPM_DIR }}
+          key: spm-${{ runner.os }}-${{ hashFiles('mtsk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'Vendor/**/Package.swift') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: Cache Xcode compilation cache (CAS)
+        id: cas_cache
+        if: ${{ steps.xcode.outputs.cas_supported == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CAS_CACHE_DIR }}
+          key: xcode-test-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+          restore-keys: |
+            xcode-test-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-
+
+      - name: Prepare Xcode compilation cache (CAS)
+        if: ${{ steps.xcode.outputs.cas_supported == 'true' }}
+        run: |
+          MAX_CAS_MB=2500
+          if [ -d "$CAS_CACHE_DIR" ]; then
+            CAS_MB=$(du -sm "$CAS_CACHE_DIR" | awk '{print $1}')
+            echo "Restored CAS cache size: ${CAS_MB} MB (exact-hit=${{ steps.cas_cache.outputs.cache-hit || 'false' }})"
+            if [ "${CAS_MB:-0}" -gt "$MAX_CAS_MB" ]; then
+              echo "CAS cache exceeds ${MAX_CAS_MB} MB; resetting to avoid GitHub Actions cache bloat"
+              rm -rf "$CAS_CACHE_DIR"
+            fi
+          fi
+          mkdir -p "$CAS_CACHE_DIR"
+
       - name: Resolve Swift packages
-        run: xcodebuild -resolvePackageDependencies -project mtsk.xcodeproj -scheme mtsk
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project mtsk.xcodeproj \
+            -scheme mtsk \
+            -clonedSourcePackagesDirPath "$SPM_DIR"
 
       - name: Run unit tests
         env:
@@ -89,14 +141,50 @@ jobs:
           DEST="platform=iOS Simulator,id=$SIM_UDID"
           FILTER="${TEST_FILTER:-mtskTests}"
           echo "Running: $FILTER on $DEST"
-          xcodebuild test \
+          set -- \
             -project mtsk.xcodeproj -scheme mtsk \
             -configuration Debug \
             -destination "$DEST" \
             -only-testing:"$FILTER" \
+            -clonedSourcePackagesDirPath "$SPM_DIR" \
             -resultBundlePath "$RUNNER_TEMP/unit-tests.xcresult" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            2>&1 | tee "$RUNNER_TEMP/unit-tests.log" | tail -150
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+          if [ "${XCODE_MAJOR:-0}" -ge 26 ]; then
+            set -- "$@" \
+              "COMPILATION_CACHE_ENABLE_CACHING=YES" \
+              "COMPILATION_CACHE_CAS_PATH=$CAS_CACHE_DIR"
+          fi
+          set +e
+          xcodebuild test "$@" 2>&1 | tee "$RUNNER_TEMP/unit-tests.log" | tail -120
+          TEST_EXIT_CODE=${PIPESTATUS[0]}
+          set -e
+          if [ "$TEST_EXIT_CODE" -ne 0 ]; then
+            echo "=== Error & failure summary ==="
+            ERROR_SUMMARY=$(grep -E "(: error:|Test Case .* failed|Expectation failed|Issue recorded|Failing tests:)" "$RUNNER_TEMP/unit-tests.log" | tail -80 || true)
+            if [ -n "$ERROR_SUMMARY" ]; then
+              printf '%s\n' "$ERROR_SUMMARY"
+            fi
+            {
+              echo "### iOS unit tests (\`$FILTER\`)"
+              echo ""
+              echo "- Result: failed (exit code \`$TEST_EXIT_CODE\`)"
+              if [ -n "$ERROR_SUMMARY" ]; then
+                echo ""
+                echo '```text'
+                printf '%s\n' "$ERROR_SUMMARY"
+                echo '```'
+              fi
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "### iOS unit tests (\`$FILTER\`)"
+              echo ""
+              echo "- Result: passed"
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$TEST_EXIT_CODE"
 
       - name: Upload test results and log
         if: always()

@@ -37,7 +37,7 @@ func TestApplyProcessLimits_ConstrainsResources(t *testing.T) {
 		defer func(r int, lim syscall.Rlimit) { _ = syscall.Setrlimit(r, &lim) }(r, old[r])
 	}
 
-	applyProcessLimits()
+	applyProcessLimits(false)
 
 	noFile := getRlimit(t, syscall.RLIMIT_NOFILE)
 	require.LessOrEqual(t, noFile.Cur, limitNoFile, "打开文件数收紧到 %d", limitNoFile)

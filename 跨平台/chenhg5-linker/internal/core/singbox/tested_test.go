@@ -15,7 +15,6 @@ import (
 
 	"github.com/chenhg5/linker/internal/compile"
 	"github.com/chenhg5/linker/internal/core"
-	"github.com/sagernet/sing-box/protocol/group"
 )
 
 // laggyRelay forwards TCP to 127.0.0.1:to, holding each new connection
@@ -122,7 +121,7 @@ rules:
 	c.mu.Lock()
 	ob, _ := c.box.Outbound().Outbound("Tested")
 	c.mu.Unlock()
-	tested := ob.(*group.URLTest)
+	tested := ob.(*urlTest)
 	for {
 		// A check of its own already running makes this return at once
 		// with nothing; one that ran here ends with no other running.

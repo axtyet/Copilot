@@ -39,6 +39,7 @@ func boxContext(ctx context.Context, localDNS LocalDNS) context.Context {
 	outbound.Register[loadBalanceOptions](outbounds, core.TypeLoadBalance, newLoadBalance)
 	outbound.Register[fallbackOptions](outbounds, core.TypeFallback, newFallback)
 	outbound.Register[smartOptions](outbounds, core.TypeSmart, newSmart)
+	outbound.Register[urlTestOptions](outbounds, C.TypeURLTest, newURLTest) // sing-box's, see urltest.go
 	outbound.Register[tailscaleDirectOptions](outbounds, core.TypeTailscaleDirect, newTailscaleDirect)
 	registerXHTTP(outbounds)
 	registerAnyTLS(outbounds)

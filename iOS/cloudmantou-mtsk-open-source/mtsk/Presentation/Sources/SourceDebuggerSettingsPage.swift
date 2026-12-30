@@ -58,6 +58,7 @@ struct SourceDebuggerSettingsPage: View {
                         .foregroundStyle(.red)
                 }
             }
+            .inkListRowSurface()
 
             Section("调试参数") {
                 TextField("搜索关键词", text: $keywordDraft)
@@ -73,6 +74,7 @@ struct SourceDebuggerSettingsPage: View {
                     .disableAutocorrection(true)
                 Toggle("每条规则都暂停", isOn: $pauseEveryRule)
             }
+            .inkListRowSurface()
 
             if let error = sourceViewModel.errorMessage ?? sourceViewModel.replayErrorMessage {
                 Section("提示") {
@@ -80,6 +82,7 @@ struct SourceDebuggerSettingsPage: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+                .inkListRowSurface()
             }
 
             Section("书源") {
@@ -139,6 +142,7 @@ struct SourceDebuggerSettingsPage: View {
                     }
                 }
             }
+            .inkListRowSurface()
 
             if sourceViewModel.isTracingRules {
                 Section("逐条规则调试") {
@@ -205,6 +209,7 @@ struct SourceDebuggerSettingsPage: View {
                         .buttonStyle(.borderless)
                     }
                 }
+                .inkListRowSurface()
             } else if !sourceViewModel.ruleTraceEvents.isEmpty {
                 Section("逐条规则调试") {
                     if let report = sourceViewModel.ruleTraceReport {
@@ -223,6 +228,7 @@ struct SourceDebuggerSettingsPage: View {
                         SourceRuleTraceEventRow(event: event)
                     }
                 }
+                .inkListRowSurface()
             }
         }
         .appSettingsSurface()
@@ -383,7 +389,7 @@ private struct SourceRuleTraceEventRow: View {
                         .font(.caption2)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        .background(AppPalette.interactiveAccent.opacity(0.12), in: Capsule())
                     Spacer()
                     Text("\(event.outputCount)")
                         .font(.caption.monospacedDigit())

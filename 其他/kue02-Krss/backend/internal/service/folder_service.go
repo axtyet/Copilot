@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/kue02/krss/sdk/model"
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/repository"
 	"krss/backend/pkg/logger"
 )
@@ -90,6 +91,7 @@ func (s *folderService) Create(ctx context.Context, name string, parentID *int64
 		return model.Folder{}, err
 	}
 	logger.Info("folder created", "module", "service", "action", "create", "resource", "folder", "result", "ok", "folder_id", folder.ID)
+	publishFolderEvent(plugin.EventFolderCreated, folder)
 	return folder, nil
 }
 
@@ -173,11 +175,13 @@ func (s *folderService) Update(ctx context.Context, id int64, name string, paren
 		updated.SortOrder = int(*sortOrder)
 	}
 	logger.Info("folder updated", "module", "service", "action", "update", "resource", "folder", "result", "ok", "folder_id", updated.ID)
+	publishFolderEvent(plugin.EventFolderUpdated, updated)
 	return updated, nil
 }
 
 func (s *folderService) UpdateType(ctx context.Context, id int64, folderType string) error {
-	if _, err := s.folders.GetByID(ctx, id); err != nil {
+	folder, err := s.folders.GetByID(ctx, id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -196,6 +200,8 @@ func (s *folderService) UpdateType(ctx context.Context, id int64, folderType str
 		return fmt.Errorf("update feeds type in folder: %w", err)
 	}
 
+	folder.Type = folderType
+	publishFolderEvent(plugin.EventFolderUpdated, folder)
 	logger.Info("folder type updated", "module", "service", "action", "update", "resource", "folder", "result", "ok", "folder_id", id, "type", folderType)
 	return nil
 }
@@ -223,11 +229,13 @@ func (s *folderService) UpdateProxyOverride(ctx context.Context, id int64, updat
 	folder.ProxyConfig = cfg
 	// 只记「档位 + 有没有单独指定」：地址与密码一律不进日志
 	logger.Info("folder proxy override updated", "module", "service", "action", "update", "resource", "proxy", "result", "ok", "folder_id", id, "mode", ProxyModeToString(mode), "custom_config", cfg.Usable())
+	publishFolderEvent(plugin.EventFolderUpdated, folder)
 	return folder, nil
 }
 
 func (s *folderService) Delete(ctx context.Context, id int64) error {
-	if _, err := s.folders.GetByID(ctx, id); err != nil {
+	folderSnapshot, err := s.folders.GetByID(ctx, id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -287,12 +295,17 @@ func (s *folderService) Delete(ctx context.Context, id int64) error {
 			logger.Error("folder delete feeds failed", "module", "service", "action", "delete", "resource", "feed", "result", "failed", "folder_id", id, "count", len(feedIDs), "error", err)
 			return fmt.Errorf("delete feeds in folder: %w", err)
 		}
+		// 文件夹级联删除的订阅也逐条投递 feed.deleted（与直接删订阅同一份公开快照）。
+		for _, feed := range feeds {
+			publishFeedEvent(plugin.EventFeedDeleted, feed)
+		}
 	}
 
 	if err := s.folders.Delete(ctx, id); err != nil {
 		logger.Error("folder delete failed", "module", "service", "action", "delete", "resource", "folder", "result", "failed", "folder_id", id, "error", err)
 		return err
 	}
+	publishFolderEvent(plugin.EventFolderDeleted, folderSnapshot)
 	logger.Info("folder deleted", "module", "service", "action", "delete", "resource", "folder", "result", "ok", "folder_id", id)
 	return nil
 }

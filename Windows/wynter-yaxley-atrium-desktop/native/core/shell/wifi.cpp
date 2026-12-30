@@ -18,8 +18,7 @@ namespace atrium {
 
 namespace {
 
-// One client handle per call; the API is cheap to open and this keeps every
-// function usable from any thread.
+// One-shot commands own their session, separate from periodic status reads.
 class Wlan {
 public:
     Wlan()
@@ -123,17 +122,37 @@ WifiState QueryWifi()
     return s;
 }
 
-std::vector<WifiConnection> QueryConnectedWifi()
+WifiConnectionReader::~WifiConnectionReader()
+{
+    if (client_)
+        WlanCloseHandle(client_, nullptr);
+}
+
+std::vector<WifiConnection> WifiConnectionReader::Read()
 {
     std::vector<WifiConnection> out;
-    Wlan w;
-    const WLAN_INTERFACE_INFO_LIST* list = w.InterfaceList();
+    WLAN_INTERFACE_INFO_LIST* raw = nullptr;
+    if (client_ && WlanEnumInterfaces(client_, nullptr, &raw) != ERROR_SUCCESS) {
+        // WLAN AutoConfig may have restarted. Reconnect on this reading.
+        WlanCloseHandle(client_, nullptr);
+        client_ = nullptr;
+    }
+    if (!client_) {
+        DWORD version = 0;
+        HANDLE client = nullptr;
+        if (WlanOpenHandle(2, nullptr, &version, &client) != ERROR_SUCCESS)
+            return out;
+        client_ = client;
+        if (WlanEnumInterfaces(client_, nullptr, &raw) != ERROR_SUCCESS)
+            return out;
+    }
+    const std::unique_ptr<WLAN_INTERFACE_INFO_LIST, decltype(&WlanFreeMemory)> list(raw, WlanFreeMemory);
     for (DWORD i = 0; list && i < list->dwNumberOfItems; ++i) {
         const GUID& g = list->InterfaceInfo[i].InterfaceGuid;
         DWORD sz = 0;
         WLAN_CONNECTION_ATTRIBUTES* c = nullptr;
         if (list->InterfaceInfo[i].isState != wlan_interface_state_connected ||
-            WlanQueryInterface(w.Handle(), &g, wlan_intf_opcode_current_connection, nullptr, &sz, reinterpret_cast<void**>(&c), nullptr) != ERROR_SUCCESS || !c)
+            WlanQueryInterface(client_, &g, wlan_intf_opcode_current_connection, nullptr, &sz, reinterpret_cast<void**>(&c), nullptr) != ERROR_SUCCESS || !c)
             continue;
         if (c->isState == wlan_interface_state_connected)
             out.push_back({g, ResolveWifiSsid(Ssid(c->wlanAssociationAttributes.dot11Ssid), true, c->strProfileName),
@@ -572,11 +591,12 @@ void WINAPI JoinNotifyCallback(PWLAN_NOTIFICATION_DATA data, PVOID ctx)
 // Without notifications: whether the network is the one connected a few seconds on.
 WifiJoinResult PollJoin(const std::wstring& ssid, HANDLE stopEvent)
 {
+    WifiConnectionReader reader;
     for (int i = 0; i < 20; ++i) {
         HANDLE pause = stopEvent ? stopEvent : GetCurrentProcess(); // the process: never signalled while it runs
         if (WaitForSingleObject(pause, 1000) == WAIT_OBJECT_0)
             return WifiJoinResult::Canceled;
-        const std::vector<WifiConnection> now = QueryConnectedWifi();
+        const std::vector<WifiConnection> now = reader.Read();
         if (std::ranges::any_of(now, [&](const WifiConnection& c) { return c.ssid == ssid; }))
             return WifiJoinResult::Connected;
     }

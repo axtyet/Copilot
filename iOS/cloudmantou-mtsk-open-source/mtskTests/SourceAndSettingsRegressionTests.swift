@@ -3,6 +3,25 @@ import XCTest
 @testable import mtsk
 
 final class SourceAndSettingsRegressionTests: XCTestCase {
+    func testSettingsSearchIncludesNestedControlsAndAliases() {
+        XCTAssertTrue(SettingsSearch("行距").contains(.text))
+        XCTAssertTrue(SettingsSearch("选字").contains(.gestures))
+        XCTAssertTrue(SettingsSearch("漫画 滚动条").contains(.comic))
+        XCTAssertFalse(SettingsSearch("漫画 滚动条").contains(.text))
+        XCTAssertTrue(SettingsSearch("webdav").contains(.backup))
+        XCTAssertTrue(SettingsSearch("夜间壁纸").contains(.text))
+        XCTAssertTrue(SettingsSearch("震动").contains(.haptics))
+        for query in ["Wi‑Fi", "Wi‑Fi传输与字体", "Wi-Fi 传输", "WiFi传书", "wifi 字体", "传字体"] {
+            XCTAssertTrue(SettingsSearch(query).contains(.wifi), query)
+        }
+        XCTAssertTrue(SettingsSearch("局域网阅读").contains(.lan))
+        XCTAssertTrue(SettingsSearch("阅读历史").contains(.history))
+        XCTAssertTrue(SettingsSearch("书源管理").contains(.sources))
+        XCTAssertTrue(SettingsSearch("编辑侧滑菜单").contains(.drawer))
+        XCTAssertTrue(SettingsSearch("管理分组").contains(.groups))
+        XCTAssertTrue(SettingsSearch.Entry.allCases.allSatisfy(SettingsSearch("  ").contains))
+    }
+
     func testCatalogOrderPreservesSourceFieldsAndDistinguishesLatestBlock() {
         func chapter(_ number: Int) -> ChapterItem {
             ChapterItem(sourceID: "s", title: "第\(number)章", url: "https://s/\(number).html",

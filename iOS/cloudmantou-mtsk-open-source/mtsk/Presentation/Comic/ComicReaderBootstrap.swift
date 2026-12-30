@@ -6,8 +6,229 @@
 //  章节切换与退出时落盘；滚动过程中的位置上报走尾随防抖。
 //
 
+import Combine
 import SwiftUI
 import UIKit
+
+/// 漫画批量缓存章节切片规划：
+/// - `.next(limit)`：从当前章起（含本章）顺序取最多 `limit` 章；
+/// - `.wholeBook`：按目录顺序取整本全部章节。
+enum ComicBatchCachePlanner {
+    static func requests(
+        preset: ComicCachePreset,
+        currentChapterIndex: Int,
+        chapters: [ComicChapterDescriptor],
+        sourceID: String,
+        bookURL: String?,
+        bookContext: [String: String] = [:]
+    ) -> [ReaderChapterCacheRequest] {
+        let sorted = chapters.sorted { $0.index < $1.index }
+        guard !sorted.isEmpty else { return [] }
+        let slice: ArraySlice<ComicChapterDescriptor>
+        switch preset {
+        case .wholeBook:
+            slice = sorted[...]
+        case .next(let limit):
+            guard limit > 0 else { return [] }
+            let startPos = sorted.firstIndex(where: { $0.index >= currentChapterIndex }) ?? 0
+            let endPos = min(sorted.count, startPos + limit)
+            slice = sorted[startPos..<endPos]
+        }
+        return slice.indices.map { idx in
+            let descriptor = sorted[idx]
+            let nextURL = (idx + 1 < sorted.count) ? sorted[idx + 1].url : nil
+            return ReaderChapterCacheRequest(
+                chapter: descriptor.chapterItem(sourceID: sourceID, fallbackBookURL: bookURL),
+                nextChapterURL: nextURL,
+                bookContext: bookContext
+            )
+        }
+    }
+}
+
+/// 漫画批量离线缓存控制器：复用 `ReaderChapterCacheBatch`（单章串行、章内复用 `ComicOfflineManager` 并发与磁盘复检）。
+@MainActor
+final class ComicBatchCacheController: ObservableObject {
+    typealias ChapterLoader = @MainActor @Sendable (Int) async throws -> (manifest: ComicChapterManifest, source: ComicImageSourceBundle)
+    typealias ChapterCacheRunner = @Sendable (
+        ReaderChapterCacheRequest,
+        @escaping @Sendable (String, Int, Int) -> Void
+    ) async throws -> Bool
+
+    @Published private(set) var state = ComicBatchCacheState()
+    @Published private(set) var statusText: String?
+
+    private var runID: UUID?
+    private var batchTask: Task<Void, Never>?
+    private var statusDismissTask: Task<Void, Never>?
+    private let resultDisplayDuration: TimeInterval
+
+    init(resultDisplayDuration: TimeInterval = 3) {
+        self.resultDisplayDuration = resultDisplayDuration
+    }
+
+    deinit {
+        batchTask?.cancel()
+        statusDismissTask?.cancel()
+    }
+
+    func start(
+        requests: [ReaderChapterCacheRequest],
+        offlineManager: ComicOfflineManager,
+        loadChapter: @escaping ChapterLoader
+    ) {
+        start(requests: requests) { request, onDetail in
+            try await Self.cacheSingleChapter(
+                request: request,
+                offlineManager: offlineManager,
+                loadChapter: loadChapter,
+                onDetail: onDetail
+            )
+        }
+    }
+
+    func start(
+        requests: [ReaderChapterCacheRequest],
+        cacheChapter: @escaping ChapterCacheRunner
+    ) {
+        guard !state.isRunning else { return }
+        guard !requests.isEmpty else {
+            state.preparationError = "没有可缓存的章节。"
+            showResult("没有可缓存的章节。")
+            return
+        }
+        let currentRunID = UUID()
+        runID = currentRunID
+        state = ComicBatchCacheState(isRunning: true)
+        showStatus("正在准备缓存…")
+
+        batchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.runID == currentRunID {
+                    self.runID = nil
+                    self.state.isRunning = false
+                    self.state.detailText = nil
+                    self.batchTask = nil
+                }
+            }
+            let onChapterDetail: @Sendable (String, Int, Int) -> Void = { [weak self] title, done, total in
+                guard let controller = self else { return }
+                Task { @MainActor in
+                    controller.updateChapterDetail(runID: currentRunID, title: title, done: done, total: total)
+                }
+            }
+            let report = await ReaderChapterCacheBatch.run(
+                requests: requests,
+                maxConcurrency: 1,
+                cachedIDs: { _ in [] },
+                cache: { request in
+                    try await cacheChapter(request, onChapterDetail)
+                },
+                onProgress: { [weak self] progress in
+                    guard let self, self.runID == currentRunID, self.state.isRunning else { return }
+                    self.state.progress = progress
+                    if progress.total > 0 {
+                        self.showStatus("正在缓存 \(progress.completed)/\(progress.total) 章")
+                    }
+                }
+            )
+            guard self.runID == currentRunID else { return }
+            self.state.report = report
+            self.showResult(report.message)
+        }
+    }
+
+    private nonisolated static func cacheSingleChapter(
+        request: ReaderChapterCacheRequest,
+        offlineManager: ComicOfflineManager,
+        loadChapter: ChapterLoader,
+        onDetail: @escaping @Sendable (String, Int, Int) -> Void
+    ) async throws -> Bool {
+        try Task.checkCancellation()
+        let (manifest, bundle) = try await loadChapter(request.chapter.index)
+        try Task.checkCancellation()
+        // 命中阅读缓存时仍走下载器，让下载管理为已有页面写入离线标记。
+        let wasCached = await offlineManager.isChapterComplete(manifest: manifest, bundle: bundle)
+        onDetail(manifest.title, 0, manifest.pages.count)
+        let pollTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard !Task.isCancelled else { return }
+                if let progress = await offlineManager.progress(
+                    bookID: manifest.bookID, chapterIndex: manifest.chapterIndex
+                ), await offlineManager.isRunning(
+                    bookID: manifest.bookID, chapterIndex: manifest.chapterIndex
+                ) {
+                    onDetail(manifest.title, progress.done, progress.total)
+                }
+            }
+        }
+        defer { pollTask.cancel() }
+        let hasFailed = (await offlineManager.progress(
+            bookID: manifest.bookID, chapterIndex: manifest.chapterIndex
+        )?.failed ?? 0) > 0
+        // 下载器按任务代次统计等待者。退出批量缓存只取消自己的等待，避免误停同章的新请求。
+        try Task.checkCancellation()
+        if hasFailed {
+            await offlineManager.retryFailed(manifest: manifest, bundle: bundle)
+        } else {
+            await offlineManager.downloadChapter(manifest: manifest, bundle: bundle)
+        }
+        try Task.checkCancellation()
+        if await offlineManager.isChapterComplete(manifest: manifest, bundle: bundle) {
+            return wasCached
+        }
+        if let progress = await offlineManager.progress(
+            bookID: manifest.bookID, chapterIndex: manifest.chapterIndex
+        ), progress.failed > 0 {
+            throw ReaderError.networkFailure("已缓存 \(progress.done)/\(progress.total) 页，\(progress.failed) 页失败")
+        }
+        throw ReaderError.networkFailure("章节图片未完全写入磁盘")
+    }
+
+    func cancel() {
+        batchTask?.cancel()
+    }
+
+    func reset() {
+        runID = nil
+        batchTask?.cancel()
+        batchTask = nil
+        statusDismissTask?.cancel()
+        statusDismissTask = nil
+        state = ComicBatchCacheState()
+        statusText = nil
+    }
+
+    private func updateChapterDetail(runID: UUID, title: String, done: Int, total: Int) {
+        guard self.runID == runID, state.isRunning else { return }
+        state.detailText = "正在缓存 \(title)（\(done)/\(total) 页）"
+        if let progress = state.progress, progress.total > 0 {
+            showStatus("正在缓存 \(progress.completed)/\(progress.total) 章 · \(done)/\(total) 页")
+        }
+    }
+
+    private func showStatus(_ text: String?) {
+        setStatus(text, dismissAfter: nil)
+    }
+
+    private func showResult(_ text: String) {
+        setStatus(text, dismissAfter: resultDisplayDuration)
+    }
+
+    private func setStatus(_ text: String?, dismissAfter seconds: TimeInterval?) {
+        statusDismissTask?.cancel()
+        statusDismissTask = nil
+        statusText = text
+        guard let text, let seconds else { return }
+        statusDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.statusText == text else { return }
+            self.statusText = nil
+        }
+    }
+}
 
 /// 漫画启动上下文（详情页/书架构造，不含正文）。
 struct ComicLaunchContext: Sendable, Equatable {
@@ -97,6 +318,12 @@ struct ComicReaderBootstrapTaskHost<Content: View>: View {
     }
 }
 
+/// 以无 `@Published` 的容器持有批量缓存控制器，避免 `ComicReaderBootstrapView` 因 0.4s 页进度刷新整棵阅读页重求值。
+@MainActor
+private final class ComicBatchCacheBox: ObservableObject {
+    let controller = ComicBatchCacheController()
+}
+
 /// 漫画阅读装配视图：解析起始位置后展示 ComicReaderView。
 @MainActor
 struct ComicReaderBootstrapView: View {
@@ -107,6 +334,8 @@ struct ComicReaderBootstrapView: View {
     @Environment(\.bookCloseAction) private var bookCloseAction
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var settings = ComicReaderSettings()
+    @StateObject private var batchCacheBox = ComicBatchCacheBox()
+    private var batchCache: ComicBatchCacheController { batchCacheBox.controller }
     @State private var viewModel: ComicReaderViewModel?
     @State private var autosave: ComicProgressAutosave?
     @State private var readingSession = ReadingSessionCoordinator(mediaType: .comic)
@@ -115,11 +344,6 @@ struct ComicReaderBootstrapView: View {
     /// 实际用于阅读的目录：书架入口先读取持久化目录，其余入口优先使用装配层快照。
     @State private var chapters: [ComicChapterDescriptor] = []
     @State private var loadFailure: ComicCatalogFailure?
-    @State private var downloadText: String?
-    @State private var downloadTask: Task<Void, Never>?
-    @State private var downloadPollTask: Task<Void, Never>?
-    /// 缓存完成文案的自动收尾（到点清空，避免提示常驻）。
-    @State private var downloadStatusDismissTask: Task<Void, Never>?
     @State private var isCatalogPresented = false
     /// 全屏目录转场会话（与在线/本地阅读器共用 `ReaderCatalogSwipeDismissContainer` 状态机）。
     @State private var catalogSession = ReaderCatalogTransitionSession()
@@ -139,9 +363,7 @@ struct ComicReaderBootstrapView: View {
     @State private var sourceToastScopeKey: String?
     /// 书架状态未查清前按「已在书架」处理，避免误弹试看退出提示。
     @State private var isInBookshelf = true
-
-    /// 缓存结束提示的停留时长（完成 / 中断 / 已取消 / 章节未就绪）。
-    private static let downloadResultDisplayDuration: TimeInterval = 3
+    @State private var downloadPresenceToken = UUID()
 
     var bookshelfItem: BookshelfItemViewData?
     var onOpenCatalog: (() -> Void)?
@@ -159,7 +381,7 @@ struct ComicReaderBootstrapView: View {
                     settings: settings,
                     bookTitle: context.title,
                     sessionSourceID: context.sourceID,
-                    downloadProgressText: downloadText,
+                    batchCache: batchCache,
                     isCatalogPresented: isCatalogPresented,
                     onOpenCatalog: {
                         if let onOpenCatalog {
@@ -168,9 +390,15 @@ struct ComicReaderBootstrapView: View {
                             presentCatalog()
                         }
                     },
-                    onRequestCacheCurrent: startOfflineDownload,
-                    onRequestCancelDownload: cancelOfflineDownload,
-                    onRequestRetryFailed: retryOfflineFailed,
+                    onRequestBatchCache: { preset in
+                        startBatchCache(preset: preset, currentChapterIndex: viewModel.currentChapterIndex)
+                    },
+                    onRequestCancelBatchCache: {
+                        batchCache.cancel()
+                    },
+                    onRequestRetryBatchCache: { requests in
+                        startBatchCache(requests: requests)
+                    },
                     onRequestSourceSwitch: {
                         requestSourceSwitch()
                     },
@@ -269,8 +497,6 @@ struct ComicReaderBootstrapView: View {
                             }
                         }
                     }
-                    downloadPollTask?.cancel()
-                    downloadPollTask = nil
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
                     readingSession.pause()
@@ -311,6 +537,7 @@ struct ComicReaderBootstrapView: View {
         }
         .onAppear {
             // 换源取消返回时解冻，旧 session 继续上报；新 context 走 onChange 重建。
+            container.downloadManagement.setReader(downloadPresenceToken, bookID: context.bookID, kind: .comic)
             if let viewModel {
                 isSessionFrozen = false
                 viewModel.activateActualReadingSessionIfNeeded()
@@ -320,13 +547,15 @@ struct ComicReaderBootstrapView: View {
         .onChangeCompat(of: scenePhase) { newPhase in
             syncComicReadingSession(phase: newPhase)
         }
-        .onChangeCompat(of: context.bookID) { _ in
-            // 换源成功：旧 VM/autosave 全部丢弃，新 session 按新 context 重建。
+        .onChangeCompat(of: context.bookID) { newBookID in
+            container.downloadManagement.setReader(downloadPresenceToken, bookID: newBookID, kind: .comic)
+            // 换源成功：旧 VM/autosave/批量缓存全部丢弃，新 session 按新 context 重建。
             // 重建交给稳定宿主的 .task(id: sessionGeneration)，
             // 不再另起 Task —— 两次同代次 bootstrap 会竞争发布 VM。
             isComicReaderVisible = false
             viewModel?.invalidateActualReadingSession()
             readingSession.end()
+            batchCache.reset()
             dismissCatalogImmediately()
             viewModel = nil
             autosave = nil
@@ -340,9 +569,11 @@ struct ComicReaderBootstrapView: View {
             await refreshSourceToastScope(for: context.sourceID)
         }
         .onDisappear {
+            container.downloadManagement.setReader(downloadPresenceToken, bookID: nil, kind: .comic)
             isComicReaderVisible = false
             viewModel?.invalidateActualReadingSession()
             readingSession.end()
+            batchCache.cancel()
             endSourceToastScope()
         }
         .alert("进度保存失败", isPresented: $isSwitchPrepareFailed) {
@@ -562,15 +793,23 @@ struct ComicReaderBootstrapView: View {
                 )
             }
         )
+        let chapterAssembly = container.comicChapterAssembly
         let vm = ComicReaderViewModel(
             chapters: resolved,
             startIndex: start.chapterIndex,
             provider: { [context] index in
-                try await Self.loadChapter(
+                try await chapterAssembly.loadChapter(
+                    context: context,
+                    chapters: resolved,
+                    chapterIndex: index
+                )
+            },
+            refreshProvider: { [context] index in
+                try await chapterAssembly.loadChapter(
                     context: context,
                     chapters: resolved,
                     chapterIndex: index,
-                    container: container
+                    forceRefresh: true
                 )
             },
             imagePipeline: container.comicImagePipeline,
@@ -707,99 +946,33 @@ struct ComicReaderBootstrapView: View {
         return try await container.comicCatalogResolver.resolve(context, latestShelfChapters: latestShelfChapters)
     }
 
-    /// 缓存当前章节（离线下载）：进度轮询显示，离开页面后下载继续。
-    private func startOfflineDownload() {
-        guard let vm = viewModel,
-              let manifest = vm.currentManifest,
-              let bundle = vm.sourceBundle(chapterIndex: vm.currentChapterIndex) else {
-            showDownloadResult("当前章节尚未加载完成")
-            return
-        }
-        downloadTask?.cancel()
-        showDownloadStatus("正在缓存 \(manifest.title)…")
-        downloadTask = Task { @MainActor in
-            await container.comicOfflineManager.downloadChapter(manifest: manifest, bundle: bundle)
-            guard !Task.isCancelled else { return }
-            if await container.comicOfflineManager.isChapterComplete(manifest: manifest, bundle: bundle) {
-                showDownloadResult("本章已缓存完成")
-            } else if let progress = await container.comicOfflineManager.progress(
-                bookID: manifest.bookID, chapterIndex: manifest.chapterIndex
-            ), progress.failed > 0 {
-                showDownloadResult("缓存中断：\(progress.done)/\(progress.total)，\(progress.failed) 张失败可重试")
-            } else {
-                showDownloadStatus(nil)
+    /// 批量缓存（10 章 / 50 章 / 全本漫画）：复用 `ReaderChapterCacheBatch` 与 `ComicOfflineManager`。
+    private func startBatchCache(preset: ComicCachePreset, currentChapterIndex: Int) {
+        let requests = ComicBatchCachePlanner.requests(
+            preset: preset,
+            currentChapterIndex: currentChapterIndex,
+            chapters: chapters,
+            sourceID: context.sourceID,
+            bookURL: context.bookURL
+        )
+        startBatchCache(requests: requests)
+    }
+
+    private func startBatchCache(requests: [ReaderChapterCacheRequest]) {
+        let currentContext = context
+        let currentChapters = chapters
+        let chapterAssembly = container.comicChapterAssembly
+        batchCache.start(
+            requests: requests,
+            offlineManager: container.comicOfflineManager,
+            loadChapter: { chapterIndex in
+                try await chapterAssembly.loadChapter(
+                    context: currentContext,
+                    chapters: currentChapters,
+                    chapterIndex: chapterIndex
+                )
             }
-        }
-        // 进度轮询（下载任务独立运行，此处只刷新文案；页面退出时取消轮询，下载继续）。
-        let bookID = manifest.bookID
-        let chapterIndex = manifest.chapterIndex
-        downloadPollTask?.cancel()
-        downloadPollTask = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                guard !Task.isCancelled else { return }
-                if let progress = await container.comicOfflineManager.progress(
-                    bookID: bookID, chapterIndex: chapterIndex
-                ), await container.comicOfflineManager.isRunning(bookID: bookID, chapterIndex: chapterIndex) {
-                    showDownloadStatus("正在缓存 \(progress.done)/\(progress.total)")
-                } else {
-                    return
-                }
-            }
-        }
-    }
-
-    private func cancelOfflineDownload() {
-        guard let vm = viewModel, let manifest = vm.currentManifest else { return }
-        downloadTask?.cancel()
-        downloadPollTask?.cancel()
-        let bookID = manifest.bookID
-        let chapterIndex = manifest.chapterIndex
-        Task { @MainActor in
-            await container.comicOfflineManager.cancelChapter(bookID: bookID, chapterIndex: chapterIndex)
-            showDownloadResult("已取消缓存")
-        }
-    }
-
-    private func retryOfflineFailed() {
-        guard let vm = viewModel,
-              let manifest = vm.currentManifest,
-              let bundle = vm.sourceBundle(chapterIndex: vm.currentChapterIndex) else { return }
-        downloadTask?.cancel()
-        showDownloadStatus("正在重试失败项…")
-        downloadTask = Task { @MainActor in
-            await container.comicOfflineManager.retryFailed(manifest: manifest, bundle: bundle)
-            if await container.comicOfflineManager.isChapterComplete(manifest: manifest, bundle: bundle) {
-                showDownloadResult("本章已缓存完成")
-            } else {
-                showDownloadStatus(nil)
-            }
-        }
-    }
-
-    /// 进行中的缓存状态（进度、重试中）：常驻到下一次状态覆盖，下载没结束提示就先没了反而看不懂。
-    private func showDownloadStatus(_ text: String?) {
-        setDownloadStatus(text, dismissAfter: nil)
-    }
-
-    /// 缓存结束的提示（完成 / 中断 / 已取消 / 章节未就绪）：写完即计时，到时自动收掉。
-    /// 计时挂在装配层状态上，和底栏是否收起无关——菜单没弹出时也在走，
-    /// 再弹出时不会看到早就过期的提示。
-    private func showDownloadResult(_ text: String) {
-        setDownloadStatus(text, dismissAfter: Self.downloadResultDisplayDuration)
-    }
-
-    private func setDownloadStatus(_ text: String?, dismissAfter seconds: TimeInterval?) {
-        downloadStatusDismissTask?.cancel()
-        downloadStatusDismissTask = nil
-        downloadText = text
-        guard let text, let seconds else { return }
-        downloadStatusDismissTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            // 期间被别的状态改写（重新缓存、取消）就不动它。
-            guard !Task.isCancelled, downloadText == text else { return }
-            downloadText = nil
-        }
+        )
     }
 
     private func syncComicReadingSession(phase: ScenePhase? = nil) {
@@ -815,68 +988,5 @@ struct ComicReaderBootstrapView: View {
             bookTitle: context.title,
             canTrack: canTrack
         )
-    }
-}
-
-private extension ComicReaderBootstrapView {
-    /// 单章装配：清单 + 图片源包（每次调用重新解析书源，换源后自动跟随新源）。
-    static func loadChapter(
-        context: ComicLaunchContext,
-        chapters: [ComicChapterDescriptor],
-        chapterIndex: Int,
-        container: DependencyContainer
-    ) async throws -> (manifest: ComicChapterManifest, source: ComicImageSourceBundle) {
-        guard let descriptor = chapters.first(where: { $0.index == chapterIndex }) else {
-            throw ReaderError.sourceNotFound("chapter \(chapterIndex)")
-        }
-        let sortedChapters = chapters.sorted(by: { $0.index < $1.index })
-        let nextChapterURL = sortedChapters.first(where: { $0.index > chapterIndex })?.url
-        let bookContext = comicBookContext(
-            context: context,
-            bookURL: descriptor.bookURL,
-            chapterListURL: descriptor.tocURL
-        )
-
-        let (manifest, _) = try await container.fetchComicChapterUseCase.execute(
-            bookID: context.bookID,
-            sourceID: context.sourceID,
-            chapterID: descriptor.id,
-            chapterURL: descriptor.url,
-            chapterIndex: descriptor.index,
-            title: descriptor.title,
-            nextChapterURL: nextChapterURL,
-            bookContext: bookContext,
-            chapterVariables: descriptor.ruleVariables
-        )
-        let stored = try await container.sourceRepository.resolveBookSource(alias: context.sourceID)
-        let sourceHeaders = stored?.normalized.httpHeaders ?? [:]
-        let sourceURL = stored?.normalized.sourceUrl ?? ""
-        // 香色源按别名分区（`cookiePartitionKey`），Legado 源沿用 bookSourceUrl。
-        let xbsCookieOwnerKey = stored.flatMap {
-            SourceRuntimeEngine.isNativeXiangse($0.normalized.ruleEngine) ? $0.cookiePartitionKey : nil
-        }
-        let cookieOwnerKey = xbsCookieOwnerKey ?? stored?.normalized.legadoSource?.bookSourceUrl ?? sourceURL
-        let cookies = container.cookieManager.jar(forSourceKey: cookieOwnerKey).getCookie(for: sourceURL)
-        let cookieHeader = sourceHeaders.first { $0.key.caseInsensitiveCompare("cookie") == .orderedSame }?.value ?? ""
-        let authHeader = sourceHeaders.first { $0.key.caseInsensitiveCompare("authorization") == .orderedSame }?.value ?? ""
-        let authMaterial = "\(cookieHeader)#\(authHeader)#\(cookies)"
-        let authScope: String
-        let trimmedAuth = authMaterial.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
-        if !trimmedAuth.isEmpty {
-            let hash = ComicImageCacheKey.hex(authMaterial)
-            authScope = "\(context.sourceID)#\(hash.prefix(12))"
-        } else {
-            authScope = context.sourceID
-        }
-        let bundle = ComicImageSourceBundle(
-            sourceHeaders: sourceHeaders,
-            legadoSource: stored?.normalized.legadoSource,
-            authScope: authScope,
-            bookURL: context.bookURL,
-            bookContext: bookContext,
-            cookieOwnerKey: xbsCookieOwnerKey,
-            usesNativeXBS: stored.map { SourceRuntimeEngine.isNativeXiangse($0.normalized.ruleEngine) } ?? false
-        )
-        return (manifest, bundle)
     }
 }

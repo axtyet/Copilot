@@ -65,6 +65,8 @@ describe("PluginModal 容器规则（设计文档 §9 F1）", () => {
     expect(screen.getByText("正文")).toBeTruthy();
     expect(document.querySelector('[data-placement="center"]')).not.toBeNull();
     expect(document.querySelector('[data-placement="bottom"]')).toBeNull();
+    // 通用宿主浮层槽：backdrop 层级落在屏幕效果灰度/纸纹与染色/压暗之间（100022）。
+    expect(screen.getByTestId("m-backdrop").style.zIndex).toBe("100022");
   });
 
   it("点外面不关：背景上按下 + 松开 + click 都不关", async () => {

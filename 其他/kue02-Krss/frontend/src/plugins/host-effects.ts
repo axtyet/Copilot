@@ -57,6 +57,8 @@ export interface HostEffectExecutor<I = unknown> {
   apply(input: I, ctx: HostEffectContext): Promise<HostEffectResult>;
   /** 行态推导（这条入参是否已经生效） */
   isApplied(input: I): boolean;
+  /** 可选：返回该效果当前持久化入参的纯 JSON，供 bridge 通道读取；缺省视为无读回能力 */
+  read?: () => unknown;
 }
 
 const registry = new Map<string, HostEffectExecutor<unknown>>();
@@ -110,10 +112,14 @@ export type HostEffectOutcome =
 /**
  * 逐条执行插件交来的宿主效果：先查注册表，再过门禁，最后才 `apply`。
  * 同一次调用里同一个插件只查一次授权。
+ *
+ * `options.isPermitted` 可选：调用方（如 bridge 实例）自带授权判定 / 缓存，缺省走
+ * `isEffectPermitted` 现查 grants；传入后默认语义不变。
  */
 export async function runHostEffects(
   effects: readonly HostEffect[],
   ctx: HostEffectContext,
+  options?: { isPermitted?: (capability: string) => Promise<boolean> },
 ): Promise<HostEffectOutcome[]> {
   const outcomes: HostEffectOutcome[] = [];
   let grantsChecked: { capability: string; permitted: boolean } | null = null;
@@ -125,9 +131,12 @@ export async function runHostEffects(
       continue;
     }
     if (!grantsChecked || grantsChecked.capability !== executor.capability) {
+      const permitted = options?.isPermitted
+        ? await options.isPermitted(executor.capability)
+        : await isEffectPermitted(ctx.pluginId, executor.capability);
       grantsChecked = {
         capability: executor.capability,
-        permitted: await isEffectPermitted(ctx.pluginId, executor.capability),
+        permitted,
       };
     }
     if (!grantsChecked.permitted) {

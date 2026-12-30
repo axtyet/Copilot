@@ -24,7 +24,7 @@ import {
   favoriteKindGradient,
   favoriteKindIcons,
   favoriteSourceGradient,
-  favoriteSourceMeta,
+  getFavoriteSourceMeta,
   formatFavoriteDate,
 } from "./favorites-meta";
 import {
@@ -774,7 +774,7 @@ function FavoriteCard({
   onSelect: () => void;
 }) {
   const { t } = useTranslation();
-  const meta = favoriteSourceMeta[item.source];
+  const meta = getFavoriteSourceMeta(item.source);
   const savedLabel = formatFavoriteDate(item.savedAt);
   const kind = item.kind ?? "other";
   const kindLabel = t(`favorites.kind_${kind}`);

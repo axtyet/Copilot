@@ -333,6 +333,11 @@ describe("VideoCard · 透明悬浮与推荐视图标签/摘要", () => {
     expect(root.className).toContain("hover:bg-item-hover");
     expect(root.className).not.toContain("hover:shadow-nf");
     expect(root.className).not.toContain("bg-card");
+    // 原生视频视图不强制显示视图标记
+    const nativeBadges = container.querySelector('[data-slot="feed-icon-badges"]');
+    expect(nativeBadges).not.toBeNull();
+    expect(nativeBadges?.getAttribute("data-badge-count")).toBe("0");
+    expect(container.querySelector('[data-badge-key="view"]')).toBeNull();
   });
 
   it("推荐视图：类型标签与画像理由同一行，一句话摘要渲染", () => {
@@ -356,12 +361,15 @@ describe("VideoCard · 透明悬浮与推荐视图标签/摘要", () => {
         showContentTypeBadge
       />,
     );
-    const badge = container.querySelector('[data-content-type-badge="video"]');
+    // 默认 both：视图标签收进头像角标摞，名称旁的文字药丸隐藏
+    expect(container.querySelector('[data-content-type-badge="video"]')).toBeNull();
+    const badges = container.querySelector('[data-slot="feed-icon-badges"]');
+    expect(badges).not.toBeNull();
+    expect(Number(badges?.getAttribute("data-badge-count"))).toBeGreaterThanOrEqual(1);
+    expect(badges?.querySelector('[data-badge-key="view"]')).not.toBeNull();
     const chips = container.querySelector('[data-testid="entry-reason-chips"]');
-    expect(badge).not.toBeNull();
     expect(chips).not.toBeNull();
-    expect(badge!.parentElement).toBe(chips!.parentElement);
-    expect(badge!.parentElement!.className).toContain("flex-wrap");
+    expect(chips!.parentElement!.className).toContain("flex-wrap");
     expect(container.querySelector("[data-entry-brief]")?.textContent).toContain(
       "这条视频讲清了核心结论",
     );
@@ -403,25 +411,23 @@ describe("VideoCard · 透明悬浮与推荐视图标签/摘要", () => {
     const sourceRow = contentCol.querySelector("[data-entry-source-row]")!;
     expect(sourceRow.textContent).toContain("频道名");
     expect(sourceRow.querySelector("[data-entry-time]")?.textContent).toBe("2 天前");
-    const badge = sourceRow.querySelector('[data-content-type-badge="video"]');
     const chips = sourceRow.querySelector('[data-testid="entry-reason-chips"]');
     const feedback = sourceRow.querySelector('[data-testid="entry-feedback-actions"]');
     const time = sourceRow.querySelector("[data-entry-time]");
-    expect(badge).not.toBeNull();
     expect(chips).not.toBeNull();
     expect(feedback).not.toBeNull();
-    // 顶行两组：左组（订阅名 + 标签图标 + 理由 chips）/ 右组（只有反馈 + 时间，桌面与移动端一致贴右、时间最右）
+    // 类型徽标收进头像列角标摞，顶行文字药丸隐藏
+    expect(avatarCol.querySelector('[data-slot="feed-icon-badges"]')).not.toBeNull();
+    expect(sourceRow.querySelector('[data-content-type-badge="video"]')).toBeNull();
+    // 顶行两组：左组（订阅名 + 理由 chips）/ 右组（只有反馈 + 时间，桌面与移动端一致贴右、时间最右）
     const main = sourceRow.querySelector("[data-entry-source-main]")!;
     const meta = sourceRow.querySelector("[data-entry-source-meta]")!;
     expect(meta.className).toContain("ml-auto");
     expect(meta.className).not.toContain("sm:contents");
     expect(main.contains(chips!)).toBe(true);
-    expect(main.contains(badge!)).toBe(true);
     expect(main.contains(feedback!)).toBe(false);
-    expect(meta.contains(badge!)).toBe(false);
     expect(meta.contains(feedback!)).toBe(true);
     expect(meta.contains(time!)).toBe(true);
-    expect(badge!.compareDocumentPosition(chips!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(feedback!.compareDocumentPosition(time!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // 桌面端与移动端同构：不再用 sm:order-* 拼桌面顺序，反馈在右组、时间左边，时间不再单独 sm:ml-auto
     expect(main.className).not.toContain("sm:contents");
@@ -435,10 +441,6 @@ describe("VideoCard · 透明悬浮与推荐视图标签/摘要", () => {
       sourceRow.compareDocumentPosition(brief) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(contentCol.querySelectorAll("[data-entry-brief]")).toHaveLength(1);
-    // 移动端标签只留图标：文字 hidden sm:inline，aria-label / title 补文字
-    expect(badge!.getAttribute("aria-label")).not.toBeNull();
-    expect(badge!.getAttribute("title")).not.toBeNull();
-    expect(badge!.querySelector("span")!.className).toContain("hidden");
     // 反馈按钮在顶行用紧凑档（size-5），不撑高 20px 行
     expect(
       sourceRow.querySelector<HTMLButtonElement>('[data-testid="entry-interested-button"]')!
@@ -451,8 +453,8 @@ describe("VideoCard · 透明悬浮与推荐视图标签/摘要", () => {
     expect(thumb.className).toContain("aspect-video");
     expect(thumb.textContent).toContain("2:05");
     expect(contentCol.textContent).toContain("一个视频标题");
-    // 内容区不重复：顶行之外没有第二份类型徽标 / 理由 / 反馈
-    expect(contentCol.querySelectorAll('[data-content-type-badge="video"]')).toHaveLength(1);
+    // 内容区不重复：顶行之外没有第二份理由 / 反馈
+    expect(contentCol.querySelectorAll('[data-content-type-badge="video"]')).toHaveLength(0);
     expect(contentCol.querySelectorAll('[data-testid="entry-reason-chips"]')).toHaveLength(1);
     expect(contentCol.querySelectorAll('[data-testid="entry-feedback-actions"]')).toHaveLength(1);
     expect(contentCol.textContent).not.toContain("·");

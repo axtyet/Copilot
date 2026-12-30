@@ -128,9 +128,9 @@ void StageManager::DrawPicture(Canvas& c, const WindowPicture& p, const std::wst
     }
     if (image) {
         if (flat)
-            c.Image(key, p.image, D2D1::RectF(r.left - pp, r.top - pp, r.right + pp, r.bottom + pp), opacity);
+            c.Image(key, p.image, D2D1::RectF(r.left - pp, r.top - pp, r.right + pp, r.bottom + pp), opacity, p.rows.get());
         else
-            c.ImagePerspective(key, p.image, D2D1::RectF(r.left - pp, r.top - pp, r.right + pp, r.bottom + pp), m, opacity);
+            c.ImagePerspective(key, p.image, D2D1::RectF(r.left - pp, r.top - pp, r.right + pp, r.bottom + pp), m, opacity, p.rows.get());
     }
 }
 
@@ -325,7 +325,7 @@ void StageManager::PaintFlights(Canvas& c)
                 if (!it->second.picture->shadow.Empty())
                     c.WarmImage(key + L"|s", it->second.picture->shadow);
                 if (it->second.large && it->second.large->ok)
-                    c.WarmImage(key + L"|L", it->second.large->image);
+                    c.WarmImage(key + L"|L", it->second.large->image, it->second.large->rows.get());
             }
         }
         // Clicks go through until the next flight; the layer goes if none comes for a while.

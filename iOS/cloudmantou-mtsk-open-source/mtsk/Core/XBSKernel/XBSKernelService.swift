@@ -179,7 +179,13 @@ struct XBSKernelService: XBSKernelExecuting {
         if let config = source.action(.bookDetail),
            XBSResponseParser.hasFieldRules(config) || config.jsParser != nil
             || (config.usesLegacyJavaScript && config.raw["validConfig"] != nil) {
-            let params = XBSParserParams(actionID: .bookDetail, queryInfo: info)
+            // `bookDetail` 常把目录页地址写进 `detailUrl` 交给下一步 `chapterList`；
+            // 二次打开详情页时必须按本次 `inputURL` 请求详情，同时保留原 `info` 里的目录 `detailUrl` 供合并回写。
+            var requestInfo = info
+            if let canonicalDetailURL = Self.text(inputURL) {
+                requestInfo["detailUrl"] = canonicalDetailURL
+            }
+            let params = XBSParserParams(actionID: .bookDetail, queryInfo: requestInfo)
             let (output, report) = try await perform(config, source: source, normalized: normalized, params: params, requestURL: inputURL)
             // 详情结果合并进整本书的字典（formatCallBackResponse 已删掉书名与作者，不会覆盖搜索结果里的）。
             info.merge(output.value as? [String: Any] ?? [:]) { $1 }
@@ -209,6 +215,7 @@ struct XBSKernelService: XBSKernelExecuting {
         }
         let info = queryInfo(alias: normalized.alias, detailURL: inputURL, book: book)
         let detailURL = Self.text(info["detailUrl"])
+        let canonicalBookURL = Self.text(book["bookUrl"]) ?? Self.text(inputURL) ?? detailURL
         let params = XBSParserParams(actionID: .chapterList, queryInfo: info)
         let (output, report) = try await perform(config, source: source, normalized: normalized, params: params, requestURL: inputURL)
         let list = (output.value as? [String: Any])?["list"] as? [Any] ?? []
@@ -243,7 +250,7 @@ struct XBSKernelService: XBSKernelExecuting {
                 url: readerURL.isEmpty ? "\(inputURL)#volume-\(index)" : readerURL,
                 baseUrl: output.finalURL,
                 detailUrl: XBSKernelService.text(item["detailUrl"]),
-                bookUrl: inputURL,
+                bookUrl: canonicalBookURL,
                 index: index,
                 isVolume: readerURL.isEmpty,
                 ruleVariables: variables

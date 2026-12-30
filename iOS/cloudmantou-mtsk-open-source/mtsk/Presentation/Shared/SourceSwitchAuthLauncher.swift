@@ -99,9 +99,6 @@ enum SourceSwitchAuthLauncher {
             }
             let sourceKey = stored.cookiePartitionKey
             let sourceName = stored.normalized.sourceName
-            if !sourceKey.isEmpty {
-                SourceVerificationHelp.shared.clearResult(sourceKey: sourceKey)
-            }
             let browser = SourceBrowserViewController(
                 url: targetURL,
                 title: sourceName.isEmpty ? targetURL : sourceName,

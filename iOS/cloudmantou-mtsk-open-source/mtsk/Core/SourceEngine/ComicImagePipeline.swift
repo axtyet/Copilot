@@ -263,6 +263,18 @@ actor ComicImageConcurrencyGate {
     }
 }
 
+extension ComicImagePipeline {
+    /// 局域网网页响应用：加载并解码页图后重编码为 JPEG 字节。
+    /// 浏览器只拿到最终图片字节，不接触书源地址、Cookie 与解码上下文。
+    func loadJPEGBytes(_ request: ComicImageLoadRequest) async throws -> Data {
+        let image = try await load(request)
+        guard let data = image.jpegData(compressionQuality: 0.86), !data.isEmpty else {
+            throw ComicImageError.decodeFailed("lan-jpeg-encode")
+        }
+        return data
+    }
+}
+
 actor ComicImagePipeline {
     /// 阶段诊断日志（真机 syslog 可见）：只记页身份/尺寸/字节数/状态，
     /// 不记 URL 全文、脚本正文、Cookie/Authorization。
@@ -348,6 +360,54 @@ actor ComicImagePipeline {
             throw ComicImageError.diskWriteFailed
         }
         return image
+    }
+
+    /// 边读边缓存专用：仅拉取有效字节并落盘，不执行 UIImage 显示解码，也不挤占内存缓存。
+    /// 若磁盘已存在有效图片文件或属于本地资源，返回 `true`（命中磁盘）；新下载落盘返回 `false`。
+    /// 与前台 `load(_:)` 共享 `inFlightBytes` 字节任务与按源并发门，用户翻到在途页时直接合流不重复下载。
+    @discardableResult
+    func prefetchToDisk(_ request: ComicImageLoadRequest) async throws -> Bool {
+        try Task.checkCancellation()
+        if loadLocalResource(request) != nil {
+            return true
+        }
+        guard let built = ComicImageRequestBuilder.makeRequest(
+            resource: request.page.resource,
+            stableID: request.stableID,
+            context: request.requestContext,
+            sourceHeaders: request.sourceHeaders,
+            authScope: request.authScope,
+            cookieOwnerKey: request.cookieOwnerKey ?? request.legadoSource?.bookSourceUrl
+        ) else {
+            throw ComicImageError.invalidURL
+        }
+        let cacheKey = request.cacheKey
+        let ext = fileExtensionHint(request.page.resource.resolvedURL)
+        if await diskCache.verifyImageFile(forKey: cacheKey, fileExtension: ext) {
+            return true
+        }
+        let handle = bytesTaskHandle(
+            descriptor: built.descriptor,
+            request: request,
+            transport: transport,
+            bytesDecoder: bytesDecoder,
+            diskCache: diskCache,
+            gate: gate(for: request.sourceID),
+            cacheKey: cacheKey,
+            fileExtension: ext,
+            maxRetries: request.page.resource.isNativeUnavailablePage ? 0 : maxRetries
+        )
+        _ = try await sharedEffectiveBytes(
+            handle.task,
+            generation: handle.generation,
+            key: handle.key,
+            token: handle.waiterToken
+        )
+        guard await diskCache.verifyImageFile(forKey: cacheKey, fileExtension: ext) else {
+            Self.stageLog.debug("[comicImage] prefetchDiskVerifyFailed \(request.page.pageID, privacy: .public)")
+            throw ComicImageError.diskWriteFailed
+        }
+        return false
     }
 
     private func performLoad(_ request: ComicImageLoadRequest) async throws -> UIImage {
@@ -848,7 +908,7 @@ actor ComicImagePipeline {
         Self.stageLog.debug("[comicImage] gateWait \(request.page.pageID, privacy: .public)")
         try await gate.acquire()
         Self.stageLog.debug("[comicImage] gateAcquired \(request.page.pageID, privacy: .public)")
-        defer { Task { await gate.release() } }
+        defer { Task(priority: .userInitiated) { await gate.release() } }
         do {
             try Task.checkCancellation()
             Self.stageLog.debug("[comicImage] fetchStart \(request.page.pageID, privacy: .public)")
@@ -1084,6 +1144,53 @@ actor ComicImagePipeline {
 
     private func fileExtensionHint(_ urlString: String) -> String {
         URL(string: urlString)?.pathExtension ?? ""
+    }
+
+    struct DownloadDiskPage: Sendable {
+        let file: ComicImageCache.DownloadFile?
+        let isValid: Bool
+    }
+
+    func downloadDiskShards() async -> Set<String> { await diskCache.downloadShards() }
+
+    /// 单页完整核验（单本页用）：文件存在且可被 ImageIO 识别；本地内联资源视为有效。
+    func downloadDiskPage(_ request: ComicImageLoadRequest) async -> DownloadDiskPage {
+        let ext = ComicImageCache.fileExtensionHint(request.page.resource.resolvedURL)
+        let file = await diskCache.downloadFile(key: request.cacheKey, fileExtension: ext)
+        return DownloadDiskPage(file: file, isValid: await verifyDisk(request))
+    }
+
+    /// 整书批量核验（全局列表用）：一次枚举书分片目录，逐页只做键查找，
+    /// 不逐页 `stat`、不解码。返回顺序与 `requests` 一一对应。
+    func downloadDiskPages(_ requests: [ComicImageLoadRequest], bookShard: String) async -> [DownloadDiskPage] {
+        let files = await diskCache.downloadFiles(inBookShard: bookShard)
+        return requests.map { request in
+            let file = files[request.cacheKey.fileKey]
+            return DownloadDiskPage(file: file, isValid: file != nil || loadLocalResource(request) != nil)
+        }
+    }
+
+    func markDiskPageDownloaded(_ request: ComicImageLoadRequest) async {
+        let ext = ComicImageCache.fileExtensionHint(request.page.resource.resolvedURL)
+        await diskCache.markDownloadFile(key: request.cacheKey, fileExtension: ext)
+    }
+
+    func removeDownloadDiskPage(_ request: ComicImageLoadRequest, temporaryOnly: Bool) async throws -> Int64 {
+        let key = request.cacheKey
+        guard inFlightBytes["bytes|" + key.fileKey] == nil else { return 0 }
+        let ext = ComicImageCache.fileExtensionHint(request.page.resource.resolvedURL)
+        let removed = try await diskCache.removeDownloadFile(key: key, fileExtension: ext, temporaryOnly: temporaryOnly)
+        if removed > 0 {
+            let tag = Self.pageTag(bookID: key.bookID, chapterID: key.chapterID, pageIndex: key.pageIndex,
+                                   chapterRevision: key.chapterRevision)
+            let keys = memoryKeysByBook[key.bookID] ?? []
+            for memoryKey in keys where memoryPageTags[memoryKey] == tag {
+                memoryCache.removeObject(forKey: memoryKey as NSString)
+                memoryPageTags.removeValue(forKey: memoryKey)
+                memoryKeysByBook[key.bookID]?.remove(memoryKey)
+            }
+        }
+        return removed
     }
 
     /// 磁盘条目有效性复检（离线完整性判定用）：存在且为可识别图片格式，按需通过 ImageIO 检查，无需整文件读入内存。

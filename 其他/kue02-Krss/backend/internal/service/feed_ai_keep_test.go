@@ -25,7 +25,7 @@ func TestFeedService_UpdateAIOverrides_KeepPerField(t *testing.T) {
 	id := testutil.SeedFeed(t, db, model.Feed{Title: "Keep Feed", URL: "https://example.com/keep"})
 
 	// 先写满四个 AI 覆盖
-	_, err := svc.UpdateAIOverrides(ctx, id, service.SetTriState(true), service.SetTriState(false), service.SetTriState(true), service.KeepTriState(), service.SetTriState(true))
+	_, err := svc.UpdateAIOverrides(ctx, id, service.SetTriState(true), service.SetTriState(false), service.SetTriStateString(model.ArticleModeReader), service.KeepTriState(), service.SetTriState(true))
 	require.NoError(t, err)
 
 	base, err := repo.GetByID(ctx, id)
@@ -40,7 +40,7 @@ func TestFeedService_UpdateAIOverrides_KeepPerField(t *testing.T) {
 	require.True(t, *base.QualityAutoScore)
 
 	// 全部传 Keep（= 不修改）：四个字段都应保持，不被清空
-	kept, err := svc.UpdateAIOverrides(ctx, id, service.KeepTriState(), service.KeepTriState(), service.KeepTriState(), service.KeepTriState(), service.KeepTriState())
+	kept, err := svc.UpdateAIOverrides(ctx, id, service.KeepTriState(), service.KeepTriState(), service.KeepTriStateString(), service.KeepTriState(), service.KeepTriState())
 	require.NoError(t, err)
 	require.NotNil(t, kept.AutoTranslate)
 	require.True(t, *kept.AutoTranslate)
@@ -57,7 +57,7 @@ func TestFeedService_UpdateAIOverrides_KeepPerField(t *testing.T) {
 	require.NotNil(t, persisted.QualityAutoScore)
 
 	// 只改一个字段（autoSummary=true），其余 Keep 保持
-	_, err = svc.UpdateAIOverrides(ctx, id, service.KeepTriState(), service.SetTriState(true), service.KeepTriState(), service.KeepTriState(), service.KeepTriState())
+	_, err = svc.UpdateAIOverrides(ctx, id, service.KeepTriState(), service.SetTriState(true), service.KeepTriStateString(), service.KeepTriState(), service.KeepTriState())
 	require.NoError(t, err)
 
 	after, err := repo.GetByID(ctx, id)

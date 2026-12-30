@@ -558,6 +558,351 @@ final class SourceReadingWorkflowTests: XCTestCase {
         try await verifySource(String(decoding: payload, as: UTF8.self), keyword: "样例", expected: "第一章正文")
     }
 
+    func testXBSBookDetailUsesCanonicalInputURLAfterCatalogURLOverride() async throws {
+        let object: [String: Any] = [
+            "sourceName": "酷我样例",
+            "sourceUrl": "https://xbs-detail.example",
+            "sourceType": "text",
+            "bookDetail": [
+                "actionID": "bookDetail",
+                "parserID": "DOM",
+                "validConfig": true,
+                "requestInfo": "%@result",
+                "responseFormatType": "json",
+                "cachePolicy": 1,
+                "desc": "$.desc",
+                "detailUrl": "$.tocUrl"
+            ],
+            "chapterList": [
+                "actionID": "chapterList",
+                "parserID": "DOM",
+                "validConfig": true,
+                "requestInfo": "%@result",
+                "responseFormatType": "json",
+                "list": "$.chapters",
+                "title": "$.title",
+                "url": "$.url"
+            ]
+        ]
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        let source = try XCTUnwrap(XBSSource(rawJSON: json))
+        let book = try LegadoSourceAdapter.decodeBookSource(from: XBSImportCompatibility.decodableCopy(of: object))
+        let normalized = SourceNormalizer().normalize(alias: "kuwo-fixture", source: book)
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let loader = DetailOverrideHTTP()
+        let store = XBSBookInfoStore(directory: root)
+        let detailURL = "https://xbs-detail.example/book/1"
+        store.remember(["bookName": "灭运图录", "detailUrl": detailURL], alias: normalized.alias, detailURL: detailURL)
+        let kernel = XBSKernelService(
+            transport: XBSTransport(loader: loader, cache: XBSResponseCache(directory: root)),
+            bookInfo: store,
+            fileRoot: root
+        )
+
+        let first = try await kernel.bookDetail(source: source, normalized: normalized, inputURL: detailURL, book: [:]).0
+        XCTAssertEqual(first.desc, "修真，去假存真")
+
+        // 二次打开详情页时（如正文更多 → 书籍详情），即使 XBSBookInfoStore 已被上次合并写入目录地址，
+        // bookDetail 仍必须请求原始详情地址，避免打到目录接口后返回 HTTP 错误。
+        let second = try await kernel.bookDetail(source: source, normalized: normalized, inputURL: detailURL, book: [:]).0
+        XCTAssertEqual(second.desc, "修真，去假存真")
+
+        // 目录请求仍使用 bookDetail 合并进去的目录地址，且章节归属的 bookUrl 保持书籍详情地址。
+        let chapters = try await kernel.chapterList(source: source, normalized: normalized, inputURL: detailURL, book: [:]).0
+        XCTAssertEqual(chapters.count, 1)
+        XCTAssertEqual(chapters.first?.bookUrl, detailURL)
+
+        let requested = await loader.requests
+        XCTAssertEqual(requested, [
+            "https://xbs-detail.example/book/1",
+            "https://xbs-detail.example/book/1",
+            "https://xbs-detail.example/toc/1"
+        ])
+    }
+
+    func testXBSTransportHTTPStatusIncludesCodeAndPreservesConfigError() {
+        XCTAssertEqual(XBSTransportError.httpStatusConfigError, "无内容1")
+        XCTAssertEqual(XBSTransportError.httpStatus(404).errorDescription, "书源请求失败（HTTP 404）")
+        XCTAssertEqual(XBSTransportError.httpStatus(404).failureReason, "HTTP 404")
+        XCTAssertEqual(XBSTransportError.comicRetryAfter(status: 429, seconds: 5).errorDescription, "书源请求限流（HTTP 429），请稍后重试")
+        XCTAssertEqual(XBSTransportError.comicRetryAfter(status: 429, seconds: 5).failureReason, "HTTP 429")
+    }
+
+    @MainActor
+    func testBookDetailSuppressesNonAuthErrorOnlyForCachedSnapshotRefresh() async throws {
+        try await withSource { container, source in
+            let item = SearchBookItem(
+                sourceID: source.alias,
+                sourceName: source.normalized.sourceName,
+                sourceType: "text",
+                weight: 0,
+                bookName: "灭运图录",
+                author: "爱潜水的乌贼",
+                detailUrl: WorkflowRunner.book,
+                url: WorkflowRunner.book,
+                cover: nil,
+                desc: nil,
+                category: nil,
+                status: nil,
+                lastChapterTitle: nil,
+                wordCount: nil
+            )
+            let bookID = item.id
+
+            @MainActor
+            func makeViewModel(detailError: Error) -> BookDetailViewModel {
+                let runner = WorkflowRunner(detailError: detailError)
+                return BookDetailViewModel(
+                    item: item,
+                    searchBooksUseCase: container.searchBooksUseCase,
+                    fetchBookDetailUseCase: FetchBookDetailUseCase(sourceRepository: container.sourceRepository, runner: runner),
+                    fetchChapterListUseCase: FetchChapterListUseCase(
+                        sourceRepository: container.sourceRepository,
+                        cacheRepository: container.cacheRepository,
+                        runner: runner
+                    ),
+                    fetchChapterContentUseCase: container.fetchChapterContentUseCase,
+                    saveReadingProgressUseCase: container.saveReadingProgressUseCase,
+                    progressRepository: container.progressRepository,
+                    bookExtraRepository: container.bookExtraRepository,
+                    removeBookFromBookshelfUseCase: container.removeBookFromBookshelfUseCase,
+                    sourceRepository: container.sourceRepository,
+                    commitPreparedSourceSwitchUseCase: container.commitPreparedSourceSwitchUseCase
+                )
+            }
+
+            // 未入架、无本地快照时，非鉴权 HTTP 错误必须正常提示且带有状态码。
+            let unshelved = makeViewModel(detailError: XBSTransportError.httpStatus(404))
+            await unshelved.load()
+            XCTAssertEqual(unshelved.errorMessage, "书源请求失败（HTTP 404）")
+
+            // 写入书架详情快照后：后台静默刷新遇非鉴权错误保留快照且不弹提示。
+            _ = try await container.bookExtraRepository.update(bookID: bookID) { entry in
+                entry.detailSnapshot = BookDetailModel(
+                    sourceID: source.alias,
+                    sourceName: source.normalized.sourceName,
+                    title: "灭运图录",
+                    bookName: "灭运图录",
+                    author: "爱潜水的乌贼",
+                    desc: "缓存简介",
+                    chapterListUrl: WorkflowRunner.book,
+                    url: WorkflowRunner.book
+                ).displaySnapshot
+            }
+
+            let cachedNonAuth = makeViewModel(detailError: XBSTransportError.httpStatus(500))
+            await cachedNonAuth.load()
+            XCTAssertEqual(cachedNonAuth.detail?.desc, "缓存简介")
+            XCTAssertNil(cachedNonAuth.errorMessage)
+
+            // 显式重试（如登录后恢复或手动点击重试）仍须暴露错误。
+            await cachedNonAuth.load(suppressCachedRefreshError: false)
+            XCTAssertEqual(cachedNonAuth.errorMessage, "书源请求失败（HTTP 500）")
+
+            // 鉴权失效（401）即使已有缓存快照也必须提示，保留「登录后重试」入口。
+            let authError = ReaderError.sourceAccessDenied(
+                SourceAccessFailure(kind: .authentication, statusCode: 401, message: "登录凭证已失效")
+            )
+            let cachedAuth = makeViewModel(detailError: authError)
+            await cachedAuth.load()
+            XCTAssertEqual(cachedAuth.detail?.desc, "缓存简介")
+            XCTAssertEqual(cachedAuth.errorMessage, "登录凭证已失效")
+            XCTAssertEqual(cachedAuth.accessFailure?.kind, .authentication)
+        }
+    }
+
+    @MainActor
+    func testAutoAddToBookshelfPreservesShelfAndEventOnceWhenCoverSaveFailsThenRetries() async throws {
+        try await withSource { container, source in
+            let validPNG = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAADwAAABUCAAAAAD7MAuZAAAALElEQVR4nO3LoQEAAAwCIP9/2n1gXYFOMnXaV5ZlWZZlWZZlWZZlWZbl/ucD45nOsHai4toAAAAASUVORK5CYII="))
+            let item = SearchBookItem(
+                sourceID: source.alias,
+                sourceName: source.normalized.sourceName,
+                sourceType: "text",
+                weight: 0,
+                bookName: "换封重试测试书",
+                author: "作者",
+                detailUrl: WorkflowRunner.book,
+                url: WorkflowRunner.book,
+                cover: nil,
+                desc: nil,
+                category: nil,
+                status: nil,
+                lastChapterTitle: nil,
+                wordCount: nil
+            )
+            let bookID = item.id
+            let runner = WorkflowRunner()
+            let extraRepo = FailingCoverSaveBookExtraRepository(
+                base: container.bookExtraRepository,
+                coverSaveError: ReaderError.storageFailure("磁盘写入失败")
+            )
+            let viewModel = BookDetailViewModel(
+                item: item,
+                searchBooksUseCase: container.searchBooksUseCase,
+                fetchBookDetailUseCase: FetchBookDetailUseCase(sourceRepository: container.sourceRepository, runner: runner),
+                fetchChapterListUseCase: FetchChapterListUseCase(
+                    sourceRepository: container.sourceRepository,
+                    cacheRepository: container.cacheRepository,
+                    runner: runner
+                ),
+                fetchChapterContentUseCase: container.fetchChapterContentUseCase,
+                saveReadingProgressUseCase: container.saveReadingProgressUseCase,
+                progressRepository: container.progressRepository,
+                bookExtraRepository: extraRepo,
+                removeBookFromBookshelfUseCase: container.removeBookFromBookshelfUseCase,
+                sourceRepository: container.sourceRepository,
+                commitPreparedSourceSwitchUseCase: container.commitPreparedSourceSwitchUseCase
+            )
+            var createdCoverURL: URL?
+            defer {
+                if let createdCoverURL {
+                    try? FileManager.default.removeItem(at: createdCoverURL)
+                }
+            }
+
+            await viewModel.load()
+            XCTAssertNotNil(viewModel.detail)
+            XCTAssertFalse(viewModel.isInBookshelf)
+
+            var addedEventCount = 0
+            // 1. 首次自动入架成功但封面保存失败：保留在架状态，仅触发一次入架事件，明确提示“已加入书架，封面未更新”。
+            let failedFirst = await viewModel.updateCustomCover(validPNG) {
+                addedEventCount += 1
+            }
+            XCTAssertTrue(failedFirst.addedToBookshelf)
+            XCTAssertFalse(failedFirst.didUpdateCover)
+            XCTAssertNotNil(failedFirst.coverError)
+            XCTAssertTrue(failedFirst.userFacingErrorMessage?.contains("已加入书架，封面未更新") == true)
+            XCTAssertEqual(addedEventCount, 1)
+            XCTAssertTrue(viewModel.isInBookshelf)
+            XCTAssertNil(viewModel.bookExtra?.customCover)
+            let persistedProgress = try await container.progressRepository.fetch(bookID: bookID)
+            XCTAssertEqual(persistedProgress?.isInBookshelf, true)
+            let persistedExtraAfterFail = try await container.bookExtraRepository.fetch(bookID: bookID)
+            XCTAssertNil(persistedExtraAfterFail?.customCover)
+
+            // 2. 解除失败注入后重试：已在架，不重复发入架事件，封面成功落盘并更新状态。
+            await extraRepo.setCoverSaveError(nil)
+            let retried = await viewModel.updateCustomCover(validPNG) {
+                addedEventCount += 1
+            }
+            XCTAssertFalse(retried.addedToBookshelf)
+            XCTAssertTrue(retried.didUpdateCover)
+            XCTAssertNil(retried.coverError)
+            XCTAssertEqual(addedEventCount, 1)
+            let savedCover = try XCTUnwrap(viewModel.bookExtra?.customCover)
+            let savedURL = try XCTUnwrap(BookCustomCoverFiles.url(for: savedCover))
+            createdCoverURL = savedURL
+            XCTAssertTrue(FileManager.default.fileExists(atPath: savedURL.path))
+
+            // 3. 已在架且已有自定义封面时再次保存失败：不误提示“已加入书架”，旧封面文件与记录完好保留。
+            await extraRepo.setCoverSaveError(ReaderError.storageFailure("磁盘写入失败"))
+            let failedReplace = await viewModel.updateCustomCover(validPNG) {
+                addedEventCount += 1
+            }
+            XCTAssertFalse(failedReplace.addedToBookshelf)
+            XCTAssertFalse(failedReplace.didUpdateCover)
+            XCTAssertNotNil(failedReplace.coverError)
+            XCTAssertFalse(failedReplace.userFacingErrorMessage?.contains("已加入书架") == true)
+            XCTAssertEqual(addedEventCount, 1)
+            XCTAssertEqual(viewModel.bookExtra?.customCover, savedCover)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: savedURL.path))
+        }
+    }
+
+}
+
+private actor FailingCoverSaveBookExtraRepository: BookExtraRepositoryProtocol {
+    private let base: any BookExtraRepositoryProtocol
+    private var coverSaveError: ReaderError?
+
+    init(base: any BookExtraRepositoryProtocol, coverSaveError: ReaderError? = nil) {
+        self.base = base
+        self.coverSaveError = coverSaveError
+    }
+
+    func setCoverSaveError(_ error: ReaderError?) {
+        coverSaveError = error
+    }
+
+    nonisolated func fetch(bookID: String) async throws -> BookExtraEntry? {
+        try await base.fetch(bookID: bookID)
+    }
+
+    nonisolated func fetchAll() async throws -> [BookExtraEntry] {
+        try await base.fetchAll()
+    }
+
+    nonisolated func save(_ entry: BookExtraEntry) async throws {
+        try await base.save(entry)
+    }
+
+    @discardableResult
+    func update(bookID: String, _ mutation: @Sendable (inout BookExtraEntry) throws -> Void) async throws -> BookExtraEntry {
+        let injectedError = coverSaveError
+        return try await base.update(bookID: bookID) { current in
+            let previousCover = current.customCover
+            try mutation(&current)
+            if let injectedError, current.customCover != previousCover {
+                throw injectedError
+            }
+        }
+    }
+
+    nonisolated func remove(bookID: String) async throws {
+        try await base.remove(bookID: bookID)
+    }
+
+    nonisolated func setGroupID(_ groupID: String?, bookID: String) async throws {
+        try await base.setGroupID(groupID, bookID: bookID)
+    }
+
+    nonisolated func setGroupID(_ groupID: String?, shelfBookIDs: [String]) async throws -> Set<String> {
+        try await base.setGroupID(groupID, shelfBookIDs: shelfBookIDs)
+    }
+
+    nonisolated func clearGroupID(_ groupID: String) async throws {
+        try await base.clearGroupID(groupID)
+    }
+
+    nonisolated func isCustomCoverReferenced(_ fileName: String) async throws -> Bool {
+        try await base.isCustomCoverReferenced(fileName)
+    }
+}
+
+private actor DetailOverrideHTTP: XBSHTTPLoading {
+    private(set) var requests: [String] = []
+
+    func load(_ request: RequestDescriptor) async throws -> LoadedResponse {
+        requests.append(request.url)
+        switch request.url {
+        case "https://xbs-detail.example/book/1":
+            let payload = #"{"desc":"修真，去假存真","tocUrl":"https://xbs-detail.example/toc/1"}"#
+            return LoadedResponse(
+                finalURL: request.url, statusCode: 200,
+                headers: ["Content-Type": "application/json"],
+                rawData: Data(payload.utf8), text: payload, runtimeEngine: .http
+            )
+        case "https://xbs-detail.example/toc/1":
+            let payload = #"{"chapters":[{"title":"第一章","url":"https://xbs-detail.example/ch/1"}]}"#
+            return LoadedResponse(
+                finalURL: request.url, statusCode: 200,
+                headers: ["Content-Type": "application/json"],
+                rawData: Data(payload.utf8), text: payload, runtimeEngine: .http
+            )
+        default:
+            return LoadedResponse(
+                finalURL: request.url, statusCode: 404,
+                headers: ["Content-Type": "text/plain"],
+                rawData: Data(), text: "", runtimeEngine: .http
+            )
+        }
+    }
 }
 
 private final class WorkflowSocket: LegadoWebSocketConnectionProtocol, @unchecked Sendable {
@@ -595,14 +940,17 @@ private actor WorkflowRunner: SourceActionRunning, LegadoChapterRuleVariableCarr
     private let onlyVolume: Bool
     private let cancelSearch: Bool
     private let restriction: (String, Int)?
+    private let detailError: Error?
 
     init(body: String = String(repeating: "雨落在窗台上，远处传来了清脆的钟声。", count: 15), toc: String? = nil,
-         onlyVolume: Bool = false, cancelSearch: Bool = false, restriction: (String, Int)? = nil) {
+         onlyVolume: Bool = false, cancelSearch: Bool = false, restriction: (String, Int)? = nil,
+         detailError: Error? = nil) {
         self.onlyVolume = onlyVolume
         self.cancelSearch = cancelSearch
         self.restriction = restriction
         self.body = body
         self.tocURL = toc
+        self.detailError = detailError
     }
 
     private func report(_ action: String) -> SourceRunReport {
@@ -626,6 +974,7 @@ private actor WorkflowRunner: SourceActionRunning, LegadoChapterRuleVariableCarr
     }
     func runBookDetail(source: NormalizedBookSource, inputURL: String,
                        book: [String: String]) async throws -> (BookDetailModel, SourceRunReport) {
+        if let detailError { throw detailError }
         detailRequests.append(book["detailRequestUrl"] ?? "")
         return (BookDetailModel(sourceID: source.alias, sourceName: source.sourceName, title: "样例",
                 chapterListUrl: tocURL, url: Self.book, tocHtml: "目录数据"), report("detail"))

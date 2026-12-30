@@ -15,10 +15,6 @@ struct CloudReadingSyncSection: View {
     @State private var paywall: PremiumFeature?
     @State private var accessError: String?
 
-    private var showsProBadge: Bool {
-        !container.entitlementStore.isUnlocked(.iCloudBackup)
-    }
-
     var body: some View {
         Section {
             Toggle(isOn: Binding(
@@ -45,7 +41,8 @@ struct CloudReadingSyncSection: View {
                     systemImage: "arrow.triangle.2.circlepath",
                     title: String(localized: "iCloud 阅读同步"),
                     subtitle: String(localized: "阅读进度、划线与笔记"),
-                    showsProBadge: showsProBadge,
+                    proFeature: .iCloudBackup,
+                    premiumGate: container.premiumGate,
                     showsDisclosureIndicator: false
                 )
             }
@@ -91,6 +88,7 @@ struct CloudReadingSyncSection: View {
         } footer: {
             Text("备份可留存多个版本，恢复前可查看内容。\n阅读同步不传本地书原件，也不同步删除。")
         }
+        .inkListRowSurface()
         .premiumPaywallSheet(feature: $paywall)
     }
 

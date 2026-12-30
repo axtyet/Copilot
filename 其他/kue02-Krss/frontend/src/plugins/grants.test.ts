@@ -136,7 +136,7 @@ describe("describePluginPermission", () => {
   it("无后端描述时回落 i18n：含冒号的权限词不会被 i18next 当命名空间切碎", async () => {
     const { default: i18n } = await import("@/i18n");
     await i18n.changeLanguage("zh");
-    for (const word of ["entries:read", "entries:full", "feeds:read", "feeds:write", "filters:read", "ui:custom", "theme.write", "network"]) {
+    for (const word of ["entries:read", "entries:full", "feeds:read", "feeds:write", "filters:read", "ui:custom", "theme.write", "network", "public:http"]) {
       const text = describePluginPermission(word, undefined, "zh", i18n.t);
       expect(text).not.toBe(word);
       expect(text).not.toBe(word.split(":").pop());

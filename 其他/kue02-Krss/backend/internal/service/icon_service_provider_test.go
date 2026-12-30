@@ -37,6 +37,16 @@ func (p fakeFeedIconPlugin) FeedIcon(_ context.Context, _ model.Feed) (string, e
 	return p.url, nil
 }
 
+// fakeFeedIconBadgePlugin 实现增强扩展点 FeedIconWithBadgeProvider：主头像 + 小徽标各一个 URL。
+type fakeFeedIconBadgePlugin struct {
+	fakeFeedIconPlugin
+	badge string
+}
+
+func (p fakeFeedIconBadgePlugin) FeedIconWithBadge(_ context.Context, _ model.Feed) (plugin.FeedIconResult, error) {
+	return plugin.FeedIconResult{Icon: p.url, BadgeIcon: p.badge}, nil
+}
+
 // providerHashName 是插件头像 URL 期望落盘的 hash 文件名（16 位 hex + .png）。
 func providerHashName(t *testing.T, iconURL string) string {
 	t.Helper()
@@ -65,11 +75,12 @@ func TestIconService_FetchAndSaveIconForFeed_UsesProvider(t *testing.T) {
 	svc := service.NewIconService(dataDir, repo, network.NewClientFactoryForTest(&http.Client{}), nil,
 		service.WithPluginRegistry(reg))
 
-	got, err := svc.FetchAndSaveIconForFeed(context.Background(), 7, "", "")
+	got, badge, err := svc.FetchAndSaveIconForFeed(context.Background(), 7, "", "")
 	require.NoError(t, err)
 
 	expected := providerHashName(t, iconURL)
 	require.Equal(t, expected, got, "插件头像应存成 URL hash 文件名")
+	require.Empty(t, badge, "旧式 FeedIconProvider 没有小徽标")
 	_, err = os.Stat(filepath.Join(dataDir, "icons", expected))
 	require.NoError(t, err, "图标文件应真实落盘")
 }
@@ -95,10 +106,11 @@ func TestIconService_FetchAndSaveIconForFeed_ProviderFailureDoesNotFallBackToFav
 	svc := service.NewIconService(dataDir, repo, network.NewClientFactoryForTest(&http.Client{}), nil,
 		service.WithPluginRegistry(reg))
 
-	got, err := svc.FetchAndSaveIconForFeed(context.Background(), 8, "", "")
+	got, badge, err := svc.FetchAndSaveIconForFeed(context.Background(), 8, "", "")
 	require.Error(t, err, "插件头像下载失败时应返回错误，而不是退回 favicon")
 	require.Contains(t, err.Error(), "plugin icon download failed")
 	require.Empty(t, got)
+	require.Empty(t, badge)
 	entries, statErr := os.ReadDir(filepath.Join(dataDir, "icons"))
 	if statErr == nil {
 		require.Empty(t, entries, "失败时不应写入任何 favicon 文件")
@@ -149,4 +161,134 @@ func TestIconService_BackfillIcons_SyncsProviderIcon(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Equal(t, expected, updates[42], "应把通用图标改成插件头像的 hash 文件名")
+}
+
+// TestIconService_FetchAndSaveIconForFeed_BadgeProvider 增强插件同时返回主头像与小徽标时，
+// 两个 URL 分别按 hash 命名落盘并一并返回。
+func TestIconService_FetchAndSaveIconForFeed_BadgeProvider(t *testing.T) {
+	iconData := pngBytes(t, 5, 5)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(iconData)
+	}))
+	defer server.Close()
+
+	iconURL := server.URL + "/project-logo.png"
+	badgeURL := server.URL + "/author.png"
+	reg := plugin.NewRegistry()
+	require.NoError(t, reg.Register(fakeFeedIconBadgePlugin{
+		fakeFeedIconPlugin: fakeFeedIconPlugin{id: "githubavatar", url: iconURL},
+		badge:              badgeURL,
+	}))
+	repo := &feedRepoStub{
+		getByIDFn: func(_ context.Context, id int64) (model.Feed, error) {
+			return model.Feed{ID: id, URL: "https://github.com/alice/demo/releases.atom"}, nil
+		},
+	}
+	dataDir := t.TempDir()
+	svc := service.NewIconService(dataDir, repo, network.NewClientFactoryForTest(&http.Client{}), nil,
+		service.WithPluginRegistry(reg))
+
+	gotIcon, gotBadge, err := svc.FetchAndSaveIconForFeed(context.Background(), 7, "", "")
+	require.NoError(t, err)
+	require.Equal(t, providerHashName(t, iconURL), gotIcon)
+	require.Equal(t, providerHashName(t, badgeURL), gotBadge)
+	_, err = os.Stat(filepath.Join(dataDir, "icons", gotIcon))
+	require.NoError(t, err)
+	_, err = os.Stat(filepath.Join(dataDir, "icons", gotBadge))
+	require.NoError(t, err)
+
+	// 主图标文件已存在（缓存命中早退）时仍要返回徽标路径。
+	gotIcon2, gotBadge2, err := svc.FetchAndSaveIconForFeed(context.Background(), 7, "", "")
+	require.NoError(t, err)
+	require.Equal(t, gotIcon, gotIcon2)
+	require.Equal(t, gotBadge, gotBadge2)
+}
+
+// TestIconService_FetchAndSaveIconForFeed_BadgeFallbackWhenPrimaryFails 插件主头像 URL 下载失败
+// （如 README Logo 挂掉），仍要用另一头像（小徽标）顶上主图标，不能整条订阅没有图标。
+func TestIconService_FetchAndSaveIconForFeed_BadgeFallbackWhenPrimaryFails(t *testing.T) {
+	badgeData := pngBytes(t, 5, 5)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/author.png" {
+			_, _ = w.Write(badgeData)
+			return
+		}
+		http.Error(w, "project logo unavailable", http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	iconURL := server.URL + "/project-logo.png"
+	badgeURL := server.URL + "/author.png"
+	reg := plugin.NewRegistry()
+	require.NoError(t, reg.Register(fakeFeedIconBadgePlugin{
+		fakeFeedIconPlugin: fakeFeedIconPlugin{id: "githubavatar", url: iconURL},
+		badge:              badgeURL,
+	}))
+	repo := &feedRepoStub{
+		getByIDFn: func(_ context.Context, id int64) (model.Feed, error) {
+			return model.Feed{ID: id, URL: "https://github.com/DIYgod/RSSHub/releases.atom"}, nil
+		},
+	}
+	dataDir := t.TempDir()
+	svc := service.NewIconService(dataDir, repo, network.NewClientFactoryForTest(&http.Client{}), nil,
+		service.WithPluginRegistry(reg))
+
+	gotIcon, gotBadge, err := svc.FetchAndSaveIconForFeed(context.Background(), 7, "", "")
+	require.NoError(t, err)
+	require.Equal(t, providerHashName(t, badgeURL), gotIcon, "主头像失败应由另一头像顶上")
+	require.Empty(t, gotBadge, "顶上后没有多余徽标")
+	_, err = os.Stat(filepath.Join(dataDir, "icons", gotIcon))
+	require.NoError(t, err)
+}
+
+// TestIconService_RefreshProviderIcons_UpdatesPrimaryAndBadge 插件设置变更后刷新：
+// 新主头像 / 新徽标 hash 与库里旧值不同 → 重新落盘并同时更新两列。
+func TestIconService_RefreshProviderIcons_UpdatesPrimaryAndBadge(t *testing.T) {
+	iconData := pngBytes(t, 6, 6)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(iconData)
+	}))
+	defer server.Close()
+
+	projectURL := server.URL + "/project.png"
+	authorURL := server.URL + "/author.png"
+	reg := plugin.NewRegistry()
+	require.NoError(t, reg.Register(fakeFeedIconBadgePlugin{
+		fakeFeedIconPlugin: fakeFeedIconPlugin{id: "githubavatar", url: projectURL},
+		badge:              authorURL,
+	}))
+
+	oldGeneric := "github.com.png"
+	feed := model.Feed{ID: 51, URL: "https://github.com/alice/demo/releases.atom", IconPath: &oldGeneric}
+	var mu sync.Mutex
+	var gotIcon, gotBadge *string
+	repo := &feedRepoStub{
+		listFn:    func(context.Context, *int64) ([]model.Feed, error) { return []model.Feed{feed}, nil },
+		getByIDFn: func(_ context.Context, id int64) (model.Feed, error) { return feed, nil },
+		updateIconPathFn: func(_ context.Context, id int64, iconPath string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			v := iconPath
+			gotIcon = &v
+			return nil
+		},
+		updateBadgePathFn: func(_ context.Context, id int64, badgePath string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			v := badgePath
+			gotBadge = &v
+			return nil
+		},
+	}
+	dataDir := t.TempDir()
+	svc := service.NewIconService(dataDir, repo, network.NewClientFactoryForTest(&http.Client{}), nil,
+		service.WithPluginRegistry(reg))
+
+	require.NoError(t, svc.RefreshProviderIcons(context.Background()))
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotNil(t, gotIcon)
+	require.NotNil(t, gotBadge)
+	require.Equal(t, providerHashName(t, projectURL), *gotIcon)
+	require.Equal(t, providerHashName(t, authorURL), *gotBadge)
 }

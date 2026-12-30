@@ -14,7 +14,7 @@ final class ReaderQuickThemeHistoryTests: XCTestCase {
             current: ReaderThemeOption.option(forStorageIndex: 12),
             defaults: defaults
         )
-        XCTAssertEqual(choices.map(\.title), ["羊皮纸", "白色", "护眼绿", "舒适", "纹理", "更多"])
+        XCTAssertEqual(choices.map(\.title), ["羊皮纸", "白色", "护眼绿", "舒适", "浅灰纹理", "更多"])
         XCTAssertTrue(choices.last?.opensThemePanel == true)
     }
 

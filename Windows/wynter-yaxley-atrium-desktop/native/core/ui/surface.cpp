@@ -53,6 +53,8 @@ struct Surface::Shared {
     }
 };
 
+ID3D11Device* Surface::D3DDevice() const { return shared_ ? shared_->d3d.get() : nullptr; }
+
 std::shared_ptr<Surface::Shared> Surface::SharedDevice()
 {
     static std::weak_ptr<Shared> cache;

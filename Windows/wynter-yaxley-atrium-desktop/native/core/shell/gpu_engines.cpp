@@ -78,11 +78,20 @@ GpuEngines::Result GpuEngines::Read(const Visitor& each)
         return Result::First;
     }
     DWORD bytes = 0, count = 0;
-    PDH_STATUS st = PdhGetFormattedCounterArrayW(counter_, PDH_FMT_DOUBLE, &bytes, &count, nullptr);
-    if (st == static_cast<PDH_STATUS>(PDH_MORE_DATA) && bytes > 0) {
-        if (buffer_.size() < bytes)
+    auto read = [&] {
+        bytes = static_cast<DWORD>(buffer_.size());
+        return PdhGetFormattedCounterArrayW(counter_, PDH_FMT_DOUBLE, &bytes, &count, reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer_.data()));
+    };
+    PDH_STATUS st = buffer_.empty() ? static_cast<PDH_STATUS>(PDH_MORE_DATA) : read();
+    if (st == static_cast<PDH_STATUS>(PDH_MORE_DATA) || st == static_cast<PDH_STATUS>(PDH_INVALID_ARGUMENT)) {
+        // PDH can report either error for an undersized array. Only a zero-size
+        // probe returns a reliable byte count when new GPU instances appear.
+        bytes = 0;
+        st = PdhGetFormattedCounterArrayW(counter_, PDH_FMT_DOUBLE, &bytes, &count, nullptr);
+        if (st == static_cast<PDH_STATUS>(PDH_MORE_DATA) && bytes > 0) {
             buffer_.resize(bytes);
-        st = PdhGetFormattedCounterArrayW(counter_, PDH_FMT_DOUBLE, &bytes, &count, reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer_.data()));
+            st = read();
+        }
     }
     if (st != ERROR_SUCCESS || count == 0)
         return Result::Unavailable;

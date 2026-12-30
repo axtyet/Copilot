@@ -96,6 +96,7 @@ enum LegacySupport {
         return lower.contains("keybag") || lower.contains("matching key")
             || lower.contains("fairplay") || lower.contains("e8008018")
             || lower.contains("applicationverificationfailed")
+            || lower.contains("verification")
             || lower.contains("code signature")
     }
 

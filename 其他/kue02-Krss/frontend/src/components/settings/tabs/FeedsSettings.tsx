@@ -15,7 +15,7 @@ import {
 } from "@/lib/table-utils";
 import { EditFeedDialog } from "./EditFeedDialog";
 import type { Feed } from "@/types/api";
-import { FeedIconWithSyncSourceBadge } from "@/components/feed/FeedIconWithSyncSourceBadge";
+import { FeedIconBadges } from "@/components/feed/FeedIconBadges";
 
 type SortField = "title" | "createdAt" | "updatedAt";
 type SortDirection = "asc" | "desc";
@@ -78,10 +78,11 @@ export function FeedsSettings() {
     return <span className={className}>{icon}</span>;
   };
 
-  // 只看「有/没有自定义设置」的订阅：自动翻译、自动摘要、阅读模式、摘要提示词、质量打分、代理、R18 任一被单独设过就算有
+  // 只看「有/没有自定义设置」的订阅：自动翻译、自动摘要、正文打开方式、摘要提示词、质量打分、代理、R18 任一被单独设过就算有
   const isCustomFeed = (feed: Feed) =>
     feed.autoTranslate != null ||
     feed.autoSummary != null ||
+    feed.articleMode != null ||
     feed.readerMode != null ||
     feed.qualityAutoScore != null ||
     (feed.proxyMode != null && feed.proxyMode !== "inherit") ||
@@ -416,11 +417,11 @@ export function FeedsSettings() {
                       </td>
                       <td className="max-w-[200px] px-3 py-2">
                         <div className="flex items-center gap-2">
-                          <FeedIconWithSyncSourceBadge
-                            iconPath={feed.iconPath}
-                            syncSource={feed.syncSource}
-                            className="size-4 shrink-0 items-center justify-center rounded bg-secondary"
-                            imageClassName="size-4 rounded-[var(--ui-icon-radius,4px)] object-contain"
+                          <FeedIconBadges
+                            feed={feed}
+                            placement="sidebar"
+                            size={16}
+                            className="shrink-0"
                             placeholderClassName="size-3 text-muted-foreground"
                           />
                           <span

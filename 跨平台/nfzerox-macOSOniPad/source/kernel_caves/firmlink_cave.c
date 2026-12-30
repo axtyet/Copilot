@@ -278,8 +278,9 @@ int fl_apfs_vnop_lookup_c(struct vnop_lookup_args_min *ap) {
  *      uses x8..x11 only; bails to slow path if x28 is src_vp.
  *   5. tramp_buildpath_start: replaces `mov x28, x25` in _build_path_with_parent;
  *      swaps dst_vp -> src_vp unless w19 bit 4 (BUILDPATH_NO_FIRMLINK) is set.
- *   6. tramp_buildpath_step: replaces `mov x28, x16` in _build_path_with_parent;
- *      swaps dst_vp -> src_vp unless w19 bit 4 (BUILDPATH_NO_FIRMLINK) is set.
+ *   6. tramp_buildpath_step: replaces `tbz w19, #1` in _build_path_with_parent, where the
+ *      ways for a cached parent and for one read from the file system (hard links, files not
+ *      looked up yet) meet; swaps dst_vp -> src_vp unless w19 bit 4 (BUILDPATH_NO_FIRMLINK) is set.
  */
 __asm__(
     ".text\n"
@@ -391,7 +392,6 @@ __asm__(
 
     ".globl tramp_buildpath_step\n"
     "tramp_buildpath_step:\n"
-    "    mov     x28, x16\n"
     "    cbz     x28, 2f\n"
     "    tbnz    w19, #4, 2f\n"         /* BUILDPATH_NO_FIRMLINK (0x10) */
     "    adrp    x8, g_fl_count\n"
@@ -410,7 +410,10 @@ __asm__(
     "3:\n"
     "    ldr     x28, [x9]\n"           /* swap -> g_fl[i].src_vp */
     "2:\n"
-    "    b       k_buildpath_step_ret\n"
+    "    tbz     w19, #1, 4f\n"        /* BUILDPATH_CHECKACCESS (0x2) */
+    "    b       k_buildpath_step_check\n"
+    "4:\n"
+    "    b       k_buildpath_step_nocheck\n"
 
     ".globl tramp_apfs_vol_role\n"
     "tramp_apfs_vol_role:\n"

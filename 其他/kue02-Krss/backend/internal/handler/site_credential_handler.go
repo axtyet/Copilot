@@ -16,17 +16,25 @@ type siteCredentialRequest struct {
 	Label  string `json:"label"`
 }
 
-// favoriteCredentialAccounts 收藏模块的站点登录账号视图（账号列表/主账号标记归收藏模型）。
+type siteCredentialFieldsRequest struct {
+	Values map[string]string `json:"values"`
+}
+
+// favoriteCredentialAccounts 站点凭证库的账号视图（收藏弹窗 / 设置→凭证库 / 插件共用）。
 // 路由沿用旧 /api/site-credentials/:site，前端收藏弹窗接口形状不变。
 type favoriteCredentialAccounts interface {
 	GetCredentialView(ctx context.Context, site string) (service.FavoriteCredentialView, error)
 	SaveSiteCookie(ctx context.Context, site, label, cookie string) (service.FavoriteCookieAccount, error)
 	DeleteSiteCookieAccount(ctx context.Context, site, accountID string) error
 	LogoutSiteCookieAccounts(ctx context.Context, site string) error
+	ListCredentialLibrary(ctx context.Context) (service.CredentialLibraryView, error)
+	SetPrimaryCredentialAccount(ctx context.Context, site, accountID string) error
+	UpdateSiteCredentialAccountFields(ctx context.Context, site, accountID string, values map[string]string) (service.FavoriteCookieAccount, error)
 }
 
-// SiteCredentialHandler 收藏弹窗用的站点登录账号接口。
-// 凭证字段（cookie 等）落在统一凭证层供插件/播放器共享；账号列表与主账号标记归收藏模块自有模型。
+// SiteCredentialHandler 站点凭证库的账号接口：
+//   - 收藏弹窗：GET/PUT /api/site-credentials/:site、DELETE 账号；
+//   - 设置 → 凭证库页：GET /api/credential-library、PUT 默认账号。
 type SiteCredentialHandler struct {
 	service favoriteCredentialAccounts
 }
@@ -39,6 +47,9 @@ func (h *SiteCredentialHandler) RegisterRoutes(g *echo.Group) {
 	g.GET("/site-credentials/:site", h.Get)
 	g.PUT("/site-credentials/:site", h.Set)
 	g.DELETE("/site-credentials/:site/accounts/:accountId", h.DeleteAccount)
+	g.PUT("/site-credentials/:site/accounts/:accountId/primary", h.SetPrimaryAccount)
+	g.PUT("/site-credentials/:site/accounts/:accountId/fields", h.UpdateAccountFields)
+	g.GET("/credential-library", h.Library)
 }
 
 func (h *SiteCredentialHandler) Get(c echo.Context) error {
@@ -88,4 +99,60 @@ func (h *SiteCredentialHandler) DeleteAccount(c echo.Context) error {
 		return Error(c, http.StatusInternalServerError, "读取站点凭证失败")
 	}
 	return c.JSON(http.StatusOK, cred)
+}
+
+// SetPrimaryAccount 切换某站点默认账号（PUT /api/site-credentials/:site/accounts/:accountId/primary）。
+func (h *SiteCredentialHandler) SetPrimaryAccount(c echo.Context) error {
+	ctx := c.Request().Context()
+	site := c.Param("site")
+	accountID := strings.TrimSpace(c.Param("accountId"))
+	if accountID == "" {
+		return Error(c, http.StatusBadRequest, "账号 id 不合法")
+	}
+	if err := h.service.SetPrimaryCredentialAccount(ctx, site, accountID); err != nil {
+		return Error(c, http.StatusBadRequest, err.Error())
+	}
+	cred, err := h.service.GetCredentialView(ctx, site)
+	if err != nil {
+		return Error(c, http.StatusInternalServerError, "读取站点凭证失败")
+	}
+	return c.JSON(http.StatusOK, cred)
+}
+
+// UpdateAccountFields 凭证库页替换/清除某个账号的字段（PUT /api/site-credentials/:site/accounts/:accountId/fields）。
+// 空字符串 = 清除该字段；清除最后一个字段会删除账号。响应不回传任何明文值。
+func (h *SiteCredentialHandler) UpdateAccountFields(c echo.Context) error {
+	ctx := c.Request().Context()
+	site := strings.TrimSpace(c.Param("site"))
+	accountID := strings.TrimSpace(c.Param("accountId"))
+	if site == "" || accountID == "" {
+		return Error(c, http.StatusBadRequest, "账号 id 不合法")
+	}
+	var req siteCredentialFieldsRequest
+	if err := c.Bind(&req); err != nil || len(req.Values) == 0 {
+		return Error(c, http.StatusBadRequest, "请求格式不正确")
+	}
+	if _, err := h.service.UpdateSiteCredentialAccountFields(ctx, site, accountID, req.Values); err != nil {
+		return Error(c, http.StatusBadRequest, err.Error())
+	}
+	view, err := h.service.ListCredentialLibrary(ctx)
+	if err != nil {
+		return Error(c, http.StatusInternalServerError, "读取凭证库失败")
+	}
+	if view.Sites == nil {
+		view.Sites = []service.CredentialLibrarySite{}
+	}
+	return c.JSON(http.StatusOK, view)
+}
+
+// Library 设置 → 凭证库页：按站点分组的全部已保存账号（不含明文 cookie）。
+func (h *SiteCredentialHandler) Library(c echo.Context) error {
+	view, err := h.service.ListCredentialLibrary(c.Request().Context())
+	if err != nil {
+		return Error(c, http.StatusInternalServerError, "读取凭证库失败")
+	}
+	if view.Sites == nil {
+		view.Sites = []service.CredentialLibrarySite{}
+	}
+	return c.JSON(http.StatusOK, view)
 }

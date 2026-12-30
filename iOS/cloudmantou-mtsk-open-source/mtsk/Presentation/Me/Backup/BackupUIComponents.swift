@@ -12,15 +12,13 @@ import UniformTypeIdentifiers
 
 struct BackupHubIconBadge: View {
     let systemImage: String
-    var size: CGFloat = 28
-    var cornerRadius: CGFloat = 7
+    var size: CGFloat = 24
 
     var body: some View {
         Image(systemName: systemImage)
-            .font(.system(size: size * 0.54, weight: .medium))
-            .foregroundStyle(XiangseStyle.accent)
-            .frame(width: size, height: size)
-            .background(XiangseStyle.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .appChromeFont(size: 16.5, weight: .regular)
+            .foregroundStyle(Color.skin(.secondaryText))
+            .frame(width: size, height: size, alignment: .center)
             .accessibilityHidden(true)
     }
 }
@@ -29,7 +27,8 @@ struct BackupHubNavigationRow: View {
     let systemImage: String
     let title: String
     var subtitle: String? = nil
-    var showsProBadge: Bool = false
+    var proFeature: PremiumFeature? = nil
+    var premiumGate: PremiumGate? = nil
     var showsDisclosureIndicator: Bool = true
     var subtitleIsWarning: Bool = false
 
@@ -43,7 +42,7 @@ struct BackupHubNavigationRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(title).font(.body).foregroundStyle(Color.skin(.primaryText)).fixedSize(horizontal: false, vertical: true)
-                    if showsProBadge { PremiumFeatureBadge() }
+                    if let proFeature { PremiumLockedBadge(proFeature, gate: premiumGate) }
                 }
                 if let subtitle, hasSubtitle {
                     Text(subtitle)
@@ -55,7 +54,7 @@ struct BackupHubNavigationRow: View {
             Spacer(minLength: AppSpacing.small)
             if showsDisclosureIndicator {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
+                    .appChromeFont(size: 13, weight: .semibold)
                     .foregroundStyle(Color.skin(.tertiaryText))
                     .accessibilityHidden(true)
             }
@@ -172,7 +171,7 @@ struct BackupSelectionUtilityBar: View {
             Button(action: onToggleAll) {
                 Text(allSelected ? String(localized: "取消全选") : String(localized: "全选"))
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(totalCount == 0 || isDisabled ? Color.skin(.tertiaryText) : XiangseStyle.accent)
+                    .foregroundStyle(totalCount == 0 || isDisabled ? Color.skin(.tertiaryText) : AppPalette.interactiveAccent)
                     .frame(minHeight: AppControlMetrics.minimumTouchTarget)
                     .contentShape(Rectangle())
             }

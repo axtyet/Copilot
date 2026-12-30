@@ -355,6 +355,7 @@ struct ReaderSelectionMenuEditorView: View {
             } footer: {
                 Text("拖动右侧手柄调整按钮顺序，在线与本地小说阅读共用此配置，并随设置一起备份与恢复。")
             }
+            .inkListRowSurface()
 
             Section {
                 Button("恢复默认", role: .destructive) {
@@ -363,6 +364,7 @@ struct ReaderSelectionMenuEditorView: View {
                 .disabled(configuration.isDefault)
                 .accessibilityIdentifier("reader.selectionMenu.reset")
             }
+            .inkListRowSurface()
         }
         .environment(\.editMode, .constant(.active))
         .appSettingsSurface()
@@ -378,7 +380,7 @@ struct ReaderSelectionMenuEditorView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "chevron.backward")
                                 .font(.system(size: 15, weight: .semibold))
-                            Text("交互")
+                            Text("手势")
                         }
                     }
                     .accessibilityIdentifier("reader.selectionMenu.backToInteraction")

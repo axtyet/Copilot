@@ -964,10 +964,7 @@ bool HandleUiAndStatusMessage(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& resul
         return true;
     case WM_BADGES: HandleBadgesMessage(); return true;
     case WM_CATALOG: HandleCatalogMessage(w == 0); return true;
-    case WM_VOLUME:
-        if (!g_app.gamePause.paused)
-            UpdateStatus();
-        return true;
+    case WM_VOLUME: UpdateVolumeStatus(); return true;
     case WM_STATUS: HandleStatusMessage(l); return true;
     case WM_TRAY_ICONS: HandleTrayIconsMessage(h, w); return true;
     case WM_ATRIUM_ADD_WIDGET: result = HandleAddWidgetMessage(w, l); return true;

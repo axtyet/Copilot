@@ -11,6 +11,7 @@
 #include "../icon_image.h"
 #include "../status.h"
 #include "bar_extras_painter.h"
+#include "bar_text.h"
 #include "glass_panel.h"
 #include "hover_wave.h"
 #include "icon.h"
@@ -184,6 +185,7 @@ private:
     void DrawItem(ID2D1DeviceContext2* d2d, const BarScene& scene, const SceneItem& it, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink, D2D1_COLOR_F wash);
     winrt::com_ptr<IDWriteFactory3> dwrite_;
     winrt::com_ptr<ID2D1SolidColorBrush> contentBrush_;
+    BarText text_;
     winrt::com_ptr<ID2D1Effect> shadow_;
     BarExtrasPainter extras_;
     ImeGlyphCache imeCache_;

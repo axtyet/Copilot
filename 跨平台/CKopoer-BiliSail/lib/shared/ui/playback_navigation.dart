@@ -35,23 +35,61 @@ class PlaybackNavigation extends InheritedWidget {
     super.key,
     required this.onBack,
     required this.onHome,
+    this.onClose,
     this.onHistory,
     this.mobile,
     bool showInPlayer = false,
+    this.mobilePlayback = false,
     this.replacesWindowButtons = false,
     required super.child,
   }) : showInPlayer = showInPlayer || replacesWindowButtons;
 
   final MobilePlaybackLocation? mobile;
   final VoidCallback onBack, onHome;
+  final VoidCallback? onClose;
   final bool Function({required bool backwards})? onHistory;
   final bool showInPlayer;
+  // Includes Story and multi-tab pages, independent of mini-player support.
+  final bool mobilePlayback;
   final bool replacesWindowButtons;
 
   static PlaybackNavigation? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<PlaybackNavigation>();
 
-  /// Keep navigation available when a page has no player to host its controls.
+  /// Mobile failures keep navigation next to the page's own action, if any.
+  static Widget? placeholderActions(BuildContext context, Widget? action) {
+    final navigation = maybeOf(context);
+    if (navigation == null || !navigation.mobilePlayback) return null;
+    final style = TextButton.styleFrom(
+      foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      minimumSize: const Size(92, 40),
+    );
+    return OverflowBar(
+      alignment: MainAxisAlignment.center,
+      overflowAlignment: OverflowBarAlignment.center,
+      spacing: 6,
+      children: [
+        TextButton(
+          style: style,
+          onPressed: navigation.onBack,
+          child: const Text('返回'),
+        ),
+        if (action != null)
+          ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 80),
+            child: action,
+          ),
+        TextButton(
+          style: style,
+          onPressed: navigation.onHome,
+          child: const Text('回到主页'),
+        ),
+      ],
+    );
+  }
+
+  /// Detached windows still need their corner controls while loading.
   static Widget placeholder(BuildContext context, Widget child) {
     final buttons = placeholderButtons(context);
     if (buttons == null) return child;
@@ -80,7 +118,9 @@ class PlaybackNavigation extends InheritedWidget {
       mobile != oldWidget.mobile ||
       onBack != oldWidget.onBack ||
       onHome != oldWidget.onHome ||
+      onClose != oldWidget.onClose ||
       onHistory != oldWidget.onHistory ||
+      mobilePlayback != oldWidget.mobilePlayback ||
       replacesWindowButtons != oldWidget.replacesWindowButtons ||
       showInPlayer != oldWidget.showInPlayer;
 }

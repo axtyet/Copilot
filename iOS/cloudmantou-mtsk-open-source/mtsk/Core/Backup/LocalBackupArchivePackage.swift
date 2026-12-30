@@ -204,10 +204,14 @@ struct BackupGlobalAppearanceColorRecord: Codable, Equatable, Sendable {
     let dayCustomThemeID: String?
     let nightThemeIndex: Int
     let nightCustomThemeID: String?
-    /// 独立壁纸槽（日夜共用）；旧备份没有这些字段时为 nil。
+    /// 版本 1 共享壁纸。版本 2 允许某一时段明确不使用壁纸。
     var wallpaperIndex: Int? = nil
     var wallpaperCustomID: String? = nil
     var wallpaperVersion: Int? = nil
+    var dayWallpaperIndex: Int? = nil
+    var dayWallpaperCustomID: String? = nil
+    var nightWallpaperIndex: Int? = nil
+    var nightWallpaperCustomID: String? = nil
 }
 
 struct BackupReadingColorsPayload: Codable, Equatable, Sendable {

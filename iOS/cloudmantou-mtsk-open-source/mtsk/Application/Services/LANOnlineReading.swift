@@ -13,6 +13,9 @@ final class LANOnlineReading {
         let groupID: String?
         let totalChapters: Int
         let latestChapterTitle: String
+        /// 内容类型（text/comic/audio/video）：与书架行同一判定链路，
+        /// 网页端据此选择文字或漫画阅读模式，非文字/漫画类型不进共享书架。
+        let media: String
     }
 
     struct Opened {
@@ -30,6 +33,8 @@ final class LANOnlineReading {
 
     private let cache: SQLiteCacheRepository
     private let progress: SQLiteProgressRepository
+    private let sourceRepository: SourceRepositoryProtocol
+    private let coverStore: CoverStore
     private let fetchList: FetchChapterListUseCase
     private let fetchContent: FetchChapterContentUseCase
     private let filters = ContentProcessor()
@@ -38,17 +43,27 @@ final class LANOnlineReading {
     init(
         cache: SQLiteCacheRepository,
         progress: SQLiteProgressRepository,
+        sourceRepository: SourceRepositoryProtocol,
+        coverStore: CoverStore,
         fetchList: FetchChapterListUseCase,
         fetchContent: FetchChapterContentUseCase
     ) {
         self.cache = cache
         self.progress = progress
+        self.sourceRepository = sourceRepository
+        self.coverStore = coverStore
         self.fetchList = fetchList
         self.fetchContent = fetchContent
     }
 
     func summaries() async -> [Summary] {
         guard let entries = try? await progress.fetchBookshelfProgress(limit: 10_000) else { return [] }
+        let sourceAliases = Set(entries
+            .map { ReadingDataHealth.sourceID(from: $0.entry.bookID) }
+            .filter { !$0.isEmpty })
+        let sourceDefaults = sourceAliases.isEmpty
+            ? [:]
+            : (try? await sourceRepository.fetchSourceTypes(aliases: sourceAliases)) ?? [:]
         var result: [Summary] = []
         for snapshot in entries {
             let entry = snapshot.entry
@@ -59,11 +74,27 @@ final class LANOnlineReading {
                 : (try? await cache.fetchBookshelfCatalogSummary(bookID: entry.bookID))
             let total = max(snapshot.totalChapterNum, stored?.chapterCount ?? 0)
             let whole = total > 0 ? (Double(min(index, total - 1)) + min(max(phase, 0), 1)) / Double(total) : phase
-            guard !entry.bookTitle.isEmpty, !ReadingDataHealth.sourceID(from: entry.bookID).isEmpty else { continue }
+            let sourceID = ReadingDataHealth.sourceID(from: entry.bookID)
+            guard !entry.bookTitle.isEmpty, !sourceID.isEmpty else { continue }
+            // 与书架行同一判定链路（手动 > 已确认 > 脚本声明 > 书源默认），
+            // 避免在线漫画/听书被当成文字书放进共享书架。
+            let resolved = BookRuntimeKindStore.shared.resolvedSourceType(
+                sourceID: sourceID,
+                bookID: entry.bookID,
+                urls: [ReadingDataHealth.detailURL(from: entry.bookID), stored?.cacheChapterListURL],
+                fallbackSourceType: sourceDefaults[sourceID]
+            )
+            let media: String
+            switch ReaderDestinationKind(sourceType: resolved) {
+            case .comic: media = "comic"
+            case .audio: media = "audio"
+            case .video: media = "video"
+            case .text: media = "text"
+            }
             result.append(Summary(bookID: entry.bookID, title: entry.bookTitle, author: entry.author,
                            chapterTitle: entry.chapterTitle, chapterIndex: index,
                            progression: whole.isFinite ? min(max(whole, 0), 1) : 0, groupID: snapshot.groupID,
-                           totalChapters: total, latestChapterTitle: stored?.latestChapterTitle ?? ""))
+                           totalChapters: total, latestChapterTitle: stored?.latestChapterTitle ?? "", media: media))
         }
         return result
     }
@@ -136,6 +167,26 @@ final class LANOnlineReading {
     func currentRevision(bookID: String) async throws -> String {
         guard let entry = try await progress.fetch(bookID: bookID) else { throw LANReadingError.missing }
         return Self.revision(entry)
+    }
+
+    /// 当前通用书架行（供漫画双表版本摘要使用）。
+    func currentEntry(bookID: String) async throws -> ReadingProgressEntry? {
+        try await progress.fetch(bookID: bookID)
+    }
+
+    /// 在线书封面文件路径：先查 CoverStore 缓存（自带过期与超限清理），再回退进度行落库的
+    /// 本地路径；都没有时按该书在进度行登记的封面地址下载一次并缓存。
+    /// 只针对已注册书籍自己的封面地址发起请求，不接受网页传入的 URL，也不代理任意远程图片。
+    /// 下载失败返回 nil，网页端回退字封。
+    func coverPath(bookID: String) async -> String? {
+        guard let entry = try? await progress.fetch(bookID: bookID) else { return nil }
+        if let cached = await coverStore.cachedPath(forRemoteURL: entry.coverURL), !cached.isEmpty { return cached }
+        let stored = entry.coverLocalPath
+        if !stored.isEmpty, FileManager.default.fileExists(atPath: stored) { return stored }
+        guard !entry.coverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let downloaded = await coverStore.cacheCoverIfNeeded(remoteURLString: entry.coverURL),
+              !downloaded.isEmpty else { return nil }
+        return downloaded
     }
 
     func save(opened: Opened, index: Int, nativeOffset: Int, chapterProgress: Double, expectedRevision: String) async throws -> SavedProgress {

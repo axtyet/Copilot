@@ -1090,12 +1090,24 @@ void DesktopWidgets::UpdateSources()
         world_.media = nullptr;
     }
     // The organizers' icons at the size the larger boxes draw them, on the highest-DPI active display, and what was added to them.
-    shelf_->SetActive(shows(WidgetKind::DeskFiles) || shows(WidgetKind::DeskApps), int(std::lround(52 * MaxActiveScale())));
+    bool hasShelf = false, activeShelf = false;
     std::vector<ShelfPin> pins;
-    for (const auto& w : widgets_)
-        if (w->displayActive && !w->overflowHidden && (w->kind == WidgetKind::DeskFiles || w->kind == WidgetKind::DeskApps))
-            pins.insert(pins.end(), w->content.pins.begin(), w->content.pins.end());
+    for (const auto& w : widgets_) {
+        if (w->kind != WidgetKind::DeskFiles && w->kind != WidgetKind::DeskApps)
+            continue;
+        hasShelf = true;
+        if (!enabled_ || !w->displayActive || w->overflowHidden)
+            continue;
+        activeShelf = true;
+        pins.insert(pins.end(), w->content.pins.begin(), w->content.pins.end());
+    }
+    using Activity = DesktopShelf::Activity;
+    shelf_->SetActivity(activeShelf ? Activity::Active : hasShelf ? Activity::Parked : Activity::Unused, int(std::lround(52 * MaxActiveScale())));
     shelf_->SetPins(std::move(pins));
+    if (!hasShelf) {
+        shelfItems_.clear();
+        world_.shelf = nullptr;
+    }
 }
 
 void DesktopWidgets::SetMenuGpu(bool active)

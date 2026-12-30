@@ -135,7 +135,7 @@ struct HTTPTTSLoginUIVoiceTests {
     @Test func voicesReturnsLoginUIButtonsInsteadOfPackName() async throws {
         let rule = try makeRule()
         let profile = makeProfile(rule: rule)
-        let provider = HTTPTTSProvider(profile: profile)
+        let provider = HTTPTTSProvider(profile: profile, environment: .current)
         let voices = try await provider.voices()
         #expect(voices.map(\.id) == ["评书先生", "说书人"])
         #expect(voices.map(\.name) == ["评书先生", "说书人"])
@@ -145,7 +145,7 @@ struct HTTPTTSLoginUIVoiceTests {
     @Test func packsWithoutLoginUIKeepOriginalVoices() async throws {
         let rule = try makeRule(withLoginUI: false)
         let profile = makeProfile(rule: rule, voice: "fixed-voice")
-        let provider = HTTPTTSProvider(profile: profile)
+        let provider = HTTPTTSProvider(profile: profile, environment: .current)
         #expect(provider.loginUIVoiceOptions.isEmpty)
         let voices = try await provider.voices()
         #expect(voices.count == 1)
@@ -158,7 +158,7 @@ struct HTTPTTSLoginUIVoiceTests {
         defer { env.defaults.removePersistentDomain(forName: env.suite) }
         let rule = try makeRule()
         let profile = makeProfile(rule: rule)
-        let provider = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager)
+        let provider = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager, environment: .current)
 
         try provider.executeLogin(formValues: ["API Key": "sk-test", "风格": "温柔"])
         // 尚未保存 preset 时默认勾在第一个预设按钮。
@@ -173,7 +173,7 @@ struct HTTPTTSLoginUIVoiceTests {
         #expect(provider.selectedLoginUIVoiceID() == "说书人")
 
         // 新 Provider 实例（新 runtime）只靠 Keychain 里的 sourceVariables 就能恢复选中项。
-        let fresh = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager)
+        let fresh = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager, environment: .current)
         #expect(fresh.selectedLoginUIVoiceID() == "说书人")
         #expect(fresh.currentLoginUIVoiceLabel() == "说书人 · 温柔")
     }
@@ -184,7 +184,7 @@ struct HTTPTTSLoginUIVoiceTests {
         let rule = try makeRule()
         // 登录页写入的是 "说书人 · 温柔"，下拉选中项仍应勾在 "说书人"。
         let profile = makeProfile(rule: rule, voice: "说书人 · 温柔")
-        let provider = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager)
+        let provider = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager, environment: .current)
         #expect(provider.selectedLoginUIVoiceID() == "说书人")
         #expect(provider.selectedLoginUIVoiceID(preferring: "说书人 · 温柔") == "说书人")
         #expect(provider.selectedLoginUIVoiceID(preferring: "评书先生") == "评书先生")
@@ -196,7 +196,7 @@ struct HTTPTTSLoginUIVoiceTests {
         let rule = try makeRule()
         // profile.voice 已切到 "说书人"，但落盘的 preset 还停在 "评书先生"（旧配置 / 角色设置进入）。
         let profile = makeProfile(rule: rule, voice: "说书人")
-        let seed = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager)
+        let seed = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager, environment: .current)
         try seed.executeLogin(formValues: ["API Key": "sk-test"])
         try await seed.selectLoginUIVoice("评书先生")
 
@@ -207,7 +207,8 @@ struct HTTPTTSLoginUIVoiceTests {
             profile: profile,
             secureStore: env.credentials,
             urlSession: URLSession(configuration: config),
-            cookieManager: env.cookieManager
+            cookieManager: env.cookieManager,
+            environment: .current
         )
         _ = try await provider.synthesize(
             TTSSynthesisRequest(text: "你好", voice: nil, speed: 1.0, format: .mp3)
@@ -224,7 +225,7 @@ struct HTTPTTSLoginUIVoiceTests {
         defer { env.defaults.removePersistentDomain(forName: env.suite) }
         let rule = try makeRule()
         let profile = makeProfile(rule: rule)
-        let provider = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager)
+        let provider = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager, environment: .current)
         try provider.executeLogin(formValues: ["API Key": "sk-test"])
 
         let first = Task { try await provider.selectLoginUIVoiceSerialized("评书先生") }
@@ -237,7 +238,7 @@ struct HTTPTTSLoginUIVoiceTests {
         #expect(provider.currentSourceVariables()["preset"] == "评书先生")
         #expect(provider.selectedLoginUIVoiceID() == "评书先生")
         // 另一个 Provider 实例读到的也是最终选择，没有被中间 B 覆盖。
-        let fresh = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager)
+        let fresh = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager, environment: .current)
         #expect(fresh.selectedLoginUIVoiceID() == "评书先生")
     }
 
@@ -257,7 +258,7 @@ struct HTTPTTSLoginUIVoiceTests {
             loginUi: try makeLoginUI()
         )
         let profile = makeProfile(rule: rule)
-        let provider = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager)
+        let provider = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager, environment: .current)
         try provider.executeLogin(formValues: ["API Key": "sk-test"])
         try await provider.selectLoginUIVoiceSerialized("评书先生")
         #expect(provider.currentSourceVariables()["preset"] == "评书先生")
@@ -279,7 +280,7 @@ struct HTTPTTSLoginUIVoiceTests {
         defer { env.defaults.removePersistentDomain(forName: env.suite) }
         let rule = try makeRule()
         let profile = makeProfile(rule: rule, voice: "评书先生")
-        let seed = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager)
+        let seed = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager, environment: .current)
         try seed.executeLogin(formValues: ["API Key": "sk-test"])
 
         StubURLProtocol.reset()
@@ -289,7 +290,8 @@ struct HTTPTTSLoginUIVoiceTests {
             profile: profile,
             secureStore: env.credentials,
             urlSession: URLSession(configuration: config),
-            cookieManager: env.cookieManager
+            cookieManager: env.cookieManager,
+            environment: .current
         )
         async let first = provider.synthesize(
             TTSSynthesisRequest(text: "角色A", voice: "评书先生", speed: 1.0, format: .mp3)
@@ -350,7 +352,7 @@ struct HTTPTTSLoginUIVoiceTests {
             loginUi: try makeLoginUI()
         )
         let profile = makeProfile(rule: rule)
-        let provider = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager)
+        let provider = HTTPTTSProvider(profile: profile, secureStore: env.credentials, cookieManager: env.cookieManager, environment: .current)
         try provider.executeLogin(formValues: ["API Key": "sk-test"])
         try await provider.selectLoginUIVoiceSerialized("评书先生")
 

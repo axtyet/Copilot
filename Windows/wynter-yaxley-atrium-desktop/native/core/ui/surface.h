@@ -36,6 +36,8 @@
 
 namespace atrium {
 
+class SnapshotRows;
+
 // A piece of glass in a popup: content coordinates, DIP.
 struct ShapeDip {
     D2D1_RECT_F rect;
@@ -124,7 +126,7 @@ public:
     size_t TextPosition(const std::wstring& s, D2D1_RECT_F r, float size, DWRITE_FONT_WEIGHT w, D2D1_POINT_2F p);
     std::vector<D2D1_RECT_F> TextRange(const std::wstring& s, D2D1_RECT_F r, float size, DWRITE_FONT_WEIGHT w, size_t from, size_t to);
     // An icon by a stable cache key; `image` is only read the first time.
-    void Image(const std::wstring& key, const IconImage& image, D2D1_RECT_F r, float opacity = 1);
+    void Image(const std::wstring& key, const IconImage& image, D2D1_RECT_F r, float opacity = 1, const SnapshotRows* rows = nullptr);
     void ImageMask(const std::wstring& key, const IconImage& mask, D2D1_RECT_F r, D2D1_COLOR_F color);
     void ImageCircle(const std::wstring& key, const IconImage& image, D2D1_RECT_F r);
     // Part of an image (`source`, px of the image) drawn onto the quadrilateral `quad` (DIP: its corners
@@ -132,8 +134,9 @@ public:
     void ImageQuad(const std::wstring& key, const IconImage& image, D2D1_RECT_F source, const std::array<D2D1_POINT_2F, 4>& quad, float opacity = 1);
     // An image as Image draws it into `r`, then through `perspective`: a 4x4 transform in px of the
     // content (what Px gives), before the group's transform.
-    void ImagePerspective(const std::wstring& key, const IconImage& image, D2D1_RECT_F r, const D2D1_MATRIX_4X4_F& perspective, float opacity = 1);
-    void WarmImage(const std::wstring& key, const IconImage& image);
+    void ImagePerspective(const std::wstring& key, const IconImage& image, D2D1_RECT_F r, const D2D1_MATRIX_4X4_F& perspective, float opacity = 1,
+                          const SnapshotRows* rows = nullptr);
+    void WarmImage(const std::wstring& key, const IconImage& image, const SnapshotRows* rows = nullptr);
     bool Cached(const std::wstring& key) const;
     // A press ripple: a soft disc growing from (x, y) inside the rounded
     // rectangle r, at progress t (0..1).
@@ -153,7 +156,8 @@ public:
     ID2D1DeviceContext* D2D() const { return d2d_; }
 
 private:
-    ID2D1Bitmap* Bitmap(const std::wstring& key, const IconImage& image); // cached under key
+    ID2D1Bitmap* Bitmap(const std::wstring& key, const IconImage& image, const SnapshotRows* rows = nullptr);
+    ID2D1Bitmap* CacheBitmap(const std::wstring& key, winrt::com_ptr<ID2D1Bitmap> bitmap, size_t bytes);
     IDWriteTextFormat* Format(float px, DWRITE_FONT_WEIGHT w, int align, bool wrap);
     D2D1_COLOR_F InkAt(D2D1_RECT_F r, D2D1_COLOR_F c, D2D1_COLOR_F& haloInk) const; // c, and its halo, for what is under r
     ID2D1SolidColorBrush* Brush(D2D1_COLOR_F c);
@@ -343,6 +347,7 @@ private:
     // while the window is hidden.
     struct Shared;
     static std::shared_ptr<Shared> SharedDevice();
+    ID3D11Device* D3DDevice() const;
     std::shared_ptr<Shared> shared_;
     winrt::com_ptr<IDXGISwapChain1> swap_;
     winrt::com_ptr<ID2D1Bitmap1> backTarget_; // the back buffer for D2D (buffer 0 is always the one to draw in)

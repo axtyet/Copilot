@@ -293,7 +293,11 @@ enum LocalBackupSettingPartition {
             nightCustomThemeID: night["customThemeID"] as? String,
             wallpaperIndex: (root["wallpaperIndex"] as? NSNumber)?.intValue,
             wallpaperCustomID: root["wallpaperCustomID"] as? String,
-            wallpaperVersion: (root["wallpaperVersion"] as? NSNumber)?.intValue
+            wallpaperVersion: (root["wallpaperVersion"] as? NSNumber)?.intValue,
+            dayWallpaperIndex: (day["wallpaperIndex"] as? NSNumber)?.intValue,
+            dayWallpaperCustomID: day["wallpaperCustomID"] as? String,
+            nightWallpaperIndex: (night["wallpaperIndex"] as? NSNumber)?.intValue,
+            nightWallpaperCustomID: night["wallpaperCustomID"] as? String
         )
         let canonical = encodeJSONDictionary(day["layout"]) ?? encodeJSONDictionary(night["layout"])
         return (colors, canonical, canonical)
@@ -326,16 +330,13 @@ enum LocalBackupSettingPartition {
             night["customThemeID"] = colors.nightCustomThemeID.flatMap { $0.isEmpty ? nil : $0 }
             if let wallpaperVersion = colors.wallpaperVersion {
                 root["wallpaperVersion"] = wallpaperVersion
-                if let wallpaperIndex = colors.wallpaperIndex {
-                    root["wallpaperIndex"] = wallpaperIndex
-                } else {
-                    root.removeValue(forKey: "wallpaperIndex")
-                }
-                if let customID = colors.wallpaperCustomID, !customID.isEmpty {
-                    root["wallpaperCustomID"] = customID
-                } else {
-                    root.removeValue(forKey: "wallpaperCustomID")
-                }
+                let separate = wallpaperVersion >= 2
+                root["wallpaperIndex"] = separate ? nil : colors.wallpaperIndex
+                root["wallpaperCustomID"] = separate ? nil : colors.wallpaperCustomID
+                day["wallpaperIndex"] = separate ? colors.dayWallpaperIndex : nil
+                day["wallpaperCustomID"] = separate ? colors.dayWallpaperCustomID : nil
+                night["wallpaperIndex"] = separate ? colors.nightWallpaperIndex : nil
+                night["wallpaperCustomID"] = separate ? colors.nightWallpaperCustomID : nil
             }
         }
         if let dayLayout = decodeJSONDictionary(dayLayoutJSON) {

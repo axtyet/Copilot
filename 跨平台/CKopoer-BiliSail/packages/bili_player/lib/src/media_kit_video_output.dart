@@ -11,19 +11,24 @@ import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart' as mkv;
 
 import 'player_contract.dart';
+import 'android_benchmark_surface.dart';
+import 'android_layered_video.dart';
 import 'android_video_viewport.dart';
 import 'background_playback_frame.dart';
-import 'mobile_screen_wake_lock.dart';
+import 'video_screen_wake_lock.dart';
 import 'native_video_surface.dart';
 import 'native_hdr_output.dart';
+import 'native_layer_plan.dart';
 import 'native_video_color.dart';
 import 'native_video_enhancements.dart';
 import 'native_player_properties.dart';
+import 'pixel_aligned_video.dart';
 import 'playback_backend.dart';
 import '../video_enhancements.dart';
 import 'video_composition.dart';
 import 'video_decoder_configuration.dart';
 import 'video_output.dart';
+import 'windows_layer_start.dart';
 
 /// A supported transfer is a request. Only a verified surface confirms it.
 /// Retry once on the existing display poll, never during repeated startup calls.
@@ -74,21 +79,49 @@ final class MediaKitVideoOutput
         VideoFrameExporter,
         NativeVideoFrameCapture {
   @override
+  Future<void> preparePictureInPicture() => _useTextureForSource();
+
+  @override
   int? get pictureInPictureHandle =>
       _disposed || _hdr.value != null || _hdrSource
       ? null
       : _player?.nativeHandle;
 
-  MediaKitVideoOutput({bool? limitAndroidOutputToViewport})
-    : limitAndroidOutputToViewport =
-          limitAndroidOutputToViewport ??
-          const bool.fromEnvironment('BILISAIL_ANDROID_VIEWPORT') {
+  MediaKitVideoOutput({
+    bool? limitAndroidOutputToViewport,
+    VideoDimensions? androidBenchmarkSize,
+  }) : _benchmark = androidBenchmarkSize == null
+           ? null
+           : AndroidBenchmarkSurface(androidBenchmarkSize),
+       limitAndroidOutputToViewport =
+           limitAndroidOutputToViewport ??
+           const bool.fromEnvironment('BILISAIL_ANDROID_VIEWPORT') {
     _controller.addListener(_observeFrameReadiness);
     _frameReady.addListener(_updateExport);
   }
 
   /// Keep this candidate opt-in until device resize/color acceptance completes.
   final bool limitAndroidOutputToViewport;
+  final AndroidBenchmarkSurface? _benchmark;
+  bool get isSurfaceBenchmark => _benchmark != null;
+  final _layered = ValueNotifier<AndroidLayeredVideo?>(null);
+  AndroidLayeredVideo? _bindingLayer;
+  bool get hasDirectLayer => _layered.value != null;
+  bool _directHdr = false;
+  bool get hasLayeredSurface =>
+      hasDirectLayer ||
+      _hdr.value?.androidUnderlay == true ||
+      (hasNativeSurface && _hdr.value?.layered == true);
+  Future<bool> get directVideo =>
+      _hdr.value?.directVideo ?? Future.value(hasDirectLayer);
+  Future<void> releaseDirectLayer() async {
+    final layer = _bindingLayer;
+    _bindingLayer = null;
+    _layered.value = null;
+    await layer?.release();
+  }
+
+  Future<void> releaseBenchmarkSurface() async => _benchmark?.release();
 
   final ValueNotifier<mkv.VideoController?> _controller = ValueNotifier(null);
   final ValueNotifier<bool> _frameReady = ValueNotifier(false);
@@ -98,14 +131,21 @@ final class MediaKitVideoOutput
   Completer<void>? _sourceFrame;
   VoidCallback? _refreshReadiness;
   bool _selectingHdr = false;
-  bool _appleTextureMapped = false;
+  bool _textureColorMapped = false;
 
   Future<void> get _videoFramePresented =>
-      usesPresentationFeedback && hasNativeSurface && _sourceFrame != null
+      (usesPresentationFeedback || windowsStart) &&
+          hasNativeSurface &&
+          _sourceFrame != null
       ? _sourceFrame!.future
       : _presentation ?? Future.error(StateError('No video output is bound.'));
 
   Future<void> waitForPresentation(PlaybackOperation operation) async {
+    if (isSurfaceBenchmark || hasDirectLayer) {
+      operation.check();
+      if (!_frameReady.value) throw StateError('No direct output frame');
+      return;
+    }
     if (defaultTargetPlatform != TargetPlatform.android) {
       return operation.wait(_videoFramePresented);
     }
@@ -157,13 +197,13 @@ final class MediaKitVideoOutput
       final rect = controller.rect.value;
       final state = controller.player.state;
       // Match Video's visibility gate and its mask over the initial 1px texture.
-      if (usesPresentationFeedback) {
+      if (usesPresentationFeedback || windowsStart) {
         if (_hdr.value != null) {
           return hasNativeSurface &&
               !_selectingHdr &&
               _sourceFrame?.isCompleted == true;
         }
-        if (usesAppleMetalOutput && _hdrDolby && !_appleTextureMapped) {
+        if (usesAppleMetalOutput && _hdrDolby && !_textureColorMapped) {
           return false;
         }
       }
@@ -253,18 +293,106 @@ final class MediaKitVideoOutput
   final _hdr = ValueNotifier<NativeHdrOutput?>(null);
   final _appleLayerVisible = ValueNotifier(false);
   Future<void>? _hdrAttempt;
+  bool _refreshAfterAttempt = false;
   Timer? _hdrDisplayTimer;
   bool _hdrRetired = false;
   bool _hdrDolby = false;
   VideoDecodingMode _decoding = VideoDecodingMode.automatic;
   String _hdrProfile = '';
   bool _hdrSource = false;
+  bool _sourceIdentified = false;
   var _hdrDisplay = HdrDisplaySelection();
   WindowsHdrSession? _windowsHdr;
   bool _autoSwitchSystemHdr = false;
   bool _presenting = false;
   bool _preview = false;
   bool _live = false;
+  bool _preferAndroidUnderlay = false;
+  NativeVideoOutputMode _nativeMode = NativeVideoOutputMode.compatible;
+  bool _directFailed = false;
+  bool Function()? _configureWindowsTexture;
+  bool get windowsStart => _configureWindowsTexture != null;
+  bool get hasTexture => _controller.value != null;
+  Map<String, String> _textureDefaults = const {};
+  Future<void>? _textureBinding;
+
+  bool planWindowsStart(bool Function() configureTexture) {
+    if (!Platform.isWindows || !_preferLayer || hasTexture) return false;
+    if (_requestedEnhancements != noVideoEnhancements) {
+      _nativeMode = NativeVideoOutputMode.compatible;
+      return false;
+    }
+    _configureWindowsTexture = configureTexture;
+    return true;
+  }
+
+  Future<void> prepareWindowsOutput() async {
+    if (hasNativeSurface) return;
+    if (_textureBinding case final binding?) return binding;
+    final player = _player;
+    if (player == null || _disposed || _hdrRetired) return;
+    final native =
+        _canSelectSurface && player.getProperty('current-vo') == 'gpu-next';
+    if (native && _viewportOwner != null) {
+      await presentHdrIfSupported(foreground: true);
+    }
+    if (!hasNativeSurface) {
+      // No swapchain was created for this file. Avoid retrying the same
+      // unsupported configuration when confirmPresentation runs.
+      if (!native && !_hdrSource) {
+        _nativeMode = NativeVideoOutputMode.compatible;
+      }
+      await _ensureWindowsTexture();
+    }
+  }
+
+  Future<void> _ensureWindowsTexture() {
+    if (!windowsStart || _disposed || _hdrRetired || hasNativeSurface) {
+      return Future.value();
+    }
+    return _textureBinding ??= _createWindowsTexture();
+  }
+
+  Future<void> _createWindowsTexture() async {
+    final player = _player!;
+    final revision = _bindingRevision;
+    _frameReady.value = false;
+    if (player.getProperty('vo') != 'null') player.setProperty('vo', 'null');
+    for (final entry in _textureDefaults.entries) {
+      if (player.getProperty(entry.key) != entry.value) {
+        player.setProperty(entry.key, entry.value);
+      }
+    }
+    await _bindTexture(
+      player,
+      revision,
+      _decoding,
+      AndroidVideoOutputMode.renderedTexture,
+      _sourceGeneration,
+    );
+    if (_disposed || _hdrRetired || revision != _bindingRevision) return;
+    // The controller has now installed its render context. Attaching libmpv
+    // before this point can disable the selected video track on a paused file.
+    // A monitor change can be the first use of the texture, long after
+    // confirmSourceFrame. Keep the screenshot gate in sync with its mapping.
+    _textureColorMapped = _configureWindowsTexture?.call() ?? false;
+    player.setProperty('vo', 'libmpv');
+    if (player.getProperty('vid') == 'no') player.setProperty('vid', 'auto');
+  }
+
+  Future<void>? _restoringTexture;
+  bool get _preferLayer => _nativeMode != NativeVideoOutputMode.compatible;
+  // A view can attach before the first decoded frame supplies its metadata.
+  // Never promote an unknown HDR or Dolby source as SDR during a slow open.
+  bool get _canSelectSurface =>
+      _sourceIdentified && (_hdrSource || _preferLayer);
+  bool get usesNativePresentation =>
+      windowsStart ||
+      _hdrSource ||
+      _preferLayer ||
+      _hdr.value != null ||
+      _hdrAttempt != null ||
+      _restoringTexture != null;
   VideoEnhancements _requestedEnhancements = noVideoEnhancements;
   NativeVideoEnhancements? _enhancements;
   bool get _upscaling => appliedSuperResolution != SuperResolution.off;
@@ -275,7 +403,62 @@ final class MediaKitVideoOutput
   void setEnhancements(Object owner, VideoEnhancements value) {
     if (_disposed || !identical(owner, _viewportOwner)) return;
     _requestedEnhancements = value;
+    if (value != noVideoEnhancements &&
+        !_hdrSource &&
+        (_preferLayer || _restoringTexture != null)) {
+      unawaited(
+        _useTextureForSource().then((_) => _syncEnhancements()).catchError((
+          Object error,
+        ) {
+          debugPrint('Could not restore enhanced video: ${error.runtimeType}');
+        }),
+      );
+      return;
+    }
     _syncEnhancements();
+  }
+
+  // System PiP on iOS reads the texture, and SDR enhancement filters require
+  // the embedded renderer. Keep the demuxer, audio and current position.
+  Future<void> _useTextureForSource() async {
+    if (_restoringTexture case final restoring?) return restoring;
+    if (!_preferLayer || _hdrSource || _disposed || _hdrRetired) return;
+    _nativeMode = NativeVideoOutputMode.compatible;
+    _hdrDisplayTimer?.cancel();
+    _hdrDisplayTimer = null;
+    final generation = _sourceGeneration;
+    _restoringTexture = () async {
+      await _hdrAttempt;
+      final player = _player;
+      final output = _hdr.value;
+      if (_disposed ||
+          _hdrRetired ||
+          player == null ||
+          _sourceGeneration != generation ||
+          _hdrSource) {
+        return;
+      }
+      if (output == null) {
+        if (_sourceIdentified) await _ensureWindowsTexture();
+        return;
+      }
+      invalidateFrameExport();
+      _exportable.value = false;
+      try {
+        await output.restore(player);
+      } finally {
+        _hdr.value = null;
+        _appleLayerVisible.value = false;
+        _refreshReadiness?.call();
+        _updateExport();
+      }
+      await _ensureWindowsTexture();
+    }();
+    try {
+      await _restoringTexture;
+    } finally {
+      _restoringTexture = null;
+    }
   }
 
   Future<double?> _windowsRefreshRate() async {
@@ -298,6 +481,8 @@ final class MediaKitVideoOutput
         _sourceFrame?.isCompleted != true ||
         _live ||
         _preview ||
+        _restoringTexture != null ||
+        _hdr.value != null ||
         _hdrSource ||
         _androidGpuNext ||
         (Platform.isAndroid && _androidDriver != 'gpu')) {
@@ -332,8 +517,9 @@ final class MediaKitVideoOutput
   int? _viewId;
 
   bool get hasNativeSurface => _hdr.value?.verified == true;
-  bool get hasHdrOutput => hasNativeSurface && _hdr.value?.transfer != 'srgb';
-  bool get hasHdrSource => _hdrSource;
+  bool get hasHdrOutput =>
+      (_directHdr && _hdrSource && hasDirectLayer) ||
+      (hasNativeSurface && _hdr.value?.transfer != 'srgb');
 
   final _exportable = ValueNotifier(false);
   String? _androidDriver;
@@ -345,12 +531,13 @@ final class MediaKitVideoOutput
   ValueListenable<bool> get canExportFrame => _exportable;
 
   void _updateExport() {
-    if (_disposed) return;
+    if (_disposed || isSurfaceBenchmark) return;
     final size = _videoDimensions;
     final colorReady = _hdr.value != null
         ? hasNativeSurface
         : !_hdrSource ||
-              _appleTextureMapped ||
+              (_directHdr && hasDirectLayer) ||
+              _textureColorMapped ||
               _androidDriver == 'gpu' ||
               _androidDriver == 'gpu-next';
     _exportable.value =
@@ -376,7 +563,21 @@ final class MediaKitVideoOutput
     final binding = _bindingRevision;
     final revision = _exportRevision;
     final Uint8List? bytes;
-    if (!_hdrSource && _androidDriver == 'mediacodec_embed') {
+    if (_layered.value case final layer?) {
+      bytes = await layer.capture(size.width, size.height);
+    } else if (_hdr.value case final target?
+        when target.androidUnderlay && !_hdrDolby) {
+      final rendered = await AndroidLayeredVideo.captureRenderedHdr(
+        target.id,
+        size,
+      );
+      if (!identical(target, _hdr.value) ||
+          revision != _exportRevision ||
+          _disposed) {
+        return null;
+      }
+      bytes = rendered ?? await player.captureSdrFrame(hdrSource: true);
+    } else if (!_hdrSource && _androidDriver == 'mediacodec_embed') {
       bytes = await _viewportChannel.invokeMethod<Uint8List>(
         'BiliSail.CaptureFrame',
         {
@@ -402,6 +603,21 @@ final class MediaKitVideoOutput
 
   @override
   Future<ui.Image?>? captureNativeFrame() {
+    if (_layered.value case final layer?) {
+      final size = _videoDimensions;
+      if (size == null) return null;
+      final scale = math.min(
+        1.0,
+        math.min(1920 / size.width, 1080 / size.height),
+      );
+      return _retainedImage(
+        layer.capture(
+          math.max(1, (size.width * scale).round()),
+          math.max(1, (size.height * scale).round()),
+        ),
+        size,
+      );
+    }
     final hdr = _hdr.value;
     final player = _player;
     if (hdr == null || player == null) return null;
@@ -415,7 +631,14 @@ final class MediaKitVideoOutput
     // The SDK captures the decoded image before resizing. Bound that transient
     // allocation as well as the 1080p frame retained across the source change.
     if (size.width * size.height > 4096 * 2304) return null;
-    final bytes = await player.screenshot();
+    return _retainedImage(player.screenshot(), size);
+  }
+
+  Future<ui.Image?> _retainedImage(
+    Future<Uint8List?> capture,
+    VideoDimensions size,
+  ) async {
+    final bytes = await capture;
     if (bytes == null || _disposed) return null;
     final scale = math.min(
       1.0,
@@ -450,12 +673,24 @@ final class MediaKitVideoOutput
     );
     final matrix = player.getProperty('video-params/colormatrix');
     _hdrProfile = profile;
+    _sourceIdentified = true;
     _hdrSource = isNativeHdrSource(
       profile: profile,
       matrix: matrix,
       transfer: player.getProperty('video-params/gamma'),
       hdrHint: hinted,
     );
+    if (_directHdr && hasDirectLayer) {
+      if (!_hdrSource ||
+          profile.isNotEmpty ||
+          matrix == 'dolbyvision' ||
+          player.getProperty('video-params/primaries') != 'bt.2020' ||
+          player.getProperty('hwdec-current') != 'mediacodec' ||
+          !{'pq', 'hlg'}.contains(player.getProperty('video-params/gamma'))) {
+        throw StateError('Unconfirmed MediaCodec HDR input');
+      }
+      return;
+    }
     _selectingHdr = _hdrSource && !_hdrDisplay.initialized;
     _updateExport();
     _hdrDolby = profile == '5' || profile == '8' || matrix == 'dolbyvision';
@@ -472,10 +707,18 @@ final class MediaKitVideoOutput
   }
 
   Future<void> presentHdrIfSupported({bool foreground = false}) async {
-    if (!_hdrSource || _hdrRetired) return;
+    if (!_canSelectSurface || _hdrRetired || _directHdr) return;
     // Paused preloads do not request a mode change until presentation.
     if (foreground) _presenting = true;
+    // A background open cannot attach a visual without a viewport. Its
+    // texture remains usable until the destination surface is attached.
+    if (windowsStart && _viewportOwner == null) {
+      _selectingHdr = false;
+      _refreshReadiness?.call();
+      return;
+    }
     if (Platform.isWindows &&
+        _hdrSource &&
         _autoSwitchSystemHdr &&
         _presenting &&
         !_preview) {
@@ -492,7 +735,12 @@ final class MediaKitVideoOutput
   }
 
   void _watchHdrDisplay() {
-    if (!_hdrSource || _viewportOwner == null || _hdrRetired) return;
+    if (!_canSelectSurface ||
+        _viewportOwner == null ||
+        _hdrRetired ||
+        _directHdr) {
+      return;
+    }
     // Moving a window to a display with the same scale, or changing Windows
     // HDR while paused, need not generate a Flutter layout/metrics change.
     _hdrDisplayTimer ??= Timer.periodic(const Duration(seconds: 2), (_) {
@@ -506,11 +754,34 @@ final class MediaKitVideoOutput
 
   Future<void> _refreshHdrDisplay({bool poll = false}) {
     final running = _hdrAttempt;
-    if (running != null) return running;
-    return _hdrAttempt = _selectHdrDisplay(poll: poll).whenComplete(() {
+    if (running != null) {
+      // A view change invalidates the previous attempt. Bind the new host
+      // immediately after cleanup, even if a paused video emits no more frames.
+      if (!poll) _refreshAfterAttempt = true;
+      return running;
+    }
+    return _hdrAttempt = _refreshPendingDisplay(poll).whenComplete(() {
       _hdrAttempt = null;
       _updateExport();
     });
+  }
+
+  Future<void> _refreshPendingDisplay(bool poll) async {
+    do {
+      _refreshAfterAttempt = false;
+      await _selectHdrDisplay(poll: poll);
+      poll = false;
+    } while (_refreshAfterAttempt &&
+        _canSelectSurface &&
+        !_disposed &&
+        !_hdrRetired);
+    if (!windowsStart || _disposed || _hdrRetired) return;
+    if (hasNativeSurface) {
+      if (_sourceFrame?.isCompleted == true) _frameReady.value = true;
+    } else {
+      await _ensureWindowsTexture();
+      if (!_disposed && !_hdrRetired) _refreshReadiness?.call();
+    }
   }
 
   Future<void> _selectHdrDisplay({required bool poll}) async {
@@ -523,7 +794,7 @@ final class MediaKitVideoOutput
     bool current() =>
         !_hdrRetired &&
         !_disposed &&
-        _hdrSource &&
+        _canSelectSurface &&
         _sourceGeneration == generation &&
         identical(player, _player) &&
         identical(windowsHdr, _windowsHdr) &&
@@ -538,11 +809,20 @@ final class MediaKitVideoOutput
                   _ => false,
                 }));
     if (player == null || view == null || !current()) return;
-    final transfer = windowsHdr != null
+    final transfer = !_hdrSource
+        ? await NativeHdrOutput.supportedTransfer(
+            view,
+            sourceTransfer: 'srgb',
+            layered: true,
+          )
+        : windowsHdr != null
         ? await windowsHdr.request(view, current)
         : await NativeHdrOutput.supportedTransfer(
             view,
-            sourceTransfer: Platform.isLinux && !_hdrDolby
+            sourceTransfer:
+                (Platform.isLinux ||
+                        (Platform.isAndroid && _preferAndroidUnderlay)) &&
+                    !_hdrDolby
                 ? player.getProperty('video-params/gamma')
                 : null,
           );
@@ -551,13 +831,24 @@ final class MediaKitVideoOutput
     if (!_hdrDisplay.shouldSelect(
       view: view,
       transfer: transfer,
-      activeTransfer: old?.transfer,
+      // Apple's EDR surface can present an HLG sample buffer directly on
+      // a PQ-capable display. Do not replace that successful negotiation.
+      activeTransfer:
+          usesAppleMetalOutput &&
+              old?.direct == true &&
+              old?.transfer == 'hlg' &&
+              transfer == 'pq'
+          ? transfer
+          : old?.transfer,
       visiblePoll: poll,
     )) {
-      if (!Platform.isLinux || old == null || await old.stillPresented()) {
+      if (old == null ||
+          (!Platform.isLinux && !old.layered) ||
+          await old.stillPresented()) {
         return;
       }
       if (!current()) return;
+      _directFailed = old.direct || _directFailed;
     }
     final size = nativeVideoSurfaceDimensions(player.getProperty) ?? dimensions;
     if (size == null || size.width < 2 || size.height < 2) {
@@ -568,23 +859,62 @@ final class MediaKitVideoOutput
     if (old != null || transfer != null) {
       invalidateFrameExport();
       _exportable.value = false;
-      if (usesPresentationFeedback) _frameReady.value = false;
+      if (usesPresentationFeedback || windowsStart) _frameReady.value = false;
     }
+    // A pure SDR composition swapchain belongs to mpv, not the Flutter
+    // view. Move just the visual when the transfer is unchanged. A registered
+    // video processor must always get a fresh device on the next attachment.
+    final moveGpuLayer =
+        windowsStart &&
+        !hasTexture &&
+        !_hdrSource &&
+        old != null &&
+        old.viewId != view &&
+        old.verified &&
+        !old.direct &&
+        old.transfer == transfer &&
+        old.dimensions == size;
     if (old != null) {
       try {
-        await old.restore(player);
+        if (moveGpuLayer) {
+          await old.release();
+        } else {
+          await old.restore(player);
+        }
       } finally {
         _hdr.value = null;
       }
     }
     if (transfer != null && current()) {
-      Future<NativeHdrOutput?> open(String targetTransfer) =>
-          NativeHdrOutput.tryOpen(
+      Future<NativeHdrOutput?> open(String targetTransfer) async {
+        final candidates = nativeLayerCandidates(
+          mode: _nativeMode,
+          apple: usesAppleMetalOutput,
+          hdr: _hdrSource,
+          dolby: _hdrDolby,
+          display: targetTransfer,
+          source: player.getProperty('video-params/gamma'),
+          primaries: player.getProperty('video-params/primaries'),
+          matrix: player.getProperty('video-params/colormatrix'),
+          allowDirect:
+              !_directFailed &&
+              _decoding == VideoDecodingMode.automatic &&
+              _hdrProfile.isEmpty &&
+              !player.getProperty('vf').contains('@bilisail_dovi:'),
+        );
+        for (final candidate in candidates) {
+          if (!current()) return null;
+          final output = await NativeHdrOutput.tryOpen(
             player,
             size,
             view,
-            targetTransfer,
+            candidate.transfer,
+            windowsStart: windowsStart && !hasTexture,
+            layered: candidate.layered,
+            direct: candidate.direct,
+            sdrSource: !_hdrSource,
             dolby: _hdrDolby,
+            preferAndroidUnderlay: _preferAndroidUnderlay,
             decoding: _decoding,
             profile: _hdrProfile,
             isCurrent: current,
@@ -594,7 +924,32 @@ final class MediaKitVideoOutput
             },
             showNegotiatedLayer: () => _appleLayerVisible.value = true,
           );
+          if (output != null) return output;
+          _hdr.value = null;
+          _appleLayerVisible.value = false;
+        }
+        return null;
+      }
+
       _hdr.value = await open(transfer);
+      if (moveGpuLayer &&
+          _hdr.value == null &&
+          current() &&
+          player.getProperty('current-vo') != 'gpu-next') {
+        // An invalidated device was detached by tryOpen. Give the destination
+        // its normal fresh-VO attempt before falling back to the texture.
+        _hdr.value = await open(transfer);
+      }
+      if (Platform.isAndroid &&
+          _preferAndroidUnderlay &&
+          transfer == 'hlg' &&
+          _hdr.value == null &&
+          current() &&
+          await NativeHdrOutput.supportedTransfer(view) == 'pq' &&
+          current()) {
+        // The panel may support HLG even when the Vulkan swapchain cannot.
+        _hdr.value = await open('pq');
+      }
       if (windowsHdr != null && _hdr.value == null && current()) {
         windowsHdr.fail();
       }
@@ -612,15 +967,15 @@ final class MediaKitVideoOutput
           configureAppleTextureColor(player);
         }
       } else {
-        _appleTextureMapped = false;
+        _textureColorMapped = false;
       }
       _refreshReadiness?.call();
     }
   }
 
   bool configureAppleTextureColor(mk.Player player, {String? codecHint}) {
-    if (_appleTextureMapped) return true;
-    return _appleTextureMapped = configureNativeVideoColor(
+    if (_textureColorMapped) return true;
+    return _textureColorMapped = configureNativeVideoColor(
       read: player.getProperty,
       write: player.setProperty,
       appleTexture: true,
@@ -635,6 +990,8 @@ final class MediaKitVideoOutput
     _hdrDisplayTimer?.cancel();
     try {
       await _hdrAttempt;
+      await _restoringTexture;
+      await _textureBinding;
     } on Object {
       // A failed promotion must not prevent releasing the native player.
     }
@@ -732,7 +1089,7 @@ final class MediaKitVideoOutput
   }
 
   Future<void> prepareAndroidSurface(String Function(String) read) async {
-    if (!Platform.isAndroid) return;
+    if (!Platform.isAndroid || isSurfaceBenchmark || hasDirectLayer) return;
     final player = _player;
     final revision = _bindingRevision;
     final dimensions = nativeVideoSurfaceDimensions(read);
@@ -787,6 +1144,8 @@ final class MediaKitVideoOutput
   }
 
   VideoDimensions? get dimensions {
+    if (hasDirectLayer) return _videoDimensions;
+    if (_benchmark case final benchmark?) return benchmark.size;
     if (_androidViewportSizer?.applied case final size?
         when _usesAndroidViewport) {
       return size;
@@ -799,6 +1158,8 @@ final class MediaKitVideoOutput
   }
 
   bool get hasVideoOutput {
+    if (windowsStart && hasNativeSurface) return _frameReady.value;
+    if (isSurfaceBenchmark || hasDirectLayer) return _frameReady.value;
     final size = dimensions;
     // A new controller publishes its placeholder texture before this source
     // decodes. A retained texture can also still contain the previous source.
@@ -810,6 +1171,12 @@ final class MediaKitVideoOutput
   }
 
   Future<void> waitForDecodedOutput() async {
+    if (windowsStart && hasNativeSurface) return;
+    if (_layered.value case final layer?) return layer.waitForBuffer();
+    if (_benchmark case final benchmark?) {
+      await benchmark.waitForBuffer();
+      return;
+    }
     final controller = _controller.value;
     if (controller == null) {
       throw StateError('No video output is bound.');
@@ -830,12 +1197,29 @@ final class MediaKitVideoOutput
     }
   }
 
+  // Windows layers can be attached without an SDK Video widget. Keep one
+  // playback owner across texture fallback, including concurrent windows.
+  StreamSubscription<bool>? _windowsPlaying;
+
+  void _syncWindowsWakeLock([bool? playing]) {
+    if (!Platform.isWindows) return;
+    VideoScreenWakeLock.instance.update(
+      this,
+      playing:
+          !_disposed &&
+          _viewportOwner != null &&
+          (playing ?? _player?.state.playing ?? false),
+    );
+  }
+
   int _bindingRevision = 0;
 
   Future<void> bindPlayer(
     mk.Player player, {
     required int generation,
     required VideoDecodingMode decoding,
+    String? androidDecoderMime,
+    bool directHdr = false,
     AndroidVideoOutputMode androidOutput =
         AndroidVideoOutputMode.renderedTexture,
   }) async {
@@ -843,25 +1227,94 @@ final class MediaKitVideoOutput
     _exportable.value = false;
     _androidDriver = null;
     _player = player;
+    if (Platform.isWindows) {
+      _windowsPlaying ??= player.stream.playing.listen(_syncWindowsWakeLock);
+      _syncWindowsWakeLock();
+    }
     _decoding = decoding;
     _sourceGeneration = generation;
     final revision = ++_bindingRevision;
+    if (windowsStart) {
+      _textureDefaults = {
+        for (final key in windowsLayerOptions(hdr: false).keys)
+          key: player.getProperty(key),
+      };
+      player.setProperty('vo', 'null');
+      // Mirror media_kit_video/windows/video_output.cc even when the texture
+      // controller is never constructed. Keep WASAPI as the master clock.
+      player.setProperty('video-sync', 'audio');
+      player.setProperty('video-timing-offset', '0');
+      player.setProperty(
+        'hwdec',
+        decoding == VideoDecodingMode.software ? 'no' : 'auto',
+      );
+      player.setProperty('vid', 'auto');
+      return;
+    }
+    if (Platform.isAndroid &&
+        !isSurfaceBenchmark &&
+        (directHdr || androidOutput == AndroidVideoOutputMode.layeredSurface) &&
+        androidDecoderMime != null &&
+        decoding == VideoDecodingMode.automatic &&
+        !_preview &&
+        !_live) {
+      final layer = _bindingLayer = AndroidLayeredVideo();
+      final bound = await layer.bind(
+        player.setPropertyAsync,
+        androidDecoderMime,
+        hdr: directHdr,
+      );
+      if (_disposed || revision != _bindingRevision || _bindingLayer != layer) {
+        return;
+      }
+      if (bound) {
+        _directHdr = directHdr;
+        _layered.value = layer;
+        return;
+      }
+      await releaseDirectLayer();
+      if (directHdr) throw StateError('Direct HDR surface unavailable');
+    }
+    if (_benchmark case final benchmark?) {
+      if (!Platform.isAndroid ||
+          decoding != VideoDecodingMode.automatic ||
+          androidOutput != AndroidVideoOutputMode.directTexture ||
+          _preview ||
+          _live) {
+        throw StateError('The benchmark requires Android direct SDR playback');
+      }
+      await benchmark.bind(player.setPropertyAsync);
+      return;
+    }
     _androidViewportSizer?.invalidate();
     _androidViewportSizer =
         Platform.isAndroid && limitAndroidOutputToViewport && !_androidGpuNext
         ? _createAndroidSizer(player, revision)
         : null;
+    await _bindTexture(player, revision, decoding, androidOutput, generation);
+  }
+
+  Future<void> _bindTexture(
+    mk.Player player,
+    int revision,
+    VideoDecodingMode decoding,
+    AndroidVideoOutputMode androidOutput,
+    int generation,
+  ) async {
     final existing = _controller.value;
+    final configuration = videoDecoderConfiguration(
+      isAndroid: Platform.isAndroid,
+      decoding: decoding,
+      androidOutput: androidOutput,
+      usesDolbyVisionRenderer: () => _androidGpuNext,
+    );
     final controller =
         existing ??
         mkv.VideoController(
           player,
-          configuration: videoDecoderConfiguration(
-            isAndroid: Platform.isAndroid,
-            decoding: decoding,
-            androidOutput: androidOutput,
-            usesDolbyVisionRenderer: () => _androidGpuNext,
-          ),
+          configuration: windowsStart
+              ? configuration.copyWith(vo: 'null')
+              : configuration,
         );
     WidgetsBinding.instance.ensureVisualUpdate();
     if (existing == null) {
@@ -933,6 +1386,7 @@ final class MediaKitVideoOutput
   void updateVideoDimensions(VideoDimensions? dimensions) {
     if (_videoDimensions == dimensions) return;
     _videoDimensions = dimensions;
+    if (dimensions != null) _layered.value?.dimensions.value = dimensions;
     _updateExport();
     _updateDecodedSize();
     _syncAndroidLiveSurface();
@@ -1012,31 +1466,49 @@ final class MediaKitVideoOutput
   }
 
   void confirmSourceFrame({
-    bool appleTextureMapped = false,
+    bool textureColorMapped = false,
     String? androidDriver,
   }) {
-    _appleTextureMapped = appleTextureMapped;
+    _textureColorMapped = textureColorMapped;
     _androidDriver = androidDriver;
+    if (isSurfaceBenchmark || hasDirectLayer) {
+      if (androidDriver != 'mediacodec_embed' || _hdrSource != _directHdr) {
+        throw StateError('Unexpected direct decoder output');
+      }
+      _frameReady.value = true;
+    }
     // The decoded size may already have changed during startup.
     _syncAndroidLiveSurface();
     _updateExport();
     final frame = _sourceFrame;
     if (frame != null && !frame.isCompleted) frame.complete();
+    if (windowsStart && hasNativeSurface) _frameReady.value = true;
     _syncEnhancements();
     if (usesPresentationFeedback && hasNativeSurface) _refreshReadiness?.call();
   }
 
-  void resetSource({bool preview = false, bool live = false}) {
+  void resetSource({
+    bool preview = false,
+    bool live = false,
+    bool preferAndroidUnderlay = false,
+    NativeVideoOutputMode nativeVideoOutput = NativeVideoOutputMode.compatible,
+  }) {
     _resetEnhancements();
     _windowsHdr?.release();
     _windowsHdr = null;
     _presenting = false;
     _preview = preview;
     _live = live;
+    _preferAndroidUnderlay = preferAndroidUnderlay;
+    _nativeMode = !Platform.isAndroid && !preview && !live
+        ? nativeVideoOutput
+        : NativeVideoOutputMode.compatible;
+    _directFailed = false;
     _androidDriver = null;
-    _appleTextureMapped = false;
+    _textureColorMapped = false;
     _hdrDolby = false;
     _hdrSource = false;
+    _sourceIdentified = false;
     _selectingHdr = false;
     _hdrDisplay = HdrDisplaySelection();
     _sourceFrame = Completer<void>();
@@ -1059,6 +1531,9 @@ final class MediaKitVideoOutput
     _sourceFrame = null;
     _exportable.value = false;
     _player = null;
+    unawaited(_windowsPlaying?.cancel());
+    _windowsPlaying = null;
+    _syncWindowsWakeLock();
     _videoDimensions = null;
     _androidGpuNext = false;
     _androidSurfaceSize = Future.value();
@@ -1079,17 +1554,27 @@ final class MediaKitVideoOutput
     _exportable.dispose();
     _appleLayerVisible.dispose();
     _hdr.dispose();
+    _layered.dispose();
     _controller.dispose();
   }
 
   @override
-  Widget buildVideoSurface() => ValueListenableBuilder<mkv.VideoController?>(
+  Widget buildVideoSurface() {
+    if (_benchmark case final benchmark?) return benchmark.build();
+    if (!Platform.isAndroid) return _buildPlayerSurface();
+    return ValueListenableBuilder<AndroidLayeredVideo?>(
+      valueListenable: _layered,
+      builder: (_, layer, _) => layer?.build() ?? _buildPlayerSurface(),
+    );
+  }
+
+  Widget _buildPlayerSurface() => ValueListenableBuilder<mkv.VideoController?>(
     valueListenable: _controller,
     builder: (context, controller, _) {
       final view = View.of(context).viewId;
       if (view != _viewId) {
         _viewId = view;
-        if (_hdrSource && !_selectingHdr && !_hdrRetired) {
+        if (_canSelectSurface && !_selectingHdr && !_hdrRetired) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (_viewId == view && !_hdrRetired && !_disposed) {
               unawaited(presentHdrIfSupported());
@@ -1097,7 +1582,7 @@ final class MediaKitVideoOutput
           });
         }
       }
-      return controller == null
+      return controller == null && !Platform.isWindows
           ? const ColoredBox(color: Color(0xFF000000))
           // The backend is a visual layer. Its built-in InteractiveViewer must
           // not consume wheel signals or gestures owned by the host controls.
@@ -1106,6 +1591,20 @@ final class MediaKitVideoOutput
               child: ValueListenableBuilder<NativeHdrOutput?>(
                 valueListenable: _hdr,
                 builder: (_, hdr, texture) {
+                  if (_preferLayer &&
+                      !Platform.isWindows &&
+                      !_hdrSource &&
+                      !VideoScreenWakeLock.managedBySurface) {
+                    // Retain the SDK's desktop wake-lock owner, but never
+                    // composite its texture underneath an active video plane.
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Offstage(offstage: hdr != null, child: texture),
+                        if (hdr != null && hdr.viewId == view) hdr.build(),
+                      ],
+                    );
+                  }
                   if (hdr == null) return texture!;
                   // A new window may be built before its native plane is bound.
                   if (hdr.viewId != view) {
@@ -1113,22 +1612,9 @@ final class MediaKitVideoOutput
                   }
                   return hdr.build();
                 },
-                child: IgnorePointer(
-                  child: mkv.Video(
-                    // VideoState subscribes to its initial player's dimensions. A
-                    // same-frame clear/rebind must not retain the old subscriptions.
-                    key: ObjectKey(controller),
-                    controller: controller,
-                    controls: mkv.NoVideoControls,
-                    // On mobile the shared surface owns the screen lock for
-                    // every backend and follows foreground visibility.
-                    wakelock: !MobileScreenWakeLock.isSupported,
-                    // PlaybackSession owns lifecycle and the user's pause intent.
-                    // The old surface may still be mounted while switching to audio.
-                    pauseUponEnteringBackgroundMode: false,
-                    resumeUponEnteringForegroundMode: false,
-                  ),
-                ),
+                child: controller == null
+                    ? const ColoredBox(color: Color(0xff000000))
+                    : _buildTexture(controller),
               ),
               builder: (_, ready, child) => usesPresentationFeedback
                   ? ValueListenableBuilder<bool>(
@@ -1158,6 +1644,32 @@ final class MediaKitVideoOutput
     },
   );
 
+  Widget _buildTexture(mkv.VideoController controller) => IgnorePointer(
+    // Keep the black viewport and its clip fixed when shifting the picture.
+    child: ColoredBox(
+      color: const Color(0xff000000),
+      child: ClipRect(
+        child: PixelAlignedVideo(
+          // A custom Android buffer can differ from the SDK's rect.
+          textureSize: () =>
+              _usesAndroidViewport ? null : controller.rect.value?.size,
+          child: mkv.Video(
+            // VideoState subscribes to the initial player's dimensions.
+            key: ObjectKey(controller),
+            controller: controller,
+            controls: mkv.NoVideoControls,
+            fill: const Color(0x00000000),
+            wakelock:
+                !Platform.isWindows && !VideoScreenWakeLock.managedBySurface,
+            // PlaybackSession owns lifecycle and the user's pause intent.
+            pauseUponEnteringBackgroundMode: false,
+            resumeUponEnteringForegroundMode: false,
+          ),
+        ),
+      ),
+    ),
+  );
+
   @override
   void attach(Object owner) {
     if ((!Platform.isWindows &&
@@ -1169,6 +1681,7 @@ final class MediaKitVideoOutput
     }
     if (!identical(_viewportOwner, owner)) _hdrDisplay.reattach();
     _viewportOwner = owner;
+    _syncWindowsWakeLock();
     _watchHdrDisplay();
     _viewportLayout = null;
     _viewportShrinkTimer?.cancel();
@@ -1243,6 +1756,7 @@ final class MediaKitVideoOutput
     _requestedEnhancements = noVideoEnhancements;
     _resetEnhancements();
     _viewportOwner = null;
+    _syncWindowsWakeLock();
     _autoSwitchSystemHdr = false;
     _windowsHdr?.release();
     _windowsHdr = null;

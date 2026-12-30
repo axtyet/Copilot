@@ -366,11 +366,27 @@ void StageManager::SetLarge(Flight& f)
     f.largeKey = f.key + L"|L";
 }
 
+void StageManager::CompactParkedPicture(HWND window)
+{
+    const auto it = pictures_.find(window);
+    if (it == pictures_.end())
+        return;
+    // The flight can start with the original immediately. Compact parked
+    // pictures behind pending captures on the existing snapshot worker.
+    const Picture& p = it->second;
+    if (p.large && !p.shrinkingGen && p.large->image.ByteSize() >= 1024 * 1024)
+        snapshots_.RequestShrink(window, p.gen, p.large, kLargeMax);
+}
+
 void StageManager::PutDown(HWND window, bool fly)
 {
     auto it = parked_.find(window);
-    if (it == parked_.end() || it->second.down)
+    if (it == parked_.end())
         return;
+    if (fly)
+        CompactParkedPicture(window);
+    if (it->second.down)
+        return; // the picture arrived after the minimize timeout
     it->second.down = true;
     it->second.since = GetTickCount64();
     std::erase_if(flights_, [&](const Flight& f) { return f.window == window; });
@@ -471,6 +487,7 @@ bool StageManager::CollectAdoptedForTask(const TaskItem& t, ULONGLONG now, std::
         else if (WINDOWPLACEMENT wp{sizeof(wp)}; GetWindowPlacement(h, &wp))
             p.frame = wp.rcNormalPosition;
         parked_[h] = p;
+        CompactParkedPicture(h);
         SetTransitions(h, !HasPicture(h)); // picked in the strip, its picture flies back: no zoom of its own
         flyIn.push_back(h);
     }
@@ -957,17 +974,25 @@ void StageManager::PruneRestoring(ULONGLONG now)
 void StageManager::ApplyShrinkResult(const WindowSnapshots::Result& r)
 {
     auto it = pictures_.find(r.window);
-    if (it == pictures_.end())
+    if (it == pictures_.end() || it->second.gen != r.shrinkGen)
         return;
-    if (it->second.gen == r.shrinkGen && r.large.ok && Flying(r.window))
-        shrinkAfterFlight_ = true;
-    if (it->second.gen == r.shrinkGen && r.large.ok && !Flying(r.window)) {
-        it->second.large = std::make_shared<const WindowPicture>(r.large);
-        it->second.shrinkingGen = 0;
-        flight_.ForgetImage(L"stage|w|" + std::to_wstring(reinterpret_cast<uintptr_t>(r.window)) + L"|" + std::to_wstring(it->second.gen) + L"|L");
-    } else if (it->second.shrinkingGen == r.shrinkGen) {
-        it->second.shrinkingGen = 0;
+    // Same-size replacements preserve every pixel and the existing upload.
+    // An active flight owns its own reference until it lands.
+    auto& current = it->second;
+    if (r.large.ok && current.large && current.large->width == r.large.width && current.large->height == r.large.height) {
+        if (r.large.rows)
+            current.large = std::make_shared<const WindowPicture>(r.large);
+        return;
     }
+    current.shrinkingGen = 0;
+    if (!r.large.ok)
+        return;
+    if (Flying(r.window)) {
+        shrinkAfterFlight_ = true;
+        return;
+    }
+    current.large = std::make_shared<const WindowPicture>(r.large);
+    flight_.ForgetImage(L"stage|w|" + std::to_wstring(reinterpret_cast<uintptr_t>(r.window)) + L"|" + std::to_wstring(current.gen) + L"|L");
 }
 
 void StageManager::ScheduleOldLargeShrinks()
@@ -993,6 +1018,7 @@ void StageManager::ScheduleOldLargeShrinks()
 
 void StageManager::PictureTaken()
 {
+    bool changed = false;
     for (WindowSnapshots::Result& r : snapshots_.Take()) {
         if (r.shrinkGen != 0) {
             ApplyShrinkResult(r);
@@ -1000,6 +1026,7 @@ void StageManager::PictureTaken()
         }
         if (!Active() || !IsWindow(r.window))
             continue;
+        changed = true;
         if (parked_.contains(r.window))
             Log(L"stage: picture of %p %s", r.window,
                 r.picture.ok ? (std::to_wstring(r.picture.width) + L"x" + std::to_wstring(r.picture.height)).c_str() : L"(none)");
@@ -1029,7 +1056,8 @@ void StageManager::PictureTaken()
         ScheduleOldLargeShrinks();
         PutDown(r.window, true);
     }
-    surface_.Invalidate();
+    if (changed)
+        surface_.Invalidate();
 }
 
 } // namespace atrium

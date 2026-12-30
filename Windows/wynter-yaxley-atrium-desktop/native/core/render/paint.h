@@ -9,6 +9,10 @@
 
 #include <optional>
 
+namespace atrium {
+class BarText;
+}
+
 namespace atrium::kit {
 
 // `c` with its opacity scaled by `a` (a fade's progress, never a design value).
@@ -23,6 +27,6 @@ constexpr D2D1_COLOR_F PairColor(design::ColorPair p, bool light) { return Argb(
 D2D1_RECT_F BadgeRect(D2D1_RECT_F iconArea, float width, float height, std::optional<D2D1_RECT_F> bounds = std::nullopt);
 // D2D-only count badge for renderers without a Canvas (bar_painter): all coordinates in px.
 void DrawCountBadge(ID2D1DeviceContext* d2d, IDWriteFactory* dwrite, IDWriteTextFormat* format, ID2D1SolidColorBrush* brush, D2D1_RECT_F iconArea,
-                    float iconSize, float scale, int count, D2D1_COLOR_F fill, float opacity, D2D1_RECT_F bounds);
+                    float iconSize, float scale, int count, D2D1_COLOR_F fill, float opacity, D2D1_RECT_F bounds, BarText& labels);
 
 } // namespace atrium::kit

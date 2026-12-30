@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertDialog, Button } from "@heroui/react";
 import { CheckCircle2, Copy, TriangleAlert } from "lucide-react";
@@ -8,15 +7,12 @@ import { describeRefreshError } from "@/lib/refresh-error";
 import { useRefreshReportStore } from "@/stores/refresh-report-store";
 
 /**
- * 刷新结果弹框（用户 11-8）。
+ * 刷新结果弹框（用户 11-8；issue #31 收敛）。
  *
- * 口径按用户原话：
- *   - 告知一共更新了多少条；**点「查看详情」放明细**（哪个订阅新增/更新了多少条、带图标），
- *     点了就**手动关闭**；**没点则 3 秒自动关**；
- *   - 失败要给原因、**能复制**，而且**必须手动关闭**（不让错误一闪而过）。
+ * 现在只在用户**主动要看**时打开（失败 Toast 点击 / 刷新按钮 Tooltip 的「查看完整报告」），
+ * 不再自动弹出抢注意力，因此也去掉「没展开详情 3 秒自动关」：由用户手动关闭。
+ * 失败列表给原因、能复制；多源时点「查看详情」看逐订阅明细。
  */
-const AUTO_CLOSE_MS = 3000;
-
 export function RefreshReportDialog() {
   const { t } = useTranslation();
   const report = useRefreshReportStore((state) => state.report);
@@ -25,13 +21,6 @@ export function RefreshReportDialog() {
   const toggleDetails = useRefreshReportStore((state) => state.toggleDetails);
 
   const failed = (report?.failures.length ?? 0) > 0;
-
-  useEffect(() => {
-    // 失败、或用户已经展开详情 → 不自动关（用户要能看完 / 复制）
-    if (!report || failed || detailsOpen) return;
-    const timer = setTimeout(close, AUTO_CLOSE_MS);
-    return () => clearTimeout(timer);
-  }, [report, failed, detailsOpen, close]);
 
   if (!report) return null;
 

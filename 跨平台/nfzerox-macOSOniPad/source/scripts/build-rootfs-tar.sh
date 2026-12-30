@@ -24,7 +24,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 
 VOLUME_LAYOUT="${MACOSONIPAD_VOLUME_LAYOUT:-split}"
 CRYPTEX_MODE="${MACOSONIPAD_CRYPTEX:-native}"
-OUT_TAR="${1:-$SCRATCH_DIR/${RELEASE_PROFILE}-${MAC_BUILD}-ipad.tar}"
+OUT_TAR="${1:-${ROOTFS_TAR:-$SCRATCH_DIR/${RELEASE_PROFILE}-${MAC_BUILD}-ipad.tar}}"
 IMG="${STAGE_IMG_DIR:-$SCRATCH_DIR}/.tmp_full_stage_$$.sparseimage"
 MNT="/tmp/macosonipad_full_stage_mnt_$$"
 mkdir -p "$MNT" "$(dirname "$OUT_TAR")"

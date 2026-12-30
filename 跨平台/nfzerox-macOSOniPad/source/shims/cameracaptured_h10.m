@@ -104,51 +104,123 @@ static void flashlight_init(void) {
     });
 }
 
-static os_unfair_lock g_rot_lock = OS_UNFAIR_LOCK_INIT;
-static VTPixelRotationSessionRef g_rot_sess = NULL;
-static CVPixelBufferPoolRef g_rot_pool = NULL;
-static size_t g_rot_w = 0, g_rot_h = 0;
-static OSType g_rot_fmt = 0;
+/* Picture correction.
+ * With the iPad held landscape, front camera on the left, the rear sensor is upright and the front sensor upside
+ * down; every other way of holding it needs quarter turns, so follow the orientation published by ipad_rotated.
+ * Photo Booth mirrors every camera left-right, because a Mac only has a front camera. Mirror the rear cameras once
+ * more for it: text and movement, and the photos it saves, are then the right way round. */
+#define kNotifyNameOrientation "com.macosonipad.orientation"
+/* Clockwise quarter turns by orientation: 0 portrait, 1 portrait upside down, 2 landscape with the front camera on
+ * the right, 3 landscape with the front camera on the left */
+static const int kRearTurns[4]  = { 1, 3, 2, 0 };
+static const int kFrontTurns[4] = { 1, 3, 0, 2 };
+static _Atomic int g_orientation = 3;
 
-static CMSampleBufferRef rotate_sb_180(CMSampleBufferRef sb) {
-    CVPixelBufferRef src = CMSampleBufferGetImageBuffer(sb);
-    if (!src) return NULL;
-    size_t w = CVPixelBufferGetWidth(src);
-    size_t h = CVPixelBufferGetHeight(src);
-    OSType fmt = CVPixelBufferGetPixelFormatType(src);
-    os_unfair_lock_lock(&g_rot_lock);
-    if (!g_rot_sess) {
-        if (VTPixelRotationSessionCreate(kCFAllocatorDefault, &g_rot_sess) != noErr) {
-            os_unfair_lock_unlock(&g_rot_lock);
-            return NULL;
-        }
-        VTSessionSetProperty(g_rot_sess, kVTPixelRotationPropertyKey_Rotation, kVTRotation_180);
+typedef struct {
+    CVPixelBufferPoolRef pool;
+    size_t w, h;
+    OSType fmt;
+} FixPool;
+static os_unfair_lock g_fix_lock = OS_UNFAIR_LOCK_INIT;
+static VTPixelRotationSessionRef g_rot_sess = NULL;
+static VTPixelTransferSessionRef g_trim_sess = NULL;
+static int g_rot_turns = -1;
+static int g_rot_mirror = -1;
+static FixPool g_fix_pool;  /* frame size */
+static FixPool g_turn_pool; /* sides swapped, only for quarter turns */
+
+static void read_orientation(int tok) {
+    uint64_t st = 0;
+    if (notify_get_state(tok, &st) == NOTIFY_STATUS_OK && (st & 0x100ULL)) {
+        atomic_store(&g_orientation, (int)(st & 3));
     }
-    if (!g_rot_pool || w != g_rot_w || h != g_rot_h || fmt != g_rot_fmt) {
-        if (g_rot_pool) { CVPixelBufferPoolRelease(g_rot_pool); g_rot_pool = NULL; }
+}
+
+static void orientation_init(void) {
+    static int tok = -1;
+    if (notify_register_dispatch(kNotifyNameOrientation, &tok, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+                                 ^(int t) { read_orientation(t); }) == NOTIFY_STATUS_OK) {
+        read_orientation(tok);
+    }
+}
+
+static CVPixelBufferRef pool_buffer(FixPool *p, size_t w, size_t h, OSType fmt) {
+    if (!p->pool || w != p->w || h != p->h || fmt != p->fmt) {
+        if (p->pool) { CVPixelBufferPoolRelease(p->pool); p->pool = NULL; }
         NSDictionary *attrs = @{
             (id)kCVPixelBufferPixelFormatTypeKey: @(fmt),
             (id)kCVPixelBufferWidthKey: @(w),
             (id)kCVPixelBufferHeightKey: @(h),
             (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
         };
-        if (CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL, (__bridge CFDictionaryRef)attrs, &g_rot_pool) != kCVReturnSuccess) {
-            os_unfair_lock_unlock(&g_rot_lock);
+        CVReturn rv = CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL, (__bridge CFDictionaryRef)attrs, &p->pool);
+        if (rv != kCVReturnSuccess) {
+            p->pool = NULL;
             return NULL;
         }
-        g_rot_w = w; g_rot_h = h; g_rot_fmt = fmt;
+        p->w = w; p->h = h; p->fmt = fmt;
     }
-    CVPixelBufferRef dst = NULL;
-    if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, g_rot_pool, &dst) != kCVReturnSuccess || !dst) {
-        os_unfair_lock_unlock(&g_rot_lock);
-        return NULL;
+    CVPixelBufferRef buf = NULL;
+    return CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, p->pool, &buf) == kCVReturnSuccess ? buf : NULL;
+}
+
+/* Turn clockwise, then mirror left-right. A quarter turn keeps the frame size: the upright picture fills it and is
+ * cropped at the top and bottom. */
+static CVPixelBufferRef copy_fixed_picture(CVPixelBufferRef src, int turns, bool mirror) {
+    const CFStringRef rotation[4] = { kVTRotation_0, kVTRotation_CW90, kVTRotation_180, kVTRotation_CCW90 };
+    size_t w = CVPixelBufferGetWidth(src);
+    size_t h = CVPixelBufferGetHeight(src);
+    OSType fmt = CVPixelBufferGetPixelFormatType(src);
+    bool quarter = (turns & 1) != 0;
+    CVPixelBufferRef dst = NULL, turned = NULL;
+    OSStatus st = -1;
+    os_unfair_lock_lock(&g_fix_lock);
+    if (!g_rot_sess) VTPixelRotationSessionCreate(kCFAllocatorDefault, &g_rot_sess);
+    if (quarter && !g_trim_sess && VTPixelTransferSessionCreate(kCFAllocatorDefault, &g_trim_sess) == noErr) {
+        VTSessionSetProperty(g_trim_sess, kVTPixelTransferPropertyKey_ScalingMode, kVTScalingMode_Trim);
     }
-    OSStatus st = VTPixelRotationSessionRotateImage(g_rot_sess, src, dst);
-    os_unfair_lock_unlock(&g_rot_lock);
-    if (st != noErr) {
+    if (g_rot_sess && (!quarter || g_trim_sess)) {
+        if (turns != g_rot_turns || mirror != g_rot_mirror) {
+            VTSessionSetProperty(g_rot_sess, kVTPixelRotationPropertyKey_Rotation, rotation[turns]);
+            VTSessionSetProperty(g_rot_sess, kVTPixelRotationPropertyKey_FlipHorizontalOrientation,
+                                 mirror ? kCFBooleanTrue : kCFBooleanFalse);
+            g_rot_turns = turns;
+            g_rot_mirror = mirror;
+        }
+        dst = pool_buffer(&g_fix_pool, w, h, fmt);
+        if (dst && quarter) {
+            turned = pool_buffer(&g_turn_pool, h, w, fmt);
+            if (turned) st = VTPixelRotationSessionRotateImage(g_rot_sess, src, turned);
+            if (st == noErr) st = VTPixelTransferSessionTransferImage(g_trim_sess, turned, dst);
+        } else if (dst) {
+            st = VTPixelRotationSessionRotateImage(g_rot_sess, src, dst);
+        }
+    }
+    os_unfair_lock_unlock(&g_fix_lock);
+    if (turned) CVPixelBufferRelease(turned);
+    if (st != noErr && dst) {
         CVPixelBufferRelease(dst);
-        return NULL;
+        dst = NULL;
     }
+    return dst;
+}
+
+static bool only_photo_booth_watches(id stream) {
+    SEL sel = sel_registerName("streamingClients");
+    if (![stream respondsToSelector:sel]) return false;
+    NSArray *clients = ((id (*)(id, SEL))objc_msgSend)(stream, sel);
+    for (id c in clients) {
+        NSString *who = ((id (*)(id, SEL))objc_msgSend)(c, sel_registerName("signingID"));
+        if (![who isEqualToString:@"com.apple.PhotoBooth"]) return false;
+    }
+    return clients.count > 0;
+}
+
+static CMSampleBufferRef copy_fixed_sb(CMSampleBufferRef sb, int turns, bool mirror) {
+    CVPixelBufferRef src = CMSampleBufferGetImageBuffer(sb);
+    if (!src) return NULL;
+    CVPixelBufferRef dst = copy_fixed_picture(src, turns, mirror);
+    if (!dst) return NULL;
     CMVideoFormatDescriptionRef fdesc = NULL;
     if (CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, dst, &fdesc) != noErr || !fdesc) {
         CVPixelBufferRelease(dst);
@@ -470,12 +542,24 @@ static void hook_send_sb(id self, SEL _cmd, void *sb) {
             fflush(stderr);
         }
     }
-    if (self == g_front_stream && sb) {
-        CMSampleBufferRef rot = rotate_sb_180((CMSampleBufferRef)sb);
-        if (rot) {
-            orig_send_sb(self, _cmd, rot);
-            CFRelease(rot);
-            return;
+    if (sb) {
+        bool front = (self == g_front_stream);
+        int turns = (front ? kFrontTurns : kRearTurns)[atomic_load(&g_orientation)];
+        bool mirror = !front && only_photo_booth_watches(self);
+        static _Atomic int last[2] = { -1, -1 };
+        int now = turns * 2 + mirror;
+        if (atomic_exchange(&last[front], now) != now) {
+            fprintf(stderr, "[cameracaptured_h10] picture of the %s camera: %d quarter turn(s)%s\n",
+                    front ? "front" : "rear", turns, mirror ? ", mirrored for Photo Booth" : "");
+            fflush(stderr);
+        }
+        if (now) {
+            CMSampleBufferRef fixed = copy_fixed_sb((CMSampleBufferRef)sb, turns, mirror);
+            if (fixed) {
+                orig_send_sb(self, _cmd, fixed);
+                CFRelease(fixed);
+                return;
+            }
         }
     }
     orig_send_sb(self, _cmd, sb);
@@ -753,6 +837,7 @@ int main(void) {
             }
         }
         (void)q;
+        orientation_init();
         flashlight_init();
         signal(SIGTERM, SIG_IGN);
         signal(SIGINT, SIG_IGN);

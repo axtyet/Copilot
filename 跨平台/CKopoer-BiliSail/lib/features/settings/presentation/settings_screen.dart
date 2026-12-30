@@ -42,6 +42,7 @@ import 'app_icon_settings.dart';
 import 'app_update_host.dart';
 import 'update_download_panel.dart';
 import 'cdn_settings_tile.dart';
+import 'home_tab_settings.dart';
 import 'keyword_filter_tile.dart';
 import 'log_export_button.dart';
 import 'playback_cache_settings_tile.dart';
@@ -948,7 +949,7 @@ final class _SettingsCategoryPageState
         '长期保留 SC（醒目留言）',
         s.keepLiveSuperChats,
         controller.setKeepLiveSuperChats,
-        '本次观看期间，SC 到期后仍可查看，最多保留最近 100 条。已撤回的留言会移除。',
+        '本次观看期间，SC 到期后从聊天顶部消失，仍可在 SC 页查看最近 100 条。已撤回的留言会移除。',
       ),
     ]),
   ];
@@ -1221,12 +1222,6 @@ final class _SettingsCategoryPageState
         '自动模式根据窗口宽度切换底栏和侧边栏；也可固定使用底栏或侧边栏。',
         style: TextStyle(fontSize: 12),
       ),
-      _toggle(
-        '显示精选入口',
-        s.showFeaturedNavigation,
-        controller.setShowFeaturedNavigation,
-        '在底栏和侧边栏显示精选入口。',
-      ),
       _choices('侧栏样式', s.sidebarStyle, const {
         SidebarStyle.automatic: '随窗口宽度',
         SidebarStyle.expanded: '完整侧栏',
@@ -1242,14 +1237,23 @@ final class _SettingsCategoryPageState
       }, controller.setWideTabAlignment),
 
       _breakpoint(s, controller, LayoutBreakpoint.navigation),
-      _choices('动态页默认标签', s.defaultDynamicTab, const {
-        DynamicPageTab.dynamic: '动态',
-        DynamicPageTab.videoDynamic: '视频动态',
-      }, controller.setDefaultDynamicTab),
-      const Text(
-        '首次进入动态页时打开所选标签，本次运行内保留手动切换；修改此设置后，下次进入动态页生效。',
-        style: TextStyle(fontSize: 12),
+    ]),
+    SettingsGroup('首页标签管理', [
+      HomeTabSettings(
+        hidden: s.hiddenHomeTabs,
+        order: s.homeTabOrder,
+        onChanged: (changes) => _save(() => controller.setHomeTabs(changes)),
       ),
+      if (!s.hiddenHomeTabs.contains(HomeTab.videoDynamic)) ...[
+        _choices('动态页默认标签', s.defaultDynamicTab, const {
+          DynamicPageTab.dynamic: '动态',
+          DynamicPageTab.videoDynamic: '视频动态',
+        }, controller.setDefaultDynamicTab),
+        const Text(
+          '首次进入动态页时打开所选标签，本次运行内保留手动切换。修改此设置后，下次进入动态页生效。',
+          style: TextStyle(fontSize: 12),
+        ),
+      ],
     ]),
     SettingsGroup('卡片布局', [
       for (final (group, label, description) in const [
@@ -1475,8 +1479,9 @@ final class _SettingsCategoryPageState
           'Android 视频输出',
           s.androidVideoOutput,
           const {
-            AndroidVideoOutputPreference.renderedTexture: '兼容渲染（默认）',
+            AndroidVideoOutputPreference.renderedTexture: '兼容渲染',
             AndroidVideoOutputPreference.directTexture: '解码直出纹理（实验）',
+            AndroidVideoOutputPreference.layeredSurface: '原生独立分层（默认）',
           },
           controller.setAndroidVideoOutput,
           enabled: s.videoDecoding == VideoDecodingPreference.automatic,
@@ -1484,7 +1489,27 @@ final class _SettingsCategoryPageState
         Text(
           s.videoDecoding == VideoDecodingPreference.software
               ? '软件解码使用兼容渲染；切回硬件解码后恢复已保存的输出偏好。'
+              : s.androidVideoOutput ==
+                    AndroidVideoOutputPreference.layeredSurface
+              ? '下次打开视频时生效。Android 11 及以上支持点播视频与弹幕分层显示。Android 14 及以上支持 HEVC HDR 直出，设备不支持时使用兼容渲染。杜比、超分和插帧沿用原有处理。'
               : '保留弹幕、字幕和控件。解码直出需要设备硬解支持；HDR／杜比视界自动使用兼容渲染，其他画面异常时也可切回。',
+          style: const TextStyle(fontSize: 12),
+        ),
+      ] else if (defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.linux) ...[
+        _choices(
+          '视频输出',
+          s.nativeVideoLayer,
+          const {false: '兼容渲染', true: '原生独立分层（默认）'},
+          controller.setNativeVideoLayer,
+          enabled: s.videoDecoding == VideoDecodingPreference.automatic,
+        ),
+        Text(
+          s.videoDecoding == VideoDecodingPreference.software
+              ? '软件解码使用兼容渲染。切回硬件解码后恢复已保存的输出偏好。'
+              : '下次打开点播视频时生效。将画面与弹幕、字幕和控件分层显示。开启超分、插帧或设备不支持时使用兼容渲染。',
           style: const TextStyle(fontSize: 12),
         ),
       ],

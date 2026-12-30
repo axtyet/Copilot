@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 namespace atrium::index::detail {
@@ -68,6 +67,13 @@ struct DirCacheEntry {
     uint16_t flags = 0;
 };
 
+struct DirPathEntry {
+    std::string prefix;
+    uint32_t parentIndex = kInvalidRecordIndex;
+    uint32_t epoch = 0;
+    bool ascii = false;
+};
+
 struct RawCandidate {
     uint32_t volumeIndex = 0;
     uint32_t recordIndex = 0;
@@ -83,7 +89,7 @@ struct ThreadScanState {
     uint32_t cachedVolumeIndex = 0xFFFFFFFFu;
     uint32_t dirCacheEpoch = 1;
     std::array<DirCacheEntry, kDirCacheSlots> dirCache{};
-    std::unordered_map<uint32_t, std::string> dirPathUtf8Map;
+    std::vector<DirPathEntry> dirPaths;
     std::wstring scratchOrig;
     std::wstring scratchFolded;
     std::wstring scratchWideName;
@@ -91,14 +97,15 @@ struct ThreadScanState {
     std::vector<RawCandidate> heap;
     uint64_t totalMatches = 0;
 
+    const DirPathEntry* BuildFoldedPath(const VolumeStore& store, const FileRecord& rec, std::string_view foldedName);
+
     void AdvanceEpoch()
     {
         if (++dirCacheEpoch == 0) {
             dirCache.fill({});
+            dirPaths.clear();
             dirCacheEpoch = 1;
         }
-        if (!dirPathUtf8Map.empty())
-            dirPathUtf8Map.clear();
     }
 
     void ResetForQuery()

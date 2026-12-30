@@ -27,7 +27,7 @@
  *      signature (0x5d) so /usr/libexec/rosetta/oahd & oahd-helper run cleanly instead of aborting
  *      on iPadOS AMFI's ENOSYS (which otherwise wedges PackageKit/system_installd behind universal
  *      packages like MRTConfigData and blocks Command Line Tools installs).
- *   9. Register hw.optional.x86_64 = 1 alongside sysctl.proc_translated.
+ *   9. Register hw.optional.x86_64 (1 for Intel programs, ENOTSUP for all others) alongside sysctl.proc_translated.
  *  10. Real 4 KiB hardware TTBR0_EL1 page tables (paired with pmap_4k_cave.c in __PPLTEXT):
  *      - Pass PMAP_CREATE_FORCE_4K_PAGES (0x10) on x86_64 exec (_load_machfile) and fork()
  *        (_vm_map_fork), create x86_64 vm_maps with page_shift=12, provide 4-level
@@ -72,6 +72,11 @@ extern int      falloc_withinit(void *p, void *cred, void *ctx, void **fpp, int 
 extern int      vnop_open(void *vp, int mode, void *ctx);
 extern int      vnode_ref_ext(void *vp, int fmode, int flags);
 extern int      vnode_lookup(const char *path, int flags, void **vpp, void *ctx);
+extern int      vnode_isreg(void *vp);
+extern void    *vnode_mount(void *vp);
+extern uint64_t vfs_flags(void *mp);
+extern void    *vfs_context_current(void);
+extern int      ml_grade_binary(uint32_t cputype, uint32_t cpusubtype, uint32_t features);
 extern void     vnode_put(void *vp);
 extern int      vn_rdwr_64(int rw, void *vp, uint64_t base, int64_t len, int64_t offset,
                            int segflg, int ioflg, void *cred, int64_t *aresid, void *p);
@@ -104,11 +109,8 @@ struct vm_map_switch_ctx {
 };
 extern struct vm_map_switch_ctx vm_map_switch_with_sec_override(void *map, int sec);
 extern void     vm_map_switch_back(struct vm_map_switch_ctx *ctx);
-extern int      cdevsw_add(int index, const void *csw);
-extern void    *devfs_make_node(uint32_t dev, int chrblk, uint32_t uid, uint32_t gid, int perms, const char *fmt);
 extern void     cave_auditsdev_init(void);
-extern int      dev_add_entry(const char *name, void *parent, int type, void *typeinfo, void *dnp, void *fs, void **dpp);
-extern int      devfs_propogate(void *parent_dnp, void *de, void *vnode_arr);
+extern void     cave_fdesc_init(void);
 extern void    *current_thread(void);
 extern int      orig_mmap(void *p, void *uap, uint64_t *retval);
 extern int      orig_mprotect(void *p, void *uap, int32_t *retval);
@@ -148,11 +150,6 @@ extern uint8_t  k_sysctl_kern_children[];   /* &_sysctl__kern_children */
 extern uint8_t  k_sysctl_hw_children[];     /* &_sysctl__hw_children */
 extern uint8_t  k_sysctl_hw_opt_children[]; /* &_sysctl__hw_optional_children */
 extern uint8_t  k_max_mem[];                /* &_max_mem (hw.memsize_usable backing uint64_t) */
-extern uint8_t  k_random_cdevsw[];          /* &_random_cdevsw (0x70 bytes PAC template) */
-extern uint8_t  k_dev_root_ptr[];           /* &_dev_root */
-extern uint8_t  k_devfs_mutex[];            /* &devfs_mutex */
-extern uint8_t  k_cave_base_sym[];          /* code_va */
-extern uint8_t  k_uu_dupfd_off_sym[];       /* code_va + uu_dupfd_off */
 
 /* Externals for thread_raise_exception (MIG 3629) & x86_64 IOSurface/IOGPU ABI bridge */
 extern void    *convert_port_to_thread(void *port);
@@ -196,6 +193,7 @@ extern void     gettimeofday_resume(void);
 
 static const char k_rosetta_path[] = "/usr/libexec/rosetta/runtime";
 static const char k_dyld_path[]    = "/usr/lib/dyld";
+static const char k_rosetta_lib[]  = "/Library/Apple/usr/libexec/oah/libRosettaRuntime";
 static const char k_oid_name[]     = "proc_translated";
 static const char k_fmt_I[]        = "I";
 static const char k_fmt_IU[]       = "IU";
@@ -237,7 +235,6 @@ static const char k_nm_kern_rw_strs[] =
     "bootsignature\0";
 static const char k_log_ro_err[]   = "[ro] ld %llu:%llu\n";
 static const char k_log_hw4k[]     = "[ro] mmfr0=%llx 4k=%llu\n";
-static const char k_fd_links[]     = "stdin\0stdout\0stderr\0fd/0\0fd/1\0fd/2";
 
 /* Darwin arm64 passes variadic args on the stack (not in x1..x7 like AAPCS64). */
 __attribute__((naked)) static void darwin_printf2(const char *fmt, uint64_t a, uint64_t b) {
@@ -265,7 +262,6 @@ static void    *g_hw_opt_mutable_list;
 static uint64_t g_sysctl_oid_buf[12]; /* struct sysctl_oid (0x58 bytes) */
 static uint64_t g_hw_anchor_buf[10];  /* struct sysctl_oid (0x50 bytes) */
 static uint64_t g_hw_opt_anchor_buf[10];
-static uint64_t g_fdesc_cdevsw[14];   /* struct cdevsw (0x70 bytes) */
 struct map_vp_slot {
     void *map;
     void *vp;
@@ -337,6 +333,19 @@ __attribute__((naked)) void cave_ml_grade_binary(void) {
     );
 }
 
+/* _exec_mach_imgact, as is_rosetta_supported() of macOS: an Intel program starts only if Rosetta is installed,
+ * otherwise exec fails with EBADARCH ("Bad CPU type in executable"). The runtime alone waits forever for an answer
+ * of oahd. */
+int cave_exec_grade_binary(uint32_t cputype, uint32_t cpusubtype, uint32_t features) {
+    int grade = ml_grade_binary(cputype, cpusubtype, features);
+    void *vp = 0;
+    if (cputype != CPU_TYPE_X86_64 || grade == 0) return grade;
+    if (vnode_lookup(k_rosetta_lib, 0, &vp, vfs_context_current()) != 0) return 0;
+    if (!vnode_isreg(vp) || (vfs_flags(vnode_mount(vp)) & 4u)) grade = 0; /* MNT_NOEXEC */
+    vnode_put(vp);
+    return grade;
+}
+
 /* Allow CPU_TYPE_X86_64 slices to reach _ml_grade_binary during unconstrained
  * fatfile_getbestarch (w25 == ~CPU_ARCH_MASK == 0x00ffffff), and treat exact
  * CPU_SUBTYPE_X86_64_ALL (3) requests (e.g. `open --arch x86_64`) as matching
@@ -389,10 +398,12 @@ __attribute__((naked)) void cave_exec_imgact_cputype_check(void) {
  * 3. sysctl.proc_translated + lazy x86_64 commpage + 47-bit x86_64 vm_map
  * ============================================================================ */
 
+/* arg2 = 1: hw.optional.x86_64, which macOS shows to Intel programs only. launchd starts displaypolicyd and other
+ * services of Intel Macs if it can read it. */
 int cave_sysctl_proc_translated(void *oidp, void *arg1, int arg2, void *req) {
     (void)arg1;
-    (void)arg2;
     int val = proc_is_translated(current_proc()) ? 1 : 0;
+    if (arg2 && !val) return 45; /* ENOTSUP */
     return sysctl_handle_int(oidp, (void *)0, val, req);
 }
 
@@ -509,71 +520,6 @@ static __attribute__((noinline)) void register_one_oid(
     sysctl_register_oid(oid);
 }
 
-int cave_fdesc_cdev_open(uint32_t dev, int flags, int devtype, void *p) {
-    (void)flags; (void)devtype; (void)p;
-    void *th = current_thread();
-    if (!th) return 19; /* ENODEV */
-    uint64_t off = (uint64_t)(k_uu_dupfd_off_sym - k_cave_base_sym);
-    *(int32_t *)((uint8_t *)th + off) = (int32_t)(dev & 0x00ffffffu);
-    return 19; /* ENODEV -> _open1 reads thread+uu_dupfd_off and calls _dupfdopen */
-}
-
-static void init_devfs_fdesc_once(void) {
-    const uint64_t *tmpl = (const uint64_t *)(const void *)k_random_cdevsw;
-    for (int i = 0; i < 14; i++) g_fdesc_cdevsw[i] = tmpl[i];
-    g_fdesc_cdevsw[0] = pacia_const((uint64_t)(uintptr_t)&cave_fdesc_cdev_open, 0x0f59u);
-    g_fdesc_cdevsw[7] = 0ULL; /* d_ttys = NULL */
-    int maj = cdevsw_add(-1, (const void *)g_fdesc_cdevsw);
-    if (maj < 0) return;
-
-    char nm[12];
-    nm[0] = 'f'; nm[1] = 'd'; nm[2] = '/';
-    for (uint32_t i = 0; i < 64u; i++) {
-        if (i < 10u) {
-            nm[3] = (char)('0' + i);
-            nm[4] = '\0';
-        } else {
-            nm[3] = (char)('0' + (i / 10u));
-            nm[4] = (char)('0' + (i % 10u));
-            nm[5] = '\0';
-        }
-        (void)devfs_make_node(((uint32_t)maj << 24) | i, 0 /* DEVFS_CHAR */, 0u, 0u, 0666, nm);
-    }
-
-    /* Create /dev/stdin -> fd/0, /dev/stdout -> fd/1, /dev/stderr -> fd/2 */
-    void *dev_root = *(void * const *)(const void *)k_dev_root_ptr;
-    if (dev_root) {
-        void *root_dnp = *(void **)((uint8_t *)dev_root + 0x20u);
-        if (root_dnp) {
-            struct { const char *name; uint64_t namelen; } slnk;
-            struct { uint64_t cap; uint64_t cnt; void *arr; } varr;
-            uint64_t vbuf[16];
-            static const uint8_t l_off[3] = { 0u, 6u, 13u };
-            static const uint8_t t_off[3] = { 20u, 25u, 30u };
-            lck_mtx_lock((void *)k_devfs_mutex);
-            for (int i = 0; i < 3; i++) {
-                void *out_de = (void *)0;
-                slnk.name = k_fd_links + t_off[i];
-                slnk.namelen = 4ULL;
-                if (dev_add_entry(k_fd_links + l_off[i], root_dnp, 3 /* DEV_SLNK */,
-                                  &slnk, (void *)0, (void *)0, &out_de) == 0 && out_de) {
-                    uint8_t *new_dnp = *(uint8_t **)((uint8_t *)out_de + 0x20u);
-                    if (new_dnp) {
-                        *(uint16_t *)(new_dnp + 0x08u) |= 0777u;
-                        *(uint32_t *)(new_dnp + 0x0cu) = 0u;
-                        *(uint32_t *)(new_dnp + 0x10u) = 0u;
-                    }
-                    varr.cap = 8ULL;
-                    varr.cnt = 0ULL;
-                    varr.arr = (void *)vbuf;
-                    (void)devfs_propogate(root_dnp, out_de, &varr);
-                }
-            }
-            lck_mtx_unlock((void *)k_devfs_mutex);
-        }
-    }
-}
-
 static void rosetta_init_sysctl_once(void) {
     if (__atomic_exchange_n(&g_sysctl_inited, 1u, __ATOMIC_ACQ_REL)) return;
 
@@ -585,9 +531,9 @@ static void rosetta_init_sysctl_once(void) {
     g_has_hw_4k = (((mmfr0 >> 28) & 0xFu) == 0u) ? 1u : 0u;
     darwin_printf2(k_log_hw4k, mmfr0, (uint64_t)g_has_hw_4k);
 
-    /* Bring up /dev/fd/0..63 + /dev/stdin, /dev/stdout, /dev/stderr (fdesc parity)
+    /* Bring up /dev/fd, /dev/stdin, /dev/stdout, /dev/stderr (fdesc_cave.c)
      * and /dev/auditsessions (real BSM audit session notification device). */
-    init_devfs_fdesc_once();
+    cave_fdesc_init();
     cave_auditsdev_init();
 
     /* 1. sysctl.proc_translated */
@@ -611,11 +557,11 @@ static void rosetta_init_sysctl_once(void) {
     blk->shm_vals[3] = 16ULL;       /* shmseg */
     blk->shm_vals[4] = 16384ULL;    /* shmall (16384 pages) */
 
-    blk->sem_vals[0] = 16;          /* semmni (matches SEM_MAX_SETS) */
-    blk->sem_vals[1] = 256;         /* semmns (16 * 16) */
-    blk->sem_vals[2] = 32;          /* semmnu */
-    blk->sem_vals[3] = 16;          /* semmsl (matches SEM_MAX_PER_SET) */
-    blk->sem_vals[4] = 16;          /* semume */
+    blk->sem_vals[0] = 128;         /* semmni (SEM_SETS of sysv_sem_cave.c) */
+    blk->sem_vals[1] = 131072;      /* semmns (128 * 1024) */
+    blk->sem_vals[2] = 512;         /* semmnu (SEM_UNDOS) */
+    blk->sem_vals[3] = 1024;        /* semmsl (SEM_PER_SET) */
+    blk->sem_vals[4] = 512;         /* semume */
 
     /* Register kern.sysv node (KERN_SYSV = 42, CTLTYPE_NODE=1, CTLFLAG_RW|ANYBODY|KERN|LOCKED) */
     register_one_oid(blk->oids[0], (void *)k_sysctl_kern_children,
@@ -679,10 +625,10 @@ static void rosetta_init_sysctl_once(void) {
         p++;
     }
 
-    /* hw.optional.x86_64 (CTLTYPE_INT=2, CTLFLAG_RD|KERN|LOCKED) -> 1 */
+    /* hw.optional.x86_64 (CTLTYPE_INT=2, CTLFLAG_RD|KERN|LOCKED) -> 1 for Intel programs */
     register_one_oid(blk->oids[29], (void *)k_sysctl_hw_opt_children,
                      -1, 0x80c00002u, (void *)0, 1,
-                     k_nm_opt_x86, (void *)&sysctl_handle_int, k_fmt_I);
+                     k_nm_opt_x86, (void *)&cave_sysctl_proc_translated, k_fmt_I);
 }
 
 static void rosetta_init_commpage_once(void) {

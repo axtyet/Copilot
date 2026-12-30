@@ -270,6 +270,13 @@ type Options struct {
 	// for an older Linker Helper that does not take it: as before, they
 	// turn to silent drops past 50 in 30 s (#573).
 	NoRejectNoDrop bool
+	// NoURLFallback leaves fallback_url out of url-test and smart groups,
+	// for an older Linker Helper that does not take it.
+	NoURLFallback bool
+	// NoRedirectMarks leaves the marks out of router mode's inbound, for a
+	// Helper from before it took them; they are then sing-box's defaults,
+	// the same values.
+	NoRedirectMarks bool
 	// NoMieru turns mieru lines into lines that refuse connections (with
 	// a warning), for a core that does not run them (an older Linker
 	// Helper).
@@ -1072,6 +1079,7 @@ func (c *compiler) group(g profile.ResolvedGroup) obj {
 	case profile.GroupSmart:
 		if g.Type == profile.GroupSmart && !c.opt.NoLinkerGroups {
 			o := obj{"type": TypeSmart, "tag": g.Name, "outbounds": g.Members, "url": firstNonEmpty(g.URL, c.r.TestURL)}
+			c.fallbackURL(o)
 			if g.Interval != "" {
 				o["interval"] = g.Interval
 			}
@@ -1091,6 +1099,7 @@ func (c *compiler) group(g profile.ResolvedGroup) obj {
 			u = c.r.TestURL
 		}
 		o := obj{"type": "urltest", "tag": g.Name, "outbounds": g.Members, "url": u, "interrupt_exist_connections": true}
+		c.fallbackURL(o)
 		if g.Interval != "" {
 			o["interval"] = g.Interval
 			// sing-box refuses an interval longer than idle_timeout (30
@@ -1103,6 +1112,16 @@ func (c *compiler) group(g profile.ResolvedGroup) obj {
 			o["tolerance"] = g.Tolerance
 		}
 		return o
+	}
+}
+
+// fallbackURL gives an automatic group that tests with a URL of its own the
+// profile's too, for when every member fails the group's: subscriptions
+// carry test URLs that no longer answer. Linker's extension; only its
+// embedded core takes it.
+func (c *compiler) fallbackURL(o obj) {
+	if u := c.r.TestURL; u != "" && u != o["url"] && !c.opt.NoURLFallback {
+		o["fallback_url"] = u
 	}
 }
 
@@ -1242,8 +1261,8 @@ func (c *compiler) route() (obj, error) {
 	rules = append(rules, c.lanGatewayRules()...)
 	if r.GatewayOn() && len(r.Gateway.ExcludeMAC) > 0 {
 		// Devices left alone connect directly, whatever the rules say.
-		// (The TUN's own exclude_mac_address only skips the TCP redirect;
-		// the routing rules still send those devices' packets in.)
+		// (Not the TUN's own exclude_mac_address: it takes them past the
+		// core, which alone can reach the fake IPs DNS may have given them.)
 		rules = append(rules, obj{"source_mac_address": r.Gateway.ExcludeMAC, "action": "route", "outbound": profile.PolicyDirect})
 	}
 	if c.ipv6Off() {
@@ -2609,6 +2628,13 @@ func (c *compiler) gatewayInbounds() ([]any, error) {
 		"include_interface": r.GatewayInterfaces(),
 		// The system stack: routers build without gVisor.
 		"stack": "system",
+	}
+	if !c.opt.NoRedirectMarks {
+		// sing-box's defaults, written out: Linker's own nftables table
+		// sets one of them (core/singbox/oneway.go).
+		tun["auto_redirect_input_mark"] = "0x04000000"
+		tun["auto_redirect_output_mark"] = "0x08000000"
+		tun["auto_redirect_reset_mark"] = "0x10000000"
 	}
 	host, port, err := splitListen(r.GatewayDNS())
 	if err != nil {

@@ -206,7 +206,7 @@ extension ReaderWallpaper {
 }
 
 /// 一个作用域（默认设置 / 全局方案 / 单书方案）的完整外观选择。
-/// 明暗模式、日间 / 夜间配色主题、壁纸三者互相独立：壁纸是日夜共用的一张。
+/// 明暗模式、日间 / 夜间配色主题与日间 / 夜间壁纸均独立存储；旧版单壁纸槽自动兼容回退。
 struct ReaderAppearanceSelection: Equatable, Sendable {
     var mode: ReaderDayNightMode
     var dayThemeIndex: Int
@@ -216,6 +216,12 @@ struct ReaderAppearanceSelection: Equatable, Sendable {
     /// false 表示来自旧版单书 / 全局方案（没有独立壁纸槽）：
     /// 解析时把旧变体主题索引归类，并只按规则推导出一张稳定的共用壁纸。
     var hasExplicitWallpaper: Bool
+    /// 日间 / 夜间各自独立的壁纸槽（为 true 时按明暗分别读取，不再强行共用同一张壁纸）。
+    var dayWallpaperIndex: Int?
+    var dayWallpaperCustomID: String?
+    var nightWallpaperIndex: Int?
+    var nightWallpaperCustomID: String?
+    var hasIndependentWallpapers: Bool
 
     init(
         mode: ReaderDayNightMode,
@@ -223,7 +229,12 @@ struct ReaderAppearanceSelection: Equatable, Sendable {
         nightThemeIndex: Int,
         wallpaperIndex: Int? = nil,
         wallpaperCustomID: String? = nil,
-        hasExplicitWallpaper: Bool = true
+        hasExplicitWallpaper: Bool = true,
+        dayWallpaperIndex: Int? = nil,
+        dayWallpaperCustomID: String? = nil,
+        nightWallpaperIndex: Int? = nil,
+        nightWallpaperCustomID: String? = nil,
+        hasIndependentWallpapers: Bool = false
     ) {
         self.mode = mode
         self.dayThemeIndex = dayThemeIndex
@@ -231,6 +242,18 @@ struct ReaderAppearanceSelection: Equatable, Sendable {
         self.wallpaperIndex = wallpaperIndex
         self.wallpaperCustomID = wallpaperCustomID
         self.hasExplicitWallpaper = hasExplicitWallpaper
+        self.dayWallpaperIndex = dayWallpaperIndex
+        self.dayWallpaperCustomID = dayWallpaperCustomID
+        self.nightWallpaperIndex = nightWallpaperIndex
+        self.nightWallpaperCustomID = nightWallpaperCustomID
+        self.hasIndependentWallpapers = hasIndependentWallpapers
+    }
+
+    func wallpaperIndex(for isDark: Bool) -> Int? {
+        if hasIndependentWallpapers {
+            return isDark ? nightWallpaperIndex : dayWallpaperIndex
+        }
+        return wallpaperIndex
     }
 }
 
@@ -242,6 +265,37 @@ struct ReaderResolvedAppearance: Equatable {
 
     var wallpaperOpacity: Double {
         wallpaper?.opacity(isDark: isDark) ?? 0
+    }
+
+    /// 当前实际生效背景的唯一存储索引：叠加了纸张 / 自定义图片 / 跨明暗纯色时为壁纸索引，否则为纯色配色索引。
+    var activeBackgroundStorageIndex: Int {
+        wallpaper?.storageIndex ?? palette.storageIndex
+    }
+
+    /// 当前实际生效背景的展示名称（纸张/自定义图片优先，否则为纯色配色名称）。
+    var activeBackgroundTitle: String {
+        wallpaper?.title ?? palette.title
+    }
+
+    /// 供外层快捷背景卡展示与比对的外观选项：保留预览视觉（含壁纸纹理/浓度），同时以实际背景的 `storageIndex` 与名称标识。
+    var quickBackgroundOption: ReaderThemeOption {
+        let rendered = option
+        guard let wallpaper else { return rendered }
+        return ReaderThemeOption(
+            id: wallpaper.id,
+            title: wallpaper.title,
+            textColor: rendered.textColor,
+            subTextColor: rendered.subTextColor,
+            fallbackBackgroundColor: rendered.fallbackBackgroundColor,
+            isDark: rendered.isDark,
+            storageIndex: wallpaper.storageIndex,
+            shouldTileImage: rendered.shouldTileImage,
+            customImageFileName: rendered.customImageFileName,
+            customBundledImageName: rendered.customBundledImageName,
+            backgroundStyle: rendered.backgroundStyle,
+            isCustom: wallpaper.isCustom,
+            imageOpacity: rendered.imageOpacity
+        )
     }
 
     /// 兼容现有渲染管线的组合外观：配色字段来自配色主题，图片 / 浓度来自壁纸。

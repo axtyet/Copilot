@@ -46,7 +46,6 @@ struct DrawerMenuEditorView: View {
         .environment(\.editMode, .constant(.active))
         .listStyle(.insetGrouped)
         .appSettingsSurface()
-        .tint(ShelfCustomizationTheme.accent)
         .navigationTitle("编辑侧滑菜单")
         .navigationBarTitleDisplayMode(.inline)
         .immersiveNavigationBarCompat()
@@ -114,7 +113,6 @@ struct DrawerMenuEditorView: View {
                 }
             ))
             .labelsHidden()
-            .tint(ShelfCustomizationTheme.accent)
             .disabled(isRequired)
             .accessibilityIdentifier("drawer.menu.editor.toggle.\(entry.id)")
         }

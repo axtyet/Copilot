@@ -41,13 +41,13 @@ struct ReaderCapabilities: Equatable, Sendable {
         )
     }
 
-    /// 在线漫画阅读器：目录、翻页、设置、换源；不提供书签、笔记、听书与章节缓存底栏入口。
+    /// 在线漫画阅读器：目录、翻页、缓存、设置、换源；不提供书签、笔记与听书入口。
     static let comic = ReaderCapabilities(
         showsBookmarks: false,
         showsAnnotations: false,
         showsCatalogRefresh: false,
         showsSourceSwitch: true,
-        showsChapterCache: false,
+        showsChapterCache: true,
         showsReadAloud: false,
         showsOriginalLayout: false,
         showsPageTurnMenu: true

@@ -219,6 +219,37 @@ struct CaptureStealerWindow {
 
 } // namespace
 
+TEST(MenuBarInteractionTest, StatusOnlyChangesWhenNetworkOrBatteryInkChanges)
+{
+    SystemStatus state;
+    state.connected = state.wifi = true;
+    state.signal = 31;
+    state.battery = true;
+    state.batteryPercent = 76;
+    const auto initial = MenuBarStatus::From(state);
+    EXPECT_EQ(initial.wifiSteps, 2);
+
+    state.volume = 83;
+    state.audioDevice = L"Headphones";
+    state.batteryMinutes = 97;
+    state.network = L"Other access point";
+    state.signal = 59;
+    EXPECT_EQ(MenuBarStatus::From(state), initial);
+
+    state.charging = true;
+    EXPECT_NE(MenuBarStatus::From(state), initial);
+    state.charging = false;
+    state.signal = 60;
+    EXPECT_EQ(MenuBarStatus::From(state).wifiSteps, 3);
+    state.connected = false;
+    EXPECT_EQ(MenuBarStatus::From(state).wifiSteps, 0);
+    state.connected = true;
+    state.wifi = false;
+    EXPECT_EQ(MenuBarStatus::From(state).network, MenuBarStatus::Network::Ethernet);
+    state.airplane = true;
+    EXPECT_EQ(MenuBarStatus::From(state).network, MenuBarStatus::Network::Airplane);
+}
+
 TEST(MenuBarInteractionTest, StatusSpacingFollowsVisibleBoundsAcrossScales)
 {
     for (float scale : {1.f, 2.25f, 3.f}) {

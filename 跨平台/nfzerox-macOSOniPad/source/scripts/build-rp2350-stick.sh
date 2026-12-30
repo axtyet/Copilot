@@ -84,6 +84,22 @@ rp2350_add_boards "$WORK_SRC"
 cp "$IBSS_STICK" "$WORK_IMG/iBSS.patched.raw"
 echo "[*] usbliter8-t8027 stick base commit: $USBLITER8_STICK_COMMIT"
 
+# 2b. A12X behind a board with a pull-up on D+ (R13): the iBSS does not answer on USB, so `bootx` never arrives.
+#     Let it start macOS by itself
+"$PYTHON" - "$REPO" "$BOARD" "$RP2350_BOARD" "$IBSS_STICK" "$WORK_IMG/iBSS.patched.raw" "$WORK_SRC/CMakeLists.txt" <<'PY'
+import sys
+repo, board, rp2350, ibss, out, cmake = sys.argv[1:]
+sys.path.insert(0, repo)
+from patcher.boards import get_board
+from patcher.iboot_patch import patch_stick_autostart
+
+if get_board(board).soc == "A12X" and rp2350 in ("waveshare_rp2350_usb_a", "waveshare_rp2350_usb_c"):
+    patch_stick_autostart(ibss, out)
+    with open(cmake, "a") as f:
+        f.write("target_compile_definitions(usbliter8 PRIVATE USBLITER8_STICK_AUTOSTART=1)\n")
+    print("[*] A12X: the iBSS starts macOS by itself")
+PY
+
 # 3. Patch stick source for dual-mode (BOOT button persisted in flash) + macOS NVMe fsboot + fast auto-rearm
 python3 - "$WORK_SRC/CMakeLists.txt" "$WORK_SRC/boot.c" "$WORK_SRC/main.c" "$WORK_SRC/passthrough.c" "$WORK_SRC/led.c" "$WORK_SRC/exploit.c" "$WORK_SRC/usb.c" "$WORK_SRC/led.h" <<'PY'
 import sys
@@ -784,6 +800,10 @@ PY
 # 3d. BOOT tap = LED guide for button DFU, BOOT 3 s = mode toggle; power-cut step for boards with USBLITER8_STICK_REPLUG
 patch -d "$WORK_SRC" -p1 -s --no-backup-if-mismatch < "$REPO/scripts/rp2350-stick-dfu-guide.patch"
 echo "[*] Added the LED guide for button DFU"
+
+# 3e. A12X: wake the USB-C controller while the ROM starts again, otherwise it hangs and the iPad cannot charge
+BOARD="$BOARD" MACOSONIPAD_ACE_WAKE="${MACOSONIPAD_ACE_WAKE:-auto}" \
+    "$PYTHON" "$REPO/tools/usbliter8_ace_wake.py" "$WORK_SRC"
 
 # 4. Locate Pico SDK 2.2.0, pinned Arm GNU Toolchain 15.2.rel1, and xz
 command -v xz >/dev/null 2>&1 || {

@@ -200,9 +200,13 @@ describe("FeedItem 右键菜单", () => {
       />,
     );
 
-    const badge = document.querySelector('[data-slot="sync-source-badge"]');
+    const avatar = document.querySelector('[data-slot="feed-icon-badges"]');
+    expect(avatar).toBeTruthy();
+    expect(avatar?.getAttribute("data-badge-count")).toBe("1");
+    expect(avatar?.getAttribute("title")).toBeNull();
+    expect(avatar?.getAttribute("aria-label")).toBe("feeds.sync_source_tooltip");
+    const badge = document.querySelector('[data-badge-key="sync:miniflux"]');
     expect(badge).toBeTruthy();
-    expect(badge?.getAttribute("title")).toBe("feeds.sync_source_tooltip");
     expect(badge?.getAttribute("aria-label")).toBe("feeds.sync_source_tooltip");
     // 旧的名称旁文字徽标不再出现
     expect(screen.queryByText("feeds.sync_source_badge")).toBeNull();
@@ -225,7 +229,8 @@ describe("FeedItem 右键菜单", () => {
     );
 
     const option = document.querySelector('[role="option"]');
-    expect(option?.querySelector('[data-slot="sync-source-badge"]')).toBeTruthy();
+    expect(option?.querySelector('[data-slot="feed-icon-badges"]')).toBeTruthy();
+    expect(option?.querySelector('[data-badge-key="sync:miniflux"]')).toBeTruthy();
     expect(within(option as HTMLElement).queryByText("feeds.sync_source_badge")).toBeNull();
   });
 

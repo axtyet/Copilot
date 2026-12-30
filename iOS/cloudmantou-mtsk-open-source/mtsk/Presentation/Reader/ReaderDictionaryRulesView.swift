@@ -18,6 +18,7 @@ struct ReaderDictionaryRulesView: View {
                 } footer: {
                     Text("支持 HTTPS 查询地址、选词占位符和 CSS 文本选择器。查词时会将所选内容发送给你点选的词典。")
                 }
+                .inkListRowSurface()
                 ForEach($store.rules) { $rule in
                     Toggle(isOn: $rule.enabled) {
                         VStack(alignment: .leading) {
@@ -25,9 +26,12 @@ struct ReaderDictionaryRulesView: View {
                             Text(rule.site).font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    .inkListRowSurface()
                 }
                 .onDelete { store.rules.remove(atOffsets: $0) }
             }
+            .listStyle(.insetGrouped)
+            .appSettingsSurface()
             .navigationTitle("词典规则")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -52,14 +56,17 @@ struct ReaderDictionaryRulesView: View {
         .sheet(item: $preview) { preview in
             CompatibleNavigationRoot {
                 List {
-                    if preview.skipped > 0 { Text("跳过 \(preview.skipped) 条无效、重复或不支持的规则。") }
+                    if preview.skipped > 0 { Text("跳过 \(preview.skipped) 条无效、重复或不支持的规则。").inkListRowSurface() }
                     ForEach(preview.rules) { rule in
                         VStack(alignment: .leading) {
                             Text(rule.name)
                             Text(rule.site).font(.caption).foregroundStyle(.secondary)
                         }
+                        .inkListRowSurface()
                     }
                 }
+                .listStyle(.insetGrouped)
+                .appSettingsSurface()
                 .navigationTitle("词典规则导入预览")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

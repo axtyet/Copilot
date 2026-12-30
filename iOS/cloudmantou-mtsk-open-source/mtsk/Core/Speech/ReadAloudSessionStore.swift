@@ -11,6 +11,33 @@ import Foundation
 import os
 import UIKit
 
+/// 会话与协调器共用的 Provider 工厂槽：装配层启动时注入环境后，播放与预取分支读取同一份。
+/// 未注入时按 fail-closed 处理：直接暴露配置遗漏，不静默回落到默认环境。
+final class ReadAloudTTSProviderFactoryBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var factory: ((TTSProviderProfile) -> any TTSProvider)?
+
+    init(_ factory: ((TTSProviderProfile) -> any TTSProvider)? = nil) {
+        self.factory = factory
+    }
+
+    func makeProvider(for profile: TTSProviderProfile) -> any TTSProvider {
+        lock.lock()
+        let current = factory
+        lock.unlock()
+        guard let current else {
+            preconditionFailure("ReadAloudTTSProviderFactoryBox 尚未注入环境：启动时须调用 configureReadAloudSession(_:)，测试须显式注入 providerFactory")
+        }
+        return current(profile)
+    }
+
+    func replace(with factory: @escaping (TTSProviderProfile) -> any TTSProvider) {
+        lock.lock()
+        self.factory = factory
+        lock.unlock()
+    }
+}
+
 enum ReadAloudSleepTimerOption: Int, CaseIterable, Identifiable, Sendable {
     case off = 0
     case minutes15 = 15
@@ -72,6 +99,13 @@ struct ReadAloudSpeechPosition: Equatable {
 @MainActor
 final class ReadAloudSessionStore: ObservableObject {
     static let shared = ReadAloudSessionStore()
+
+    /// 装配层注入运行环境：主播放与预取都经同一工厂槽按显式环境构造 Provider。
+    func configureProviderEnvironment(_ environment: AppEnvironment) {
+        providerFactoryBox.replace { profile in
+            TTSProviderFactory.makeProvider(for: profile, environment: environment)
+        }
+    }
 
     /// 阅读统计 PR2：只在真的出声时计时，暂停/缓冲/结束都不算。
     private var statsSessionHandle: ReadingSessionTracker.Handle?
@@ -403,7 +437,10 @@ final class ReadAloudSessionStore: ObservableObject {
     private let quotaStore: OfficialListeningQuotaStore
     private let premiumGateProvider: @MainActor () -> PremiumGate?
     private let uptimeProvider: () -> TimeInterval
-    private let providerFactory: (TTSProviderProfile) -> any TTSProvider
+    private let providerFactoryBox: ReadAloudTTSProviderFactoryBox
+    private var providerFactory: (TTSProviderProfile) -> any TTSProvider {
+        { [providerFactoryBox] profile in providerFactoryBox.makeProvider(for: profile) }
+    }
     private let directorFeatureFlagProvider: @Sendable () -> SpeechDirectorFeatureFlag.Configuration
     private let roleStore: SpeechRoleStore
     private let officialServiceConfiguredProvider: @Sendable () -> Bool
@@ -923,7 +960,7 @@ final class ReadAloudSessionStore: ObservableObject {
         directorFeatureFlagProvider: @escaping @Sendable () -> SpeechDirectorFeatureFlag.Configuration = {
             SpeechDirectorFeatureFlag.current()
         },
-        providerFactory: @escaping (TTSProviderProfile) -> any TTSProvider = { TTSProviderFactory.makeProvider(for: $0) },
+        providerFactory: ((TTSProviderProfile) -> any TTSProvider)? = nil,
         officialServiceConfiguredProvider: (@Sendable () -> Bool)? = nil,
         profilesProvider: @escaping @MainActor () -> [TTSProviderProfile] = { TTSProfileStore.shared.profiles },
         secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared,
@@ -940,13 +977,15 @@ final class ReadAloudSessionStore: ObservableObject {
         self.profilesProvider = profilesProvider
         self.secureStore = secureStore
         self.consentStore = consentStore
+        let providerFactoryBox = ReadAloudTTSProviderFactoryBox(providerFactory)
+        self.providerFactoryBox = providerFactoryBox
         self.coordinator = ReadAloudCoordinator(
             cache: audioCache,
             officialGateway: officialGateway,
             targetBufferDuration: 90,
+            providerFactory: { profile in providerFactoryBox.makeProvider(for: profile) },
             officialServiceConfiguredProvider: resolvedOfficialConfigured
         )
-        self.providerFactory = providerFactory
         self.directorFeatureFlagProvider = directorFeatureFlagProvider
         self.roleStore = roleStore ?? .shared
         // 注入了播放控制器的（测试）用独立实例，避免并行用例互相让路。
@@ -1259,7 +1298,6 @@ final class ReadAloudSessionStore: ObservableObject {
                 self.errorMessage = nil
             }
         }
-        updateListeningActivity()
         refreshBackgroundGapSustain()
         if newPhase != oldPhase {
             logDiagnostic(
@@ -1402,7 +1440,7 @@ final class ReadAloudSessionStore: ObservableObject {
                 directorFlag: directorFlag,
                 capabilityResolver: { segProfile in
                     let sameService = segProfile == profile || (segProfile.isOfficial && profile.isOfficial)
-                    return sameService ? provider.capabilities : TTSProviderFactory.makeProvider(for: segProfile).capabilities
+                    return sameService ? provider.capabilities : providerFactory(segProfile).capabilities
                 }
             )
             let upcomingHead = Array(upcoming.prefix(ReadAloudCoordinator.maximumPrefetchedSegments))
@@ -3388,22 +3426,10 @@ final class ReadAloudSessionStore: ObservableObject {
 
     /// 锁屏展示章节轴（硬化-3）：标题=书名/章节，时长/位置=章节累计，
     /// 与 App 内进度、±15s、线控 Seek 共用 `chapterTimelineStarts` 同一模型。
-    private func updateListeningActivity(elapsed: TimeInterval? = nil, duration: TimeInterval? = nil) {
-        guard #available(iOS 16.1, *), playbackOwnership === PlaybackOwnership.shared else { return }
-        if phase.isFailed || phase == .idle || phase == .ended {
-            ListeningActivityController.shared.finish(owner: playbackClaim)
-        } else if playbackOwnership.current == playbackClaim {
-            ListeningActivityController.shared.update(owner: playbackClaim, bookID: readAloudBookID ?? bookTitle,
-                title: bookTitle, state: .init(chapter: currentChapterTitle, playing: phase == .playing,
-                    elapsed: elapsed ?? chapterTimePosition, duration: duration ?? chapterTotalDuration, rate: Double(playbackRate)))
-        }
-    }
-
     private func updateNowPlaying() {
         guard playbackOwnership.current == playbackClaim || playbackOwnership.current == nil else { return }
         let elapsed = chapterTimePosition
         let duration = chapterTotalDuration
-        updateListeningActivity(elapsed: elapsed, duration: duration)
         if playbackOwnership.current == playbackClaim {
             loadNowPlayingArtworkIfNeeded()
         }

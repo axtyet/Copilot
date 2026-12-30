@@ -37,6 +37,8 @@ var (
 	_ core.ConnCounter       = inProcessRemote{}
 	_ core.PerfSampler       = inProcessRemote{}
 	_ core.PathChecker       = inProcessRemote{}
+	_ core.LogSource         = inProcessRemote{}
+	_ core.LogLeveler        = inProcessRemote{}
 )
 
 func (r inProcessRemote) PerfSamples() (core.PerfSamples, error) {
@@ -51,6 +53,20 @@ func (r inProcessRemote) CheckPath(ctx context.Context, req core.PathCheck) (cor
 		return p.CheckPath(ctx, req)
 	}
 	return core.PathTiming{}, errors.New("core cannot check paths")
+}
+
+// SetLogSink hands the core's log lines straight on: without it Linker's
+// log had none of them in enhanced mode, warnings included.
+func (r inProcessRemote) SetLogSink(fn func(core.LogLine)) {
+	if s, ok := r.Core.(core.LogSource); ok {
+		s.SetLogSink(fn)
+	}
+}
+
+func (r inProcessRemote) SetLogLevel(level string) {
+	if l, ok := r.Core.(core.LogLeveler); ok {
+		l.SetLogLevel(level)
+	}
 }
 
 func (r inProcessRemote) Ping(context.Context) error { return nil }

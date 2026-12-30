@@ -90,3 +90,36 @@ export function buildFeedFolderOptions(
   }
   return options;
 }
+/** 文件夹树节点：由 `buildFeedFolderOptions` 的 preorder + depth 还原成带 children 的层级树。 */
+export interface FeedFolderTreeNode {
+  value: string;
+  label: string;
+  children: FeedFolderTreeNode[];
+}
+
+/**
+ * 把扁平选项还原成树：首项空 value（无文件夹）与树分开，其余按 depth 嵌套。
+ * 只用于需要可折叠树形展示的选择器（编辑订阅的文件夹选择）；层级语义与扁平选项完全一致。
+ */
+export function buildFeedFolderTree(options: SelectOption[]): FeedFolderTreeNode[] {
+  const roots: FeedFolderTreeNode[] = [];
+  const stack: FeedFolderTreeNode[] = [];
+  for (const option of options) {
+    if (option.value === "") continue;
+    const depth = option.depth ?? 0;
+    const node: FeedFolderTreeNode = {
+      value: option.value,
+      label: option.label,
+      children: [],
+    };
+    while (stack.length > depth) stack.pop();
+    const parent = stack[stack.length - 1];
+    if (depth > 0 && parent) {
+      parent.children.push(node);
+    } else {
+      roots.push(node);
+    }
+    stack.push(node);
+  }
+  return roots;
+}

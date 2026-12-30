@@ -15,6 +15,10 @@ vi.mock("@/plugins/PluginPanel", () => ({
   PluginPanel: () => null,
 }));
 
+vi.mock("@/components/comments/EntryComments", () => ({
+  EntryCommentSlot: () => null,
+}));
+
 vi.mock("@/hooks/useCodeHighlight", () => ({
   useCodeHighlight: vi.fn(),
 }));

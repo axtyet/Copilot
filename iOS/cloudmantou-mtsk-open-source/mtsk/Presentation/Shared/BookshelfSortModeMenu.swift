@@ -24,6 +24,7 @@ extension BookshelfSortMode {
 struct BookshelfSortModeMenuRow: View {
     @Binding var selectionRaw: String
     var title: LocalizedStringKey = "书架排序方式"
+    var systemImage: String? = nil
 
     private var selectedMode: BookshelfSortMode {
         BookshelfSortMode.fromPersistedValue(selectionRaw)
@@ -34,9 +35,24 @@ struct BookshelfSortModeMenuRow: View {
     }
 
     var body: some View {
-        Picker(title, selection: selection) {
+        Picker(selection: selection) {
             ForEach(BookshelfSortMode.allCases) { mode in
                 Text(mode.title).tag(mode)
+            }
+        } label: {
+            if let systemImage {
+                HStack(spacing: AppSpacing.compact) {
+                    Image(systemName: systemImage)
+                        .appChromeFont(size: 16.5, weight: .regular)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, alignment: .center)
+                        .accessibilityHidden(true)
+                    Text(title)
+                        .lineLimit(1)
+                }
+            } else {
+                Text(title)
+                    .lineLimit(1)
             }
         }
         .pickerStyle(.menu)

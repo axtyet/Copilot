@@ -77,6 +77,25 @@ public struct MTSKPageViewModel: Equatable {
         }
         return block.textHeight > 0
     }
+
+    func updatingIdentity(chapterID: String, chapterIndex: Int, chapterURL: String) -> MTSKPageViewModel {
+        MTSKPageViewModel(
+            chapterIndex: chapterIndex,
+            chapterTitle: chapterTitle,
+            titleMediaSource: titleMediaSource,
+            chapterID: chapterID,
+            chapterURL: chapterURL,
+            sourceID: sourceID,
+            pageIndex: pageIndex,
+            totalPages: totalPages,
+            attributedString: attributedString,
+            secondaryAttributedString: secondaryAttributedString,
+            sourceUTF16Range: sourceUTF16Range,
+            secondarySourceUTF16Range: secondarySourceUTF16Range,
+            isDoubleColumnSpread: isDoubleColumnSpread,
+            titleBlock: titleBlock
+        )
+    }
 }
 
 public protocol MTSKReadPageViewControllerDelegate: AnyObject {
@@ -98,10 +117,26 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
     var onInlineAction: ((String, String, String, String) -> Void)?
     var inlineMediaViewFactory: ReaderInlineMediaViewFactory?
 
+    private var isUpdatingPageIdentityOnly = false
+
     public var pageModel: MTSKPageViewModel? {
         didSet {
+            guard !isUpdatingPageIdentityOnly else { return }
             applyPageModel()
         }
+    }
+
+    /// 后台目录对齐只补齐同章的 `chapterID / chapterIndex / chapterURL` 时，
+    /// 原地更新页元数据与页眉/页脚，不重建正文画布也不清空选区。
+    func updatePageModelIdentity(chapterID: String, chapterIndex: Int, chapterURL: String) {
+        guard let model = pageModel,
+              model.chapterID != chapterID || model.chapterIndex != chapterIndex || model.chapterURL != chapterURL else {
+            return
+        }
+        isUpdatingPageIdentityOnly = true
+        pageModel = model.updatingIdentity(chapterID: chapterID, chapterIndex: chapterIndex, chapterURL: chapterURL)
+        isUpdatingPageIdentityOnly = false
+        applyChromeContent()
     }
 
     public var isDoubleColumn: Bool = false {

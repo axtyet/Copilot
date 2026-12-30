@@ -202,7 +202,7 @@ private:
     bool QueueComparison();
     bool ReadSlot(int slot, Readback& out);
 
-    winrt::com_ptr<ID3D11Buffer> cb_, cmpCb_, cmpOut_;
+    winrt::com_ptr<ID3D11Buffer> cb_, cmpOut_;
     winrt::com_ptr<ID3D11UnorderedAccessView> cmpUav_;
     winrt::com_ptr<ID3D11SamplerState> sampler_;
     winrt::com_ptr<ID3D11BlendState> blend_;

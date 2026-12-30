@@ -1159,3 +1159,79 @@ final class ReaderScrollModeTests: XCTestCase {
     }
 }
 #endif
+
+@MainActor
+final class ParagraphBubbleLayoutTests: XCTestCase {
+    // 窄边距单栏满行：气泡不覆盖末字、不越出栏右界
+    func testFullLineNarrowMarginDoesNotCoverGlyphOrOverflow() {
+        let glyph = CGRect(x: 360, y: 100, width: 20, height: 24)
+        let frame = MTSKTextReadTV.paragraphBubbleFrame(
+            glyphRect: glyph, columnWidth: 402,
+            bubbleSize: CGSize(width: 34, height: 18), leadingGap: 4)
+        XCTAssertGreaterThanOrEqual(frame.minX, glyph.maxX)
+        XCTAssertLessThanOrEqual(frame.maxX, 400)
+    }
+
+    // iPad 双栏左栏满行 99+：右侧余量不足 12pt 时改放本栏左页边距，不覆盖末字也不伸入右栏
+    func testDualColumnLeftFullLineStaysInColumn() {
+        let glyph = CGRect(x: 430, y: 100, width: 20, height: 24)
+        let frame = MTSKTextReadTV.paragraphBubbleFrame(
+            glyphRect: glyph, columnWidth: 470,
+            bubbleSize: CGSize(width: 40, height: 18), leadingGap: 4)
+        XCTAssertEqual(frame.minX, 2)
+        XCTAssertGreaterThanOrEqual(frame.width, 12)
+        XCTAssertFalse(frame.intersects(glyph))
+        XCTAssertLessThanOrEqual(frame.maxX, 468)
+    }
+
+    // 双栏右栏与两位数：空间足够时完整显示
+    func testTwoDigitBubbleFitsWhenSpaceAllows() {
+        let glyph = CGRect(x: 300, y: 100, width: 20, height: 24)
+        let frame = MTSKTextReadTV.paragraphBubbleFrame(
+            glyphRect: glyph, columnWidth: 470,
+            bubbleSize: CGSize(width: 34, height: 18), leadingGap: 4)
+        XCTAssertEqual(frame.width, 34)
+        XCTAssertEqual(frame.minX, glyph.maxX + 7)
+    }
+}
+
+
+@MainActor
+final class ParagraphBubbleZeroSpaceTests: XCTestCase {
+    // 真正满行无余量：气泡改左页边距，显示区域存在且不越栏
+    func testZeroSpaceFallsBackToLeftMargin() {
+        let glyph = CGRect(x: 380, y: 100, width: 20, height: 24)
+        let frame = MTSKTextReadTV.paragraphBubbleFrame(
+            glyphRect: glyph, columnWidth: 402,
+            bubbleSize: CGSize(width: 18, height: 18), leadingGap: 0)
+        XCTAssertGreaterThanOrEqual(frame.width, 12)
+        XCTAssertGreaterThanOrEqual(frame.minX, 0)
+        XCTAssertLessThanOrEqual(frame.maxX, 400)
+    }
+
+    // 仅剩 1-5pt：同样走左页边距，不缩成零宽
+    func testTinySpaceFallsBackToLeftMargin() {
+        for glyphMaxX in [395.0, 397.0, 399.0] {
+            let glyph = CGRect(x: glyphMaxX - 20, y: 100, width: 20, height: 24)
+            let frame = MTSKTextReadTV.paragraphBubbleFrame(
+                glyphRect: glyph, columnWidth: 402,
+                bubbleSize: CGSize(width: 18, height: 18), leadingGap: 0)
+            XCTAssertGreaterThanOrEqual(frame.width, 12)
+            XCTAssertLessThanOrEqual(frame.maxX, 400)
+        }
+    }
+}
+
+
+@MainActor
+final class ParagraphBubbleCompactHeightTests: XCTestCase {
+    // 满行紧凑气泡高度不被缩到 1pt，点击区域完整
+    func testCompactFallbackKeepsHeight() {
+        let glyph = CGRect(x: 380, y: 100, width: 20, height: 24)
+        let frame = MTSKTextReadTV.paragraphBubbleFrame(
+            glyphRect: glyph, columnWidth: 402,
+            bubbleSize: CGSize(width: 1, height: 1), leadingGap: 0)
+        XCTAssertGreaterThanOrEqual(frame.width, 12)
+        XCTAssertGreaterThanOrEqual(frame.height, 18)
+    }
+}

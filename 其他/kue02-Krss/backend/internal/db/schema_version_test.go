@@ -63,3 +63,32 @@ func TestOpen_OldDbWithoutVersionIsStamped(t *testing.T) {
 	require.NoError(t, conn.QueryRow(`PRAGMA user_version`).Scan(&version))
 	require.Equal(t, db.SchemaVersion, version)
 }
+
+// 历史迁移 88 不可回收：已跑过 88 的旧库必须能升级到当前版本，且遗留的 share_links 表被 Migration 90 清理。
+func TestOpen_MigratesFromLegacyShareLinksVersion(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "krss.db")
+	conn, err := db.Open(dbPath)
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+
+	raw, err := sql.Open("sqlite", dbPath)
+	require.NoError(t, err)
+	_, err = raw.Exec(`CREATE TABLE share_links (id INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE, target_type TEXT NOT NULL, target_id INTEGER NOT NULL)`)
+	require.NoError(t, err)
+	_, err = raw.Exec(`PRAGMA user_version = 88`)
+	require.NoError(t, err)
+	require.NoError(t, raw.Close())
+
+	conn, err = db.Open(dbPath)
+	require.NoError(t, err)
+	defer conn.Close()
+
+	var version int
+	require.NoError(t, conn.QueryRow(`PRAGMA user_version`).Scan(&version))
+	require.Equal(t, db.SchemaVersion, version)
+	require.GreaterOrEqual(t, version, 90)
+
+	var count int
+	require.NoError(t, conn.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='share_links'`).Scan(&count))
+	require.Zero(t, count)
+}

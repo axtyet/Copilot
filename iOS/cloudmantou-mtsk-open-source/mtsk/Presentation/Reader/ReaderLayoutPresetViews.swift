@@ -299,7 +299,7 @@ struct ReaderLayoutPresetPickerSheet: View {
                         } label: {
                             Text("管理")
                                 .appChromeFont(size: 16, weight: .medium)
-                                .foregroundStyle(XiangseStyle.accent)
+                                .foregroundStyle(AppPalette.interactiveAccent)
                                 .frame(minWidth: 44, minHeight: AppControlMetrics.minimumTouchTarget)
                         }
                         .accessibilityIdentifier("reader.layoutPresetPicker.manage")
@@ -314,7 +314,7 @@ struct ReaderLayoutPresetPickerSheet: View {
                         } label: {
                             Label("将当前排版保存为新方案", systemImage: "plus.circle.fill")
                                 .appChromeFont(size: 15, weight: .medium)
-                                .foregroundStyle(XiangseStyle.accent)
+                                .foregroundStyle(AppPalette.interactiveAccent)
                                 .frame(minHeight: 36, alignment: .leading)
                         }
                         .accessibilityIdentifier("reader.layoutPresetPicker.saveNew")
@@ -330,6 +330,7 @@ struct ReaderLayoutPresetPickerSheet: View {
                         }
                         .accessibilityIdentifier("reader.layoutPresetPicker.import")
                     }
+                    .inkListRowSurface()
 
                     Section {
                         ForEach(entries) { entry in
@@ -338,11 +339,12 @@ struct ReaderLayoutPresetPickerSheet: View {
                     } header: {
                         Text("全部方案")
                     }
+                    .inkListRowSurface()
                 }
                 .listStyle(.insetGrouped)
-                .tint(XiangseStyle.accent)
+                .appSettingsSurface()
             }
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .appCanvasBackgroundCompat(InkPaper.groupedCanvas)
             .hidesNavigationBarCompat(isNavigationRoot: true)
         }
         .alert(
@@ -760,7 +762,6 @@ struct ReaderLayoutPresetSaveSheet: View {
                                         }
                                     )
                                 )
-                                .tint(XiangseStyle.accent)
                                 .accessibilityIdentifier("reader.layoutPresetSave.saveFontToggle")
 
                                 if fontUpdateChoice != .unspecified {
@@ -795,9 +796,9 @@ struct ReaderLayoutPresetSaveSheet: View {
                         }
                     }
                 }
-                .appReadableWidth(AppWideLayout.listWidth)
+                .appSettingsSurface()
             }
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .appCanvasBackgroundCompat(InkPaper.groupedCanvas)
             .hidesNavigationBarCompat(isNavigationRoot: true)
         }
     }
@@ -932,10 +933,11 @@ struct ReaderLayoutPresetManagerView: View {
             } footer: {
                 Text("拖动右侧手柄可调整方案显示顺序。内置方案支持排序、复制与导出，不可重命名、覆盖或删除。")
             }
+            .inkListRowSurface()
         }
         .listStyle(.insetGrouped)
         .environment(\.editMode, .constant(.active))
-        .tint(XiangseStyle.accent)
+        .appSettingsSurface()
         .navigationTitle(String(localized: "管理方案"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -948,7 +950,6 @@ struct ReaderLayoutPresetManagerView: View {
                     .accessibilityIdentifier("reader.layoutPresetManager.done")
             }
         }
-        .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .alert(
             "删除排版方案",
             isPresented: Binding(
@@ -1179,7 +1180,6 @@ struct ReaderLayoutPresetImportSheet: View {
 
                         if let target = overwriteTargetCustomPreset {
                             Toggle("覆盖已有自定义方案「\(target.name)」", isOn: $overwriteExistingCustom)
-                                .tint(.orange)
                                 .onChangeCompat(of: overwriteExistingCustom) { isOn in
                                     validationError = nil
                                     if isOn {
@@ -1254,9 +1254,9 @@ struct ReaderLayoutPresetImportSheet: View {
                         Text("「导入并试用」会将参数应用到当前编辑草稿，实际生效仍由编辑器右上角「完成」决定。")
                     }
                 }
-                .appReadableWidth(AppWideLayout.listWidth)
+                .appSettingsSurface()
             }
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .appCanvasBackgroundCompat(InkPaper.groupedCanvas)
             .hidesNavigationBarCompat(isNavigationRoot: true)
         }
         .alert(

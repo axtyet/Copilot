@@ -3,6 +3,7 @@
 so moving the iPad directly to the Mac's USB-C DFU port works even while RP2350 remains plugged in!)."""
 
 import argparse
+import re
 import sys
 import time
 from pathlib import Path
@@ -50,6 +51,12 @@ def wait_pwned(timeout: float):
         if d is not None:
             speed_name = "HS (USB 2.0)" if d.speed == usb.util.SPEED_HIGH else "FS (USB 1.1)"
             log(f"pwned DFU ({speed_name}): {s.split(' ECID')[0]} ... PWND")
+            ace = re.search(r" ACE:(\S)(\S)", s)  # rp2350/ace_wake.S
+            if ace:
+                n = ace[2]  # how many of 8 calls were answered, "-" = there was no room for the wake routine
+                state = "not woken" if n == "-" else f"answered {n} of 8 times in the second start of the ROM"
+                hint = ", the iPad will probably not charge in macOS" if n in "-0" else ""
+                log(f"USB-C controller: {state}{hint}")
             if d.speed == usb.util.SPEED_HIGH:
                 return d, None
             # Over RP2350 passthrough, wait 2s to let enumeration settle
@@ -114,4 +121,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    import os
+
+    rc = main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # The iPad has just left the bus. libusb_exit(), called by pyusb at exit, can deadlock with the hotplug thread of
+    # libusb that handles this, and the start would wait forever. There is nothing left to clean up, so leave directly.
+    os._exit(rc)

@@ -1207,7 +1207,10 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
         // 先藏更新点，下一轮 runloop 界面重绘后再截封面。
         transitioningBookID = item.bookID
         DispatchQueue.main.async {
-            let animated = BookOpenAnimator.shared.open(bookID: item.bookID) {
+            let animated = BookOpenAnimator.shared.open(
+                bookID: item.bookID,
+                appearanceBookID: ReaderBookAppearanceScope.onlineBookID(item.bookID)
+            ) {
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
                 withTransaction(transaction) { readingItem = item }

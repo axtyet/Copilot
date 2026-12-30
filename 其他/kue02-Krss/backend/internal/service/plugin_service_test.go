@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,11 +16,14 @@ import (
 
 // settingsStub 简化版设置仓储，pluginService.GetSettings/PutSettings 需要 GetByPrefix。
 type settingsStub struct {
+	mu   sync.Mutex
 	data map[string]model.Setting
 }
 
 func newSettingsStub() *settingsStub { return &settingsStub{data: make(map[string]model.Setting)} }
 func (s *settingsStub) Get(_ context.Context, key string) (*model.Setting, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if v, ok := s.data[key]; ok {
 		vv := v
 		return &vv, nil
@@ -27,14 +31,20 @@ func (s *settingsStub) Get(_ context.Context, key string) (*model.Setting, error
 	return nil, nil
 }
 func (s *settingsStub) Set(_ context.Context, key, value string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.data[key] = model.Setting{Key: key, Value: value, UpdatedAt: time.Now().UTC()}
 	return nil
 }
 func (s *settingsStub) Delete(_ context.Context, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	delete(s.data, key)
 	return nil
 }
 func (s *settingsStub) GetByPrefix(_ context.Context, prefix string) ([]model.Setting, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var out []model.Setting
 	for _, v := range s.data {
 		if len(v.Key) >= len(prefix) && v.Key[:len(prefix)] == prefix {
@@ -44,12 +54,16 @@ func (s *settingsStub) GetByPrefix(_ context.Context, prefix string) ([]model.Se
 	return out, nil
 }
 func (s *settingsStub) SetMany(_ context.Context, values map[string]string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for k, v := range values {
 		s.data[k] = model.Setting{Key: k, Value: v, UpdatedAt: time.Now().UTC()}
 	}
 	return nil
 }
 func (s *settingsStub) DeleteByPrefix(_ context.Context, prefix string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var n int64
 	for k := range s.data {
 		if len(k) >= len(prefix) && k[:len(prefix)] == prefix {

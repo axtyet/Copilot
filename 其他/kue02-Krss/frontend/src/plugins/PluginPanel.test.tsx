@@ -143,6 +143,21 @@ describe("PluginPanel 基础渲染", () => {
     expect(screen.queryByTestId("sandbox")).toBeNull();
     expect(container.textContent).toBe("");
   });
+
+  it("旧 iframe 通道不锁固定高度 / 内部滚动，仅保留最小兜底高度", () => {
+    setContributions([panel()]);
+    const { container } = render(
+      <PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: BILI }} />,
+    );
+    const slot = container.querySelector('[data-slot="entry.video.comments"]');
+    const inner = slot?.querySelector("div");
+    const cls = inner?.className ?? "";
+    expect(cls).toContain("min-h-[360px]");
+    expect(cls).not.toContain("h-[70vh]");
+    expect(cls).not.toContain("max-h-");
+    expect(cls).not.toContain("sm:h-[480px]");
+    expect(cls).not.toContain("overflow");
+  });
 });
 
 describe("PluginPanel 对象谓词 match（hosts/types/feedIds）", () => {

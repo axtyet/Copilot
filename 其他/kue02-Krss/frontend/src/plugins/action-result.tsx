@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Alert } from "@heroui/react";
+import { Alert, Button } from "@heroui/react";
 import { invokePluginAction, savePluginCredential } from "./api";
-import { showToast } from "@/stores/toast-store";
+import { copyToClipboard, showToast } from "@/stores/toast-store";
 import { writeOrDownload } from "./useInvokePluginAction";
-import { isSafeHref, isSafeImageSrc } from "./areas";
+import { isSafeHref, isSafeImageSrc, parsePageModalSpec } from "./areas";
 import type {
   ActionResponse,
   DiffBlock,
@@ -55,7 +55,13 @@ export function parseActionResult(result: PluginInvokeResult): ActionResponse {
         title: strOr(payload.title, ""),
         body: strOr(payload.body, message),
         danger: payload.danger === true,
+        copy: optStr(payload.copy),
       };
+    case "pageModal": {
+      const spec = parsePageModalSpec(payload);
+      if (!spec) return { kind: "unknown", kindName: kind };
+      return { kind: "pageModal", ...spec };
+    }
     case "qr":
       return {
         kind: "qr",
@@ -154,7 +160,17 @@ function ActionResultBody({
     case "inline":
       return <InlineResult message={response.message} level={response.level} />;
     case "dialog":
-      return <DialogResult title={response.title} body={response.body} danger={response.danger} />;
+      return (
+        <DialogResult
+          title={response.title}
+          body={response.body}
+          danger={response.danger}
+          copy={response.copy}
+        />
+      );
+    case "pageModal":
+      // 页面模态框由 App 顶层的 AreaHost 渲染（PluginModal + SandboxFrame），这里不占版面。
+      return null;
     case "qr":
       return <QrResult plugin={plugin} response={response} />;
     case "preview":
@@ -221,11 +237,20 @@ function DialogResult({
   title,
   body,
   danger,
+  copy,
 }: {
   title: string;
   body: string;
   danger?: boolean;
+  copy?: string;
 }) {
+  const { t } = useTranslation();
+
+  const handleCopy = () => {
+    if (!copy) return;
+    void copyToClipboard(copy, t("actions.copy"), t("actions.copy_failed"));
+  };
+
   return (
     <div
       className={`space-y-1 rounded-lg border p-3 ${danger ? "border-destructive/50 bg-destructive/5" : "border-border bg-surface"}`}
@@ -236,6 +261,18 @@ function DialogResult({
         </div>
       )}
       {body && <p className="whitespace-pre-wrap text-xs text-muted-foreground">{body}</p>}
+      {copy && (
+        <div className="flex justify-end pt-1">
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={t("actions.copy")}
+            onPress={handleCopy}
+          >
+            {t("actions.copy")}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

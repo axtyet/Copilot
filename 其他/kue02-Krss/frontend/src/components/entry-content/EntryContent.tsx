@@ -27,6 +27,7 @@ import { EntryContentHeader } from "./EntryContentHeader";
 import { EntryContentBody } from "./EntryContentBody";
 import { EntryToc } from "./EntryToc";
 import { OriginalSiteView } from "./OriginalSiteView";
+import { isSafeUrl } from "@/lib/url";
 import {
   resolveOriginalSiteFrame,
   useOriginalSiteMatch,
@@ -46,6 +47,7 @@ import { deferUnreadRemovals } from "@/components/entry-list/deferred-removal";
 import { isPlainKey, isTypingTarget } from "@/lib/keyboard";
 import { findCachedListEntry } from "@/lib/entry-cache";
 import { resolveEntryAutoTranslate } from "@/lib/auto-translate";
+import { resolveFeedArticleMode } from "@/lib/article-mode";
 import { useReadDecisionSetting } from "@/hooks/useReadDecisionSetting";
 import { cn } from "@/lib/utils";
 import { EntryVideoContext } from "@/components/ui/entry-video-context";
@@ -162,8 +164,12 @@ export function EntryContent({
   const { marksReadOnOpenFor } = useReadDecisionSetting();
   const autoMarkOnOpen = marksReadOnOpenFor(readDecisionView ?? contentType);
   const { scrollRef, isAtTop, scrollNode } = useEntryContentScroll(entryId);
-  // #13 在阅读栏里直接加载原站
-  const [showOriginalSite, setShowOriginalSite] = useState(false);
+  // #13 在阅读栏里直接加载原站：默认值由订阅级「正文打开方式」的 site 档决定，
+  // 手动切换只覆盖「当前条目 + 当前模式」；设置变动或切篇后自动回到新默认值。
+  const [siteOverride, setSiteOverride] = useState<{
+    entryId: string;
+    value: boolean;
+  } | null>(null);
   // 桌面悬浮目录：目录当前是否真的展开（由 EntryToc 的展开/收起回写）。
   // 固定态让位必须同时满足「已固定且当前确实展开」，否则收起成目录条时正文会白留一条。
   const [tocOpen, setTocOpen] = useState<boolean>(Boolean(tocDefaultExpanded));
@@ -267,12 +273,34 @@ export function EntryContent({
   const translationUsage = useTranslationStore((state) =>
     entryId ? state.getStatus?.(entryId, targetLanguage)?.content : undefined,
   );
-  // 订阅级覆盖优先（#8）：这个源单独设过「阅读模式 / 原文」就听它的，否则跟随全局
-  const feedReaderMode = entry
-    ? feeds.find((feed) => feed.id === entry.feedId)?.readerMode
+  // 正文打开方式三态：订阅级 articleMode 覆盖 > 全局 autoReadability（默认 rss）。
+  // reader=站内阅读模式；rss=显示RSS原文（RSS 内容）；site=原文网站（内嵌原站）。
+  const activeFeed = entry
+    ? feeds.find((feed) => feed.id === entry.feedId)
     : undefined;
-  const autoReadability =
-    feedReaderMode ?? generalSettings?.autoReadability ?? false;
+  const articleMode = resolveFeedArticleMode(
+    activeFeed,
+    generalSettings?.autoReadability,
+  );
+  const autoReadability = articleMode === "reader";
+  const hasSafeEntryUrl = Boolean(entry?.url && isSafeUrl(entry.url));
+  const showOriginalSite =
+    pageActive &&
+    hasSafeEntryUrl &&
+    (siteOverride && siteOverride.entryId === entry?.id
+      ? siteOverride.value
+      : articleMode === "site");
+  // 切换条目或订阅设置后，手动开关失效，重新按新的打开方式默认值显示
+  useEffect(() => {
+    setSiteOverride(null);
+  }, [entry?.id, articleMode]);
+  const setShowOriginalSite = (
+    next: boolean | ((current: boolean) => boolean),
+  ) => {
+    const value =
+      typeof next === "function" ? next(showOriginalSite) : next;
+    setSiteOverride({ entryId: entry?.id ?? "", value });
+  };
   // 订阅级覆盖优先（#5）；规则动作 summarize 打的条目级标记最大（它本来就是为这条打的）
   const feedAutoSummary = entry
     ? feeds.find((feed) => feed.id === entry.feedId)?.autoSummary
@@ -293,7 +321,11 @@ export function EntryContent({
     handleForceRefreshReadable,
     handleRescoreQuality,
     isRescoringQuality,
-  } = useReadability({ entry, autoReadability: pageActive && autoReadability });
+  } = useReadability({
+    entry,
+    autoReadability: pageActive && autoReadability,
+    modeKey: articleMode,
+  });
 
   // 处理顺序：全文抓取 → 翻译 → 摘要。
   // 自动翻译先等阅读模式收敛，避免拿源摘要先翻一遍、全文回来又重翻。
@@ -314,8 +346,10 @@ export function EntryContent({
     entry,
     isReadableActive,
     readableContent,
-    autoTranslate: pageActive && autoTranslate && !readabilityPending,
+    autoTranslate:
+      pageActive && autoTranslate && !readabilityPending && !showOriginalSite,
     targetLanguage,
+    bilingual: aiSettings?.translationDisplayMode === "bilingual",
   });
 
   // AI Summary hook：等全文与翻译都收敛后再生成；有译文时基于译文（目标语言）。
@@ -329,7 +363,7 @@ export function EntryContent({
       entry,
       isReadableActive,
       readableContent,
-      autoSummary: pageActive && autoSummary,
+      autoSummary: pageActive && autoSummary && !showOriginalSite,
       targetLanguage,
       translatedContent: combinedTranslatedContent,
       translatedTitle: displayTitle,
@@ -339,6 +373,8 @@ export function EntryContent({
       isTranslating,
     });
 
+  // issue #31：阅读进度条可关闭（外观 → 阅读 → 正文）
+  const readingProgressBar = useUISettingKey("readingProgressBar");
   // 56：文本朗读（浏览器 Web Speech API）。分段懒构建：点「朗读」时才从正文 DOM 切段。
   const ttsRate = useUISettingKey("ttsRate");
   const ttsVoiceURI = useUISettingKey("ttsVoiceURI");
@@ -640,6 +676,7 @@ export function EntryContent({
         onRegenerateSummary={handleRegenerateSummary}
         notice={cachePreviewNotice}
         showBackToTop={pageActive}
+        onOpenOriginalSite={() => setShowOriginalSite(true)}
       />
     </EntryVideoContext.Provider>
   );
@@ -709,7 +746,7 @@ export function EntryContent({
       {/* 23-4：阅读进度条锁在工具栏（h-12 = 48px）正下方。
           跟着真实滚动容器（正文那个元素滚动）走；看原站时滚的是 iframe，进度条没有意义。
           39-1：内嵌模式下没有「工具栏正下方」这个位置，跳过 */}
-      {!showOriginalSite && (!embedded || showAuxiliary) && (
+      {readingProgressBar && !showOriginalSite && (!embedded || showAuxiliary) && (
         <ReadingProgressBar
           scrollNode={auxScrollNode}
           resetKey={entryId}

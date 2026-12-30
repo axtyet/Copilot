@@ -29,6 +29,8 @@ type Meta struct {
     DefaultEnabled *bool    `json:"defaultEnabled,omitempty"` // nil = 默认启用
     Permissions    []string `json:"permissions,omitempty"`
     Replaces       []string `json:"replaces,omitempty"`       // 申请接管的核心设施，见下
+    PublicRoutes   []PublicRoute `json:"publicRoutes,omitempty"` // 匿名公开只读前缀，需 public:http
+    APIRoutes      []APIRoute    `json:"apiRoutes,omitempty"`    // 需鉴权 API 前缀，需 api:http
     Network        *NetworkConfig `json:"network,omitempty"`   // 出网策略，见下
 }
 
@@ -143,6 +145,112 @@ err = entryData.Delete(ctx, "kv", "hello")             // 不存在算成功
 - 权限：复用 `data` 权限；停用插件不可读写（宿主 409）。
 - 约束：单值 ≤ 256KB、键 ≤ 200 字节、每插件键数有配额；覆盖写不占用新配额。
 - 零值不可用：`NewData()` 缺宿主注入的 `KRSS_PLUGIN_API/TOKEN/ID` 时，每次调用返回错误而不是 panic。
+
+## 宿主只读数据 / 凭证 / 写操作（sdk.Host）
+
+SDK 根包 `sdk.Host` 凭宿主注入的 `KRSS_PLUGIN_API/TOKEN/ID` 回调宿主；未注入时 `Usable()` 为 false，方法返回错误而不是 panic。读数据与写操作共用同一套插件令牌通道，路径落在 `/api/plugins/<自己>/host/...`，每类能力各有权限门（见 [protocol.md](protocol.md) 的宿主数据 / 凭证 / 写操作段）。
+
+只读：
+
+```go
+host := sdk.NewHost()
+unread := true
+
+feeds, _  := host.HostFeeds(ctx)                                  // feeds:read
+folders, _:= host.HostFolders(ctx)                                // feeds:read
+filters, _:= host.HostFilters(ctx)                                // filters:read
+page, _ := host.HostEntriesPage(ctx, plugin.HostEntriesQuery{
+    FeedIDs:     []string{"1"},                                   // 目标六选一：View / FolderID / FilterID / FeedIDs / All / EntryIDs
+    UnreadOnly:  &unread,                                         // nil 不限 / true 未读 / false 已读
+    StarredOnly: true,                                            // 仅星标
+    Keyword:     "关键词",                                        // 仅全局视图或单订阅范围
+    Before:      "2026-12-29T00:00:00Z",
+    After:       "2026-12-01T00:00:00Z",
+    BeforeID:    "900",                                           // 可选：条目 ID 范围 / 排序
+    AfterID:     "100",
+    Sort:        "id_asc",                                        // id_asc | id_desc（缺省按发布时间倒序）
+    FullContent: true,                                            // 需 entries:full，返回不截断正文
+    Offset:      0,
+    Limit:       50,                                              // 默认 50，上限 100
+})
+// page.Entries []HostEntry；page.Total 为与筛选同口径的命中总数
+
+stats, _ := host.HostStats(ctx)                                   // TotalUnread / FeedUnread / FolderUnread / Starred
+readAndStarred, _ := host.HostEntryIDs(ctx, plugin.HostEntryIDsQuery{ // 按条目 ID 升序
+    UnreadOnly:  ptr(true),                                       // nil 不限
+    StarredOnly: true,
+})
+```
+
+站点凭证（`credentials` 权限；站点须在 manifest `credentialSites` 内）：
+
+```go
+values, _ := host.Credentials(ctx, "bilibili")                   // 未配置返回空 map
+_ = host.SaveCredentials(ctx, "bilibili", map[string]string{"cookie": "..."})
+```
+
+写操作（类型见 `sdk/plugin/hostwrite.go`，与宿主 API JSON 键一一对应）：
+
+```go
+// entries:write
+_ = host.MarkEntryRead(ctx, "7", true)
+_ = host.MarkEntryStarred(ctx, "7", true)
+res, _ := host.UpdateEntriesState(ctx, plugin.HostEntryStateUpdate{
+    IDs: []string{"7", "8"}, Read: ptr(true), Starred: ptr(false), // 批量去重 1..500；read / starred 至少给一个
+})
+_ = host.MarkAllRead(ctx, plugin.HostMarkAllReadRequest{FeedID: "1"}) // 或 FolderID / 均为空=全部；Before RFC3339 可选
+
+// feeds:write
+feed, _ := host.CreateFeed(ctx, plugin.HostFeedInput{URL: "https://...", FolderID: "3"})
+title := "新标题"
+_ = host.UpdateFeed(ctx, "101", plugin.HostFeedUpdate{Title: &title})
+_ = host.MoveFeed(ctx, "101", "3")                               // 空串 = 根目录
+_ = host.DeleteFeed(ctx, "101")
+
+// folders:write
+folder, _ := host.CreateFolder(ctx, plugin.HostFolderInput{Name: "技术", ParentID: ""})
+folderName := "技术杂项"
+_ = host.UpdateFolder(ctx, "3", plugin.HostFolderUpdate{Name: &folderName})
+_ = host.MoveFolder(ctx, "3", "1")                               // 空串 = 根目录
+_ = host.DeleteFolder(ctx, "3")
+
+// filters:write
+filter, _ := host.CreateFilter(ctx, plugin.HostFilterInput{Name: "未读", Kind: "rule"})
+_ = host.UpdateFilter(ctx, "9", plugin.HostFilterInput{Name: "未读收藏"})
+_ = host.ToggleFilter(ctx, "9", true)
+_ = host.DeleteFilter(ctx, "9", false)                           // revert=true 撤销已施加动作
+```
+
+入参类型：`HostFeedInput` / `HostFeedUpdate` / `HostFolderInput` / `HostFolderUpdate` / `HostFilterInput` / `HostEntryStateUpdate` / `HostMarkAllReadRequest`；`*Update` 中 nil 指针字段表示不修改。错误映射：未声明 / 未授权 403、实体不存在 404、参数非法 400，包装为 `*HostError`（带 `Status` / `Reason`）；宿主写服务暂不可用 503。
+
+## 需鉴权 API 路由 APIHTTPProvider
+
+在 manifest `apiRoutes` 声明前缀并授予 `api:http` 后，插件实现可选接口即可对外提供读取/写入 API（例如 Google Reader API / Fever API 服务端）。SDK 自动托管 `POST /api` 并在 `/meta` 自报 `api-http`；请求 `Path` 为命中前缀剥离后的相对路径，鉴权、业务限流与协议语义由插件自行实现。
+
+```go
+type APIHTTPProvider interface {
+    ServeAPI(ctx context.Context, req plugin.APIHTTPRequest) (plugin.APIHTTPResponse, error)
+}
+
+type APIHTTPRequest struct {
+    Prefix  string            `json:"prefix"`  // 命中的规范化声明前缀
+    Method  string            `json:"method"`  // GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS
+    Path    string            `json:"path"`    // 去掉声明前缀后的相对路径（恒以 / 开头）
+    Query   string            `json:"query"`   // 原始查询串（不含 ?）
+    Headers map[string]string `json:"headers"` // 已合并同名多值（Cookie 用 "; "，其余 ", "）
+    Body    []byte            `json:"body"`    // 最多 2MiB
+    BaseURL string            `json:"baseUrl"` // 对外 origin
+}
+
+type APIHTTPResponse struct {
+    Status      int               `json:"status"`
+    ContentType string            `json:"contentType,omitempty"`
+    Headers     map[string]string `json:"headers,omitempty"` // 仅白名单头会被宿主透传
+    Body        []byte            `json:"body"`              // 最多 16MiB
+}
+```
+
+协议细节、响应头白名单、限流与错误状态见 [protocol.md](protocol.md) 的「需鉴权的 API 路由」。
 
 ## 替换核心设施 Replaces
 
@@ -274,6 +382,185 @@ type Invoker      interface { Invoke(ctx context.Context, req InvokeRequest) (In
 订阅变更失败不通过 RPC 错误抛出，统一放在 `SyncResponse.Error`（`SyncError{Code, Message, UpstreamStatus, Retryable}`）；宿主按 `Code` 映射 HTTP 状态、原样透出 `Message`。支持的写操作、额外字段、文件夹约束与新增路由由 manifest `sync` 段声明（见 [manifest.md](manifest.md)）。
 
 完整载荷类型（`SyncRequest` / `SyncResponse` / `SyncPullResult` / `SyncFeed` / `SyncEntry` / `SyncChange` / `SyncPushResult` / `SyncPushFailure` / `SyncFeedCreateRequest` / `SyncFeedUpdateRequest` / `SyncFeedDeleteRequest` / `SyncError`）见 SDK `sdk/plugin/sync.go`；语义、宿主行为与 HTTP 接口见 [sync-source.md](sync-source.md)。
+
+## 流水线阶段 PipelineStage
+
+插件实现可选接口 `PipelineStage`（`StageName() string` / `Process(ctx, PipelineContext) (PipelineContext, error)`），在 `PipelineStages() []PipelineStage` 里挂出。宿主按阶段顺序调度，单阶段超时（默认 2s，可配）、panic 恢复、错误隔离记日志；失败跳过，不写库、不影响主流程。
+
+| 阶段常量 | 落点 | 插件回填字段 |
+| --- | --- | --- |
+| `StageFetchRequest` | 发抓取 HTTP 请求前 | `Context.FetchRequest`（改写 URL / 请求头 / `Skip` 跳过本次抓取） |
+| `StageFetchResponse` | 拿到响应后（状态码 + 响应体摘要） | `Context.FetchResponse`（`Accept` 接受/拒绝、`RejectReason`） |
+| `StageExtract` | 阅读模式抽出正文后 | `Entry.Content`（清洗 / 改写正文 HTML） |
+| `StageRank` | 条目列表排序前 | `Context.RankWeight`（权重数值越大越靠前；未表态保持原顺序） |
+
+`PipelineContext` 跨阶段透传：`Feed`、`Entry`、`Payload`（不透明载荷）；`ResponseStatusCode` / `ResponseBodyHead` 为 fetch.response 阶段的宿主输入。内置既有 `entry.enrich` / `entry.classify` 阶段行为不变。
+
+## 扩展 Provider 类别
+
+除 `translate.text` 外，Provider 注册表（`ProviderProvider.Providers()`，`ProviderDescriptor.Kind`）支持以下类别；宿主在业务点解析「选中 Provider」，经通用能力派发入口调用，未选中 / 插件失败 / 超时回落内置逻辑，零回归。
+
+| Kind 常量 | 权限词 | 请求 / 响应类型 | 宿主消费点 |
+| --- | --- | --- | --- |
+| `ProviderKindSummary` | `summary.generate` | `SummaryRequest` / `SummaryResponse` | 条目一句话摘要（`SummarizeLocal` 优先走选中插件，失败回落本地规则摘要） |
+| `ProviderKindQuality` | `quality.judge` | `QualityRequest` / `QualityResponse` | 质量打分 judge（`JudgeQuality` 优先走选中插件，失败回落内置模型） |
+| `ProviderKindClassify` | `classify.tag` | `ClassifyRequest` / `ClassifyResponse` | 入库前 `entry.classify` 阶段后调用；标签 / 保留建议写入流水线载荷（`plugin.classify.tags` / `plugin.classify.keep`）供下游阶段读取，不落新库字段 |
+| `ProviderKindASR` | `asr.transcribe` | `ASRRequest` / `ASRResponse` | 播客字幕生成：下载音频前先问选中插件，返回文本即落库；未选 / 失败回落既有云端 / 本机识别 |
+| `ProviderKindTheme` | `theme.write`（既有） | `ThemeRequest` / `ThemeResponse` | Provider 通道形态的主题供给；既有插件动作 `hostEffects` 主题落库路径不变 |
+| `ProviderKindNotify` | `notify.send` | `NotifyRequest` / `NotifyResponse` | 过滤规则命中条目后转发给选中通知通道；未选 / 失败只记日志，既有 webhook 与插件动作路径不变 |
+
+请求载荷经 `CapabilityRequest.Payload`（JSON）派发；响应 `Payload` 反序列化对应类型。`QualityResponse.Score` 兼容 0–1 与 0–100 口径。读路径单调用超时 3s，通知 10s，转写 30s；插件 panic / 超时 / 报文坏由宿主隔离记日志，不中断主流程。
+
+## 宿主事件订阅
+
+插件实现可选接口 `EventHandler`（`HandleEvent(ctx, Event) error`），并在 manifest `events` 声明订阅的事件名（或内置轨实现 `EventProvider.SubscribedEvents()`）。宿主异步投递：单事件超时（默认 5s）、panic 恢复、有界队列满丢弃记日志；未启用 / 未订阅不投递。事件载荷只含公开安全字段，不含凭证 / 密钥。
+
+| 事件常量 | 触发点 | 载荷类型 |
+| --- | --- | --- |
+| `EventEntryCreated` / `EventEntryUpdated` | 两条入库路径新条目入库后 / 刷新后内容真变化 | `EventEntryCreatedPayload` / `EventEntryUpdatedPayload`（同构：`{Feed, Entry}`） |
+| `EventEntryRead` / `EventEntryUnread` / `EventEntryStarred` / `EventEntryUnstarred` | 条目读态、星标变化（单条 / 批量 / 按范围全部已读 `All=true`） | `EventEntriesStatePayload{EntryIDs, FeedID, FolderID, All}` |
+| `EventFeedCreated` / `EventFeedUpdated` / `EventFeedDeleted` | 订阅新增 / 修改 / 删除（含文件夹级联、合并删除） | `EventFeedPayload{Feed}` |
+| `EventFolderCreated` / `EventFolderUpdated` / `EventFolderDeleted` | 文件夹新增 / 修改 / 删除 | `EventFolderPayload{Folder}` |
+| `EventFilterCreated` / `EventFilterUpdated` / `EventFilterDeleted` | 过滤规则新增 / 修改 / 删除 | `EventFilterPayload{Filter}` |
+| `EventRefreshDone` | 一轮刷新结束（带新 / 更新 / 失败摘要） | `EventRefreshDonePayload{Total, New, Updated, Failed, OK}` |
+| `EventFilterMatched` | 过滤规则命中一条条目并记账后 | `EventFilterMatchedPayload{Feed, Entry, FilterID, Actions}` |
+
+`Event` 结构：`Name`、`PluginID`、`Payload`（JSON）、`OccurredAt`。处理出错由宿主记 warning 跳过，不影响其他插件。新增事件名同时登记在 `plugin.AllEvents`（`ValidEvent` 校验）。
+
+## 生命周期钩子 LifecycleHandler
+
+插件实现可选接口 `plugin.LifecycleHandler`（`HandleLifecycle(ctx, LifecycleEvent) error`）即可在生命周期节点收到通知；不实现时宿主视为 no-op（外部插件 `/lifecycle` 回 `200 {}`）。
+
+```go
+type LifecycleEvent struct {
+    Event       string // install | upgrade | enable | disable | uninstall
+    PluginID    string
+    FromVersion string // 仅 upgrade
+    ToVersion   string // install / upgrade / enable / disable / uninstall 都带当前版本
+}
+```
+
+- 触发口径：首次启用 = `install`；版本变化后启用（含市场更新后自动启用）= `upgrade{FromVersion, ToVersion}`；同版本再次启用 = `enable`；停用前 = `disable`；卸载且进程在跑 = `uninstall`（停用态卸载不拉起进程跑钩子）。
+- 版本记录在宿主 settings 表内部键 `plugin-lifecycle.<id>`（不污染 `plugin.<id>.*` 设置；卸载时清）；`upgrade` 先更新记录再派发。
+- 超时：install / upgrade / enable 10s，disable / uninstall 5s；与请求 ctx 解耦（`WithoutCancel`）。钩子出错只记 warning，不阻断启停 / 卸载。
+- 口径补充：disable / uninstall 以「派发瞬间插件处于启用态」为准（不要求之前记录过版本）；市场更新（Archive 停旧进程）只在新进程就绪后派发一次 `upgrade{FromVersion,ToVersion}`，不会额外派发 `disable`，清理旧状态请放在 upgrade 钩子里做迁移。
+- 旧版 SDK（无 `/lifecycle` 路由，回 404）由 SDK 适配层视为未实现钩子（no-op），不记 warning。
+- 版本号口径：外部插件的 `Version` 统一以磁盘 `plugin.json`（`Decorate` 覆盖）为信任边界，不采信插件进程 `/meta` 自报；依赖校验、诊断与生命周期 upgrade 判定因此一致；启动按必选依赖拓扑序拉起启用插件，依赖未启用 / 成环时按 id 兜底启动，不阻断其他插件。
+
+## 持久数据目录 DataDir
+
+- 外部插件启动时宿主准备 `<dataDir>/plugin-data/<id>/`（`0700`）并把绝对路径注入环境变量 `KRSS_PLUGIN_DATA_DIR`；SDK 提供 `plugin.DataDir()`（环境变量缺失时返回空串，插件应回落到自己的目录）。
+- 位于安装目录之外：市场更新会归档重装安装目录，数据目录原样保留；卸载时宿主删除该目录。
+- 宿主 Go 实现可用 `PluginHost.DataDir(id)` 取同一路径；诊断接口 `GET /api/plugins/:id/diagnostics` 的 `storage.dataDirBytes` 为目录占用。
+- 宿主数据目录布局：`<dataDir>/plugin-data/<id>/`；Darwin 沙箱 profile 拒绝数据目录/家目录后仅追加放行本插件自己的 `plugin-data/<id>`，其他插件目录仍被拒（单测见 `plugin_host_capabilities_test.go`）。
+
+## 收藏来源 FavoriteSourceProvider
+
+插件实现可选接口 `plugin.FavoriteSourceProvider`，把自己的收藏夹 / 书签源接入宿主收藏页，与内置来源（bilibili / zhihu / x）并列。
+
+```go
+type FavoriteSourceProvider interface {
+    FavoriteSources() []FavoriteSourceDescriptor
+    PullFavorites(ctx context.Context, sourceID, cursor string) (FavoriteList, error)
+    RemoveFavorite(ctx context.Context, sourceID string, ref FavoriteRef) error
+}
+```
+
+- `FavoriteSources()` 声明来源（`ID` / `Label` / `Description` / `IconURL` / `Order`）；宿主用 `<pluginId>.<sourceId>` 作为仓储 `source` 值，内置 id 不被覆盖。
+- `PullFavorites` 分页拉取：`cursor` 为空 = 第一页；返回 `FavoriteList{Items, NextCursor, Done}`。宿主只在本轮成功拉完后清理上次未返回的条目。
+- `RemoveFavorite` 取消收藏：`ref` 带 `SourceID` / `ItemID` / `URL`；成功后宿主删除本地记录。
+- 权限：拉取 / 列出需 `favorites.sync`；取消收藏需 `favorites.write`（两道独立授权）。停用 / 卸载插件后其来源与条目从收藏页消失。
+- 类型见 SDK `sdk/plugin/favorite_source.go`。
+
+## MCP 工具 MCPToolProvider
+
+插件实现可选接口 `plugin.MCPToolProvider`，往宿主 MCP 出站工具清单里追加自己的工具。
+
+```go
+type MCPToolProvider interface {
+    MCPTools() []MCPToolDescriptor
+    CallMCPTool(ctx context.Context, toolID string, args map[string]any) (MCPToolResult, error)
+}
+```
+
+- `MCPTools()` 声明工具（`ID` / `Label` / `Description` / `InputSchema`）；宿主侧工具名统一加前缀 `<pluginId>.<toolId>` 防冲突，插件不要自己拼前缀。
+- `CallMCPTool` 执行工具；返回 `MCPToolResult{Content, Error}`。单个工具异常 / 超时被隔离，不影响其它工具与内置工具。
+- 权限：`mcp.tool`。停用 / 卸载插件后其工具从 `tools/list` 消失。
+- 类型见 SDK `sdk/plugin/mcp_tool.go`。
+
+## 搜索扩展 SearchProvider
+
+插件实现可选接口 `plugin.SearchProvider`，在宿主本地条目搜索之外补充结果 / 建议。
+
+```go
+type SearchProvider interface {
+    SearchProviders() []SearchProviderInfo
+    Search(ctx context.Context, query string) ([]SearchHit, error)
+}
+```
+
+- `SearchProviders()` 声明来源（`ID` / `Label`）；`Search` 按关键词返回命中，`SearchHit` 带 `ID` / `Title` / `URL` / `Summary` / `Author` / `SourceLabel`。
+- 单个插件失败 / 超时只跳过并记日志，不影响本地搜索；命中在搜索响应 `providerHits` 字段返回。
+- 权限：`search.provider`。类型见 SDK `sdk/plugin/search.go`。
+
+## 评论区来源 CommentProvider
+
+插件实现可选接口 `plugin.CommentProvider`，为宿主内置评论区提供评论数据；宿主负责渲染（排序 / 分页 / 楼中楼 / 作者链接），插件只返回数据。
+
+```go
+type CommentProvider interface {
+    CommentProviders() []CommentProviderInfo
+    ListComments(ctx context.Context, req CommentListRequest) (CommentPage, error)
+    ListCommentReplies(ctx context.Context, req CommentRepliesRequest) (CommentPage, error)
+}
+```
+
+- `CommentProviders()` 声明来源（`ID` / `Label` / `Hosts` / `Sorts`）；`Hosts` 为条目原文 URL 主机后缀，子域自动命中、大小写不敏感；`Sorts` 缺省 `["hot","new"]`。
+- **匹配**：宿主枚举已启用且已授权 `comments.provider` 的插件，按条目原文 URL 主机后缀匹配，按 pluginID 顺序取第一个命中；未命中回 `available:false`。
+- **分页**：`ListComments` 拉顶层评论，`ListCommentReplies` 拉楼中楼回复（`RootID` 不能为空）。`Cursor` 不透明，空 = 第一页；`NextCursor` 空 + `HasMore=false` 表示到末尾。
+- **排序**：空 / 非法回落来源首个排序，来源未声明回落 `hot`。
+- **错误归类**：实现方返回 `*CommentError{Kind, Message, Retryable}`；`Kind` 取值 `unknown` / `network` / `auth` / `risk` / `unavailable` / `unsupported`。普通 error 由宿主归一成 `unknown`。宿主调用 14s 超时 + panic 恢复；失败仍回 200，`error` 字段带归类，`available:true`。
+- **宿主清洗**：最多保留 50 条；正文截 5000 rune；`AvatarURL` / `ProfileURL` 仅放行 http/https，其余清空；`Items` 恒 `[]`；负 `Total` 归零。
+- 类型见 SDK `sdk/plugin/comments.go`。
+
+### 宿主 HTTP API
+
+| 方法 | 路径 | 请求体 | 说明 |
+| --- | --- | --- | --- |
+| POST | `/api/entries/:id/comments` | `{sort?, cursor?}` | 顶层评论 |
+| POST | `/api/entries/:id/comments/replies` | `{rootId, sort?, cursor?}` | 楼中楼回复 |
+
+- 长度校验：`cursor` ≤4096、`rootId` ≤256、`sort` ≤32；条目不存在 404，参数非法 400。
+- 响应 `CommentsResult`：
+
+```json
+{
+  "available": true,
+  "provider": {"pluginId": "bilicomments", "id": "bilicomments", "label": "B 站评论"},
+  "sorts": ["hot", "new"],
+  "sort": "hot",
+  "total": 242569,
+  "items": [CommentItem...],
+  "nextCursor": "...",
+  "hasMore": true,
+  "error": null
+}
+```
+
+- `provider` 为 `{pluginId, id, label}`；`sorts` 为来源支持的排序（来源未声明回落 `["hot","new"]`）。成功与错误（`available:true` + `error`）都带 provider 与 sorts；`available:false` 时 `provider` / `sorts` 省略，`items` 为空数组。
+
+## 宿主主题库 Host 方法
+
+插件凭自身 token 经 SDK `Host` 访问宿主导入主题库（复用既有 `ui.theme_library` 设置，不另起存储）：
+
+```go
+func (h *Host) HostThemes(ctx) ([]plugin.HostTheme, error)              // 列出条目（theme:read）
+func (h *Host) HostTheme(ctx, themeID string) (plugin.HostThemeDetail, error) // 读取详情（theme:read）
+func (h *Host) HostDeleteTheme(ctx, themeID string) error              // 删除导入主题（theme.write）
+```
+
+- 只读（列 / 读）需 `theme:read`；删除需 `theme.write`。内置主题（light / stone / leaf / dark / nord-dark）不可删；删除不存在的条目返回 404。
+- 类型见 SDK `sdk/plugin/theme_host.go`。
 
 ## 错误约定
 

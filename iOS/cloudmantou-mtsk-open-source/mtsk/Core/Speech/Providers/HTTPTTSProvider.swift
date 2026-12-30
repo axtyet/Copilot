@@ -32,7 +32,11 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
     private let urlSession: URLSession
     private let cookieManager: CookieManager
     private let rateLimiter: HTTPSourceConcurrentRateLimiter
-    private let environment: AppEnvironment
+    /// 由注入的 `AppEnvironment.buildFlavor` 派生，供请求构建处读取明文许可，不再直接读环境。
+    private let allowsInsecureHTTP: Bool
+    /// JSRuntime 仍需要完整环境（请求超时、脚本超时、明文 Cookie 许可等）；
+    /// 由注入环境在首次使用时按需创建，Provider 不再持有 `AppEnvironment` 字段。
+    private let makeJSRuntime: () -> JSRuntime
     private let urlNormalizer = URLNormalizer()
     private let htmlXPathParser = HTMLXPathParser()
     private let jsonPathParser = JSONPathParser()
@@ -123,7 +127,7 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
         urlSession: URLSession? = nil,
         cookieManager: CookieManager = .shared,
         rateLimiter: HTTPSourceConcurrentRateLimiter = HTTPSourceConcurrentRateLimiterStore.shared,
-        environment: AppEnvironment = .current
+        environment: AppEnvironment
     ) {
         self.profile = profile
         self.id = profile.id.uuidString
@@ -131,15 +135,33 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
         self.secureStore = secureStore
         self.cookieManager = cookieManager
         self.rateLimiter = rateLimiter
-        self.environment = environment
+        self.allowsInsecureHTTP = environment.buildFlavor == .capability
 
+        let resolvedSession: URLSession
         if let urlSession {
-            self.urlSession = urlSession
+            resolvedSession = urlSession
         } else {
             let configuration = URLSessionConfiguration.default
             configuration.timeoutIntervalForRequest = 30
             configuration.timeoutIntervalForResource = 60
-            self.urlSession = URLSession(configuration: configuration)
+            resolvedSession = URLSession(configuration: configuration)
+        }
+        self.urlSession = resolvedSession
+
+        let runtimeCookieManager = cookieManager
+        self.makeJSRuntime = {
+            JSRuntime(
+                environment: environment,
+                cryptoBridge: CryptoBridge(),
+                cookieManager: runtimeCookieManager,
+                httpBridgeHandler: { request, followRedirects, _ in
+                    try Self.performSyncHTTP(
+                        request: request,
+                        followRedirects: followRedirects,
+                        urlSession: resolvedSession
+                    )
+                }
+            )
         }
     }
 
@@ -568,19 +590,7 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
         if let cachedJSRuntime {
             return cachedJSRuntime
         }
-        let session = urlSession
-        let runtime = JSRuntime(
-            environment: environment,
-            cryptoBridge: CryptoBridge(),
-            cookieManager: cookieManager,
-            httpBridgeHandler: { request, followRedirects, _ in
-                try Self.performSyncHTTP(
-                    request: request,
-                    followRedirects: followRedirects,
-                    urlSession: session
-                )
-            }
-        )
+        let runtime = makeJSRuntime()
         // 合成时 url 模板里的 source.get('preset'/'style'/'apikey') 要读到登录页选中的值。
         seedPersistedSourceVariables(into: runtime)
         cachedJSRuntime = runtime
@@ -723,13 +733,13 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
             SourceCookiePolicy.allowsAccess(
                 to: url,
                 sourceKey: declaredOriginKey,
-                allowsInsecureHTTP: environment.buildFlavor == .capability,
+                allowsInsecureHTTP: allowsInsecureHTTP,
                 cookieManager: cookieManager
             )
             || SourceCookiePolicy.allowsAccess(
                 to: url,
                 sourceKey: descriptor.sourceConcurrencyKey,
-                allowsInsecureHTTP: environment.buildFlavor == .capability,
+                allowsInsecureHTTP: allowsInsecureHTTP,
                 cookieManager: cookieManager
             )
         )
@@ -738,7 +748,7 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
             sourceKey: declaredOriginKey,
             targetURL: url,
             forbidCookie: descriptor.forbidCookie,
-            allowsInsecureHTTP: environment.buildFlavor == .capability,
+            allowsInsecureHTTP: allowsInsecureHTTP,
             cookieManager: cookieManager
         )
         for (key, value) in headers {

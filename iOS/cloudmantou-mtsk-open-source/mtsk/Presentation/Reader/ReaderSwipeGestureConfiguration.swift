@@ -1,8 +1,17 @@
 import CoreGraphics
 import Foundation
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
-/// 小说正文四向拉动手势方向（上拉 / 下拉 / 左拉 / 右拉）。
+/// 四向拉动手势的持久化命名空间（文字阅读器与漫画阅读器各自独立，互不干扰）。
+public enum ReaderSwipeGestureStorageScope: String, Sendable, Equatable {
+    case reader = "reader.swipeGesture"
+    case comic = "comic.swipeGesture"
+}
+
+/// 阅读器正文四向拉动手势方向（上拉 / 下拉 / 左拉 / 右拉）。
 public enum ReaderSwipeDirection: String, CaseIterable, Identifiable, Sendable {
     case up
     case down
@@ -39,7 +48,11 @@ public enum ReaderSwipeDirection: String, CaseIterable, Identifiable, Sendable {
     }
 
     public var storageKey: String {
-        "reader.swipeGesture.\(rawValue)"
+        storageKey(for: .reader)
+    }
+
+    public func storageKey(for scope: ReaderSwipeGestureStorageScope) -> String {
+        "\(scope.rawValue).\(rawValue)"
     }
 }
 
@@ -218,12 +231,15 @@ public struct ReaderSwipeGestureConfiguration: Equatable, Sendable {
         return ReaderSwipeGestureAction(rawValue: rawValue) ?? .none
     }
 
-    public static func current(defaults: UserDefaults = .standard) -> Self {
+    public static func current(
+        defaults: UserDefaults = .standard,
+        scope: ReaderSwipeGestureStorageScope = .reader
+    ) -> Self {
         return Self(
-            up: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.up.storageKey)),
-            down: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.down.storageKey)),
-            left: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.left.storageKey)),
-            right: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.right.storageKey))
+            up: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.up.storageKey(for: scope))),
+            down: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.down.storageKey(for: scope))),
+            left: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.left.storageKey(for: scope))),
+            right: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.right.storageKey(for: scope)))
         )
     }
 
@@ -231,6 +247,16 @@ public struct ReaderSwipeGestureConfiguration: Equatable, Sendable {
     public static let onlineSupportedActions: Set<ReaderSwipeGestureAction> = [
         .exitReader, .toggleBookmark, .openCatalog, .openSourceSwitch,
         .toggleNightMode, .toggleReadAloud, .toggleMenu
+    ]
+
+    /// 在线漫画阅读器支持的自定义手势动作集合。
+    public static let comicOnlineSupportedActions: Set<ReaderSwipeGestureAction> = [
+        .exitReader, .openCatalog, .openSourceSwitch, .toggleMenu
+    ]
+
+    /// 本地漫画阅读器支持的自定义手势动作集合（不含换源）。
+    public static let comicLocalSupportedActions: Set<ReaderSwipeGestureAction> = [
+        .exitReader, .openCatalog, .toggleMenu
     ]
 
     /// 本地阅读器正文支持的自定义手势动作集合（不含换源，按 `supportsBookmarks` 决定书签手势）。
@@ -312,13 +338,32 @@ public enum ReaderSwipeGesturePolicy {
     /// 主方向必须显著大于副方向，避免斜向翻页误触。
     static let directionRatio: CGFloat = 1.35
 
-    public static func conflictsWithTurnPageType(_ direction: ReaderSwipeDirection, turnPageType: Int) -> Bool {
-        let isVerticalPaging = (turnPageType == 2 || turnPageType == 3)
+    public static func conflictsWithAxis(_ direction: ReaderSwipeDirection, isVerticalPrimary: Bool) -> Bool {
         switch direction {
         case .up, .down:
-            return isVerticalPaging
+            return isVerticalPrimary
         case .left, .right:
-            return !isVerticalPaging
+            return !isVerticalPrimary
+        }
+    }
+
+    public static func conflictsWithTurnPageType(_ direction: ReaderSwipeDirection, turnPageType: Int) -> Bool {
+        conflictsWithAxis(direction, isVerticalPrimary: turnPageType == 2 || turnPageType == 3)
+    }
+
+    private static func conflictPhrases(
+        configuration: ReaderSwipeGestureConfiguration,
+        supportedActions: Set<ReaderSwipeGestureAction>,
+        isVerticalPrimary: Bool
+    ) -> [String] {
+        let filtered = configuration.filtering(supportedActions: supportedActions)
+        return ReaderSwipeDirection.allCases.compactMap { direction in
+            let action = filtered.action(for: direction)
+            guard action != .none,
+                  conflictsWithAxis(direction, isVerticalPrimary: isVerticalPrimary) else {
+                return nil
+            }
+            return "\(direction.dragVerb)将\(action.conflictVerbPhrase)"
         }
     }
 
@@ -328,17 +373,29 @@ public enum ReaderSwipeGesturePolicy {
         supportedActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases),
         turnPageType: Int
     ) -> String? {
-        let filtered = configuration.filtering(supportedActions: supportedActions)
-        let conflicts: [String] = ReaderSwipeDirection.allCases.compactMap { direction in
-            let action = filtered.action(for: direction)
-            guard action != .none,
-                  conflictsWithTurnPageType(direction, turnPageType: turnPageType) else {
-                return nil
-            }
-            return "\(direction.dragVerb)将\(action.conflictVerbPhrase)"
-        }
+        let conflicts = conflictPhrases(
+            configuration: configuration,
+            supportedActions: supportedActions,
+            isVerticalPrimary: turnPageType == 2 || turnPageType == 3
+        )
         guard !conflicts.isEmpty else { return nil }
         return "\(conflicts.joined(separator: "、"))，点击仍可翻页。"
+    }
+
+    /// 漫画阅读模式下存在与当前滚动 / 翻页轴冲突的方向时，返回明确提示。
+    public static func comicPagingConflictNotice(
+        configuration: ReaderSwipeGestureConfiguration,
+        supportedActions: Set<ReaderSwipeGestureAction> = ReaderSwipeGestureConfiguration.comicOnlineSupportedActions,
+        isScrollMode: Bool
+    ) -> String? {
+        let conflicts = conflictPhrases(
+            configuration: configuration,
+            supportedActions: supportedActions,
+            isVerticalPrimary: isScrollMode
+        )
+        guard !conflicts.isEmpty else { return nil }
+        let suffix = isScrollMode ? "，会覆盖对应方向的滚动。" : "，会覆盖对应方向的滑动翻页。"
+        return "\(conflicts.joined(separator: "、"))\(suffix)"
     }
 
     /// 手势开始判定方向：translation 为零时回退用 velocity。
@@ -708,3 +765,163 @@ struct TextReaderChromeSurface: View {
             .accessibilityHidden(true)
     }
 }
+
+#if canImport(UIKit)
+/// 文本阅读器与漫画引擎共用的 UIKit 四向拉动手势控制器。
+/// 统一维护 `UIPanGestureRecognizer`、方向锁定状态机与滚动/翻页 pan 的优先仲裁；
+/// 未配置任何动作时直接跳过接收与等待，保持默认滚动和翻页零延迟。
+@MainActor
+final class ReaderCustomSwipeGestureController: NSObject, UIGestureRecognizerDelegate {
+    let scope: ReaderSwipeGestureStorageScope
+    var isEnabled = false {
+        didSet {
+            guard oldValue != isEnabled else { return }
+            panGesture?.isEnabled = isEnabled
+            if !isEnabled {
+                resetTracking()
+            }
+        }
+    }
+    var supportedActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases)
+    var shouldReceiveTouch: ((UITouch) -> Bool)?
+    var canBegin: (() -> Bool)?
+    var shouldRequireFailureOfOther: ((UIGestureRecognizer) -> Bool)?
+    var onHintChange: ((ReaderSwipeGestureHintState?) -> Void)?
+    var onTrigger: ((ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void)?
+
+    private weak var hostView: UIView?
+    private(set) var panGesture: UIPanGestureRecognizer?
+    private var tracker = ReaderSwipeGestureTracker()
+
+    init(scope: ReaderSwipeGestureStorageScope = .reader) {
+        self.scope = scope
+        super.init()
+    }
+
+    func attach(to view: UIView) {
+        guard hostView !== view || panGesture == nil else { return }
+        detach()
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = self
+        pan.isEnabled = isEnabled
+        view.addGestureRecognizer(pan)
+        hostView = view
+        panGesture = pan
+    }
+
+    func detach() {
+        if let pan = panGesture, let hostView {
+            hostView.removeGestureRecognizer(pan)
+        }
+        panGesture = nil
+        hostView = nil
+        resetTracking()
+    }
+
+    func activeConfiguration() -> ReaderSwipeGestureConfiguration {
+        ReaderSwipeGestureConfiguration.current(scope: scope).filtering(supportedActions: supportedActions)
+    }
+
+    func resetTracking() {
+        if tracker.lockedDirection != nil || tracker.isCancelled {
+            tracker.reset()
+        }
+        onHintChange?(nil)
+    }
+
+    static func isControlTouch(_ touch: UITouch) -> Bool {
+        var view = touch.view
+        while let current = view {
+            if current is UIControl { return true }
+            view = current.superview
+        }
+        return false
+    }
+
+    private var referenceCoordinateView: UIView? {
+        guard let view = hostView else { return nil }
+        if view is UIScrollView, let parent = view.superview {
+            return parent
+        }
+        return view
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard isEnabled, let view = referenceCoordinateView else {
+            resetTracking()
+            return
+        }
+        let config = activeConfiguration()
+        let translation = gesture.translation(in: view)
+        let velocity = gesture.velocity(in: view)
+
+        switch gesture.state {
+        case .began:
+            tracker.reset()
+            onHintChange?(tracker.update(translation: translation, velocity: velocity, configuration: config))
+        case .changed:
+            onHintChange?(tracker.update(translation: translation, velocity: velocity, configuration: config))
+        case .ended:
+            onHintChange?(nil)
+            guard let (direction, action) = tracker.finish(
+                translation: translation,
+                velocity: velocity,
+                configuration: config
+            ) else { return }
+            onTrigger?(direction, action)
+        case .cancelled, .failed:
+            tracker.reset()
+            onHintChange?(nil)
+        default:
+            break
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === panGesture,
+              isEnabled,
+              activeConfiguration().hasAnyAction else {
+            return false
+        }
+        if let shouldReceiveTouch, !shouldReceiveTouch(touch) {
+            return false
+        }
+        return true
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard gestureRecognizer === panGesture,
+              isEnabled,
+              activeConfiguration().hasAnyAction,
+              otherGestureRecognizer is UIPanGestureRecognizer else {
+            return false
+        }
+        return shouldRequireFailureOfOther?(otherGestureRecognizer) ?? false
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === panGesture,
+              let pan = gestureRecognizer as? UIPanGestureRecognizer,
+              let view = referenceCoordinateView,
+              isEnabled else {
+            return false
+        }
+        if let canBegin, !canBegin() {
+            return false
+        }
+        let config = activeConfiguration()
+        guard config.hasAnyAction,
+              let direction = ReaderSwipeGesturePolicy.detectedDirection(
+                translation: pan.translation(in: view),
+                velocity: pan.velocity(in: view)
+              ) else {
+            return false
+        }
+        return config.action(for: direction) != .none
+    }
+}
+#endif

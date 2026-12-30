@@ -11,6 +11,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/kue02/krss/sdk/model"
+	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/service"
 	"krss/backend/pkg/logger"
 )
@@ -123,6 +124,8 @@ type entryListResponse struct {
 	HasMore bool            `json:"hasMore"`
 	// Total 仅搜索接口填（命中总数，供前端分页/「共 N 条」）；列表接口不填，序列化为 0 但前端忽略。
 	Total int `json:"total"`
+	// ProviderHits 插件搜索扩展来源补充命中（search.provider）；仅搜索接口填。
+	ProviderHits []plugin.SearchHit `json:"providerHits,omitempty"`
 }
 
 type entryCountResponse struct {
@@ -313,6 +316,8 @@ func (h *EntryHandler) Search(c echo.Context) error {
 		Entries: make([]entryResponse, len(result.Hits)),
 		HasMore: offset+len(result.Hits) < result.Total,
 		Total:   result.Total,
+		// ProviderHits 插件搜索扩展来源补充命中（本地条目之外）。
+		ProviderHits: result.ProviderHits,
 	}
 	for i, hit := range result.Hits {
 		entryResp := toEntryResponse(hit.Entry)

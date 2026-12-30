@@ -44,7 +44,8 @@ public sealed partial class MainWindow
         }
     }
 
-    private sealed record RenderJob(BarSettings S, BarGeometry L, double W, double H, double Rs, bool Loupe, Lazy<Photo> Photo, int PhotoGeneration);
+    private sealed record RenderJob(GlassMaterial Material, double Radius, double WaveRise,
+        BarGeometry L, double W, double H, double Rs, bool Loupe, Lazy<Photo> Photo, int PhotoGeneration);
 
     private const int MaxPreviewApps = 8;
     private PinVm _previewRunning = null!;
@@ -58,7 +59,7 @@ public sealed partial class MainWindow
     private Backdrop? _photoPending; // a new backdrop for the hero's background (Interlocked)
     private volatile FrameBuffers? _heroFrames, _loupeFrames;
     private LatestWorker<RenderJob>? _renderWorker;
-    private LatestWorker<BarSettings>? _swatchWorker;
+    private LatestWorker<GlassMaterial>? _swatchWorker;
     private sealed record SwatchPhoto(int Generation, Lazy<Photo> Photo);
     private LatestWorker<SwatchPhoto>? _fixedSwatchWorker;
     private int _uiPending;
@@ -76,17 +77,33 @@ public sealed partial class MainWindow
     private BarFace _face = null!, _loupeFace = null!;
     private readonly List<UIElement> _annotations = [];
 
-    private void InitHero()
+    private void InitHero(int startPage)
     {
         HeroFrame.Background = _heroBrush;
         Loupe.Background = _loupeBrush;
         _renderWorker = new LatestWorker<RenderJob>(RenderFrame);
-        _swatchWorker = new LatestWorker<BarSettings>(job => RenderSwatch(job, SwatchCustom));
+        _swatchWorker = new LatestWorker<GlassMaterial>(job => RenderSwatch(job, SwatchCustom));
         _previewRunning = new PinVm(this, new PinnedApp("Atrium", Environment.ProcessPath!, "", ""))
         {
             Icon = new BitmapImage(new Uri(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "atrium-256.png"))) { DecodePixelWidth = 96 },
         };
+        if (HeroShown(startPage)) BuildHeroFaces();
 
+        // The two presets are fixed swatches; the custom one follows the current material.
+        var liquid = BarSettings.Liquid().GlobalMaterial;
+        var frosted = BarSettings.Frosted().GlobalMaterial;
+        _fixedSwatchWorker = new LatestWorker<SwatchPhoto>(photo =>
+        {
+            RenderSwatch(liquid, SwatchLiquid, photo);
+            RenderSwatch(frosted, SwatchFrosted, photo);
+        });
+        // Overlap decoding with startup on the default page.
+        if (startPage == MaterialPage) UpdateFixedSwatches();
+        PhotoChanged += UpdateCustomSwatch;
+    }
+
+    private void BuildHeroFaces()
+    {
         HeroCanvas.Children.Add(_glass);
         _face = new BarFace(HeroCanvas, MaxPreviewApps);
         _loupeFace = new BarFace(LoupeCanvas, MaxPreviewApps);
@@ -95,23 +112,6 @@ public sealed partial class MainWindow
             foreach (var icon in new[] { _face.Icons[i], _loupeFace.Icons[i] })
                 icon.SetBinding(Image.SourceProperty, new Microsoft.UI.Xaml.Data.Binding { Path = new PropertyPath(nameof(PinVm.Icon)) });
         }
-
-        // The two presets are fixed swatches; the custom one follows the current material.
-        var liquid = BarSettings.Liquid();
-        var frosted = BarSettings.Frosted();
-        _fixedSwatchWorker = new LatestWorker<SwatchPhoto>(photo =>
-        {
-            RenderSwatch(liquid, SwatchLiquid, photo);
-            RenderSwatch(frosted, SwatchFrosted, photo);
-        });
-        _fixedSwatchWorker.Post(new SwatchPhoto(Photo.Generation, Photo.Capture()));
-        // A new picture: the swatches again, over it.
-        PhotoChanged += () =>
-        {
-            _fixedSwatchWorker.Post(new SwatchPhoto(Photo.Generation, Photo.Capture()));
-            _swatchSettings = MaterialView.Clone();
-            _swatchWorker?.Post(_swatchSettings);
-        };
     }
 
     private double RasterScale => Math.Clamp(HeroFrame.XamlRoot?.RasterizationScale ?? 1.0, 1.0, 2.0);
@@ -247,6 +247,7 @@ public sealed partial class MainWindow
         if (HeroBlock.Visibility != Visibility.Visible || _renderWorker == null) return;
         var bar = ComputeLayout(CurrentSettings);
         if (bar == null) return;
+        if (_face == null) BuildHeroFaces();
         bool loupe = Loupe.Visibility == Visibility.Visible;
         if (loupe)
         {
@@ -256,12 +257,13 @@ public sealed partial class MainWindow
         }
         PositionTaskbar(bar, loupe);
         DrawAnnotations(bar);
-        _renderWorker.Post(new RenderJob(HeroMaterial(), bar, _heroW, _heroH, RasterScale, loupe, Photo.Capture(), Photo.Generation));
+        // Only immutable material and geometry cross to the worker. The wave rises independently of icon magnification.
+        var s = CurrentSettings;
+        double waveRise = s.HoverRise && s.RiseNear ? Math.Clamp(s.Magnify, 1, 2) - 1 : 0;
+        var material = s.MaterialFor(_page == MaterialPage ? _materialSurface : MaterialSurface.Taskbar);
+        _renderWorker.Post(new RenderJob(material, s.CornerRadius, waveRise, bar, _heroW, _heroH,
+            RasterScale, loupe, Photo.Capture(), Photo.Generation));
     }
-
-    // The bar's material in the preview: on the material page the one being adjusted (the global one or the
-    // taskbar's), else the taskbar's.
-    private BarSettings HeroMaterial() => _page == MaterialPage ? MaterialView.Clone() : CurrentSettings.ForSurface(MaterialSurface.Taskbar);
 
     private bool DarkInk() => CurrentSettings.TextColor == "dark" || (CurrentSettings.TextColor == "auto" && _darkInk);
 
@@ -424,15 +426,12 @@ public sealed partial class MainWindow
             _heroPhotoGen = j.PhotoGeneration;
             Interlocked.Exchange(ref _photoPending, _mainBg);
         }
-        // Keep the specimen and loupe in step with the two early-answer switches: the glass
-        // rises with 跟随鼠标拱起 + 栏上方提前拱起 (hoverRise + riseNear), whether or not the
-        // icons take the wave with it.
-        double waveRise = j.S.HoverRise && j.S.RiseNear ? Math.Clamp(j.S.Magnify, 1, 2) - 1 : 0;
-        GlassSpec Spec(double ppd) => GlassSpec.For(j.S, bar.S * ppd) with
+        GlassSpec Spec(double ppd) => GlassSpec.For(j.Material, bar.S * ppd) with
         {
+            Radius = (float)(j.Radius * (bar.S * ppd)),
             WaveX = (float)((bar.Centre - bar.BarX - bar.BarW / 2) * ppd),
             WaveWidth = (float)(bar.Range * (1 + bar.K / 2) * ppd),
-            WaveHeight = (float)(bar.Icon * waveRise * ppd),
+            WaveHeight = (float)(bar.Icon * j.WaveRise * ppd),
         };
         var spec = Spec(j.Rs);
         int inset = (int)spec.Inset;
@@ -543,17 +542,28 @@ public sealed partial class MainWindow
     private static (int Gen, Backdrop Bg)? _swatchBg;
     private static readonly Lock SwatchLock = new();
 
-    private BarSettings? _swatchSettings;
+    private GlassMaterial? _swatchSettings;
+    private int _swatchGeneration = -1;
+
+    private void UpdateFixedSwatches()
+    {
+        _swatchGeneration = Photo.Generation;
+        _fixedSwatchWorker?.Post(new SwatchPhoto(_swatchGeneration, Photo.Capture()));
+    }
 
     private void UpdateCustomSwatch()
     {
-        if (_page != 0 || (_swatchSettings?.SameMaterial(MaterialView) ?? false)) return;
-        _swatchSettings = MaterialView.Clone();
-        _swatchWorker?.Post(_swatchSettings);
+        // Opening directly on another page need not decode the photo or render three hidden swatches.
+        if (_page != MaterialPage) return;
+        var material = CurrentSettings.MaterialFor(_materialSurface);
+        if (_swatchGeneration != Photo.Generation) UpdateFixedSwatches();
+        else if (material == _swatchSettings) return;
+        _swatchSettings = material;
+        _swatchWorker?.Post(material);
     }
 
     // Swatches are tiny; rendering them at 2x keeps them crisp up to 200 % scale.
-    private void RenderSwatch(BarSettings material, Border target, SwatchPhoto? snapshot = null)
+    private void RenderSwatch(GlassMaterial material, Border target, SwatchPhoto? snapshot = null)
     {
         const double Rs = 2;
         int w = (int)Math.Round(SwatchW * Rs), h = (int)Math.Round(SwatchH * Rs);
@@ -568,10 +578,7 @@ public sealed partial class MainWindow
             bg = _swatchBg.Value.Bg;
         }
         // A 60 DIP capsule at 60 %, centred.
-        var s = material.Clone();
-        s.Height = 60;
-        s.CornerRadius = 30;
-        var spec = GlassSpec.For(s, 0.6 * Rs);
+        var spec = GlassSpec.For(material, 0.6 * Rs) with { Radius = (float)(30 * 0.6 * Rs) };
         int inset = (int)spec.Inset;
         int bw = (int)Math.Round(170 * Rs), bh = (int)Math.Round(36 * Rs);
         int bx = (w - bw) / 2, by = (h - bh) / 2;

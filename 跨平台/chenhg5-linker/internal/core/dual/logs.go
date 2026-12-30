@@ -20,11 +20,15 @@ var LogPollInterval = time.Second
 const logReadTimeout = 5 * time.Second
 
 // SetLogSink implements core.LogSource: the local core passes its lines
-// straight on; the helper's are read every LogPollInterval while
-// enhanced mode is on.
+// straight on, and so does an enhanced-mode core in this process (Windows);
+// the helper's are read every LogPollInterval while enhanced mode is on.
 func (d *Core) SetLogSink(fn func(core.LogLine)) {
 	if ls, ok := d.Local.(core.LogSource); ok {
 		ls.SetLogSink(fn)
+	}
+	if ls, ok := d.Remote.(core.LogSource); ok {
+		ls.SetLogSink(fn)
+		return
 	}
 	p, ok := d.Remote.(logPuller)
 	d.mu.Lock()
@@ -37,11 +41,14 @@ func (d *Core) SetLogSink(fn func(core.LogLine)) {
 	}
 }
 
-// SetLogLevel implements core.LogLeveler: the local core skips lines
-// below level, and the helper is asked for level and above (it then keeps
+// SetLogLevel implements core.LogLeveler: the cores in this process skip
+// lines below level, and the helper is asked for level and above (it then keeps
 // only those).
 func (d *Core) SetLogLevel(level string) {
 	if lv, ok := d.Local.(core.LogLeveler); ok {
+		lv.SetLogLevel(level)
+	}
+	if lv, ok := d.Remote.(core.LogLeveler); ok {
 		lv.SetLogLevel(level)
 	}
 	d.mu.Lock()

@@ -5,6 +5,7 @@
     <key>com.apple.private.tcc.allow</key>
     <array>
         <string>kTCCServiceAccessibility</string>
+        <string>kTCCServiceAppleEvents</string>
         <string>kTCCServiceListenEvent</string>
         <string>kTCCServicePostEvent</string>
     </array>
@@ -12,9 +13,19 @@
     <true/>
     <key>com.apple.private.accessibility.secureTap</key>
     <true/>
+    <key>com.apple.private.accessibility.visuals</key>
+    <true/>
+    <key>com.apple.private.accessibility.constResponsiblePid</key>
+    <true/>
     <key>com.apple.private.hid.client.event-dispatch</key>
     <true/>
+    <key>com.apple.private.hid.client.event-filter</key>
+    <true/>
     <key>com.apple.private.hid.client.event-monitor</key>
+    <true/>
+    <key>com.apple.private.hid.client.service-protected</key>
+    <true/>
+    <key>com.apple.private.hid.manager.client</key>
     <true/>
     <key>com.apple.private.skylight.event-tap.direct-touch</key>
     <true/>

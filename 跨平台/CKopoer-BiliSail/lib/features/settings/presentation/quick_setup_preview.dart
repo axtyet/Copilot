@@ -240,13 +240,14 @@ class _FeedPreview extends StatelessWidget {
     final tv = TelevisionScope.active(context);
     final mobile = WindowSizePolicy.isMobile(theme.platform);
     final layout = s.responsiveLayout;
-    final protect =
-        mobile &&
+    final compactChannels =
+        !tv &&
         WindowSizePolicy.compactLayout(
           mobile: mobile,
           displaySize: WindowSizePolicy.displaySize(View.of(context)),
           availableWidth: width,
         );
+    final protect = mobile && compactChannels;
     final side =
         tv ||
         (!protect &&
@@ -286,31 +287,43 @@ class _FeedPreview extends StatelessWidget {
     final caption = filter
         ? '${setupSources[rec.source]} · ${rec.homeAsGuest ? '游客身份' : '当前身份'} · 反馈${rec.reportInteractions ? '开启' : '关闭'}\n4 条示例中保留 ${filtered.length} 条，实际内容由所选来源提供。'
         : '示例网格宽度 ${gridWidth.floor()} · $columns 列\n${protect && s.navigationBarMode == NavigationBarMode.sidebar ? '手机小屏优先使用底栏' : explanation}';
-    final destinations = [
-      (Icons.home_outlined, '首页'),
-      if (s.showFeaturedNavigation) (Icons.star_outline, '精选'),
-      (Icons.dynamic_feed, '动态'),
-      if (side) (Icons.live_tv, '直播'),
-      (Icons.person_outline, '我的'),
-    ];
+    Iterable<HomeTab> visible(HomeTabBar bar) => s.homeTabOrder.visible(
+      bar,
+      compact: compactChannels,
+      hidden: s.hiddenHomeTabs,
+    );
+    const icons = {
+      HomeTab.home: Icons.home_outlined,
+      HomeTab.featured: Icons.star_outline,
+      HomeTab.dynamic: Icons.dynamic_feed,
+      HomeTab.live: Icons.live_tv,
+      HomeTab.mine: Icons.person_outline,
+      HomeTab.messages: Icons.chat_outlined,
+      HomeTab.downloads: Icons.download_outlined,
+      HomeTab.settings: Icons.settings_outlined,
+    };
+    final channels = visible(HomeTabBar.home);
+    final destinations = visible(side ? HomeTabBar.sidebar : HomeTabBar.bottom);
     final navigation = [
-      for (final (icon, name) in destinations)
+      for (final tab in destinations)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 5),
           child: Flex(
             mainAxisSize: MainAxisSize.min,
-            direction: side && !expanded ? Axis.vertical : Axis.horizontal,
+            direction: !side || !expanded ? Axis.vertical : Axis.horizontal,
             children: [
               Icon(
-                icon,
+                icons[tab],
                 size: 16,
-                color: name == '首页' ? colors.primary : colors.onSurfaceVariant,
+                color: tab == HomeTab.home
+                    ? colors.primary
+                    : colors.onSurfaceVariant,
               ),
               Text(
-                name,
+                tab.label,
                 style: TextStyle(
                   fontSize: 11,
-                  color: name == '首页'
+                  color: tab == HomeTab.home
                       ? colors.primary
                       : colors.onSurfaceVariant,
                 ),
@@ -359,16 +372,22 @@ class _FeedPreview extends StatelessWidget {
                           children: [
                             Row(
                               children: [
-                                Text(
-                                  '推荐',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: colors.primary,
-                                  ),
-                                ),
                                 Expanded(
-                                  child: Text(
-                                    side ? '　热门　番剧　国创' : '　热门　直播　番剧',
+                                  child: Text.rich(
+                                    TextSpan(
+                                      children: [
+                                        for (final tab in channels)
+                                          TextSpan(
+                                            text: '${tab.label}　',
+                                            style: tab == HomeTab.recommended
+                                                ? TextStyle(
+                                                    color: colors.primary,
+                                                    fontSize: 13,
+                                                  )
+                                                : null,
+                                          ),
+                                      ],
+                                    ),
                                     maxLines: 1,
                                     overflow: TextOverflow.fade,
                                     style: const TextStyle(fontSize: 12),

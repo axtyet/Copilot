@@ -25,6 +25,9 @@ public:
 
     void Reset();
     HRESULT Map(ID3D11DeviceContext* context, ID3D11Texture2D* staging);
+    // The snapshot worker owns one staging slot per device. Finish reading this
+    // frame before passing the slot to a different frame.
+    HRESULT CopyRegion(ID3D11DeviceContext* context, ID3D11Texture2D* source, const D3D11_BOX& region, Microsoft::WRL::ComPtr<ID3D11Texture2D>& slot);
     int Width() const { return width_; }
     int Height() const { return height_; }
     int Stride() const { return static_cast<int>(mapped_.RowPitch); }
@@ -47,6 +50,8 @@ public:
     WindowFrameCapturer& operator=(const WindowFrameCapturer&) = delete;
 
     bool Capture(HWND window, HANDLE stopEvent, DWORD timeoutMs, CapturedWindowFrame& out, HRESULT* hrOut = nullptr);
+    bool HasStaging() const { return staging_ != nullptr; }
+    void ReleaseIdleStaging();
 
 private:
     bool EnsureDevice(HRESULT* hrOut);
@@ -56,6 +61,7 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D11Device> d3dDevice_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dContext_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_;
     Microsoft::WRL::ComPtr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice> wgdDevice_;
 };
 

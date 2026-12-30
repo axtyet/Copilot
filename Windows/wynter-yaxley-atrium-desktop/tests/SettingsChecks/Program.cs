@@ -16,6 +16,8 @@ static void Require(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+GlassPreviewChecks.Run();
+
 var settings = new BarSettings
 {
     DockDisplayMode = "all",

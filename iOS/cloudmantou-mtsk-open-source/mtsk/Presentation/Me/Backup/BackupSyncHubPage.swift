@@ -42,32 +42,19 @@ struct CloudBackupPage: View {
         var id: String { url.path }
     }
 
-    private var showsExportProBadge: Bool {
-        !container.entitlementStore.isUnlocked(.backupExport)
-    }
-
-    private var showsICloudProBadge: Bool {
-        !container.entitlementStore.isUnlocked(.iCloudBackup)
-    }
-
-    private var showsWebDAVProBadge: Bool {
-        !container.entitlementStore.isUnlocked(.webDAVAutoSync)
-    }
-
     private var coordinator: LocalBackupCoordinator {
         container.makeLocalBackupCoordinator(localLibrary: localLibrary)
     }
 
     var body: some View {
         List {
-            localBackupSection
-            cloudBackupSection
+            localBackupSection.inkListRowSurface()
+            cloudBackupSection.inkListRowSurface()
             CloudReadingSyncSection()
                 .disabled(viewModel.isSyncingBackup)
-            resetSection
+            resetSection.inkListRowSurface()
         }
         .appSettingsSurface()
-        .tint(XiangseStyle.accent)
         .navigationTitle("备份与同步")
         .navigationBarTitleDisplayMode(.inline)
         .immersiveNavigationBarCompat()
@@ -205,7 +192,8 @@ struct CloudBackupPage: View {
                 BackupHubNavigationRow(
                     systemImage: "square.and.arrow.up",
                     title: String(localized: "导出备份"),
-                    showsProBadge: showsExportProBadge
+                    proFeature: .backupExport,
+                    premiumGate: container.premiumGate
                 )
             }
             .buttonStyle(AppRowHighlightButtonStyle())
@@ -237,7 +225,7 @@ struct CloudBackupPage: View {
                     store: container.iCloudBackupController.store,
                     automatic: iCloudAutomatic,
                     intervalHours: iCloudIntervalHours,
-                    showsProBadge: showsICloudProBadge
+                    premiumGate: container.premiumGate
                 )
             }
             .accessibilityIdentifier("backup.hub.icloud")
@@ -249,7 +237,8 @@ struct CloudBackupPage: View {
                     systemImage: "externaldrive",
                     title: String(localized: "WebDAV 备份"),
                     subtitle: webDAVSummaryText,
-                    showsProBadge: showsWebDAVProBadge,
+                    proFeature: .webDAVAutoSync,
+                    premiumGate: container.premiumGate,
                     showsDisclosureIndicator: true,
                     subtitleIsWarning: !viewModel.webDAVRetryQueue.isEmpty
                 )
@@ -397,7 +386,7 @@ private struct ICloudBackupHubRow: View {
     @ObservedObject var store: ICloudBackupStore
     let automatic: Bool
     let intervalHours: Int
-    let showsProBadge: Bool
+    let premiumGate: PremiumGate
 
     private var summaryText: String {
         let modeText: String = automatic
@@ -426,7 +415,8 @@ private struct ICloudBackupHubRow: View {
             systemImage: "icloud",
             title: String(localized: "iCloud 备份"),
             subtitle: summaryText,
-            showsProBadge: showsProBadge,
+            proFeature: .iCloudBackup,
+            premiumGate: premiumGate,
             showsDisclosureIndicator: false
         )
     }

@@ -30,10 +30,6 @@ struct ICloudBackupDetailView: View {
         _store = ObservedObject(wrappedValue: controller.store)
     }
 
-    private var showsProBadge: Bool {
-        !container.entitlementStore.isUnlocked(.iCloudBackup)
-    }
-
     private var selectionSummaryText: String {
         let items = controller.selectedItems
         let total = LocalBackupItemID.allCases.count
@@ -44,12 +40,11 @@ struct ICloudBackupDetailView: View {
 
     var body: some View {
         List {
-            connectionSection
-            optionsSection
-            recordsSection
+            connectionSection.inkListRowSurface()
+            optionsSection.inkListRowSurface()
+            recordsSection.inkListRowSurface()
         }
         .appSettingsSurface()
-        .tint(XiangseStyle.accent)
         .navigationTitle("iCloud 备份")
         .navigationBarTitleDisplayMode(.inline)
         .disabled(controller.isWorking || isLoadingPreview)
@@ -228,10 +223,8 @@ struct ICloudBackupDetailView: View {
             } label: {
                 HStack(spacing: AppSpacing.compact) {
                     Label("立即备份", systemImage: "icloud.and.arrow.up")
-                    if showsProBadge {
-                        Spacer()
-                        PremiumFeatureBadge()
-                    }
+                    Spacer()
+                    PremiumLockedBadge(.iCloudBackup, gate: container.premiumGate)
                 }
             }
             .accessibilityIdentifier("icloud.backup.now")
@@ -256,9 +249,7 @@ struct ICloudBackupDetailView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text("自动备份")
-                        if showsProBadge {
-                            PremiumFeatureBadge()
-                        }
+                        PremiumLockedBadge(.iCloudBackup, gate: container.premiumGate)
                     }
                     if automatic {
                         Text("\(intervalLabel(for: intervalHours)) · 由系统安排")
@@ -497,7 +488,6 @@ private struct ICloudBackupRecordPreviewSheet: View {
                 }
             }
             .appSettingsSurface()
-            .tint(XiangseStyle.accent)
             .navigationTitle("恢复预览")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -64,8 +64,21 @@ struct WifiListSummary {
     bool listAccessDenied = false;
 };
 
+// Owned by the status worker. Only the WLAN session survives between
+// readings; adapter enumeration, connection and signal are always fresh.
+class WifiConnectionReader {
+public:
+    WifiConnectionReader() = default;
+    ~WifiConnectionReader();
+    WifiConnectionReader(const WifiConnectionReader&) = delete;
+    WifiConnectionReader& operator=(const WifiConnectionReader&) = delete;
+    std::vector<WifiConnection> Read();
+
+private:
+    HANDLE client_ = nullptr;
+};
+
 WifiState QueryWifi();
-std::vector<WifiConnection> QueryConnectedWifi();
 bool QueryWifiRadioState(bool& present, bool& on);
 bool SetWifiRadioState(bool on);
 std::wstring ResolveWifiSsid(std::wstring ssid, bool hasProfile, const wchar_t* profileName);

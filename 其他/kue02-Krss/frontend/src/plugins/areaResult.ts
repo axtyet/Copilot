@@ -4,10 +4,20 @@ import {
   asString,
   parseDataPayload,
   parseModalSpec,
+  parsePageModalSpec,
   type DataPayload,
   type ModalSpec,
+  type PageModalSpec,
 } from "./areas";
 import { KNOWN_RESULT_KINDS } from "./action-result-kinds";
+import {
+  parseFormModalSpec,
+  parseLinkResultSpec,
+  parsePanelSpec,
+  type FormSpec,
+  type LinkResultSpec,
+  type PanelSpec,
+} from "./declarative";
 import { parseActionResult } from "./action-result";
 import type { HostEffect } from "./host-effects";
 import type { ActionResponse, PluginInvokeResult } from "./types";
@@ -33,6 +43,14 @@ export type AreaOutcome =
   | { type: "toast"; message: string }
   /** 宿主模态框（kind=modal） */
   | { type: "modal"; spec: ModalSpec }
+  /** 页面模态框（kind=pageModal）：App 顶层用 PluginModal + 沙箱页面渲染 */
+  | { type: "pageModal"; spec: PageModalSpec }
+  /** 宿主渲染的动态表单模态框（kind=formModal）：插件只交 FormSpec，控件/校验/提交全在宿主 */
+  | { type: "formModal"; spec: FormSpec }
+  /** 宿主渲染的链接结果模态框（kind=linkResult）：多条 label+URL 的复制与安全打开 */
+  | { type: "linkResult"; spec: LinkResultSpec }
+  /** 宿主渲染的内嵌面板（kind=panel）：表单 + 链接列表 + 行内动作 */
+  | { type: "panel"; spec: PanelSpec }
   /** 数据源结果（kind=data）：由调用方决定是「刷新当前列表」还是「渲染这份结果」 */
   | { type: "data"; payload: DataPayload }
   /**
@@ -47,7 +65,14 @@ export type AreaOutcome =
   /** 认识这个 kind，但 payload 形状不对 */
   | { type: "invalid"; kind: string };
 
-export const AREA_KINDS = new Set<string>(["modal", "data", "hostEffects"]);
+export const AREA_KINDS = new Set<string>([
+  "modal",
+  "data",
+  "hostEffects",
+  "formModal",
+  "linkResult",
+  "panel",
+]);
 
 /**
  * 解析 `hostEffects` 的 payload：`{ effects: [{ effect, input }] }`。
@@ -86,6 +111,26 @@ export function classifyAreaResult(
   if (kind === "modal") {
     const spec = parseModalSpec(result.payload);
     return spec ? { type: "modal", spec } : { type: "invalid", kind };
+  }
+
+  if (kind === "pageModal") {
+    const spec = parsePageModalSpec(result.payload);
+    return spec ? { type: "pageModal", spec } : { type: "invalid", kind };
+  }
+
+  if (kind === "formModal") {
+    const spec = parseFormModalSpec(result.payload);
+    return spec ? { type: "formModal", spec } : { type: "invalid", kind };
+  }
+
+  if (kind === "linkResult") {
+    const spec = parseLinkResultSpec(result.payload);
+    return spec ? { type: "linkResult", spec } : { type: "invalid", kind };
+  }
+
+  if (kind === "panel") {
+    const spec = parsePanelSpec(result.payload);
+    return spec ? { type: "panel", spec } : { type: "invalid", kind };
   }
 
   if (kind === "data") {

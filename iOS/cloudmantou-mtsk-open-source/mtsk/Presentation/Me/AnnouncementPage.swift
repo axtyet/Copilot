@@ -30,6 +30,7 @@ struct AnnouncementPage: View {
             } header: {
                 Text("最新公告")
             }
+            .inkListRowSurface()
 
             Section("官方网站") {
                 Link(destination: AppAnnouncements.officialWebsiteURL) {
@@ -58,6 +59,7 @@ struct AnnouncementPage: View {
                 }
                 .accessibilityIdentifier("announcement.website.copy")
             }
+            .inkListRowSurface()
         }
         .listStyle(.insetGrouped)
         .appSettingsSurface()

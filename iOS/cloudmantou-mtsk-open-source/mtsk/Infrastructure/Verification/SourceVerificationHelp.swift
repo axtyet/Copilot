@@ -2,152 +2,224 @@
 //  SourceVerificationHelp.swift
 //  mtsk
 //
-//  对齐 Android SourceVerificationHelp.kt
-//  提供书源验证结果的全局存取 + park/unpark 等待机制
+//  同步浏览器验证事务协调器：
+//  - 单弹窗仲裁：前台同一时刻最多呈现一个验证窗口，且尊重外部登录弹窗互斥；
+//  - 同源并发合并等待、异源明确拒止（绝不静默返回空正文诱发死循环）；
+//  - 发起方取消/超时后保留占位直至弹窗退场完毕，防止 UIKit 动画期间强抢 present 丢回调。
 //
 
 import Foundation
 
-/// 源验证帮助类 —— 对齐 Android `SourceVerificationHelp`
-///
-/// 核心流程（对齐 Android）：
-/// ```
-/// JS 调用 → clearResult → 启动 UI(Activity/VC) → park 等待
-///                                              ↓
-///                                     用户在 UI 层完成操作
-///                                              ↓
-///                              setResult(结果) + unpark(唤醒)
-///                                              ↓
-///                                    返回结果给JS ←──┘
-/// ```
-final class SourceVerificationHelp: @unchecked Sendable {
+struct SourceBrowserVerificationRequest: Sendable, Equatable {
+    let sourceKey: String
+    let sourceName: String
+    let url: String
+    let title: String
+    let verificationEnable: Bool
+    let refetchAfterSuccess: Bool
+    let userAgent: String?
+}
 
-    static let shared = SourceVerificationHelp()
+struct SourceBrowserVerificationOutcome: Sendable, Equatable {
+    let body: String?
+    let action: SourceBrowserAction
 
-    private let lock = NSRecursiveLock()
-    private var results: [String: String] = [:]
-    /// 每个等待线程对应的 condition，用于精确唤醒
-    private var conditions: [String: NSCondition] = [:]
-    /// 默认轮询间隔：1 分钟（与 Android waitTime 一致）
-    /// 等待切片。取消检查只能在醒来后做，所以切片要短；这个等待本身很少见（验证码/登录），
-    /// 多醒几次的代价远小于「取消了还占着协作线程池的线程」。
-    private static let waitInterval: TimeInterval = 0.25
+    static let cancelled = SourceBrowserVerificationOutcome(body: nil, action: .cancel)
+}
 
-    private init() {}
+enum SourceBrowserVerificationResolution: Sendable, Equatable {
+    case completed(SourceBrowserVerificationOutcome)
+    case coalesced(SourceBrowserVerificationOutcome, leaderURL: String)
+    case busyWithOtherSource(activeSourceName: String?)
+    case cancelled
+    case timedOut
+}
 
-    // MARK: - Key 构建
+final class SourceBrowserVerificationCoordinator: @unchecked Sendable {
+    static let shared = SourceBrowserVerificationCoordinator()
+    private static let waitSlice: TimeInterval = 0.2
 
-    func verificationResultKey(for sourceKey: String) -> String {
-        "\(sourceKey)_verificationResult"
-    }
+    private final class ActiveSession: @unchecked Sendable {
+        let id = UUID()
+        let sourceKey: String
+        let sourceName: String
+        let url: String
 
-    // MARK: - 结果存取（线程安全）
+        private let condition = NSCondition()
+        private var outcome: SourceBrowserVerificationOutcome?
+        private var blockedByForegroundAuth = false
+        private var abandoned = false
+        private var isFinished = false
 
-    /// 设置验证结果并唤醒等待线程 —— 对应 Android setResult + unpark
-    func setResult(sourceKey: String, result: String?) {
-        lock.lock()
-        results[sourceKey] = result ?? ""
-        conditions[sourceKey]?.lock()
-        conditions[sourceKey]?.broadcast()
-        conditions[sourceKey]?.unlock()
-        lock.unlock()
-    }
-
-    /// 获取验证结果
-    func getResult(sourceKey: String) -> String? {
-        lock.lock()
-        let value = results[sourceKey]
-        lock.unlock()
-        return value
-    }
-
-    /// 清除验证结果
-    func clearResult(sourceKey: String) {
-        lock.lock()
-        results.removeValue(forKey: sourceKey)
-        if conditions[sourceKey] == nil {
-            conditions[sourceKey] = NSCondition()
+        init(sourceKey: String, sourceName: String, url: String) {
+            self.sourceKey = sourceKey
+            self.sourceName = sourceName
+            self.url = url
         }
-        conditions[sourceKey]?.lock()
-        // 重置 condition 以备复用
-        conditions[sourceKey]?.unlock()
-        lock.unlock()
-    }
 
-    /// 检查结果：如果尚未设置则设为空字符串，然后唤醒等待线程
-    /// 对应 Android checkResult()
-    func checkResult(sourceKey: String) {
-        lock.lock()
-        if results[sourceKey] == nil {
-            results[sourceKey] = ""
+        var isAbandoned: Bool {
+            condition.lock()
+            defer { condition.unlock() }
+            return abandoned
         }
-        conditions[sourceKey]?.lock()
-        conditions[sourceKey]?.broadcast()
-        conditions[sourceKey]?.unlock()
-        lock.unlock()
+
+        func markAbandoned() {
+            condition.lock()
+            abandoned = true
+            condition.broadcast()
+            condition.unlock()
+        }
+
+        func complete(
+            outcome: SourceBrowserVerificationOutcome,
+            blockedByForegroundAuth: Bool = false
+        ) {
+            condition.lock()
+            if !isFinished {
+                self.outcome = outcome
+                self.blockedByForegroundAuth = blockedByForegroundAuth
+                self.isFinished = true
+                condition.broadcast()
+            }
+            condition.unlock()
+        }
+
+        func signalWaiters() {
+            condition.lock()
+            condition.broadcast()
+            condition.unlock()
+        }
+
+        enum WaitOutcome {
+            case finished(SourceBrowserVerificationOutcome, blockedByForegroundAuth: Bool)
+            case abandoned
+            case cancelled
+            case timedOut
+        }
+
+        func wait(timeout: TimeInterval, isCancelled: () -> Bool) -> WaitOutcome {
+            let deadline = Date(timeIntervalSinceNow: max(timeout, 0.05))
+            let observerID = ScriptWorkerPool.addCurrentCancellationObserver { [weak self] in
+                self?.signalWaiters()
+            }
+            defer { ScriptWorkerPool.removeCurrentCancellationObserver(observerID) }
+
+            condition.lock()
+            while !isFinished {
+                if abandoned {
+                    condition.unlock()
+                    return .abandoned
+                }
+                if isCancelled() {
+                    condition.unlock()
+                    return .cancelled
+                }
+                let remaining = deadline.timeIntervalSinceNow
+                if remaining <= 0 {
+                    condition.unlock()
+                    return .timedOut
+                }
+                condition.wait(until: Date(timeIntervalSinceNow: min(remaining, SourceBrowserVerificationCoordinator.waitSlice)))
+            }
+            let finalOutcome = outcome ?? .cancelled
+            let blocked = blockedByForegroundAuth
+            condition.unlock()
+            return .finished(finalOutcome, blockedByForegroundAuth: blocked)
+        }
     }
 
-    // MARK: - 阻塞等待（park/unpark 对齐）
+    private let lock = NSLock()
+    private var activeSession: ActiveSession?
 
-    /// 阻塞当前线程直到验证结果可用（或超时）
-    /// 对应 Android 的 LockSupport.parkNanos 循环
-    ///
-    /// - Parameters:
-    ///   - sourceKey: 书源唯一标识
-    ///   - timeoutSeconds: 超时秒数（默认 5 分钟）
-    /// - Returns: 验证结果字符串，超时返回 nil
-    @discardableResult
-    func waitForResult(sourceKey: String, timeoutSeconds: TimeInterval = 300) -> String? {
+    init() {}
+
+    func verifySynchronously(
+        _ request: SourceBrowserVerificationRequest,
+        timeout: TimeInterval = 120,
+        isCancelled: () -> Bool = { ScriptWorkerPool.isCurrentExecutionCancelled },
+        canPresentForeground: @escaping @MainActor () -> Bool = { true },
+        present: @escaping @MainActor (SourceBrowserVerificationRequest) async -> SourceBrowserVerificationOutcome
+    ) -> SourceBrowserVerificationResolution {
+        if isCancelled() { return .cancelled }
+
+        let normalizedKey = request.sourceKey.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        enum Role {
+            case leader(ActiveSession)
+            case coalesced(ActiveSession)
+            case busy(activeSourceName: String?)
+        }
+
+        let role: Role
         lock.lock()
-        let condition: NSCondition
-        if let existing = conditions[sourceKey] {
-            condition = existing
+        if let existing = activeSession {
+            if !normalizedKey.isEmpty && existing.sourceKey == normalizedKey && !existing.isAbandoned {
+                role = .coalesced(existing)
+            } else {
+                let name = existing.sourceName.trimmingCharacters(in: .whitespacesAndNewlines)
+                role = .busy(activeSourceName: name.isEmpty ? nil : name)
+            }
         } else {
-            condition = NSCondition()
-            conditions[sourceKey] = condition
+            let session = ActiveSession(sourceKey: normalizedKey, sourceName: request.sourceName, url: request.url)
+            activeSession = session
+            role = .leader(session)
         }
         lock.unlock()
 
-        let deadline = Date(timeIntervalSinceNow: timeoutSeconds)
-        var waited = false
+        switch role {
+        case .busy(let activeSourceName):
+            return .busyWithOtherSource(activeSourceName: activeSourceName)
 
-        condition.lock()
-        while true {
-            guard getResult(sourceKey: sourceKey) == nil else {
-                condition.unlock()
-                break
+        case .coalesced(let session):
+            switch session.wait(timeout: timeout, isCancelled: isCancelled) {
+            case .finished(let outcome, let blocked):
+                return blocked ? .busyWithOtherSource(activeSourceName: nil) : .coalesced(outcome, leaderURL: session.url)
+            case .abandoned, .cancelled:
+                return .cancelled
+            case .timedOut:
+                return .timedOut
             }
-            if !waited {
-                emitLog("等待返回验证结果... source=\(sourceKey)")
-                waited = true
+
+        case .leader(let session):
+            // 仅在弹窗任务真正结束（含退场动画）后由 defer 释放 activeSession，避免新窗口撞上退场过程。
+            let presentTask = Task { @MainActor [weak self] in
+                var outcome: SourceBrowserVerificationOutcome = .cancelled
+                var blocked = false
+                defer { self?.finishSession(session, outcome: outcome, blockedByForegroundAuth: blocked) }
+
+                guard !Task.isCancelled else { return }
+                guard canPresentForeground() else {
+                    blocked = true
+                    return
+                }
+                outcome = await present(request)
             }
-            // 调用方（搜索/换源的任务）被取消后不能继续干等：这个等待占的是协作线程池的线程，
-            // 占满了整个 App 的异步任务都排不上队（见 docs/KERNEL_MIGRATION_AND_HANG_AUDIT_2026-10-24.md）。
-            if Task.isCancelled {
-                condition.unlock()
-                emitLog("验证等待被取消 source=\(sourceKey)")
-                return nil
+
+            switch session.wait(timeout: timeout, isCancelled: isCancelled) {
+            case .finished(let outcome, let blocked):
+                return blocked ? .busyWithOtherSource(activeSourceName: nil) : .completed(outcome)
+            case .abandoned, .cancelled:
+                session.markAbandoned()
+                presentTask.cancel()
+                return .cancelled
+            case .timedOut:
+                session.markAbandoned()
+                presentTask.cancel()
+                return .timedOut
             }
-            let remaining = deadline.timeIntervalSinceNow
-            if remaining <= 0 {
-                condition.unlock()
-                emitLog("验证等待超时 source=\(sourceKey), timeout=\(timeoutSeconds)s")
-                return nil
-            }
-            condition.wait(until: Date().addingTimeInterval(min(remaining, Self.waitInterval)))
         }
-        condition.unlock()
-
-        let result = getResult(sourceKey: sourceKey)
-        clearResult(sourceKey: sourceKey)
-        return result
     }
 
-    // MARK: - 日志
-
-    private func emitLog(_ message: String) {
-        #if DEBUG
-        print("[SourceVerificationHelp] \(message)")
-        #endif
+    private func finishSession(
+        _ session: ActiveSession,
+        outcome: SourceBrowserVerificationOutcome,
+        blockedByForegroundAuth: Bool
+    ) {
+        lock.lock()
+        if activeSession?.id == session.id {
+            activeSession = nil
+        }
+        lock.unlock()
+        session.complete(outcome: outcome, blockedByForegroundAuth: blockedByForegroundAuth)
     }
 }

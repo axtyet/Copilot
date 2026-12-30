@@ -35,6 +35,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifndef SBC_SKIP_AUTH
+/* Missing in the SDKs before macOS 27. graftdmg() asks for com.apple.private.vfs.graftdmg-skip-auth if it is set. */
+#define SBC_SKIP_AUTH 0x0040
+#endif
+
 extern char **environ;
 
 static bool dt_read_cstr(const char *dt_path, CFStringRef prop, char *out, size_t out_sz) {

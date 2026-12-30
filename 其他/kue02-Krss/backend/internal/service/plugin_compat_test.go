@@ -16,6 +16,22 @@ func TestCheckPluginCompat_MissingFieldsPassThrough(t *testing.T) {
 	require.NoError(t, checkPluginCompat("  ", ""))
 }
 
+func TestCheckPluginCompat_RejectsInvalidSemVer(t *testing.T) {
+	// 形状非法（v 前缀 / 四段 / 缺段 / 非数字）直接拒收，而不是静默通过或崩在分段比较。
+	for _, v := range []string{"v1.4.9", "1.4", "1.4.9.1", "1.4.x", "1.4.9-"} {
+		require.ErrorIs(t, checkPluginCompat(v, ""), ErrPluginVersionInvalid, "sdkVersion=%q", v)
+		require.ErrorIs(t, checkPluginCompat("", v), ErrPluginVersionInvalid, "minHostVersion=%q", v)
+	}
+}
+
+func TestCheckPluginCompatibility_VersionInvalidIssue(t *testing.T) {
+	compat := CheckPluginCompatibility("1.4", "")
+	require.False(t, compat.Compatible)
+	require.Len(t, compat.Issues, 1)
+	require.Equal(t, PluginCompatVersionInvalid, compat.Issues[0].Code)
+	require.Equal(t, "1.4", compat.Issues[0].RequiredVersion)
+}
+
 func TestCheckPluginCompat_MinHostVersion(t *testing.T) {
 	// 当前宿主版本见 config.AppVersion；低于它才拦，等于/高于放行。
 	require.NoError(t, checkPluginCompat("", "0.0.1"))
@@ -51,5 +67,49 @@ func TestCheckSDKCompat(t *testing.T) {
 		err := checkSDKCompat("9.9.9")
 		require.ErrorIs(t, err, ErrPluginIncompatibleSDK)
 		require.True(t, errors.Is(err, ErrPluginIncompatibleSDK))
+	})
+}
+
+func TestCheckPluginCompatibility(t *testing.T) {
+	t.Run("空声明与满足要求均为兼容", func(t *testing.T) {
+		compat := CheckPluginCompatibility("", "")
+		require.True(t, compat.Compatible)
+		require.Empty(t, compat.Issues)
+
+		compat = CheckPluginCompatibility(plugin.SDKVersion, config.AppVersion)
+		require.True(t, compat.Compatible)
+		require.Empty(t, compat.Issues)
+	})
+
+	t.Run("SDK 0.x minor 不匹配带结构化原因", func(t *testing.T) {
+		compat := CheckPluginCompatibility("0.2.0", "")
+		require.False(t, compat.Compatible)
+		require.Len(t, compat.Issues, 1)
+		require.Equal(t, PluginCompatSDKMinor, compat.Issues[0].Code)
+		require.Equal(t, "0.2.0", compat.Issues[0].RequiredVersion)
+		require.Equal(t, plugin.SDKVersion, compat.Issues[0].CurrentVersion)
+	})
+
+	t.Run("SDK major 不匹配", func(t *testing.T) {
+		compat := CheckPluginCompatibility("1.0.0", "")
+		require.False(t, compat.Compatible)
+		require.Equal(t, PluginCompatSDKMajor, compat.Issues[0].Code)
+	})
+
+	t.Run("宿主应用过旧", func(t *testing.T) {
+		compat := CheckPluginCompatibility("", "99.99.99")
+		require.False(t, compat.Compatible)
+		require.Len(t, compat.Issues, 1)
+		require.Equal(t, PluginCompatHostTooOld, compat.Issues[0].Code)
+		require.Equal(t, "99.99.99", compat.Issues[0].RequiredVersion)
+		require.Equal(t, config.AppVersion, compat.Issues[0].CurrentVersion)
+	})
+
+	t.Run("SDK 与宿主同时不满足时全部列出", func(t *testing.T) {
+		compat := CheckPluginCompatibility("9.9.9", "99.99.99")
+		require.False(t, compat.Compatible)
+		require.Len(t, compat.Issues, 2)
+		require.Equal(t, PluginCompatSDKMajor, compat.Issues[0].Code)
+		require.Equal(t, PluginCompatHostTooOld, compat.Issues[1].Code)
 	})
 }

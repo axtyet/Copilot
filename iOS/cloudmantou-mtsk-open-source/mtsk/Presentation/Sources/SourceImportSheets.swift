@@ -239,7 +239,6 @@ struct SourceImportPreviewSheet: View {
             .appSettingsSurface()
             .navigationTitle("导入预览")
             .navigationBarTitleDisplayMode(.inline)
-            .tint(XiangseStyle.accent)
         }
     }
 

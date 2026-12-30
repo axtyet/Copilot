@@ -88,6 +88,22 @@ const TAB_ICONS: Record<SettingsTab, React.ReactNode> = {
       />
     </svg>
   ),
+  credentials: (
+    <svg {...iconProps}>
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth={1.5}
+        d="M12 15a4 4 0 100-8 4 4 0 000 8z"
+      />
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth={1.5}
+        d="M5.6 18.4A9 9 0 0112 3a9 9 0 016.4 15.4M9 19h6"
+      />
+    </svg>
+  ),
   "about-data": (
     <svg {...iconProps}>
       <path

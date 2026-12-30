@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildFeedFolderOptions } from "./feed-folder-options";
+import { buildFeedFolderOptions, buildFeedFolderTree } from "./feed-folder-options";
 import type { Folder } from "@/types/api";
 
 function folder(overrides: Partial<Folder> & { id: string; name: string }): Folder {
@@ -120,5 +120,40 @@ describe("buildFeedFolderOptions", () => {
       { value: "", label: "无文件夹" },
       { value: "ok", label: "正常", depth: 0 },
     ]);
+  });
+});
+
+describe("buildFeedFolderTree", () => {
+  it("把 preorder + depth 选项还原成嵌套树，无文件夹项不进入树", () => {
+    const options = buildFeedFolderOptions(
+      [
+        folder({ id: "root", name: "技术" }),
+        folder({ id: "child", name: "前端", parentId: "root" }),
+        folder({ id: "grand", name: "框架", parentId: "child" }),
+        folder({ id: "other", name: "生活" }),
+      ],
+      "article",
+      "无文件夹",
+    );
+    expect(buildFeedFolderTree(options)).toEqual([
+      {
+        value: "root",
+        label: "技术",
+        children: [
+          {
+            value: "child",
+            label: "前端",
+            children: [
+              { value: "grand", label: "框架", children: [] },
+            ],
+          },
+        ],
+      },
+      { value: "other", label: "生活", children: [] },
+    ]);
+  });
+
+  it("只有无文件夹时返回空树", () => {
+    expect(buildFeedFolderTree([{ value: "", label: "无文件夹" }])).toEqual([]);
   });
 });

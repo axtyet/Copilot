@@ -45,6 +45,8 @@ func TestBackupService_RoundTrip(t *testing.T) {
 	})
 	require.NoError(t, err)
 	socialFeed.AutoSummary = boolPtr(true)
+	siteMode := model.ArticleModeSite
+	socialFeed.ArticleMode = &siteMode
 	socialFeed.ProxyMode = proxyModePtr(model.ProxyModeProxy)
 	socialFeed.ProxyConfig = &model.ProxyOverrideConfig{Type: "http", Host: "127.0.0.1", Port: 8080, Username: "u", Password: "secret"}
 	_, err = srcFeeds.Update(ctx, socialFeed)
@@ -97,6 +99,8 @@ func TestBackupService_RoundTrip(t *testing.T) {
 	}
 	require.NotNil(t, exportedSocial.ProxyConfig)
 	require.Empty(t, exportedSocial.ProxyConfig.Password, "备份不落代理密码")
+	require.NotNil(t, exportedSocial.ArticleMode)
+	require.Equal(t, model.ArticleModeSite, *exportedSocial.ArticleMode, "导出保留正文打开方式三态")
 
 	// R18 标记随导出保留
 	var exportedPics service.BackupFeed
@@ -150,6 +154,10 @@ func TestBackupService_RoundTrip(t *testing.T) {
 	require.Equal(t, byName["Go"].ID, *social.FolderID)
 	require.NotNil(t, social.AutoSummary)
 	require.True(t, *social.AutoSummary)
+	require.NotNil(t, social.ArticleMode)
+	require.Equal(t, model.ArticleModeSite, *social.ArticleMode, "导入还原正文打开方式三态")
+	require.NotNil(t, social.ReaderMode)
+	require.False(t, *social.ReaderMode)
 	require.NotNil(t, social.ProxyMode)
 	require.Equal(t, model.ProxyModeProxy, *social.ProxyMode)
 	require.NotNil(t, social.ProxyConfig)

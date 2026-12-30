@@ -816,7 +816,7 @@ final class LegadoHTTPTransport: @unchecked Sendable {
             let slice = min(DispatchTime.now() + .milliseconds(100), deadline, responseDeadline, readDeadline ?? deadline)
             if box.wait(timeout: slice) { break }
             do {
-                try Task.checkCancellation()
+                try ScriptWorkerPool.checkCurrentCancellation()
                 try checkCancellation?()
             } catch {
                 task.cancel()

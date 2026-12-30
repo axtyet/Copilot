@@ -10,7 +10,7 @@ import {
   selectProvider,
 } from "./api";
 import type { PluginMeta, PluginProvider } from "./types";
-import { PluginIcon } from "./icons";
+import { PluginLogo } from "./plugin-icon";
 import { Select } from "@/components/ui/select";
 import { ConvertToLocalConfirmDialog } from "./ConvertToLocalDialog";
 import { subscribeSyncSourceManagedChanged } from "./syncSourceEvents";
@@ -132,8 +132,8 @@ export function SyncSourcePluginSection({
     <div className="space-y-2.5 border-t border-border/50 px-3.5 py-3">
       {!belongsToThis && (
         <div className="flex items-center gap-2">
-          <PluginIcon
-            name={plugin.icon}
+          <PluginLogo
+            icon={plugin.icon}
             className="size-3.5 shrink-0 text-muted-foreground"
           />
           <span className="min-w-0 truncate text-xs font-medium text-foreground">
@@ -180,7 +180,7 @@ export function SyncSourcePluginSection({
               options={myProviders.map((p) => ({
                 value: `${p.pluginId}${REF_SEP}${p.id}`,
                 label: p.label || p.id,
-                icon: <PluginIcon name={p.icon} className="size-4" />,
+                icon: <PluginLogo icon={p.icon} className="size-4 object-contain" />,
               }))}
               disabled={savingId !== null}
               onChange={(next) => {

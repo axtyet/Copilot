@@ -811,6 +811,7 @@ export function PictureMasonry({
               items={hoverItems}
               rowHeight={hoverRowHeight}
               imageSize={hoverImageSize}
+              onSelectFeedFromEntry={onSelectFeedFromEntry}
             />
           </div>
         ) : isReady ? (

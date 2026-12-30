@@ -20,6 +20,7 @@ import {
   useImageFailed,
 } from "@/stores/image-dimensions-store";
 import { useEntrySourceJump } from "@/components/entry-list/entry-source-jump";
+import { FeedIconBadges } from "@/components/feed/FeedIconBadges";
 import { MachineTranslatedBadge } from "@/components/entry-list/machine-translated-badge";
 import {
   EntryFeedbackButtons,
@@ -175,6 +176,8 @@ export const PictureItem = memo(function PictureItem({
 
   /* 52-4：图下来源行里的源名可点（行为与文章卡片同一份） */
   const { sourceProps } = useEntrySourceJump(feed, onSelectFeedFromEntry);
+  const avatarJump =
+    feed && onSelectFeedFromEntry ? () => onSelectFeedFromEntry(feed.id) : undefined;
   const r18 = useIsR18(entry.feedId);
 
   /**
@@ -394,6 +397,17 @@ export const PictureItem = memo(function PictureItem({
               )}
               <div className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
                 {!displayTitle && unreadDot}
+                {feed && (
+                  <FeedIconBadges
+                    feed={feed}
+                    placement="entry"
+                    size={14}
+                    contentType={feed.type ?? "picture"}
+                    avatarTitle={sourceProps?.title}
+                    onAvatarClick={avatarJump}
+                    className="shrink-0"
+                  />
+                )}
                 <span
                   {...sourceProps}
                   className={cn("truncate", sourceProps?.className)}

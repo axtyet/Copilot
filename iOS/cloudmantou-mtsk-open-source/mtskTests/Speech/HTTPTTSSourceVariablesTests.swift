@@ -114,7 +114,8 @@ struct HTTPTTSSourceVariablesTests {
         let loginProvider = HTTPTTSProvider(
             profile: profile,
             secureStore: credentials,
-            cookieManager: cookieManager
+            cookieManager: cookieManager,
+            environment: .current
         )
         try loginProvider.executeLogin(formValues: ["API Key": "sk-test", "预设角色": "说书人", "风格": "温柔"])
 
@@ -136,7 +137,8 @@ struct HTTPTTSSourceVariablesTests {
             profile: profile,
             secureStore: credentials,
             urlSession: URLSession(configuration: config),
-            cookieManager: cookieManager
+            cookieManager: cookieManager,
+            environment: .current
         )
         _ = try await synthesisProvider.synthesize(
             TTSSynthesisRequest(text: "你好", voice: nil, speed: 1.0, format: .mp3)
@@ -156,7 +158,7 @@ struct HTTPTTSSourceVariablesTests {
         let cookieManager = CookieManager(userDefaults: defaults, secureStore: credentials)
         let profile = makeProfile(rule: makeMiMoLikeRule())
 
-        let provider = HTTPTTSProvider(profile: profile, secureStore: credentials, cookieManager: cookieManager)
+        let provider = HTTPTTSProvider(profile: profile, secureStore: credentials, cookieManager: cookieManager, environment: .current)
         try provider.executeLogin(formValues: ["API Key": "sk-test", "预设角色": "评书先生"])
         #expect(!profile.loadCredential(HTTPTTSProvider.sourceVariablesCredentialID, from: credentials).isEmpty)
 

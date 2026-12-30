@@ -34,7 +34,7 @@ import plistlib
 import struct
 import subprocess
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import discover_kdk_root, get_release_builds, get_scratch_dir, resolve_symmap_path
@@ -256,9 +256,9 @@ def _build_global_vcall_map(
                     if "_RESERVED" not in bnm:
                         pred = nr * 8
                         gt = ipad_div_offs.get(div)
-                        if gt and len(gt) == 1:
-                            gval = next(iter(gt))
-                            if abs(gval - pred) <= 0x40:
+                        if gt and pred not in gt:
+                            gval = min(gt, key=lambda off: abs(off - pred))
+                            if abs(gval - pred) <= 0x80:
                                 pred = gval
                         vmap[((s - 2) * 8, div)].add(pred)
                         nr += 1
@@ -269,9 +269,9 @@ def _build_global_vcall_map(
                     if not any("_RESERVED" in n for n in va_nm.get(tgt, ())):
                         pred = nr * 8
                         gt = ipad_div_offs.get(div)
-                        if gt and len(gt) == 1:
-                            gval = next(iter(gt))
-                            if abs(gval - pred) <= 0x40:
+                        if gt and pred not in gt:
+                            gval = min(gt, key=lambda off: abs(off - pred))
+                            if abs(gval - pred) <= 0x80:
                                 pred = gval
                         vmap[((s - 2) * 8, div)].add(pred)
                         nr += 1
@@ -299,6 +299,7 @@ class PreparedKext:
     text_alloc_size: int  # 4KB aligned tight __TEXT size
     exec_alloc_size: int  # 4KB aligned tight __TEXT_EXEC size
     data_dc_size: int  # 16KB aligned __DATA + __DATA_CONST
+    branches: dict[int, str] = field(default_factory=dict)  # orig_va of a direct b/bl -> symbol (kext_donor)
     new_text_va: int = 0
     new_exec_va: int = 0
     new_data_va: int = 0
@@ -516,6 +517,68 @@ def _prepare_kext(
     )
 
 
+def _stack_slots(w: int) -> dict[int, int]:
+    """Offset from sp -> register, for a 64-bit `ldr`, `str`, `ldp` or `stp` instruction."""
+    if (w & 0xFF8003E0) == 0xF90003E0:
+        return {8 * ((w >> 10) & 0xFFF): w & 0x1F}
+    if (w & 0xFF8003E0) == 0xA90003E0:
+        off = 8 * (((w >> 15) & 0x3F) - ((w >> 15) & 0x40))
+        return {off: w & 0x1F, off + 8: (w >> 10) & 0x1F}
+    return {}
+
+
+def _trace_register(
+    words: tuple[int, ...], branches: dict[int, list[int]], at: int, reg: int
+) -> list[tuple[int, int, int | None]]:
+    """Find the instructions that compute the value which register `reg` has before the one at index `at`.
+
+    Goes back along the control flow, over any distance, through moves and stack slots. `branches` maps an
+    index to the ones that branch there. Returns (index, register, div) of each instruction that computes the
+    value, with the `div` that a `movk` blends into it later on.
+    """
+    found: list[tuple[int, int, int | None]] = []
+    seen: set[tuple[int, int]] = set()
+    # The second item is the register with the value, or 32 + the offset of the stack slot with it
+    todo: list[tuple[int, int, int | None]] = [(at, reg, None)]
+    while todo:
+        at, loc, div = todo.pop()
+        before = list(branches.get(at, ()))
+        prev = words[at - 1] if at else 0
+        is_jump = (prev & 0xFC000000) == 0x14000000  # b
+        is_jump |= (prev & 0xFE000000) == 0xD6000000 and (prev & 0xE00000) != 0x200000  # br, ret, but not blr
+        if at and not is_jump and prev >> 24 != 0xD4:  # brk
+            before.append(at - 1)
+        for j in before:
+            if (j, loc) in seen:
+                continue
+            seen.add((j, loc))
+            w = words[j]
+            rd, is_load, slots = w & 0x1F, bool(w & 0x400000), _stack_slots(w)
+            new_loc, new_div = loc, div
+            if (w & 0x1C000000) == 0x14000000:
+                # Calls do not preserve x0-x18. But if such a register is still in use after a `bl`, then
+                # that calls a part of this function that the compiler has outlined.
+                if (w & 0xFEE00000) == 0xD6200000 and loc < 19:  # blr
+                    continue
+            elif slots:
+                if is_load:
+                    new_loc = next((32 + off for off, r in slots.items() if r == loc), loc)
+                elif loc >= 32:
+                    new_loc = slots.get(loc - 32, loc)
+            elif rd == loc and (w & 0xFFE0FFE0) == 0xAA0003E0:  # mov xD, xS
+                new_loc = (w >> 16) & 0x1F
+            elif rd == loc and (w & 0xFFE00000) == 0xF2E00000:  # movk xD, #div, lsl #48
+                new_div = (w >> 5) & 0xFFFF
+            else:
+                is_pre_indexed = (w & 0xFFE00C00) == 0xF8400C00 and (w >> 5) & 0x1F == loc  # ldr xT, [xN, #off]!
+                is_other = (w & 0x0A400000) == 0x08000000 or (w & 0x0C000000) == 0x0C000000  # store, vector register
+                if is_pre_indexed or (rd == loc and not is_other):
+                    found.append((j, loc, div))
+                    continue
+            todo.append((j, new_loc, new_div))
+    return found
+
+
 def _rewrite_adrp_and_vcalls(
     code: bytearray,
     sect_orig_va: int,
@@ -527,8 +590,13 @@ def _rewrite_adrp_and_vcalls(
     new_data_va: int,
     vcall_map: dict[tuple[int, int], int],
     is_text: bool = True,
+    may_grow: bool = False,
+    unmapped: list[tuple[int, int]] | None = None,
 ) -> tuple[int, int, int]:
     """Relocate ADRP instructions targeting __TEXT / __DATA / __DATA_CONST and rewrite shifted C++ vcalls.
+
+    KDK vtables only shrink on iPadOS, so a larger offset is an error unless `may_grow` is set. `unmapped`
+    collects the (offset, div) of the vcalls that `vcall_map` does not list.
 
     Returns (adrp_rewritten, vcalls_shifted, vcalls_same).
     """
@@ -598,8 +666,9 @@ def _rewrite_adrp_and_vcalls(
         branches.setdefault(i + (rel - (1 << bits) if rel >> (bits - 1) else rel), []).append(i)
 
     # `path` lists the instructions that run before the call at index i, latest first. Returns the
-    # index of the instruction that holds the vtable offset, or None if this is no vcall.
-    def _rewrite_call(i: int, path: list[int]) -> int | None:
+    # index of the instruction that holds the vtable offset, or None if this is no vcall. `traced` is the
+    # register that holds the address of the vtable slot after `path`, and its div, if they are known.
+    def _rewrite_call(i: int, path: list[int], traced: tuple[int, int] | None = None) -> int | None:
         nonlocal shifted, same
         w = orig[i]
         op = w & 0xFFFFFC00
@@ -613,7 +682,9 @@ def _rewrite_adrp_and_vcalls(
             return None
         div = None
         div_pos = 0
-        for pos, j in enumerate(path[:5]):
+        if traced:
+            (xm, div), div_pos = traced, -1
+        for pos, j in enumerate(() if traced else path[:5]):
             wj = orig[j]
             if (wj & 0xFFE0001F) == (0xF2E00000 | xm):  # movk xm, #div, lsl #48
                 div = (wj >> 5) & 0xFFFF
@@ -698,14 +769,17 @@ def _rewrite_adrp_and_vcalls(
         # vtable address point (offset-to-top + RTTI header). Dynamic vcalls load from `autda`.
         is_ztv_base = False
         saw_autda = False
+        moved = 0
         if base_reg >= 0 and edit_idx > 0:
             bcur = base_reg
-            for k in range(edit_idx - 1, max(-1, edit_idx - 10), -1):
+            for k in range(edit_idx - 1, max(-1, edit_idx - 16), -1):
                 wk = orig[k]
                 krd = wk & 0x1F
                 krn = (wk >> 5) & 0x1F
                 if (wk & 0xFFE0FFE0) == 0xAA0003E0 and krd == bcur:
                     bcur = (wk >> 16) & 0x1F
+                elif (wk & 0xFFE00C00) == 0xF8400C00 and krn == bcur and wk == words[k]:
+                    moved += (wk >> 12) & 0x1FF  # `ldr xT, [base, #off]!` of an earlier call that keeps its offset
                 elif (wk & 0xFFFFF800) == 0xDAC11800 and krd == bcur:  # autda/autdb -> dynamic vcall
                     is_ztv_base = False
                     saw_autda = True
@@ -719,18 +793,20 @@ def _rewrite_adrp_and_vcalls(
         if is_autia and not saw_autda and not is_ztv_base:
             return None
 
-        if is_ztv_base and mo >= 0x10 and (mo - 0x10, div) in vcall_map:
-            new_off = vcall_map[(mo - 0x10, div)] + 0x10
+        if is_ztv_base and (mo + moved - 0x10, div) in vcall_map:
+            new_off = vcall_map[(mo + moved - 0x10, div)] + 0x10 - moved
         else:
             new_off = vcall_map.get((mo, div))
             if new_off is None and mo >= 0x10 and (mo - 0x10, div) in vcall_map:
                 new_off = vcall_map[(mo - 0x10, div)] + 0x10
         if new_off is None:
+            if unmapped is not None:
+                unmapped.append((mo, div))
             return edit_idx
         if new_off == mo:
             same += 1
             return edit_idx
-        if new_off > mo or (new_off & 7) != 0:
+        if (new_off > mo and not may_grow) or (new_off & 7) != 0:
             raise ValueError(f"Invalid vcall shift {mo:#x} -> {new_off:#x} (div={div:#x}) at {sect_orig_va+i*4:#x}")
 
         if edit_kind == "ldr_pre":
@@ -741,13 +817,11 @@ def _rewrite_adrp_and_vcalls(
                 raise ValueError(f"add_imm new_off {new_off:#x} >= 0x1000 at {sect_orig_va+i*4:#x}")
             wj = orig[edit_idx]
             _patch_insn(edit_idx, (wj & ~(0x1FFF << 10)) | ((new_off & 0xFFF) << 10))
-            # Also check for paired `ldr Xt, [base_reg, #mo]` right around edit_idx (split add+ldr pattern!)
-            for k in range(max(0, edit_idx - 3), min(i if edit_idx < i else n_words, edit_idx + 6)):
+            # Another instruction loads the function pointer, `ldr Xt, [base_reg, #mo]` (split add+ldr pattern!)
+            for k, _, _ in _trace_register(orig, branches, i, w & 0x1F if is_autia else (w >> 5) & 0x1F):
                 wk = orig[k]
-                if (wk & 0xFFC00000) == 0xF9400000 and ((wk >> 5) & 0x1F) == base_reg:
-                    if ((wk >> 10) & 0xFFF) * 8 == mo:
-                        _patch_insn(k, (wk & ~(0xFFF << 10)) | (((new_off // 8) & 0xFFF) << 10))
-                        break
+                if (wk & 0xFFC00000) == 0xF9400000 and ((wk >> 10) & 0xFFF) * 8 == mo:
+                    _patch_insn(k, (wk & ~(0xFFF << 10)) | (((new_off // 8) & 0xFFF) << 10))
         elif edit_kind == "mov_imm":
             if new_off >= 0x10000:
                 raise ValueError(f"mov_imm new_off {new_off:#x} >= 0x10000 at {sect_orig_va+i*4:#x}")
@@ -762,14 +836,20 @@ def _rewrite_adrp_and_vcalls(
     for i, w in enumerate(orig):
         if (w & 0xFFFFFC00) not in (0xD73F0800, 0xD71F0800, 0xDAC11000):
             continue
-        edit = _rewrite_call(i, list(range(i - 1, max(-1, i - 30), -1)))
+        edits = [_rewrite_call(i, list(range(i - 1, max(-1, i - 30), -1)))]
         # The compiler merges the ends of similar calls: another one may load its own vtable slot
         # and then branch to the `movk; blraa` of this one.
-        first = edit if edit is not None else max(-1, i - 6)
+        first = edits[0] if edits[0] is not None else max(-1, i - 6)
         for land in range(i, first, -1):
             for src in branches.get(land, ()):
                 if not first < src < i:
-                    _rewrite_call(i, list(range(i - 1, land - 1, -1)) + list(range(src - 1, max(-1, src - 30), -1)))
+                    path = list(range(i - 1, land - 1, -1)) + list(range(src - 1, max(-1, src - 30), -1))
+                    edits.append(_rewrite_call(i, path))
+        # Or it loads the vtable slot long before the call
+        if edits.count(None) == len(edits) and (w & 0xFFFFFC00) != 0xDAC11000:
+            for j, reg, div in _trace_register(orig, branches, i, w & 0x1F):
+                if div is not None:
+                    _rewrite_call(i, list(range(j, max(-1, j - 30), -1)), (reg, div))
 
     struct.pack_into(f"<{n_words}I", code, 0, *words)
     return adrp_cnt, shifted, same
@@ -1357,8 +1437,12 @@ def port_kexts(
     symmap_path: Path | None = None,
     kdk_root: Path | None = None,
     verbose: bool = True,
+    donor_kc: str | Path | None = None,
 ) -> dict:
-    """Relocate and link `kext_names` into `fk` in-place."""
+    """Relocate and link `kext_names` into `fk` in-place.
+
+    `donor_kc` is an older iPadOS kernelcache with drivers that `fk` lacks (see kext_donor).
+    """
     if not kext_names:
         return {"ported": []}
     if kdk_root is None:
@@ -1656,6 +1740,17 @@ def port_kexts(
         merged = dict(shared_unambig)
         merged.update(pk.vcall_map)
         pk.vcall_map = merged
+
+    if donor_kc is not None:
+        from .kext_donor import MAX98728_AMP, prepare_donor_kext
+
+        # The kernel boots without it, so do not insist on a driver that does not fit
+        try:
+            prepared.append(
+                prepare_donor_kext(MAX98728_AMP, FilesetKernel.from_file(donor_kc), fk, symbols, verbose)
+            )
+        except LookupError as e:
+            print(f"  WARNING: the speakers will not work, their driver was left out: {e}")
 
     # Inspect stock top-level segments
     segs_by_name = fk.segments_by_name
@@ -2021,6 +2116,10 @@ def port_kexts(
                             tot_same += sm
                         sp += 80
             off += csz
+        for ova, sym in pk.branches.items():
+            fo = dst_exec_fo + (ova - e_vm)
+            link = bool(struct.unpack_from("<I", new_buf, fo)[0] >> 31)
+            struct.pack_into("<I", new_buf, fo, _encode_b(pk.new_exec_va + (ova - e_vm), symbols[sym], link=link))
 
         # AppleVPKeyStore targeted stubs for absent VirtualMac2,1 hardware/KPIs:
         #   1) _sealed_hashes_measure_cryptex: iPadOS AppleImage4 omits the 3 macOS descriptor

@@ -136,13 +136,13 @@ func (s *smart) connFailed(ctx context.Context, d *smartDest, i int, kind string
 
 // confirm records that a connection through member i (to d, when not nil)
 // got its first byte back: the line reaches the far end, which ends the
-// member's run of failures (for d too).
+// member's run of failures (for d too) and a failed health check.
 func (s *smart) confirm(d *smartDest, i int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h := &s.hist[i]
-	if h.failures > 0 {
-		h.failures, h.failDests = 0, nil
+	if h.failures > 0 || h.testFailed {
+		h.failures, h.testFailed, h.failDests = 0, false, nil
 		if s.cur >= 0 {
 			s.decideLocked(s.now())
 		}

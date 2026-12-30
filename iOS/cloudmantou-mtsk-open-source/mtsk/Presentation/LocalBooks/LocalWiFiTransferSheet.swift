@@ -118,7 +118,6 @@ struct LocalWiFiTransferSheet: View {
                                     .font(.subheadline.weight(.medium))
                             }
                             .buttonStyle(.bordered)
-                            .tint(XiangseStyle.accent)
                         }
                         .padding(12)
                         .background(
@@ -143,12 +142,10 @@ struct LocalWiFiTransferSheet: View {
                                 .foregroundStyle(.red)
                             Button("重新启动服务") { startServer() }
                                 .buttonStyle(.borderedProminent)
-                                .tint(XiangseStyle.accent)
                         }
                     case .stopped:
                         Button("启动局域网服务") { startServer() }
                             .buttonStyle(.borderedProminent)
-                            .tint(XiangseStyle.accent)
                     }
                 }
                 .padding(.vertical, 4)
@@ -192,7 +189,6 @@ struct LocalWiFiTransferSheet: View {
         }
         .listStyle(.insetGrouped)
         .appSettingsSurface()
-        .tint(XiangseStyle.accent)
         .navigationTitle(titleText)
         .navigationBarTitleDisplayMode(.inline)
         .immersiveNavigationBarCompat()

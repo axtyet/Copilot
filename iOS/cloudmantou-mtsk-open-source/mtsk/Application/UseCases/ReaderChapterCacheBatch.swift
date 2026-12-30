@@ -48,6 +48,7 @@ enum ReaderChapterCacheBatch {
 
     static func run(
         requests: [ReaderChapterCacheRequest],
+        maxConcurrency: Int = 2,
         cachedIDs: ([ReaderChapterCacheRequest]) async -> Set<String>,
         cache: @escaping @Sendable (ReaderChapterCacheRequest) async throws -> Bool,
         onProgress: (ReaderChapterCacheProgress) -> Void
@@ -81,8 +82,10 @@ enum ReaderChapterCacheBatch {
                 }
             }
 
-            enqueue()
-            enqueue()
+            let workerLimit = max(1, maxConcurrency)
+            for _ in 0..<workerLimit {
+                enqueue()
+            }
             for await (index, outcome) in group {
                 switch outcome {
                 case .existing:

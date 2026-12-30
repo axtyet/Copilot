@@ -3,6 +3,7 @@
 #include "bar_edge.h"
 #include "icon_image.h"
 #include "render/bar_painter.h"
+#include "render/bar_text.h"
 #include "render/continuous_corners.h"
 #include "render/glass_renderer.h"
 #include "render/ui_font.h"
@@ -293,6 +294,60 @@ protected:
     WarpD2dSurface surface_;
     std::unique_ptr<BarPainter> painter_;
 };
+
+TEST_F(BarPainterRenderTest, ClockAndBadgeMasksMatchDirectWriteAcrossMotionAndInkChanges)
+{
+    auto* dc = surface_.d2d.get();
+    auto* dw = surface_.dwrite.get();
+    winrt::com_ptr<IDWriteTextFormat> format;
+    ASSERT_HRESULT_SUCCEEDED(UiTextFormat(dw, 18.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, format.put()));
+    format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    winrt::com_ptr<ID2D1SolidColorBrush> brush;
+    ASSERT_HRESULT_SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(0xffffff), brush.put()));
+    BarText labels;
+    auto draw = [&](bool masked, D2D1_TEXT_ANTIALIAS_MODE textMode = D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) {
+        dc->SetTarget(surface_.target.get());
+        dc->BeginDraw();
+        dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+        dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        dc->SetTextAntialiasMode(textMode);
+        auto label = [&](std::initializer_list<BarText::Line> lines) {
+            if (masked)
+                labels.Draw(dc, dw, brush.get(), lines);
+            else
+                for (const auto& line : lines) {
+                    brush->SetColor(line.ink);
+                    DrawUiText(dc, dw, line.text, line.format, line.rect, brush.get());
+                }
+        };
+        dc->SetTransform(D2D1::Matrix3x2F::Translation(-2.25f, 0.5f));
+        for (int i = 0; i < 3; ++i) {
+            const auto ink = i == 0 ? D2D1::ColorF(0xffffff) : D2D1::ColorF(0x16171b, i == 1 ? 1.f : 0.4f);
+            const float x = 20.f + 160.f * float(i);
+            label({{L"10:36", format.get(), D2D1::RectF(x, 5, x + 140, 35), ink}, {L"周三 12月30日", format.get(), D2D1::RectF(x, 37, x + 140, 70), ink}});
+        }
+        dc->SetTransform(D2D1::Matrix3x2F::Scale(1.25f, 1.25f, D2D1::Point2F(560, 40)));
+        label({{L"99+", format.get(), D2D1::RectF(551, 24, 569, 56), D2D1::ColorF(0xffffff, 0.8f)}}); // narrower than the glyphs
+        EXPECT_EQ(dc->GetAntialiasMode(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        winrt::check_hresult(dc->EndDraw());
+        dc->SetTarget(nullptr);
+        return ReadbackBgra(gpu_, surface_.texture.get());
+    };
+    const auto reference = draw(false);
+    const auto actual = draw(true);
+    // The existing coverage masks are independent of the target's text AA.
+    // Falling back to drawing glyphs on this target would introduce jagged edges.
+    const auto repeated = draw(true, D2D1_TEXT_ANTIALIAS_MODE_ALIASED);
+    EXPECT_TRUE(repeated.pixels == actual.pixels);
+    ASSERT_GT(CountNonZeroAlpha(reference, FullRect(reference)), 0);
+    ASSERT_EQ(reference.pixels.size(), actual.pixels.size());
+    int largestError = 0;
+    for (size_t i = 0; i < reference.pixels.size(); ++i)
+        largestError = std::max(largestError, std::abs(int(reference.pixels[i]) - int(actual.pixels[i])));
+    EXPECT_LE(largestError, 1); // A8 coverage and brush opacity round separately.
+}
 
 TEST_F(BarPainterRenderTest, StatusInkWeightsControlsAndKeepsThePreviousChoiceNearTheThreshold)
 {

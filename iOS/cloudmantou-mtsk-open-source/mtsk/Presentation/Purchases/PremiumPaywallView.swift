@@ -27,26 +27,28 @@ struct PremiumPaywallView: View {
             Section {
                 VStack(alignment: .leading, spacing: 12) {
                     Image(systemName: "book.closed")
-                        .font(.system(size: 28, weight: .light)).foregroundStyle(Color.skin(.appTint))
+                        .font(.system(size: 28, weight: .light)).foregroundStyle(AppPalette.interactiveAccent)
                     Text("让阅读与听书更合心意").font(.title2.weight(.semibold))
                     Text("解锁多人朗读、自定义第三方语音，以及专属主题、字体、局域网阅读与云端备份。")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 12)
             }
+            .inkListRowSurface()
             if store.isSelfSignedBuild {
                 Section {
                     ForEach(PremiumFeature.marketedFeatures(for: .pro), id: \.self) { feature in
                         Label(feature.title, systemImage: "checkmark.circle")
                     }
                     Label("全功能已开放", systemImage: "checkmark.seal.fill")
-                        .foregroundStyle(Color.skin(.appTint))
+                        .foregroundStyle(AppPalette.interactiveAccent)
                         .accessibilityIdentifier("premium.unlocked.selfSigned")
                 } header: {
                     Text("自签版")
                 } footer: {
                     Text("无需购买。云端听书仍需可用的语音服务，iCloud 功能需签名支持。")
                 }
+                .inkListRowSurface()
             } else {
                 if let highlightedFeature, !store.isUnlocked(highlightedFeature) {
                     Section {
@@ -55,17 +57,19 @@ struct PremiumPaywallView: View {
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("premium.highlightedFeature")
                     }
+                    .inkListRowSurface()
                 }
 
-                entitlementSection(.pro, products: [.proLifetime])
+                entitlementSection(.pro, products: [.proLifetime]).inkListRowSurface()
                 if PremiumProduct.offered.contains(where: \.isSubscription) {
-                    entitlementSection(.aiListening, products: [.aiListeningMonthly, .aiListeningYearly])
+                    entitlementSection(.aiListening, products: [.aiListeningMonthly, .aiListeningYearly]).inkListRowSurface()
                 }
 
                 if case let .failed(message) = store.productsState {
                     Section {
                         Text(message).font(.footnote).foregroundStyle(.secondary)
                     }
+                    .inkListRowSurface()
                 }
 
                 Section {
@@ -95,6 +99,7 @@ struct PremiumPaywallView: View {
                 } footer: {
                     Text("换机或重装后点「恢复购买」即可找回，无需注册账号；若曾更换过 Apple ID，请先切回原购买账号打开或恢复一次。兑换代码请使用 App Store 官方发放的代码。")
                 }
+                .inkListRowSurface()
 
             }
 
@@ -105,6 +110,7 @@ struct PremiumPaywallView: View {
                 Text(store.isSelfSignedBuild ? String(localized: "此版本无需购买，也不会发起自动续费。") : PremiumProduct.offered.contains(where: \.isSubscription)
                      ? String(localized: Self.subscriptionTerms) : String(localized: "终身版为一次性购买，不会自动续费。购买由 App Store 处理。"))
             }
+            .inkListRowSurface()
         }
         .listStyle(.insetGrouped)
         .appSettingsSurface()
@@ -147,7 +153,7 @@ struct PremiumPaywallView: View {
             }
             if store.has(entitlement) {
                 Label("已解锁", systemImage: "checkmark.seal.fill")
-                    .foregroundStyle(Color.skin(.appTint))
+                    .foregroundStyle(AppPalette.interactiveAccent)
                     .accessibilityIdentifier("premium.unlocked.\(entitlement.rawValue)")
             } else {
                 ForEach(products, id: \.self) { product in
@@ -183,7 +189,7 @@ struct PremiumPaywallView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .background(Color.skin(.appTint), in: Capsule())
+                            .background(AppPalette.interactiveAccent, in: Capsule())
                     }
                 }
                 .padding(.vertical, 2)

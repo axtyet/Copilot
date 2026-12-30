@@ -561,10 +561,11 @@ struct VoicePackManagerView: View {
 
     @ViewBuilder
     private func loginUIVoicePicker(for pack: TTSProviderProfile, options: [LegadoLoginUIVoiceOption]) -> some View {
+        let environment = container.environment
         Picker("音色", selection: Binding(
             get: {
                 let current = store.profiles.first(where: { $0.id == pack.id }) ?? pack
-                return HTTPTTSProvider(profile: current).selectedLoginUIVoiceID() ?? options.first?.id ?? ""
+                return HTTPTTSProvider(profile: current, environment: environment).selectedLoginUIVoiceID() ?? options.first?.id ?? ""
             },
             set: { newVoice in
                 selectLoginUIVoice(newVoice, for: pack)
@@ -579,9 +580,10 @@ struct VoicePackManagerView: View {
     }
 
     private func selectLoginUIVoice(_ voiceID: String, for pack: TTSProviderProfile) {
+        let environment = container.environment
         Task { @MainActor in
             do {
-                let provider = HTTPTTSProvider(profile: pack)
+                let provider = HTTPTTSProvider(profile: pack, environment: environment)
                 let label = try await provider.selectLoginUIVoiceSerialized(voiceID) ?? voiceID
                 var updated = store.profiles.first(where: { $0.id == pack.id }) ?? pack
                 guard updated.voice != label else { return }
@@ -617,9 +619,14 @@ struct VoicePackManagerView: View {
 
     private func runConnectionTest(_ pack: TTSProviderProfile) {
         testStatusByID[pack.id] = .running
+        let environment = container.environment
         Task {
             do {
-                let provider = TTSProviderFactory.makeProvider(for: pack, consent: consentStore)
+                let provider = TTSProviderFactory.makeProvider(
+                    for: pack,
+                    consent: consentStore,
+                    environment: environment
+                )
                 let output = try await provider.synthesize(
                     TTSSynthesisRequest(
                         text: "你好，朗读语音包连通性测试。",

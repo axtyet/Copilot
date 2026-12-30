@@ -11,12 +11,17 @@ export const SURFACES = [
   "entry.reader.toolbar",
   "entry.reader.body",
   "feed.contextmenu",
+  "folder.contextmenu",
+  "filter.contextmenu",
   "filter.editor.footer",
   "settings.section",
   "app.command",
   "view.toolbar",
   "entry.detail.footer",
   "feed.edit",
+  "add-feed.source",
+  "reader.sidebar",
+  "entry.detail.sidebar",
 ] as const;
 
 export type Surface = (typeof SURFACES)[number];

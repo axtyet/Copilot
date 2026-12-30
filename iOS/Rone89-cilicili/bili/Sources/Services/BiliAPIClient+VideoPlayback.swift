@@ -16,6 +16,7 @@ nonisolated struct PlaybackAPIRequestContext: Sendable {
     let isLoggedIn: Bool
     let currentUserMID: Int?
     let guestModeEnabled: Bool
+    let anonymous1080PEnabled: Bool
     let playbackCredentialVersion: Int
     let isAccountPurposeEnabled: Bool
 }
@@ -116,6 +117,7 @@ nonisolated struct VideoPlayerSubtitlePayload: Decodable, Sendable, Equatable {
 
 extension BiliAPIClient {
     private static let historyLogger = Logger(subsystem: "cc.bili", category: "History")
+    private static let videoTagsLogger = Logger(subsystem: "cc.bili", category: "VideoTags")
     // MARK: - Video Content, Subtitles & Listen Playlist
     func videoContentListTask(for key: String) async -> Task<[VideoItem], Error>? {
         await state.videoListTask(for: key)
@@ -197,6 +199,59 @@ extension BiliAPIClient {
             responseCachePolicy: .short)
         try response.checkCode()
         return response.payload ?? []
+    }
+    func fetchVideoTags(videoID: String, cid: Int64? = nil) async -> [VideoTag]? {
+        guard let normalizedID = videoID.trimmedNil, !Task.isCancelled else { return nil }
+        let idParam: (key: String, value: String)
+        if normalizedID.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            guard let aid = Int(normalizedID), aid > 0 else { return nil }
+            idParam = BiliVideoID.webViewIdentifierQueryItem(for: "av\(aid)")
+        } else {
+            idParam = BiliVideoID.webViewIdentifierQueryItem(for: normalizedID)
+        }
+        guard let paramValue = idParam.value.trimmedNil else { return nil }
+        if idParam.key == "bvid" {
+            let lower = paramValue.lowercased()
+            guard !lower.hasPrefix("av"), !lower.hasPrefix("ep"), !lower.hasPrefix("ss") else { return nil }
+        }
+        var query = [idParam.key: paramValue]
+        if let cid, cid > 0 { query["cid"] = String(cid) }
+        let refererID = idParam.key == "aid" ? "av\(paramValue)" : paramValue
+        do {
+            let context = await videoContentRequestContext()
+            let response: BiliResponse<[VideoTag]> = try await get(
+                base: baseURL, path: "/x/web-interface/view/detail/tag", query: query,
+                referer: "https://www.bilibili.com/video/\(refererID)", userAgent: Self.webUserAgent,
+                cookieHeader: context.cookieHeader, cachePolicy: .useProtocolCachePolicy,
+                responseCachePolicy: .detail)
+            guard !Task.isCancelled, response.code == 0 else { return nil }
+            let rawTags = response.data ?? []
+            var seenKeys = Set<String>()
+            var result: [VideoTag] = []
+            result.reserveCapacity(rawTags.count)
+            for tag in rawTags {
+                guard let trimmedName = tag.tagName.trimmedNil else { continue }
+                let dedupKey: String
+                if let tagID = tag.tagID, tagID > 0 {
+                    dedupKey = "id:\(tagID)"
+                } else {
+                    dedupKey = "name:\(trimmedName.lowercased())"
+                }
+                guard seenKeys.insert(dedupKey).inserted else { continue }
+                result.append(tag)
+            }
+            return result
+        } catch {
+            if !Task.isCancelled {
+                Self.videoTagsLogger.debug(
+                    "fetchVideoTags failed id=\(normalizedID, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
+                )
+            }
+            return nil
+        }
+    }
+    func fetchVideoTags(bvid: String, cid: Int64? = nil) async -> [VideoTag]? {
+        await fetchVideoTags(videoID: bvid, cid: cid)
     }
     func fetchVideoShot(bvid: String, cid: Int) async throws -> VideoShotMetadata {
         let normalizedBVID = BiliVideoID.canonicalPlayableID(bvid)
@@ -314,7 +369,12 @@ extension BiliAPIClient {
     nonisolated func fetchPgcPlayURL(bvid: String, cid: Int, seasonID: Int?, epID: Int?, qn: Int = 112,
         preferredQuality: Int? = nil) async throws -> PlayURLData {
         let context = await playbackAPIRequestContext()
-        let requestedQuality = preferredQuality ?? context.effectivePreferredVideoQuality ?? qn
+        let rawRequestedQuality = preferredQuality ?? context.effectivePreferredVideoQuality ?? qn
+        let requestedQuality = Self.effectivePlaybackRequestedQuality(
+            requestedQuality: rawRequestedQuality, isLoggedIn: context.isLoggedIn,
+            anonymous1080PEnabled: context.anonymous1080PEnabled)
+        let tryLook = Self.shouldUseTryLook(
+            isLoggedIn: context.isLoggedIn, anonymous1080PEnabled: context.anonymous1080PEnabled)
         let streamSource = context.playbackStreamSourcePreference
         var keys = try await fetchWBIKeys(priority: URLSessionTask.highPriority)
         let referer =
@@ -334,7 +394,8 @@ extension BiliAPIClient {
                 do {
                     var query = ["cid": String(cid), "qn": String(requestedQuality), "fnval": "4048", "fnver": "0",
                         "fourk": "1", "platform": streamSource.playURLPlatform, "high_quality": "1", "otype": "json",
-                        "try_look": "1", "gaia_source": "pre-load", "isGaiaAvoided": "true", "web_location": "1315873"]
+                        "gaia_source": "pre-load", "isGaiaAvoided": "true", "web_location": "1315873"]
+                    if tryLook { query["try_look"] = "1" }
                     if bvid.hasPrefix("BV") { query["bvid"] = bvid }
                     if let seasonID { query["season_id"] = String(seasonID) }
                     if let epID { query["ep_id"] = String(epID) }
@@ -345,8 +406,7 @@ extension BiliAPIClient {
                     let requestUserAgent = userAgent(for: streamSource)
                     let response: BiliResponse<PgcPlayURLResult>
                     if let bestFallbackData,
-                        PlayableFallbackDeadlineExperiment.allowsEarlyReturn(
-                            isEnabled: PlayableFallbackDeadlineExperiment.stored(), hasPlayableFallback: true)
+                        PlayableFallbackDeadlineExperiment.allowsEarlyReturn(hasPlayableFallback: true)
                     {
                         if let boundedResponse = try await PendingTaskDeadline.value(
                             within: PlayableFallbackDeadlineExperiment.fullFallbackGraceNanoseconds,

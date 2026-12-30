@@ -195,7 +195,8 @@ extension AppSkinPalette {
         if let raw = inkRaw(role) { return raw }
         switch role {
         case .groupedCanvas: return .ui(.systemGroupedBackground)
-        case .pageCanvas, .cardSurface: return .ui(.systemBackground)
+        case .pageCanvas: return .ui(.systemBackground)
+        case .cardSurface: return .ui(.secondarySystemGroupedBackground)
         case .fieldFill: return .ui(.secondarySystemBackground)
         case .primaryText: return .color(.primary)
         case .secondaryText: return .color(.secondary)

@@ -22,18 +22,19 @@ final class DrawerMenuConfigurationTests: XCTestCase {
         ])
         XCTAssertEqual(config.sections[1].entries.map(\.id), [
             "recommend", "readingStats", "readingHistory", "siteManager", "themeManager",
-            "rssSubscriptions", "cloudBackup", "cacheManagement", "lanReading", "wifiTransfer"
+            "rssSubscriptions", "cloudBackup", "downloadManagement", "cacheManagement", "lanReading", "wifiTransfer"
         ])
         XCTAssertEqual(config.sections[2].entries.map(\.id), ["settings", "about"])
 
         XCTAssertEqual(config.sections[1].entries.filter(\.isEnabled).map(\.id), [
             "recommend", "readingStats", "readingHistory", "siteManager", "themeManager",
-            "rssSubscriptions", "cloudBackup", "lanReading"
+            "rssSubscriptions", "cloudBackup", "downloadManagement", "lanReading"
         ])
         XCTAssertTrue(config.isEnabled(DrawerMenuEntryID.lanReading))
         XCTAssertFalse(config.isEnabled(DrawerMenuEntryID.wifiTransfer))
         XCTAssertTrue(config.isEnabled(DrawerMenuEntryID.readingStats))
         XCTAssertFalse(config.isEnabled(DrawerMenuEntryID.cacheManagement))
+        XCTAssertTrue(config.isEnabled(DrawerMenuEntryID.downloadManagement))
         XCTAssertTrue(config.isEnabled(DrawerMenuEntryID.themeManager))
         XCTAssertTrue(config.isEnabled(DrawerMenuEntryID.settings))
         XCTAssertTrue(config.isEnabled(DrawerMenuEntryID.about))
@@ -67,9 +68,10 @@ final class DrawerMenuConfigurationTests: XCTestCase {
         let tools = migrated.sections.first(where: { $0.section == .tools })?.entries ?? []
         XCTAssertEqual(tools.map(\.id), [
             "recommend", "readingStats", "readingHistory", "siteManager", "themeManager",
-            "rssSubscriptions", "cloudBackup", "cacheManagement", "lanReading", "wifiTransfer"
+            "rssSubscriptions", "cloudBackup", "downloadManagement", "cacheManagement", "lanReading", "wifiTransfer"
         ])
         XCTAssertTrue(migrated.isEnabled(DrawerMenuEntryID.readingStats))
+        XCTAssertTrue(migrated.isEnabled(DrawerMenuEntryID.downloadManagement))
         XCTAssertFalse(migrated.isEnabled(DrawerMenuEntryID.cacheManagement))
         XCTAssertFalse(migrated.isEnabled(DrawerMenuEntryID.themeManager))
     }
@@ -98,7 +100,7 @@ final class DrawerMenuConfigurationTests: XCTestCase {
 
         XCTAssertEqual(config.sections.first(where: { $0.section == .tools })?.entries.map(\.id), [
             "recommend", "readingStats", "readingHistory", "siteManager",
-            "rssSubscriptions", "cloudBackup", "cacheManagement", "lanReading", "wifiTransfer"
+            "rssSubscriptions", "cloudBackup", "downloadManagement", "cacheManagement", "lanReading", "wifiTransfer"
         ])
         XCTAssertEqual(config.sections.first(where: { $0.section == .more })?.entries.map(\.id), [
             "settings", "themeManager", "about"
@@ -114,7 +116,7 @@ final class DrawerMenuConfigurationTests: XCTestCase {
         ))
         XCTAssertEqual(config.sections.first(where: { $0.section == .tools })?.entries.map(\.id), [
             "recommend", "readingStats", "readingHistory", "siteManager", "rssSubscriptions",
-            "settings", "cloudBackup", "cacheManagement", "lanReading", "wifiTransfer"
+            "settings", "cloudBackup", "downloadManagement", "cacheManagement", "lanReading", "wifiTransfer"
         ])
         XCTAssertEqual(config.sections.first(where: { $0.section == .more })?.entries.map(\.id), [
             "themeManager", "about"
@@ -184,6 +186,7 @@ final class DrawerMenuConfigurationTests: XCTestCase {
 
         // 缺失的候选默认关闭，其余缺失项按默认值补全。
         XCTAssertFalse(decoded.isEnabled(DrawerMenuEntryID.cacheManagement))
+        XCTAssertTrue(decoded.isEnabled(DrawerMenuEntryID.downloadManagement))
         XCTAssertTrue(decoded.isEnabled(DrawerMenuEntryID.themeManager))
         XCTAssertTrue(decoded.isEnabled(DrawerMenuEntryID.readingHistory))
         XCTAssertTrue(decoded.isEnabled(DrawerMenuEntryID.lanReading))
@@ -226,6 +229,7 @@ final class DrawerMenuConfigurationTests: XCTestCase {
     func testDrawerMenuItemMappingIncludesCandidatesAndDynamicGroups() {
         XCTAssertEqual(DrawerMenuItem(menuEntryID: DrawerMenuEntryID.readingStats, customGroups: []), .readingStats)
         XCTAssertEqual(DrawerMenuItem(menuEntryID: DrawerMenuEntryID.cacheManagement, customGroups: []), .cacheManagement)
+        XCTAssertEqual(DrawerMenuItem(menuEntryID: DrawerMenuEntryID.downloadManagement, customGroups: []), .downloadManagement)
         XCTAssertEqual(DrawerMenuItem(menuEntryID: DrawerMenuEntryID.themeManager, customGroups: []), .themeManager)
         XCTAssertEqual(DrawerMenuItem(menuEntryID: DrawerMenuEntryID.lanReading, customGroups: []), .lanReading)
         XCTAssertEqual(DrawerMenuItem(menuEntryID: DrawerMenuEntryID.wifiTransfer, customGroups: []), .wifiTransfer)
@@ -233,6 +237,7 @@ final class DrawerMenuConfigurationTests: XCTestCase {
         XCTAssertNil(DrawerMenuItem(menuEntryID: "announcement", customGroups: []))
         XCTAssertNil(DrawerMenuItem(menuEntryID: "customShelf.missing", customGroups: [techGroup]))
         XCTAssertEqual(DrawerMenuItem(menuEntryID: DrawerMenuEntryID.cacheManagement, customGroups: [])?.title, "存储与缓存")
+        XCTAssertEqual(DrawerMenuItem(menuEntryID: DrawerMenuEntryID.downloadManagement, customGroups: [])?.title, "下载管理")
     }
 
     func testOneTimeDefaultToolsMigrationEnablesStatsAndThemePreservesCustomGroupsAndRespectsOptOut() throws {
@@ -288,6 +293,7 @@ final class DrawerMenuConfigurationTests: XCTestCase {
         XCTAssertEqual(migrated.entry(for: "customShelf.tech")?.isEnabled, false)
         XCTAssertFalse(migrated.isEnabled(DrawerMenuEntryID.about))
         XCTAssertFalse(migrated.isEnabled(DrawerMenuEntryID.cacheManagement))
+        XCTAssertTrue(migrated.isEnabled(DrawerMenuEntryID.downloadManagement))
         XCTAssertFalse(DrawerMenuConfiguration.migrateDefaultToolsIfNeeded(in: defaults))
 
         // 2. 迁移后用户主动关闭：后续启动不得再次强制开启。

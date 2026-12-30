@@ -657,6 +657,28 @@ func TestExtractThumbnail_HTMLFallback(t *testing.T) {
 	require.Equal(t, *first, *entry.ThumbnailURL)
 }
 
+func TestItemToEntry_SanitizesLinkSchemes(t *testing.T) {
+	safe := service.ItemToEntry(1, &gofeed.Item{Link: "  https://example.com/post/1  "}, false)
+	require.NotNil(t, safe.URL)
+	require.Equal(t, "https://example.com/post/1", *safe.URL)
+
+	unsafe := &gofeed.Item{
+		Link:        "javascript:alert(1)",
+		Description: "<p>body</p>",
+	}
+	entry := service.ItemToEntry(1, unsafe, false)
+	require.Nil(t, entry.URL, "危险协议链接必须丢弃")
+
+	fallback := service.ItemToEntry(1, &gofeed.Item{
+		Link: "data:text/html,<script>alert(1)</script>",
+		Enclosures: []*gofeed.Enclosure{
+			{URL: "https://cdn.example.com/ep.mp3", Type: "audio/mpeg"},
+		},
+	}, false)
+	require.NotNil(t, fallback.URL)
+	require.Equal(t, "https://cdn.example.com/ep.mp3", *fallback.URL)
+}
+
 func TestComputeEntryHash_PrioritizesGUID(t *testing.T) {
 	item := &gofeed.Item{
 		GUID: " stable-guid ",

@@ -38,6 +38,7 @@ typedef NS_ENUM(NSInteger, TKFloatingButtonMode) {
 - (TKReturnDismissMode)currentReturnDismissMode;
 - (TKFloatingButtonMode)currentFloatingButtonMode;
 - (BOOL)currentFullWidth;
+- (BOOL)isScreenLocked;
 - (nullable NSString *)currentInputSourceID;
 @end
 
@@ -48,9 +49,13 @@ typedef NS_ENUM(NSInteger, TKFloatingButtonMode) {
 @property (nonatomic, assign) BOOL keyboardVisible;
 @property (nonatomic, assign) BOOL darkMode;
 @property (nonatomic, readonly) BOOL isShown;
+@property (nonatomic, readonly, nullable) id panel;
+@property (nonatomic, readonly) uint32_t windowNumber;
 
 - (void)show;
 - (void)hideAnimated:(BOOL)animated;
+- (void)setWindowLevel:(NSInteger)level;
+- (void)bringToFrontRegardless;
 - (void)reclampToVisibleScreen;
 - (BOOL)containsCGPoint:(CGPoint)cgPoint;
 - (void)populateMenu:(id)menu;

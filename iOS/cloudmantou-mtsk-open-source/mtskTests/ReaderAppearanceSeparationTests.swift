@@ -44,6 +44,66 @@ final class ReaderAppearanceSeparationTests: XCTestCase {
         try XCTUnwrap(library.wallpapers.first(where: { $0.storageIndex == index }), "缺少壁纸 \(index)")
     }
 
+    func testIndependentWallpaperMigrationAndGlobalDraft() async throws {
+        let store = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        _ = try await library.selectWallpaper(try wallpaper(22), for: store)
+        _ = try await library.selectWallpaper(try wallpaper(24), for: store, targetIsDark: true)
+        XCTAssertEqual(store.defaultWallpaperIndex(isDark: false), 22)
+        XCTAssertEqual(store.defaultWallpaperIndex(isDark: true), 24)
+
+        let reopened = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        var draft = try await reopened.editGlobalAppearance(using: library, systemIsDark: false)
+        XCTAssertEqual(draft.globalProfile.wallpaperVersion, 2)
+        XCTAssertEqual(draft.globalProfile.wallpaperIndex(for: false), 22)
+        XCTAssertEqual(draft.globalProfile.wallpaperIndex(for: true), 24)
+        draft.globalProfile.enabled = true
+        draft.globalProfile.day.themeIndex = 3
+        try await reopened.saveBookAppearance(draft, using: library)
+        let saved = try await reopened.editGlobalAppearance(using: library, systemIsDark: false)
+        XCTAssertEqual(saved.globalProfile.wallpaperIndex(for: false), 22)
+        XCTAssertEqual(saved.globalProfile.wallpaperIndex(for: true), 24)
+    }
+
+    func testMissingNightWallpaperOnlyClearsNightOnRestore() async throws {
+        let store = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        let draft = try await store.editGlobalAppearance(using: library, systemIsDark: false)
+        var profile = draft.globalProfile
+        profile.wallpaperIndex = 22
+        profile.wallpaperVersion = 1
+        profile.separateWallpapers()
+        XCTAssertEqual(profile.night.wallpaperIndex, 22)
+        profile.night.wallpaperIndex = -21
+        profile.night.wallpaperCustomID = UUID().uuidString
+        let result = ReaderPreferencesStore.reconcileGlobalAppearanceForRestore(profile, using: library)
+        XCTAssertTrue(result.fallback.wallpaperFellBack)
+        XCTAssertEqual(result.profile.day.wallpaperIndex, 22)
+        XCTAssertNil(result.profile.night.wallpaperIndex)
+        XCTAssertNil(result.profile.night.wallpaperCustomID)
+    }
+
+    func testWallpaperBackupMergesBySlotAndPreservesLayout() throws {
+        let source = #"{"wallpaperVersion":2,"day":{"themeIndex":3,"wallpaperIndex":-5,"wallpaperCustomID":"abc"},"night":{"themeIndex":11}}"#
+        let target = #"{"wallpaperVersion":1,"wallpaperIndex":22,"day":{"layout":{"fontSize":19}},"night":{"layout":{"fontSize":19},"wallpaperIndex":24}}"#
+        let split = LocalBackupSettingPartition.splitGlobalAppearanceJSON(source)
+        let merged = try XCTUnwrap(LocalBackupSettingPartition.mergingGlobalAppearanceJSON(
+            existingJSON: target, colors: split.colors, dayLayoutJSON: nil, nightLayoutJSON: nil
+        ))
+        let restored = LocalBackupSettingPartition.splitGlobalAppearanceJSON(merged)
+        XCTAssertEqual(restored.colors?.dayWallpaperIndex, -5)
+        XCTAssertEqual(restored.colors?.dayWallpaperCustomID, "abc")
+        XCTAssertNil(restored.colors?.nightWallpaperIndex)
+        XCTAssertNil(restored.colors?.wallpaperIndex)
+        XCTAssertEqual(restored.dayLayoutJSON, #"{"fontSize":19}"#)
+        let old = LocalBackupSettingPartition.splitGlobalAppearanceJSON(target)
+        let legacy = try XCTUnwrap(LocalBackupSettingPartition.mergingGlobalAppearanceJSON(
+            existingJSON: merged, colors: old.colors, dayLayoutJSON: nil, nightLayoutJSON: nil
+        ))
+        let shared = LocalBackupSettingPartition.splitGlobalAppearanceJSON(legacy)
+        XCTAssertEqual(shared.colors?.wallpaperIndex, 22)
+        XCTAssertNil(shared.colors?.dayWallpaperIndex)
+        XCTAssertNil(shared.colors?.nightWallpaperIndex)
+    }
+
     // MARK: - 切换规则
 
     func testSelectingLightPaperInNightModeKeepsNightModeAndDimsWallpaper() async throws {

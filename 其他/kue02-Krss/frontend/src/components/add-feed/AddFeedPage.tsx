@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import { useAddFeed, type SubscribeOptions } from "@/hooks/useAddFeed";
 import { useFolders } from "@/hooks/useFolders";
 import { BackIcon } from "@/components/ui/icons";
+import { PluginSidebar } from "@/plugins/PluginSidebar";
 import { FeedUrlForm } from "./FeedUrlForm";
 import { FeedPreviewCard } from "./FeedPreviewCard";
 import type { ContentType } from "@/types/api";
@@ -105,6 +106,9 @@ export function AddFeedPage({
 
           {/* URL Form */}
           <FeedUrlForm onSubmit={discoverFeed} isLoading={isLoading} />
+
+          {/* 插件添加来源入口：动作按钮 / 声明式 Modal / 沙箱面板；无贡献时整块不占位 */}
+          <PluginSidebar surface="add-feed.source" entry={{ id: "" }} selection={{}} />
 
           {/* 地址被插件改写提示 */}
           {rewrittenFrom && (

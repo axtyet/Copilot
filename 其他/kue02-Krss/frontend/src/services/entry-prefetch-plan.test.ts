@@ -67,6 +67,31 @@ describe("resolvePrefetchPlan", () => {
     expect(resolvePrefetchPlan(entry(), feed({ readerMode: true }), ctx()).readerMode).toBe(true);
     // 没有订阅级设置就跟随全局
     expect(resolvePrefetchPlan(entry(), feed(), context).readerMode).toBe(true);
+    // 新三态字段：site/rss 不预载全文；reader 即使全局关也预载
+    expect(resolvePrefetchPlan(entry(), feed({ articleMode: "site" }), context).readerMode).toBe(false);
+    expect(resolvePrefetchPlan(entry(), feed({ articleMode: "rss" }), context).readerMode).toBe(false);
+    expect(resolvePrefetchPlan(entry(), feed({ articleMode: "reader" }), ctx()).readerMode).toBe(true);
+  });
+
+  it("原文网站模式：自动翻译与自动摘要都不预载（正文栏内嵌原站，不跑后台 AI）", () => {
+    const context = ctx({ autoSummary: true, autoTranslate: true });
+    const siteFeed = feed({ articleMode: "site", autoSummary: true, autoTranslate: true });
+    expect(
+      resolvePrefetchPlan(
+        entry({ autoSummary: true, autoTranslate: true }),
+        siteFeed,
+        context,
+      ),
+    ).toEqual({ readerMode: false, autoSummary: false, autoTranslate: false });
+    // 手动打开原站（阅读模式下的站点开关）不影响；这里只钉订阅级 site
+    expect(
+      buildPrefetchTask({
+        entry: entry({ autoSummary: true }),
+        feed: siteFeed,
+        context,
+        run: vi.fn(),
+      }),
+    ).toBeNull();
   });
 
   it("摘要：条目级规则标记最大，订阅级次之，全局垫底", () => {

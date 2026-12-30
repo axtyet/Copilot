@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/db";
 
 const requireAdmin = vi.fn();
-const getAdminSettings = vi.fn();
+const readAdminSettings = vi.fn();
 const createModelApiConfig = vi.fn();
 const createPromptConfig = vi.fn();
 const getModelApiConfig = vi.fn();
@@ -25,7 +25,6 @@ vi.mock("@/lib/settings/service", async (importOriginal) => {
 
   return {
     ...actual,
-    getAdminSettings,
     createModelApiConfig,
     createPromptConfig,
     createHeaderLink,
@@ -36,6 +35,8 @@ vi.mock("@/lib/settings/service", async (importOriginal) => {
   };
 });
 
+vi.mock("@/lib/settings/runtime-service", () => ({ readAdminSettings }));
+
 afterEach(() => {
   vi.clearAllMocks();
   vi.resetModules();
@@ -44,7 +45,7 @@ afterEach(() => {
 describe("/api/admin/settings", () => {
   it("returns the settings payload for admins", async () => {
     requireAdmin.mockResolvedValue(undefined);
-    getAdminSettings.mockResolvedValue({
+    readAdminSettings.mockResolvedValue({
       modelApiConfigs: [
         {
           id: "model-1",
@@ -522,6 +523,21 @@ describe("/api/admin/settings", () => {
 });
 
 describe("/api/admin/settings/sources", () => {
+  it("paginates 101 same-name sources by id including the empty final page", async () => {
+    requireAdmin.mockResolvedValue(undefined);
+    const ids = Array.from({ length: 101 }, (_, i) => `tie-${String(i).padStart(3, "0")}`);
+    await prisma.source.createMany({ data: [...ids].reverse().map((id) => ({
+      id, name: "OPML-Tie", siteUrl: "https://example.org", rssUrl: `https://example.org/${id}`,
+    })) });
+    const { GET } = await import("@/app/api/admin/settings/sources/route");
+    const pages = await Promise.all([1, 2, 3].map(async (page) => {
+      const response = await GET(new Request(`http://localhost/api/admin/settings/sources?search=OPML-Tie&page=${page}&pageSize=100`));
+      return response.json();
+    }));
+    expect(pages.map((page) => page.sources.length)).toEqual([100, 1, 0]);
+    expect(pages.flatMap((page) => page.sources.map((source: { id: string }) => source.id))).toEqual(ids);
+  });
+
   it("returns aggregation detection flags in the paginated source list", async () => {
     requireAdmin.mockResolvedValue(undefined);
     await prisma.item.deleteMany();

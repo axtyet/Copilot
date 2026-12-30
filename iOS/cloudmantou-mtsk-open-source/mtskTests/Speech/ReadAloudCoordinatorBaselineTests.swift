@@ -124,6 +124,7 @@ struct ReadAloudCoordinatorBaselineTests {
             ),
             targetBufferDuration: 30,
             durationInspector: durationInspector,
+            providerFactory: { profile in TTSProviderFactory.makeProvider(for: profile, environment: .current) },
             officialServiceConfiguredProvider: { false }
         )
     }

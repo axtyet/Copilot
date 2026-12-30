@@ -8,16 +8,19 @@ struct LocalBookDetailRoute: View {
     @ObservedObject var library: LocalBookLibrary
     let book: LocalBook
     var authorSearchFactory: ((String) -> AnyView)? = nil
+    var onOpenReader: ((LocalBook, ChapterItem?) -> Void)? = nil
     @StateObject private var reader = LocalBookReaderController(opensFromDetail: true)
 
     init(
         book: LocalBook,
         library: LocalBookLibrary,
-        authorSearchFactory: ((String) -> AnyView)? = nil
+        authorSearchFactory: ((String) -> AnyView)? = nil,
+        onOpenReader: ((LocalBook, ChapterItem?) -> Void)? = nil
     ) {
         self.book = book
         self.library = library
         self.authorSearchFactory = authorSearchFactory
+        self.onOpenReader = onOpenReader
     }
 
     var body: some View {
@@ -27,7 +30,11 @@ struct LocalBookDetailRoute: View {
             library: library,
             authorSearchFactory: authorSearchFactory
         ) { openedBook, chapter in
-            reader.openFromDetail(openedBook, in: library, chapter: chapter)
+            if let onOpenReader {
+                onOpenReader(openedBook, chapter)
+            } else {
+                reader.openFromDetail(openedBook, in: library, chapter: chapter)
+            }
         }
         .fullScreenCover(item: $reader.readingBook) { readingBook in
             LocalBookReaderCover(controller: reader, book: readingBook, library: library)

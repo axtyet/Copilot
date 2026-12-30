@@ -29,6 +29,8 @@ ProxyDomainMemoryItem,
   ProxyRuleInput,
   FeedStats,
   SyncSourceAddPolicy,
+  FeedArticleMode,
+  FeedIconBadgeOverrides,
 } from "@/types/api";
 import {
   LS_KEYS,
@@ -39,6 +41,13 @@ import {
 import { queryClient } from "@/lib/queryClient";
 import { API_BASE_URL } from "@/lib/server-url";
 import { clearAuthedImageCache } from "@/lib/use-authed-image";
+import { enqueueOp, flushOfflineQueue } from "@/lib/offline-queue";
+import {
+  clearAllForAccount,
+  isOfflineListApiPath,
+  recordOfflineListResponse,
+} from "@/lib/offline-cache";
+import { readOfflineCacheSettings } from "@/lib/offline-cache-settings";
 import type {
   AISettings,
   AITestRequest,
@@ -145,6 +154,21 @@ function errorCodeOf(data: unknown): string | undefined {
  */
 export function isRefreshInProgress(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409;
+}
+
+/**
+ * 网络失败判别：浏览器判离线、fetch 抛 TypeError、或兜底超时 / 断网产生的 status 0。
+ * 这类写操作在离线功能开启时进队列稍后回放；其它错误（4xx / 5xx）照常抛给调用方。
+ */
+function isOfflineFailure(error: unknown): boolean {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
+  if (error instanceof TypeError) return true;
+  return error instanceof ApiError && error.status === 0;
+}
+
+/** 离线写队列仅在离线阅读功能开启时接管写失败（计划 §子树 C 离线写队列）。 */
+function offlineWriteEnabled(): boolean {
+  return readOfflineCacheSettings().enabled;
 }
 
 async function parseResponse(response: Response): Promise<unknown> {
@@ -302,6 +326,8 @@ export function clearAuthToken(): void {
   removeLocalValue(TOKEN_SPEC);
   // 复审 P2：登出后把带鉴权取回的 blob 图一并释放，别让旧会话的图片留在内存
   clearAuthedImageCache();
+  // 离线缓存 / 写队列按账号隔离：登出一并清掉，避免下一位登录者看到旧账号内容
+  void clearAllForAccount();
 }
 
 // Callback for handling 401 errors (set by auth store)
@@ -387,6 +413,18 @@ export async function request<T>(
     throw error;
   }
 
+  const method = (init.method ?? "GET").toUpperCase();
+  const recordListMeta =
+    response.ok && method === "GET" && isOfflineListApiPath(path);
+  let listBytes = 0;
+  if (recordListMeta) {
+    try {
+      listBytes = (await response.clone().arrayBuffer()).byteLength;
+    } catch {
+      listBytes = 0;
+    }
+  }
+
   const data = await parseResponse(response);
   if (!response.ok) {
     // Handle 401 Unauthorized
@@ -413,6 +451,10 @@ export async function request<T>(
 
   if (response.status === 204) {
     return undefined as T;
+  }
+
+  if (recordListMeta) {
+    void recordOfflineListResponse(path, listBytes).catch(() => undefined);
   }
 
   return data as T;
@@ -619,13 +661,14 @@ export async function deleteFeed(id: string): Promise<void> {
   });
 }
 
-/** 订阅级覆盖自动翻译/自动摘要/质量打分（传 null 表示跟随全局） */
+/** 订阅级覆盖自动翻译/自动摘要/质量打分/正文打开方式（传 null 表示跟随全局） */
 export async function updateFeedAI(
   id: string,
   payload: {
     autoTranslate?: boolean | null;
     autoSummary?: boolean | null;
     qualityAutoScore?: boolean | null;
+    articleMode?: FeedArticleMode | null;
     readerMode?: boolean | null;
     isR18?: boolean | null;
   },
@@ -633,6 +676,17 @@ export async function updateFeedAI(
   return request<Feed>(`/api/feeds/${id}/ai`, {
     method: "PATCH",
     body: JSON.stringify(payload),
+  });
+}
+
+/** 订阅级图标角标覆盖（传 null 恢复跟随全局） */
+export async function updateFeedIconBadgeOverrides(
+  id: string,
+  overrides: FeedIconBadgeOverrides | null,
+): Promise<Feed> {
+  return request<Feed>(`/api/feeds/${id}/icon-badge-overrides`, {
+    method: "PATCH",
+    body: JSON.stringify({ overrides }),
   });
 }
 
@@ -953,24 +1007,52 @@ export async function getEntry(
   return request<Entry>(`/api/entries/${id}`, { signal });
 }
 
-export async function updateEntryReadStatus(
-  id: string,
-  read: boolean,
-): Promise<void> {
+async function patchEntryReadRaw(id: string, read: boolean): Promise<void> {
   return request<void>(`/api/entries/${id}/read`, {
     method: "PATCH",
     body: JSON.stringify({ read }),
   });
 }
 
+async function patchEntryStarredRaw(id: string, starred: boolean): Promise<void> {
+  return request<void>(`/api/entries/${id}/starred`, {
+    method: "PATCH",
+    body: JSON.stringify({ starred }),
+  });
+}
+
+export async function updateEntryReadStatus(
+  id: string,
+  read: boolean,
+): Promise<void> {
+  try {
+    await patchEntryReadRaw(id, read);
+  } catch (error) {
+    // 离线且功能开启：乐观更新已在调用方生效，这笔写操作进队列待联网回放
+    if (offlineWriteEnabled() && isOfflineFailure(error)) {
+      await enqueueOp("read", id, read);
+      return;
+    }
+    throw error;
+  }
+}
+
 export async function updateManyEntryReadStatus(
   ids: string[],
   read: boolean,
 ): Promise<void> {
-  return request<void>("/api/entries/read", {
-    method: "PATCH",
-    body: JSON.stringify({ ids, read }),
-  });
+  try {
+    await request<void>("/api/entries/read", {
+      method: "PATCH",
+      body: JSON.stringify({ ids, read }),
+    });
+  } catch (error) {
+    if (offlineWriteEnabled() && isOfflineFailure(error) && ids.length > 0) {
+      await Promise.all(ids.map((id) => enqueueOp("read", id, read)));
+      return;
+    }
+    throw error;
+  }
 }
 
 /**
@@ -1021,9 +1103,29 @@ export async function updateEntryStarred(
   id: string,
   starred: boolean,
 ): Promise<void> {
-  return request<void>(`/api/entries/${id}/starred`, {
-    method: "PATCH",
-    body: JSON.stringify({ starred }),
+  try {
+    await patchEntryStarredRaw(id, starred);
+  } catch (error) {
+    if (offlineWriteEnabled() && isOfflineFailure(error)) {
+      await enqueueOp("starred", id, starred);
+      return;
+    }
+    throw error;
+  }
+}
+
+/**
+ * 回放离线写队列：按入队时间把已读 / 星标操作补发给后端。
+ * 由启动引导、online 事件、进入设置页触发；4xx 丢弃、网络失败留待下次（队列模块语义）。
+ * 返回本轮成功回放的条数。
+ */
+export async function flushPendingOfflineOps(): Promise<number> {
+  return flushOfflineQueue(async (op) => {
+    if (op.kind === "read") {
+      await patchEntryReadRaw(op.entryId, op.value);
+    } else {
+      await patchEntryStarredRaw(op.entryId, op.value);
+    }
   });
 }
 
@@ -2677,6 +2779,73 @@ export async function deleteSiteCredentialAccount(
 ): Promise<SiteCredential> {
   return request<SiteCredential>(
     `/api/site-credentials/${site}/accounts/${encodeURIComponent(accountId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** 凭证库里的一个站点账号（不含明文 cookie；设置 → 凭证库页展示用）。 */
+export interface CredentialLibraryAccount {
+  site: string;
+  id: string;
+  label?: string;
+  name?: string;
+  avatar?: string;
+  source?: string;
+  primary: boolean;
+  /** 已保存字段的掩码视图：key 是字段名（cookie / apiKey / token …），值统一是掩码占位。 */
+  fields?: Record<string, string>;
+}
+
+/** 凭证库按站点分组的一段。 */
+export interface CredentialLibrarySite {
+  site: string;
+  accounts: CredentialLibraryAccount[];
+}
+
+/** 设置 → 凭证库页的全部数据：按站点一对多保存账号。 */
+export interface CredentialLibraryView {
+  sites: CredentialLibrarySite[];
+}
+
+/** 读取凭证库（固定 bilibili / zhihu / x 分区 + 有账号的额外站点，不含明文 cookie）。 */
+export async function getCredentialLibrary(): Promise<CredentialLibraryView> {
+  const data = await request<{ sites?: CredentialLibrarySite[] | null }>(
+    "/api/credential-library",
+  );
+  return { sites: Array.isArray(data.sites) ? data.sites : [] };
+}
+
+/** 切换某站点的默认账号（共享 cookie 与收藏默认账号同步跟随）。 */
+export async function setCredentialAccountPrimary(
+  site: string,
+  accountId: string,
+): Promise<SiteCredential> {
+  return request<SiteCredential>(
+    `/api/site-credentials/${encodeURIComponent(site)}/accounts/${encodeURIComponent(accountId)}/primary`,
+    { method: "PUT" },
+  );
+}
+
+/** 替换或清除某个站点账号的字段：非空覆盖，空串清除；响应是刷新后的脱敏凭证库。 */
+export async function updateCredentialAccountFields(
+  site: string,
+  accountId: string,
+  values: Record<string, string>,
+): Promise<CredentialLibraryView> {
+  const data = await request<{ sites?: CredentialLibrarySite[] | null }>(
+    `/api/site-credentials/${encodeURIComponent(site)}/accounts/${encodeURIComponent(accountId)}/fields`,
+    { method: "PUT", body: JSON.stringify({ values }) },
+  );
+  return { sites: Array.isArray(data.sites) ? data.sites : [] };
+}
+
+/** 删除凭证库里的一个站点账号（删除默认账号会自动顺延同站点下一个）。 */
+export async function deleteCredentialAccount(
+  site: string,
+  accountId: string,
+): Promise<SiteCredential> {
+  return request<SiteCredential>(
+    `/api/site-credentials/${encodeURIComponent(site)}/accounts/${encodeURIComponent(accountId)}`,
     { method: "DELETE" },
   );
 }

@@ -106,6 +106,8 @@ export function segmentArticle(proseEl: HTMLElement | null): SpeechSegment[] {
 
   for (const el of matched) {
     if (el.closest("pre, code")) continue;
+    // 双语对照模式只朗读译文，原文块不重复读（issue #31）。
+    if (el.closest('[data-bilingual-role="source"]')) continue;
     if (hasSelectedAncestor(el, proseEl, matchedSet)) continue;
 
     // jsdom 没有 innerText，退回 textContent。

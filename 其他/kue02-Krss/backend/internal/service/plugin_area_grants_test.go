@@ -21,18 +21,22 @@ import (
 
 // areaGatePlugin 进程内假插件：声明统一形状的区域贡献 + 主动注册能力（CapabilityProvider）。
 type areaGatePlugin struct {
-	meta  plugin.Meta
-	areas []plugin.AreaContribution
-	keys  []string
-	calls []plugin.CapabilityRequest
+	meta      plugin.Meta
+	areas     []plugin.AreaContribution
+	keys      []string
+	providers []plugin.ProviderDescriptor
+	calls     []plugin.CapabilityRequest
 }
 
-func (p *areaGatePlugin) Meta() plugin.Meta                            { return p.meta }
-func (p *areaGatePlugin) Actions() []plugin.Action                     { return nil }
-func (p *areaGatePlugin) SettingsSections() []plugin.SettingsSection   { return nil }
-func (p *areaGatePlugin) EntryProcessors() []plugin.EntryProcessor     { return nil }
-func (p *areaGatePlugin) FetchClassifiers() []plugin.FetchClassifier   { return nil }
-func (p *areaGatePlugin) AreaContributions() []plugin.AreaContribution { return p.areas }
+func (p *areaGatePlugin) Meta() plugin.Meta                          { return p.meta }
+func (p *areaGatePlugin) Actions() []plugin.Action                   { return nil }
+func (p *areaGatePlugin) SettingsSections() []plugin.SettingsSection { return nil }
+func (p *areaGatePlugin) EntryProcessors() []plugin.EntryProcessor   { return nil }
+func (p *areaGatePlugin) FetchClassifiers() []plugin.FetchClassifier { return nil }
+func (p *areaGatePlugin) AreaContributions() []plugin.AreaContribution {
+	return p.areas
+}
+func (p *areaGatePlugin) Providers() []plugin.ProviderDescriptor { return p.providers }
 
 func (p *areaGatePlugin) RegisterCapabilities(_ context.Context, r *plugin.CapabilityRegistrar) error {
 	for _, key := range p.keys {
@@ -515,4 +519,62 @@ func TestPluginService_AreaContributions_PermissionsFilteredToGranted(t *testing
 		require.Equal(t, []string{"ext-none-perm:open"}, areaIDs(res))
 		require.Nil(t, res.Areas[0].Permissions, "没授权 ⇒ 一个词都不给")
 	})
+}
+
+// 插件 Provider 列表也走同一道授权门：translate 插件在 translate.text 或声明域名未授权时不出现，
+// 全部授权后才出现；撤销后再次隐藏。这是通用规则，不针对 DeepL 写特判。
+func TestPluginService_Providers_ExternalTranslateNeedsGrants(t *testing.T) {
+	ctx := context.Background()
+	p := &areaGatePlugin{
+		meta: plugin.Meta{
+			ID: "deepl", Name: "DeepL 翻译", Version: "0.0.1",
+			Permissions: []string{plugin.PermissionTranslateText},
+			Network:     &plugin.NetworkConfig{Hosts: []string{"api-free.deepl.com", "api.deepl.com"}},
+		},
+		providers: []plugin.ProviderDescriptor{{
+			Kind:  plugin.ProviderKindTranslate,
+			ID:    "deepl",
+			Label: "DeepL 翻译",
+			Caps:  []string{plugin.PermissionTranslateText},
+		}},
+	}
+	reg := plugin.NewRegistry()
+	require.NoError(t, reg.Register(p))
+	settingsRepo := newSettingsStub()
+	full := service.NewPluginService(reg, newFakePluginRepo(), settingsRepo,
+		service.WithPluginGrantRepo(repository.NewPluginGrantRepository(testutil.NewTestDB(t))),
+		service.WithProviderService(service.NewProviderService(reg, settingsRepo)),
+	)
+	runtimeSvc, ok := full.(interface {
+		Providers(context.Context, string) ([]service.ProviderInfo, error)
+	})
+	require.True(t, ok, "service 必须实现运行时 Provider 列表")
+	grants, ok := full.(service.PluginGrantsService)
+	require.True(t, ok, "service 必须实现 PluginGrantsService")
+
+	list, err := runtimeSvc.Providers(ctx, plugin.ProviderKindTranslate)
+	require.NoError(t, err)
+	require.Empty(t, list, "未授权 translate.text：Provider 不下发")
+
+	_, err = grants.SetPluginGrants(ctx, "deepl", []string{plugin.PermissionTranslateText}, nil, nil, "user")
+	require.NoError(t, err)
+	list, err = runtimeSvc.Providers(ctx, plugin.ProviderKindTranslate)
+	require.NoError(t, err)
+	require.Empty(t, list, "只授权能力词、网络域名未授权：仍不下发")
+
+	_, err = grants.SetPluginGrants(ctx, "deepl", []string{plugin.PermissionTranslateText},
+		[]string{"api-free.deepl.com", "api.deepl.com"}, nil, "user")
+	require.NoError(t, err)
+	list, err = runtimeSvc.Providers(ctx, plugin.ProviderKindTranslate)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.Equal(t, "deepl", list[0].PluginID)
+	require.Equal(t, "DeepL 翻译", list[0].Label)
+
+	_, err = grants.SetPluginGrants(ctx, "deepl", nil,
+		[]string{"api-free.deepl.com", "api.deepl.com"}, nil, "user")
+	require.NoError(t, err)
+	list, err = runtimeSvc.Providers(ctx, plugin.ProviderKindTranslate)
+	require.NoError(t, err)
+	require.Empty(t, list, "撤销能力词后再次隐藏")
 }

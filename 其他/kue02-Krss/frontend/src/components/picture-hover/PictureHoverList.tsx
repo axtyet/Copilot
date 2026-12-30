@@ -6,11 +6,11 @@ import { formatRelativeTime } from "@/lib/date-utils";
 import { useUISettingKey } from "@/hooks/useUISettings";
 import { useAISettings } from "@/hooks/useAISettings";
 import { useTranslationStore } from "@/stores/translation-store";
-import { apiUrl } from "@/lib/server-url";
 import {
   EntryFeedbackButtons,
   entryFeedbackHoverClass,
 } from "@/components/entry-list/EntryFeedbackButtons";
+import { FeedIconBadges } from "@/components/feed/FeedIconBadges";
 import type { Entry, Feed } from "@/types/api";
 import "./picture-hover.css";
 
@@ -25,6 +25,8 @@ interface PictureHoverListProps {
   onSelectEntry?: (entryId: string) => void;
   /** 选中行的 entry id（可选）：给行加 `data-selected`，便于样式/测试定位 */
   selectedEntryId?: string | null;
+  /** 点来源头像角标跳订阅（与其它视图同一行为，可选） */
+  onSelectFeedFromEntry?: (feedId: string) => void;
   /**
    * 28-7a：行高尺度与浮块尺寸（用户 2026-09-25 要求这两项可设置）。
    * 打成根节点上的 data-* 属性，由 picture-hover.css 取值 —— 上游原件不动。
@@ -46,6 +48,7 @@ export function PictureHoverList({
   items,
   onSelectEntry,
   selectedEntryId,
+  onSelectFeedFromEntry,
   rowHeight = "compact",
   imageSize = "small",
 }: PictureHoverListProps) {
@@ -108,11 +111,23 @@ export function PictureHoverList({
           /* 29-3：第一张保留做回退（单图行与原来一字一致），全部图走 imageSrcs */
           imageSrc: images[0] ?? "",
           imageSrcs: images,
-          // 沿用项目里 `/icons/<iconPath>` 的取法（上游没有这个字段）
-          iconSrc: feed?.iconPath ? apiUrl(`/icons/${feed.iconPath}`) : undefined,
+          /* 来源图标走角标组件（自带图标失败兜底），与图片网格行同一套 */
+          iconNode: feed ? (
+            <FeedIconBadges
+              feed={feed}
+              placement="entry"
+              size={16}
+              contentType={feed.type ?? "picture"}
+              showViewBadge={false}
+              onAvatarClick={
+                onSelectFeedFromEntry ? () => onSelectFeedFromEntry(feed.id) : undefined
+              }
+              className="flex-none"
+            />
+          ) : undefined,
         };
       }),
-    [items, t, targetLanguage, translationsData],
+    [items, t, targetLanguage, translationsData, onSelectFeedFromEntry],
   );
 
   const listRef = useRef<HTMLDivElement | null>(null);

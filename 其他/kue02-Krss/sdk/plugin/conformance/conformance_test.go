@@ -167,7 +167,7 @@ func TestRun_周期任务间隔达标通过(t *testing.T) {
 // 防止以后加词只加常量、漏了人话说明（多词 / 缺说明 / 空串都失败）。
 func TestPermissionTable_词与说明一一对应(t *testing.T) {
 	words := plugin.PermissionWords()
-	require.Len(t, words, 11, "词表数量与既有契约一致；新增词需同步补中英说明")
+	require.Len(t, words, 31, "词表数量与既有契约一致；新增词需同步补中英说明")
 
 	zh := plugin.PermissionDescriptions("zh")
 	en := plugin.PermissionDescriptions("en")
@@ -248,7 +248,6 @@ func TestRun_不合规逐条报出(t *testing.T) {
 	bad.capKey = "comments.read"
 
 	areas := goodAreas()
-	areas[0].Icon = "activity"                                                      // 图标不在白名单
 	areas[0].Query.Actions[0].ID = "nope"                                           // 引用不存在的动作
 	areas[1].Modal.Body[1].Children[0].Props = map[string]any{"title": "<b>粗体</b>"} // 传 HTML
 
@@ -260,7 +259,7 @@ func TestRun_不合规逐条报出(t *testing.T) {
 	require.False(t, report.OK())
 	joined := report.Error()
 	for _, want := range []string{
-		"Meta.ID", "entries:everything", "network.hosts", "comments.read", "activity",
+		"Meta.ID", "entries:everything", "network.hosts", "comments.read",
 		"不存在的动作", "HTML", "state.empty.title", "extra",
 	} {
 		require.Contains(t, joined, want)

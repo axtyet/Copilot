@@ -295,38 +295,6 @@ foreach ($rel in $files | Where-Object { $_ -match '\.xaml$' }) {
     }
 }
 
-# --- C# layer: pure logic/model files stay free of WinUI; LocalizationValidation compiles standalone ----------
-$csLayer = 'BarSettings.cs', 'BitsTransfer.cs', 'CoreClient.cs', 'CornerProfile.cs', 'DesktopDisplay.cs', 'GameFinder.cs',
-    'GameFinder.Parsers.cs', 'GlassPreview.cs', 'LocalizationValidation.cs', 'Photo.cs', 'ReleaseInfo.cs',
-    'ReleaseInstaller.cs', 'ReleaseValidation.cs', 'SettingsSession.cs', 'ShellIcons.cs'
-foreach ($rel in $files | Where-Object { $_ -match '^settings/Atrium\.Settings/.*\.cs$' }) {
-    $name = [IO.Path]::GetFileName($rel)
-    if ($csLayer -notcontains $name) { continue }
-    $lines = [IO.File]::ReadAllLines((Join-Path $Root $rel))
-    for ($i = 0; $i -lt $lines.Count; $i++) {
-        $codeLine = $lines[$i] -replace '//.*$', ''
-        if ($codeLine -cmatch '\b(?:Microsoft\.UI|Microsoft\.Graphics|Windows\.UI)\b') {
-            Fail "${rel}:$($i + 1)" 'csharp-layer' "$name may not reference WinUI/UI namespaces"
-        } elseif ($name -eq 'LocalizationValidation.cs' -and (
-            $codeLine -cmatch '^\s*(?:global\s+)?using\s+(?!var\b|\()(?:static\s+)?(?!(?:System\b|[A-Za-z_]\w*\s*=\s*System\b))' -or
-            $codeLine -cmatch '\b(?:Microsoft|Windows)\.[A-Za-z_]')) {
-            Fail "${rel}:$($i + 1)" 'csharp-layer' 'LocalizationValidation.cs may only use System namespaces'
-        }
-    }
-    if ($name -eq 'LocalizationValidation.cs' -and (-not $Paths -or (Test-Glob $rel $Paths))) {
-        $tmpDll = Join-Path ([IO.Path]::GetTempPath()) "atrium-loc-$([Guid]::NewGuid().ToString('N')).dll"
-        try {
-            $prelude = "#nullable enable`nglobal using System;`nglobal using System.Collections.Generic;`nglobal using System.Linq;`n"
-            Add-Type -TypeDefinition ($prelude + ($lines -join "`n")) -OutputAssembly $tmpDll -ErrorAction Stop
-        } catch {
-            Fail $rel 'csharp-layer' "LocalizationValidation.cs must compile standalone: $($_.Exception.Message)"
-        } finally {
-            Remove-Item $tmpDll -ErrorAction SilentlyContinue
-        }
-    }
-}
-
-# --- Native: layers, header cycles, banned and ratcheted constructs -------------------------------------------
 function Get-NativeCodeLines([string[]]$lines) {
     $out = [string[]]::new($lines.Count)
     $inComment = $false
@@ -396,6 +364,46 @@ function Get-NativeCodeLines([string[]]$lines) {
     return ,$out
 }
 
+# --- C# layer: pure logic/model files stay free of WinUI; LocalizationValidation compiles standalone ----------
+# The standalone SettingsChecks project already identifies logic without a WinUI dependency.
+# Cover each partial class as a family, even when the next file isn't in the test project yet.
+$csFamilies = @('Photo', 'LocalizationValidation')
+$checks = Join-Path $Root 'tests/SettingsChecks/SettingsChecks.csproj'
+if (Test-Path -LiteralPath $checks) {
+    $projectXml = [xml][IO.File]::ReadAllText($checks)
+    foreach ($file in $projectXml.Project.ItemGroup.Compile) {
+        if ($file.Include -match '[/\\]Atrium\.Settings[/\\]([^./\\]+)(?:\.[^/\\]+)*\.cs$') { $csFamilies += $Matches[1] }
+    }
+}
+foreach ($rel in $files | Where-Object { $_ -match '^settings/Atrium\.Settings/.*\.cs$' }) {
+    $name = [IO.Path]::GetFileName($rel)
+    if ($name.Split('.')[0] -notin $csFamilies -and $rel -notmatch '/Logic/|\.Model\.cs$') { continue }
+    $lines = [IO.File]::ReadAllLines((Join-Path $Root $rel))
+    $codeLines = Get-NativeCodeLines $lines
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $codeLine = $codeLines[$i]
+        if ($codeLine -cmatch '\b(?:Microsoft\.UI|Microsoft\.Graphics|Windows\.UI)\b') {
+            Fail "${rel}:$($i + 1)" 'csharp-layer' "$name may not reference WinUI/UI namespaces"
+        } elseif ($name -eq 'LocalizationValidation.cs' -and (
+            $codeLine -cmatch '^\s*(?:global\s+)?using\s+(?!var\b|\()(?:static\s+)?(?!(?:System\b|[A-Za-z_]\w*\s*=\s*System\b))' -or
+            $codeLine -cmatch '\b(?:Microsoft|Windows)\.[A-Za-z_]')) {
+            Fail "${rel}:$($i + 1)" 'csharp-layer' 'LocalizationValidation.cs may only use System namespaces'
+        }
+    }
+    if ($name -eq 'LocalizationValidation.cs' -and (-not $Paths -or (Test-Glob $rel $Paths))) {
+        $tmpDll = Join-Path ([IO.Path]::GetTempPath()) "atrium-loc-$([Guid]::NewGuid().ToString('N')).dll"
+        try {
+            $prelude = "#nullable enable`nglobal using System;`nglobal using System.Collections.Generic;`nglobal using System.Linq;`n"
+            Add-Type -TypeDefinition ($prelude + ($lines -join "`n")) -OutputAssembly $tmpDll -ErrorAction Stop
+        } catch {
+            Fail $rel 'csharp-layer' "LocalizationValidation.cs must compile standalone: $($_.Exception.Message)"
+        } finally {
+            Remove-Item $tmpDll -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# --- Native: layers, header cycles, banned and ratcheted constructs -------------------------------------------
 # Who may include whom. Root headers are either foundation (anyone) or composition (root only).
 $foundation = 'bar_edge.h', 'clock.h', 'design_tokens.h', 'icon_image.h', 'localization.h', 'localization_format.h', 'log.h', 'motion.h',
     'notice.h', 'posted.h', 'resource.h', 'control_rows.h', 'pinned_app.h', 'settings.h', 'stage_excluded.h', 'status.h', 'win32_path.h'
@@ -481,6 +489,65 @@ function Count-NonBoundaryTry([string[]]$codeLines) {
     }
     $count
 }
+
+# Work on the stripped file, so a wrapped call is checked just like a one-line call.
+function Fail-Call([string]$rel, [string]$source, [int]$offset, [string]$rule, [string]$reason) {
+    $lineNumber = 1 + [regex]::Matches($source.Substring(0, $offset), '\n').Count
+    Fail "$($rel):$lineNumber" $rule $reason
+}
+
+function Check-NativeCalls([string]$rel, [string]$source, [string]$pattern, [string]$rule, [string]$reason) {
+    foreach ($hit in [regex]::Matches($source, $pattern)) {
+        Fail-Call $rel $source $hit.Index $rule $reason
+    }
+}
+
+function Check-NativeRole([string]$rel, [string]$coreRel, [string]$source) {
+    $worker = $coreRel -match '_worker\.cpp$'
+    $hot = $coreRel -match '_hot\.cpp$'
+    $paint = $coreRel -match '_paint\.cpp$'
+    # Root app/bar files handle window messages. The render loop has a separate translation unit.
+    $ui = $coreRel -match '^ui/|_(?:ui|input)\.(?:cpp|h)$' -or $coreRel -match '^(?:main|extras_host|(?:app|bar)(?:_\w+)?)\.(?:cpp|h)$'
+    if (($ui -and !$worker -and $coreRel -ne 'bar_render.cpp') -or $paint -or $hot) {
+        $calls = '\b(?:(?:Msg)?WaitFor(?:SingleObject|MultipleObjects)(?:Ex)?|\w*Async)\s*\('
+        foreach ($call in [regex]::Matches($source, $calls)) {
+            $open = $call.Index + $call.Length - 1
+            $close = Find-BalancedClose $source $open '(' ')'
+            if ($close -lt 0) { continue }
+            if ($call.Value -cmatch 'Async\s*\(') {
+                if ($source.Substring($close + 1) -cmatch '^\s*\.\s*get\s*\(') {
+                    Fail-Call $rel $source $call.Index 'ui-winrt-blocking-get' 'use a worker for blocking WinRT calls'
+                }
+                continue
+            }
+            # Timeouts precede the alertable flag or message mask, when present.
+            $index = if ($call.Value -cmatch '^Msg.*Ex') { -3 } elseif ($call.Value -cmatch '^Msg|Ex') { -2 } else { -1 }
+            $timeout = $source.Substring($open + 1, $close - $open - 1).Split(',')[$index]
+            if ($timeout -cmatch '\bINFINITE\b') {
+                Fail-Call $rel $source $call.Index 'ui-infinite-wait' 'never wait indefinitely on the UI or frame path'
+            } elseif (($paint -or $hot) -and $timeout -cmatch '^\s*[1-9]\d*[uUlL]*\s*$') {
+                Fail-Call $rel $source $call.Index 'frame-wait' 'schedule another frame instead of waiting'
+            }
+        }
+    }
+    if ($paint -or $hot) {
+        $io = '\b(?:CreateFile[AW]?|ReadFile|WriteFile|fopen|_wfopen|' +
+            'WinHttp(?:SendRequest|ReceiveResponse|ReadData)|InternetReadFile|LoadShellImage)\s*\(|\bstd::w?[io]?fstream\b'
+        Check-NativeCalls $rel $source $io 'frame-io' 'load on a worker and draw the cached result'
+        $wait = '\b(?:Sleep(?:Ex)?|std::this_thread::sleep_(?:for|until))\s*\('
+        Check-NativeCalls $rel $source $wait 'frame-wait' 'schedule another frame instead of sleeping or waiting'
+    }
+    if ($worker -or $coreRel -match '_model\.cpp$') {
+        $mutate = '\b(?:SetWindowPos|SetWindowText[AW]?|ShowWindow|MoveWindow|DestroyWindow|EnableWindow|SetForegroundWindow)\s*\(|' +
+            '\bsurface_\.(?:Show|Hide|Move|Invalidate|RaiseTopmost)\s*\('
+        Check-NativeCalls $rel $source $mutate 'window-mutation' 'apply window changes on the UI thread, posting worker results with PostMessage or PostOwned'
+    }
+    if ($hot) {
+        $allocate = '\b(?:(?:std::)?(?:malloc|calloc|realloc)\s*\(|std::(?:make_unique|make_shared)\s*<)'
+        Check-NativeCalls $rel $source $allocate 'hot-allocation' 'keep per-frame state in reusable storage'
+    }
+}
+
 $headerEdges = @{}
 foreach ($rel in $native) { if ($rel -match '^native/core/.*\.h$') { $headerEdges[$rel.Substring(12)] = [System.Collections.Generic.List[string]]::new() } }
 
@@ -497,16 +564,12 @@ foreach ($rel in $native) {
         $thread = '\bstd::j?thread\s*(?:\w+\s*)?[({]'
         $post = '(?:(?:\.|->)Post|\bQueueShellJob)\s*\(\s*(?:\{\s*\}\s*,\s*)?'
         $worker = "(?:$thread|$post)\s*\[\s*&\s*(?=,|\])"
-        foreach ($hit in [regex]::Matches($source, $worker)) {
-            $lineNumber = 1 + [regex]::Matches($source.Substring(0, $hit.Index), "`n").Count
-            Fail "$($rel):$lineNumber" 'thread-capture' 'capture worker inputs by value or make the lifetime of each borrowed object explicit'
-        }
+        Check-NativeCalls $rel $source $worker 'thread-capture' 'capture worker inputs by value or make the lifetime of each borrowed object explicit'
+        if ($coreRel) { Check-NativeRole $rel $coreRel $source }
     }
     $isCoreHeader = $coreRel -and $rel -match '\.h$'
     if ($rel -match '\.h$' -and $lines.Count -and $lines[0] -notmatch '^// ') { Fail "${rel}:1" 'header-comment' 'begin with what the header is for' }
     $ppStack = [System.Collections.Generic.List[string]]::new()
-    $rsState = 0
-    $rsDepth = 0
     for ($i = 0; $i -lt $lines.Count; $i++) {
         $line = $lines[$i]
         $codeLine = $codeLines[$i]
@@ -552,15 +615,6 @@ foreach ($rel in $native) {
                 }
             }
         }
-        if ($coreRel -eq 'bar.cpp') {
-            if ($rsState -eq 0 -and $codeLine -cmatch '\bBar::RenderSession\s*\([^;]*$') { $rsState = 1 }
-            if ($rsState -gt 0) {
-                foreach ($ch in $codeLine.ToCharArray()) {
-                    if ($ch -eq '{') { if ($rsState -eq 1) { $rsState = 2; $rsDepth = 1 } else { $rsDepth++ } }
-                    elseif ($ch -eq '}' -and $rsState -eq 2) { $rsDepth--; if ($rsDepth -eq 0) { $rsState = 0; break } }
-                }
-            }
-        }
         if ($coreRel) {
             foreach ($m in [regex]::Matches($codeLine, '\bSendMessage[AW]?\s*\(')) {
                 $tail = $codeLine.Substring($m.Index + $m.Length)
@@ -587,13 +641,6 @@ foreach ($rel in $native) {
             if ($codeLine -cmatch '\bAttachThreadInput\s*\((?:[^()]|\([^()]*\))*,\s*(?:TRUE|true|1)\s*\)' -and
                 ($codeLines[[Math]::Max(0, $i - 10)..$i] -join "`n") -cnotmatch '\bIsHungAppWindow\b') {
                 Fail $where 'attach-thread-input' 'check IsHungAppWindow before AttachThreadInput(..., TRUE)'
-            }
-            if (($from -eq 'ui' -or $coreRel -eq 'main.cpp' -or ($coreRel -eq 'bar.cpp' -and $rsState -ne 2)) -and
-                $codeLine -cmatch '\b(?:Msg)?WaitFor(?:Single|Multiple)Objects?(?:Ex)?\s*\([^;]*\bINFINITE\b') {
-                Fail $where 'ui-infinite-wait' 'never wait with INFINITE on the UI thread'
-            }
-            if (($from -eq 'ui' -or $coreRel -in @('main.cpp', 'bar.cpp')) -and $codeLine -cmatch '\b\w*Async\([^;]*\)\.get\s*\(') {
-                Fail $where 'ui-winrt-blocking-get' 'do not block the UI thread with .get() on WinRT async operations'
             }
             if ($codeLine -cmatch '\bstd::thread\s*\(\s*\[\s*[=&]\s*(?:,|\])') {
                 Fail $where 'thread-default-capture' 'capture explicitly in std::thread lambdas; [=]/[&] captures this implicitly'

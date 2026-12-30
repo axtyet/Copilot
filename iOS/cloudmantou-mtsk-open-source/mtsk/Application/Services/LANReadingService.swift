@@ -24,6 +24,8 @@ struct LANCandidate: Identifiable, Equatable, Sendable {
     let author: String
     let format: String
     let kind: String
+    /// 内容类型：text / comic。音频、视频与不支持的版式不进共享列表。
+    let media: String
     let chapterTitle: String
     let progress: Double
     let supported: Bool
@@ -50,12 +52,16 @@ final class LANReadingService: ObservableObject {
 
     private let library: LocalBookLibrary
     private let makeOnlineReading: @MainActor () -> LANOnlineReading?
+    private let makeComicReading: (@MainActor (LANOnlineReading) -> LANComicReading?)?
     private let premiumGate: PremiumGate?
     private var online: LANOnlineReading?
+    private var comic: LANComicReading?
 
     private enum Registration {
         case local(nativeID: String, format: String, publication: LANPublication)
+        case localComic(nativeID: String)
         case online(summary: LANOnlineReading.Summary)
+        case onlineComic(summary: LANOnlineReading.Summary)
     }
     private var registrations: [String: Registration] = [:]
     private var onlineOpened: [String: LANOnlineReading.Opened] = [:]
@@ -85,10 +91,12 @@ final class LANReadingService: ObservableObject {
     init(
         library: LocalBookLibrary,
         makeOnlineReading: @escaping @MainActor () -> LANOnlineReading?,
+        makeComicReading: (@MainActor (LANOnlineReading) -> LANComicReading?)? = nil,
         premiumGate: PremiumGate? = nil
     ) {
         self.library = library
         self.makeOnlineReading = makeOnlineReading
+        self.makeComicReading = makeComicReading
         self.premiumGate = premiumGate
         customHost = UserDefaults.standard.string(forKey: Self.hostKey)
         if let saved = UserDefaults.standard.object(forKey: Self.portKey) as? Int {
@@ -120,6 +128,7 @@ final class LANReadingService: ObservableObject {
     /// Load the whole shelf and validate saved connection settings.
     func prepare() async {
         if online == nil { online = makeOnlineReading() }
+        if let online, comic == nil { comic = makeComicReading?(online) }
         loading = true
         defer { loading = false }
 
@@ -140,7 +149,7 @@ final class LANReadingService: ObservableObject {
             let items: [LANCandidate] = locals.compactMap { book in
                 guard book.pendingArchiveRestore != true else { return nil }
                 let chapterTitle = book.chapters.indices.contains(book.chapterIndex) ? book.chapters[book.chapterIndex].title : ""
-                let supported = Self.selectionSupport(
+                let media = Self.selectionMedia(
                     for: book,
                     libraryRoot: libraryRoot,
                     originalEPUBPreference: originalEPUBPrefs[book.id]
@@ -151,9 +160,10 @@ final class LANReadingService: ObservableObject {
                     author: book.author,
                     format: book.format.rawValue,
                     kind: "local",
+                    media: media ?? "text",
                     chapterTitle: chapterTitle,
                     progress: book.wholeBookProgress(chapterCount: book.chapters.count, chapterProgression: book.progression),
-                    supported: supported,
+                    supported: media != nil,
                     shelf: Self.shelfID(for: book.groupID, validIDs: validGroupIDs)
                 )
             }
@@ -172,9 +182,11 @@ final class LANReadingService: ObservableObject {
             guard !Task.isCancelled else { return }
             summariesByNativeID = Dictionary(uniqueKeysWithValues: onlineSummaries.map { ($0.bookID, $0) })
             for item in onlineSummaries {
+                // 在线内容类型沿用书架判定：文字与漫画可共享，听书/视频不进共享书架。
+                let supported = item.media == "text" || item.media == "comic"
                 result.append(LANCandidate(id: "online:" + item.bookID, title: item.title, author: item.author,
-                    format: "online", kind: "online", chapterTitle: item.chapterTitle,
-                    progress: min(max(item.progression, 0), 1), supported: true,
+                    format: "online", kind: "online", media: item.media, chapterTitle: item.chapterTitle,
+                    progress: min(max(item.progression, 0), 1), supported: supported,
                     shelf: Self.shelfID(for: item.groupID, validIDs: validGroupIDs)))
             }
         }
@@ -190,17 +202,20 @@ final class LANReadingService: ObservableObject {
         }
     }
 
-    nonisolated private static func selectionSupport(
+    /// 本地书的内容类型：与原生打开入口同一判定——纯图 EPUB 走漫画，
+    /// 其余可重排 EPUB 走文字；原书模式、固定版式与空目录不支持。
+    nonisolated private static func selectionMedia(
         for book: LocalBook,
         libraryRoot: URL,
         originalEPUBPreference: Bool?
-    ) -> Bool {
-        if book.format == .txt { return !book.chapters.isEmpty }
-        guard book.format == .epub, !book.chapters.isEmpty else { return false }
+    ) -> String? {
+        if book.format == .txt { return book.chapters.isEmpty ? nil : "text" }
+        guard book.format == .epub, !book.chapters.isEmpty else { return nil }
         let root = libraryRoot.appendingPathComponent(book.id).appendingPathComponent("contents")
         let layout = (try? EPUBPublicationParser.spineLayout(in: root)) ?? .unknown
         let original = originalEPUBPreference ?? layout.isEntirelyFixed
-        return !original && !layout.containsFixedPage && !LocalComicPages.isComic(book, root: root)
+        guard !original, !layout.containsFixedPage else { return nil }
+        return LocalComicPages.isComic(book, root: root) ? "comic" : "text"
     }
 
     var running: Bool {
@@ -210,6 +225,7 @@ final class LANReadingService: ObservableObject {
 
     private func rebuildRegistrations() -> Bool {
         registrations.removeAll(); onlineOpened.removeAll()
+        comic?.reset()
         let chosen = candidates.filter { $0.supported && selectedShelfIDs.contains($0.shelf) }
         let salt = stableSalt
         for candidate in chosen {
@@ -218,11 +234,20 @@ final class LANReadingService: ObservableObject {
             if candidate.kind == "local" {
                 let nativeID = String(candidate.id.dropFirst("local:".count))
                 guard let book = library.books.first(where: { $0.id == nativeID && $0.pendingArchiveRestore != true }) else { continue }
-                let publication = LANPublication(book: book, root: library.rootURL)
-                registrations[String(publicID)] = .local(nativeID: nativeID, format: candidate.format, publication: publication)
+                if candidate.media == "comic" {
+                    registrations[String(publicID)] = .localComic(nativeID: nativeID)
+                } else {
+                    let publication = LANPublication(book: book, root: library.rootURL)
+                    registrations[String(publicID)] = .local(nativeID: nativeID, format: candidate.format, publication: publication)
+                }
             } else {
                 let nativeID = String(candidate.id.dropFirst("online:".count))
-                if let summary = summariesByNativeID[nativeID] { registrations[String(publicID)] = .online(summary: summary) }
+                guard let summary = summariesByNativeID[nativeID] else { continue }
+                if candidate.media == "comic" {
+                    registrations[String(publicID)] = .onlineComic(summary: summary)
+                } else {
+                    registrations[String(publicID)] = .online(summary: summary)
+                }
             }
         }
         return !registrations.isEmpty
@@ -386,6 +411,7 @@ final class LANReadingService: ObservableObject {
         serverID = UUID()
         server?.stop(); server = nil
         registrations.removeAll(); onlineOpened.removeAll()
+        comic?.reset()
         serverState = .stopped
         isSharing = false
         activeURL = nil
@@ -415,6 +441,20 @@ final class LANReadingService: ObservableObject {
             if let image = await coverPayload(for: publicID) { return .init(image.0, mime: image.1) }
             return .problem(404, "没有可用的封面。")
         }
+        if request.route.hasPrefix("/api/v1/comic/page/") {
+            let parts = String(request.route.dropFirst("/api/v1/comic/page/".count)).split(separator: "/")
+            guard parts.count == 3,
+                  let index = Int(parts[1]), let page = Int(parts[2]) else {
+                return .problem(404, "没有可用的图片。")
+            }
+            let publicID = String(parts[0])
+            guard let reg = registrations[publicID] else { return .problem(404, "这本书不在当前共享列表中。") }
+            do {
+                return try await comicPage(publicID: publicID, reg: reg, index: index, page: page)
+            } catch {
+                return Self.errorResponse(for: error)
+            }
+        }
         let clientName = Self.clientLabel(request.userAgent)
         do {
             let json = try decode(request.body)
@@ -433,27 +473,45 @@ final class LANReadingService: ObservableObject {
                 let reply = try await saveProgress(json, permit: active)
                 if reply.status == 200 { recordVisit(clientName, saved: true) } else { recordVisit(clientName) }
                 return reply
+            case "/api/v1/comic/catalog":
+                recordVisit(clientName)
+                return try await comicCatalog(json)
+            case "/api/v1/comic/chapter":
+                recordVisit(clientName)
+                return try await comicChapter(json)
+            case "/api/v1/comic/progress":
+                let reply = try await saveComicProgress(json, permit: active)
+                if reply.status == 200 { recordVisit(clientName, saved: true) } else { recordVisit(clientName) }
+                return reply
             default: return .problem(404, "页面不存在。")
             }
-        } catch LANReadingError.conflict {
-            return .problem(409, "手机上的位置或正文已变化。", code: "conflict")
-        } catch LANReadingError.uncached {
-            return .problem(409, "这一章尚未缓存在手机中，请开启联网取章或先在手机上加载。", code: "uncached")
-        } catch LANReadingError.expired {
-            return .problem(401, "连接已失效。")
-        } catch LANReadingError.missing {
-            return .problem(404, "这本书已不在手机书架上。", code: "missing")
-        } catch LANReadingError.unavailable {
-            return .problem(422, "这本书或章节暂不支持网页阅读。", code: "unsupported")
-        } catch LANReadingError.invalid {
-            return .problem(422, "坐标无效，请重新打开这一章。")
-        } catch DecodingError.keyNotFound(let key, _) {
-            return .problem(400, "缺少字段：\(key.stringValue)。")
-        } catch DecodingError.typeMismatch {
-            return .problem(400, "请求内容格式不正确。")
-        } catch is CancellationError {
-            return .problem(504, "操作已取消。")
         } catch {
+            return Self.errorResponse(for: error)
+        }
+    }
+
+    /// 统一的 API 错误映射：JSON 路由与图片路由共用同一份状态码语义。
+    private static func errorResponse(for error: Error) -> LANHTTP.Response {
+        switch error {
+        case LANReadingError.conflict:
+            return .problem(409, "手机上的位置或正文已变化。", code: "conflict")
+        case LANReadingError.uncached:
+            return .problem(409, "这一章尚未缓存在手机中，请开启联网取章或先在手机上加载。", code: "uncached")
+        case LANReadingError.expired:
+            return .problem(401, "连接已失效。")
+        case LANReadingError.missing:
+            return .problem(404, "这本书已不在手机书架上。", code: "missing")
+        case LANReadingError.unavailable:
+            return .problem(422, "这本书或章节暂不支持网页阅读。", code: "unsupported")
+        case LANReadingError.invalid:
+            return .problem(422, "坐标无效，请重新打开这一章。")
+        case DecodingError.keyNotFound(let key, _):
+            return .problem(400, "缺少字段：\(key.stringValue)。")
+        case DecodingError.typeMismatch:
+            return .problem(400, "请求内容格式不正确。")
+        case is CancellationError:
+            return .problem(504, "操作已取消。")
+        default:
             return .problem(500, "操作没有完成，请稍后重试。")
         }
     }
@@ -514,26 +572,68 @@ final class LANReadingService: ObservableObject {
         return books.first { $0.id == nativeID && $0.pendingArchiveRestore != true }
     }
 
-    private func localRevision(_ book: LocalBook) -> String {
-        LANReadingContent.digest("\(book.id)|\(book.lastReadAt?.timeIntervalSince1970 ?? 0)|\(book.chapterIndex)|\(book.textOffset ?? -1)")
+    /// 本地书版本摘要：漫画页内比例也参与，手机端漫画阅读器移动位置后旧版本提交会被拒绝。
+    static func localRevision(_ book: LocalBook) -> String {
+        LANReadingContent.digest("\(book.id)|\(book.lastReadAt?.timeIntervalSince1970 ?? 0)|\(book.chapterIndex)|\(book.textOffset ?? -1)|\(book.comicPageOffset ?? -1)")
     }
 
+    /// 书架封面：本地书（小说与漫画）读本书目录内的封面文件；
+    /// 在线书（小说与漫画）只读手机已缓存的封面，不发起联网。
     private func coverPayload(for publicID: String) async -> (Data, String)? {
-        guard let reg = registrations[publicID], case .local(let nativeID, _, _) = reg else { return nil }
-        let books = (try? await library.currentSnapshot()) ?? []
-        guard let book = books.first(where: { $0.id == nativeID && $0.pendingArchiveRestore != true }),
-              let path = book.effectiveCoverPath,
-              let url = try? LocalBookFiles.resource(path, in: library.rootURL.appendingPathComponent(book.id, isDirectory: true)),
-              let data = try? Data(contentsOf: url), data.count > 0, data.count <= 8 * 1024 * 1024 else { return nil }
-        let mime: String
-        switch url.pathExtension.lowercased() {
-        case "png": mime = "image/png"
-        case "jpg", "jpeg": mime = "image/jpeg"
-        case "webp": mime = "image/webp"
-        case "gif": mime = "image/gif"
+        guard let reg = registrations[publicID] else { return nil }
+        switch reg {
+        case .local(let nativeID, _, _):
+            let books = (try? await library.currentSnapshot()) ?? []
+            guard let book = books.first(where: { $0.id == nativeID && $0.pendingArchiveRestore != true }),
+                  let path = book.effectiveCoverPath,
+                  let url = try? LocalBookFiles.resource(path, in: library.rootURL.appendingPathComponent(book.id, isDirectory: true)) else { return nil }
+            return await Self.readImageFile(url)
+        case .localComic(let nativeID):
+            let books = (try? await library.currentSnapshot()) ?? []
+            guard let book = books.first(where: { $0.id == nativeID && $0.pendingArchiveRestore != true }) else { return nil }
+            // 有独立封面就用独立封面；纯图 EPUB 通常没有，回退首章第一页（只扫首章）。
+            if let path = book.effectiveCoverPath,
+               let url = try? LocalBookFiles.resource(path, in: library.rootURL.appendingPathComponent(book.id, isDirectory: true)),
+               let payload = await Self.readImageFile(url) { return payload }
+            guard let comic, let first = await comic.localFirstPageCoverURL(publicID: publicID, book: book, root: library.rootURL) else { return nil }
+            return await Self.readImageFile(first)
+        case .online(let summary), .onlineComic(let summary):
+            guard let online, let coverPath = await online.coverPath(bookID: summary.bookID) else { return nil }
+            return await Self.readImageFile(URL(fileURLWithPath: coverPath))
+        }
+    }
+
+    /// 封面字节读取放后台线程，书架多封面并发请求时不阻塞主线程。
+    /// MIME 先按扩展名识别，未知扩展名（CoverStore 对无扩展名地址落盘为 .img）再按文件头嗅探。
+    private static func readImageFile(_ url: URL) async -> (Data, String)? {
+        let data = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: url) }.value
+        guard let data, !data.isEmpty, data.count <= 8 * 1024 * 1024 else { return nil }
+        guard let mime = Self.imageMIME(forExtension: url.pathExtension) ?? Self.sniffImageMIME(data) else { return nil }
+        return (data, mime)
+    }
+
+    private static func imageMIME(forExtension ext: String) -> String? {
+        switch ext.lowercased() {
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        case "gif": return "image/gif"
+        case "bmp": return "image/bmp"
         default: return nil
         }
-        return (data, mime)
+    }
+
+    /// 文件头嗅探：只认常见位图签名，不解析内容，避免把非图片文件当封面返回。
+    private static func sniffImageMIME(_ data: Data) -> String? {
+        let bytes = [UInt8](data.prefix(12))
+        if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "image/png" }
+        if bytes.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
+        if bytes.starts(with: [0x47, 0x49, 0x46, 0x38]) { return "image/gif" }
+        if bytes.count >= 12, bytes[0...3] == [0x52, 0x49, 0x46, 0x46], bytes[8...11] == [0x57, 0x45, 0x42, 0x50] {
+            return "image/webp"
+        }
+        if bytes.starts(with: [0x42, 0x4D]) { return "image/bmp" }
+        return nil
     }
 
     private func books() async throws -> [[String: Any]] {
@@ -550,7 +650,16 @@ final class LANReadingService: ObservableObject {
                 let shelf = Self.shelfID(for: book.groupID, validIDs: validGroupIDs)
                 guard selectedShelfIDs.contains(shelf) else { continue }
                 result.append(["id": publicID, "title": book.title, "author": book.author, "format": book.format.rawValue,
-                               "kind": "local", "progress": progress, "shelf": shelf,
+                               "kind": "local", "media": "text", "progress": progress, "shelf": shelf,
+                               "totalChapters": book.chapters.count, "latestChapterTitle": book.chapters.last?.title ?? "",
+                               "chapterTitle": book.chapters.indices.contains(book.chapterIndex) ? book.chapters[book.chapterIndex].title : ""])
+            case .localComic(let nativeID):
+                guard let book = localBooks.first(where: { $0.id == nativeID && $0.pendingArchiveRestore != true }) else { continue }
+                let progress = book.wholeBookProgress(chapterCount: book.chapters.count, chapterProgression: book.progression)
+                let shelf = Self.shelfID(for: book.groupID, validIDs: validGroupIDs)
+                guard selectedShelfIDs.contains(shelf) else { continue }
+                result.append(["id": publicID, "title": book.title, "author": book.author, "format": "epub",
+                               "kind": "local", "media": "comic", "progress": progress, "shelf": shelf,
                                "totalChapters": book.chapters.count, "latestChapterTitle": book.chapters.last?.title ?? "",
                                "chapterTitle": book.chapters.indices.contains(book.chapterIndex) ? book.chapters[book.chapterIndex].title : ""])
             case .online(let summary):
@@ -558,7 +667,14 @@ final class LANReadingService: ObservableObject {
                 let shelf = Self.shelfID(for: s.groupID, validIDs: validGroupIDs)
                 guard selectedShelfIDs.contains(shelf) else { continue }
                 result.append(["id": publicID, "title": s.title, "author": s.author, "format": "online",
-                               "kind": "online", "progress": min(max(s.progression, 0), 1), "chapterTitle": s.chapterTitle,
+                               "kind": "online", "media": "text", "progress": min(max(s.progression, 0), 1), "chapterTitle": s.chapterTitle,
+                               "shelf": shelf, "totalChapters": s.totalChapters, "latestChapterTitle": s.latestChapterTitle])
+            case .onlineComic(let summary):
+                let s = freshOnline.first(where: { $0.bookID == summary.bookID }) ?? summary
+                let shelf = Self.shelfID(for: s.groupID, validIDs: validGroupIDs)
+                guard selectedShelfIDs.contains(shelf) else { continue }
+                result.append(["id": publicID, "title": s.title, "author": s.author, "format": "online",
+                               "kind": "online", "media": "comic", "progress": min(max(s.progression, 0), 1), "chapterTitle": s.chapterTitle,
                                "shelf": shelf, "totalChapters": s.totalChapters, "latestChapterTitle": s.latestChapterTitle])
             }
         }
@@ -568,6 +684,8 @@ final class LANReadingService: ObservableObject {
     private func catalog(_ json: [String: Any]) async throws -> LANHTTP.Response {
         guard let id = json["bookId"] as? String, let reg = registrations[id] else { return .problem(404, "这本书不在当前共享列表中。") }
         switch reg {
+        case .localComic, .onlineComic:
+            return .problem(422, "这本书请用漫画目录接口打开。", code: "unsupported")
         case .local(let nativeID, let format, let publication):
             guard let book = try await localBook(for: nativeID) else { throw LANReadingError.missing }
             let count = book.chapters.count
@@ -614,6 +732,8 @@ final class LANReadingService: ObservableObject {
         let title: String
         let total: Int
         switch reg {
+        case .localComic, .onlineComic:
+            throw LANReadingError.unavailable
         case .local(let nativeID, _, let publication):
             guard let book = try await localBook(for: nativeID), book.chapters.indices.contains(index) else { throw LANReadingError.missing }
             content = try await publication.content(at: index)
@@ -637,10 +757,12 @@ final class LANReadingService: ObservableObject {
         switch reg {
         case .local(let nativeID, _, _):
             guard let book = try await localBook(for: nativeID) else { throw LANReadingError.missing }
-            return localRevision(book)
+            return Self.localRevision(book)
         case .online(let summary):
             guard let online else { throw LANReadingError.missing }
             return try await online.currentRevision(bookID: summary.bookID)
+        case .localComic, .onlineComic:
+            throw LANReadingError.unavailable
         }
     }
 
@@ -652,6 +774,8 @@ final class LANReadingService: ObservableObject {
         try Task.checkCancellation()
         let result: LANProgressResult
         switch reg {
+        case .localComic, .onlineComic:
+            throw LANReadingError.unavailable
         case .local(let nativeID, _, let publication):
             result = try await writeLocal(nativeID: nativeID, publication: publication, index: index, offset: offset,
                 contentRevision: contentRevision, baseRevision: baseRevision, permit: permit)
@@ -677,13 +801,117 @@ final class LANReadingService: ObservableObject {
         guard let book = try await localBook(for: nativeID), book.chapters.indices.contains(index) else { throw LANReadingError.missing }
         let content = try await publication.content(at: index)
         guard content.revision == contentRevision else { throw LANReadingError.conflict }
-        let base = localRevision(book)
+        let base = Self.localRevision(book)
         guard base == baseRevision else { throw LANReadingError.conflict }
         let nativeOffset = try content.nativeOffset(forDisplayOffset: offset)
         let updated = try await library.saveSharedProgress(expected: book, chapter: index, progression: content.progressFraction(forDisplayOffset: offset),
             resourcePath: book.chapters[index].path, textOffset: nativeOffset, permit: permit)
-        let revision = localRevision(updated)
+        let revision = Self.localRevision(updated)
         return LANProgressResult(revision: revision, updatedAt: updated.lastReadAt ?? Date())
+    }
+
+    // MARK: - 漫画路由
+
+    private func comicPage(publicID: String, reg: Registration, index: Int, page: Int) async throws -> LANHTTP.Response {
+        guard let comic else { return .problem(422, "漫画阅读暂不可用。", code: "unsupported") }
+        switch reg {
+        case .localComic(let nativeID):
+            guard let book = try await localBook(for: nativeID) else { throw LANReadingError.missing }
+            let opened = try await comic.openLocal(publicID: publicID, book: book, root: library.rootURL)
+            if let payload = await comic.localPage(pages: opened.pages, index: index, page: page) {
+                return .init(payload.0, mime: payload.1)
+            }
+            return .problem(404, "没有可用的图片。")
+        case .onlineComic(let summary):
+            let opened = try await comic.openOnline(publicID: publicID, summary: summary)
+            let payload = try await comic.onlinePage(publicID: publicID, opened: opened, index: index, page: page)
+            return .init(payload.0, mime: payload.1)
+        case .local, .online:
+            return .problem(422, "这本书不是漫画。", code: "unsupported")
+        }
+    }
+
+    private func comicCatalog(_ json: [String: Any]) async throws -> LANHTTP.Response {
+        guard let id = json["bookId"] as? String, let reg = registrations[id] else { return .problem(404, "这本书不在当前共享列表中。") }
+        guard let comic else { throw LANReadingError.unavailable }
+        switch reg {
+        case .localComic(let nativeID):
+            guard let book = try await localBook(for: nativeID) else { throw LANReadingError.missing }
+            let opened = try await comic.openLocal(publicID: id, book: book, root: library.rootURL)
+            return .init(comic.localCatalogPayload(publicID: id, book: book, pages: opened.pages, baseRevision: Self.localRevision(book)))
+        case .onlineComic(let summary):
+            let opened = try await comic.openOnline(publicID: id, summary: summary)
+            return .init(comic.onlineCatalogPayload(publicID: id, opened: opened))
+        case .local, .online:
+            return .problem(422, "这本书不是漫画。", code: "unsupported")
+        }
+    }
+
+    private func comicChapter(_ json: [String: Any]) async throws -> LANHTTP.Response {
+        guard let id = json["bookId"] as? String, let reg = registrations[id], let index = json["index"] as? Int else {
+            return .problem(400, "缺少书籍或章节。")
+        }
+        guard let comic else { throw LANReadingError.unavailable }
+        switch reg {
+        case .localComic(let nativeID):
+            guard let book = try await localBook(for: nativeID) else { throw LANReadingError.missing }
+            let opened = try await comic.openLocal(publicID: id, book: book, root: library.rootURL)
+            var payload = try comic.localChapterPayload(book: book, pages: opened.pages, index: index)
+            payload["bookId"] = id
+            payload["progressRevision"] = Self.localRevision(book)
+            return .init(payload)
+        case .onlineComic(let summary):
+            let opened = try await comic.openOnline(publicID: id, summary: summary)
+            let progressRevision = try await comic.currentRevision(bookID: summary.bookID)
+            var payload = try await comic.onlineChapterPayload(publicID: id, opened: opened, index: index, progressRevision: progressRevision)
+            payload["bookId"] = id
+            return .init(payload)
+        case .local, .online:
+            return .problem(422, "这本书不是漫画。", code: "unsupported")
+        }
+    }
+
+    private func saveComicProgress(_ json: [String: Any], permit: LANReadPermit) async throws -> LANHTTP.Response {
+        guard let id = json["bookId"] as? String, let reg = registrations[id],
+              let index = json["index"] as? Int, let page = json["page"] as? Int,
+              let rawFraction = json["fraction"] as? Double,
+              let contentRevision = json["contentRevision"] as? String,
+              let baseRevision = json["baseRevision"] as? String else { return .problem(400, "缺少进度位置。") }
+        let fraction = min(max(rawFraction, 0), 1)
+        guard let comic else { throw LANReadingError.unavailable }
+        try Task.checkCancellation()
+        let result: LANProgressResult
+        switch reg {
+        case .localComic(let nativeID):
+            result = try await writeGate.run { [weak self] in
+                guard let self else { throw LANReadingError.expired }
+                guard let book = try await self.localBook(for: nativeID), book.chapters.indices.contains(index) else { throw LANReadingError.missing }
+                let opened = try await comic.openLocal(publicID: id, book: book, root: self.library.rootURL)
+                // 页表版本变化（章节文件被替换或重新导入）时拒绝旧坐标。
+                guard LANComicReading.localPagesRevision(book: opened.book, index: index, pages: opened.pages) == contentRevision else { throw LANReadingError.conflict }
+                guard Self.localRevision(book) == baseRevision else { throw LANReadingError.conflict }
+                let progression = try LANComicReading.localProgression(pages: opened.pages, index: index, page: page)
+                let updated = try await self.library.saveSharedProgress(expected: book, chapter: index, progression: progression,
+                    resourcePath: book.chapters[index].path, textOffset: nil, comicPageOffset: fraction, permit: permit)
+                return LANProgressResult(revision: Self.localRevision(updated), updatedAt: updated.lastReadAt ?? Date())
+            }
+        case .onlineComic(let summary):
+            result = try await writeGate.run { [weak self] in
+                guard let self else { throw LANReadingError.expired }
+                let opened = try await comic.openOnline(publicID: id, summary: summary)
+                // 清单版本复核：章内页表变化时拒绝旧坐标。
+                let manifest = try await comic.onlineChapter(publicID: id, opened: opened, index: index)
+                guard manifest.revision == contentRevision else { throw LANReadingError.conflict }
+                guard permit.active else { throw LANReadingError.expired }
+                let saved = try await comic.saveOnline(publicID: id, opened: opened, index: index, page: page,
+                    fraction: fraction, expectedRevision: baseRevision)
+                return LANProgressResult(revision: saved.revision, updatedAt: saved.updatedAt)
+            }
+        case .local, .online:
+            return .problem(422, "这本书不是漫画。", code: "unsupported")
+        }
+        lastSaved = Date()
+        return .init(["ok": true, "revision": result.revision, "updatedAt": result.updatedAt.timeIntervalSince1970])
     }
 
     static func randomToken(_ count: Int = 32) -> String {

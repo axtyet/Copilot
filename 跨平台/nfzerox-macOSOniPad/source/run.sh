@@ -54,7 +54,7 @@ reload_config() {
     if [ "${1:-}" = "--reset-derived" ]; then
         unset DEVICE_MODEL IBOOT_TAG IPAD_VERSION IPAD_BUILD BOARD_IPAD_BUILD \
               MAC_VERSION MAC_BUILD IPAD_IPSW_URL BOARD_IPSW_URL MAC_IPSW_URL \
-              KDK_URL IPAD_IPSW MAC_IPSW BOOTSET_NAME RAMDISK_NAME \
+              KDK_URL IPAD_IPSW MAC_IPSW BOOTSET_NAME RAMDISK_NAME ROOTFS_TAR \
               IBSS_FALLBACK_RAW IBEC_FALLBACK_RAW PERSONAL_DIR APTICKET FILLER_IM4M
     fi
     if [ -f "$REPO/config.env" ]; then
@@ -266,6 +266,45 @@ else:
 PY
 }
 
+# The serial console runs over the two SBU wires, which USB 2.0 cables do not have. The chip in the cable says what
+# it is: read it from the Mac's own registry (nothing is sent to the iPad). RID 0 = the DFU port, as in macvdmtool.
+cable_is_usb2_only() {
+    "$PYTHON" - <<'PY' 2>/dev/null
+import plistlib, subprocess, sys
+
+def walk(node):
+    if isinstance(node, dict):
+        yield node
+        node = node.get("IORegistryEntryChildren", [])
+    if isinstance(node, list):
+        for child in node:
+            yield from walk(child)
+
+for port in plistlib.loads(subprocess.check_output(["ioreg", "-a", "-w0", "-l", "-r", "-c", "AppleHPM"])):
+    if port.get("RID") != 0:
+        continue
+    for node in walk(port):
+        vdos = (node.get("Metadata") or {}).get("VDOs") or []
+        if node.get("IORegistryEntryName") == "SOP'" and len(vdos) >= 4:
+            header, cable = (int.from_bytes(vdos[i], "little") for i in (0, 3))
+            # Product type 3 = passive cable; highest speed 0 = USB 2.0 only
+            sys.exit(0 if (header >> 27) & 7 == 3 and cable & 7 == 0 else 1)
+sys.exit(1)
+PY
+}
+
+# Succeeds, and says why, if the cable rules the serial console out.
+no_serial_over_usb2_cable() {
+    cable_is_usb2_only || return 1
+    warn "This USB-C cable has USB 2.0 wires only and cannot carry the serial console. macOS starts without it:"
+    warn "watch the iPad screen. For the boot log on this Mac use a USB 3 cable."
+}
+
+# Silence on the serial console (status 3) does not prove a failed boot: the iPad's screen decides.
+silent_boot_ok() {
+    [ -t 0 ] && ask_yes_no "Is the iPad starting anyway (Apple logo or text on its screen)?" "Y"
+}
+
 detect_rp2350_mode() {
     if [ -f "$PERSONAL_DIR/.rp2350_mode" ]; then
         local m
@@ -295,14 +334,14 @@ query_iboot_version() {
 }
 
 wait_recovery() {
-    local secs="${1:-45}" i=0 m=""
-    while [ "$i" -lt "$secs" ]; do
+    # Real time, not rounds: "irecovery -q" itself waits ~10 s when no device is connected.
+    local secs="${1:-45}" m="" t0="$SECONDS"
+    while [ $((SECONDS - t0)) -lt "$secs" ]; do
         m="$("$IRECOVERY" -q 2>/dev/null | sed -n 's/^MODE: *//p' | head -1 || true)"
         if [ "$m" = "Recovery" ]; then
             return 0
         fi
         sleep 1
-        i=$((i + 1))
     done
     return 1
 }
@@ -330,6 +369,8 @@ verify_bootset() {
         sha="$(shasum -a 256 "$bd/iBSS.patched.raw" | awk '{print $1}')"
         [ "$sha" = "$EXPECTED_J417_IBSS_SHA256" ] || \
             die "$set iBSS.patched.raw SHA-256 mismatch: got $sha, expected $EXPECTED_J417_IBSS_SHA256 (verified 22G100 EKEY-only iBSS)"
+    elif ! LC_ALL=C grep -aq 'iBoot-11881\.' "$bd/iBSS.patched.raw"; then
+        die "$set iBSS.patched.raw is not the 22G100 iBoot-11881 (run scripts/fetch-firmware.sh, then ./start.sh rebuild)"
     fi
 
     # Verify kernelcache.img4 uses iBoot-11881-compatible LZFSE (bvx2) without incompatible PAYP
@@ -394,7 +435,7 @@ ensure_kdk() {
 }
 
 stage_rootfs_tars() {
-    local base_tar="$SCRATCH_DIR/${RELEASE_PROFILE}-${MAC_BUILD}-ipad.tar"
+    local base_tar="${ROOTFS_TAR:-$SCRATCH_DIR/${RELEASE_PROFILE}-${MAC_BUILD}-ipad.tar}"
     local layout="${MACOSONIPAD_VOLUME_LAYOUT:-split}"
     if [ ! -s "${APTICKET:-}" ]; then
         info "Note: APTicket not fetched yet; touchscreen FUD/Multitouch.img4 will be personalized automatically during ./start.sh install after ./start.sh fetch-ticket."
@@ -405,11 +446,11 @@ stage_rootfs_tars() {
         local preboot_tar="${base_tar%.tar}.preboot.tar"
         if [ ! -s "$sys_tar" ] || [ ! -s "$data_tar" ] || [ ! -s "$preboot_tar" ]; then
             info "Staging macOS $MAC_BUILD split-volume archives (Macintosh HD / Data / Preboot) (requires sudo to preserve exact daemon ownership)..."
-            run_sudo env "PATH=$PATH" "MACOSONIPAD_VOLUME_LAYOUT=split" "$REPO/scripts/build-rootfs-tar.sh" "$base_tar"
+            run_sudo env "PATH=$PATH" "BOARD=$BOARD" "MACOSONIPAD_VOLUME_LAYOUT=split" "$REPO/scripts/build-rootfs-tar.sh" "$base_tar"
         fi
     elif [ ! -s "$base_tar" ]; then
         info "Staging macOS $MAC_BUILD rootfs archive -> $base_tar (requires sudo to preserve exact daemon ownership)..."
-        run_sudo env "PATH=$PATH" "MACOSONIPAD_VOLUME_LAYOUT=single" "$REPO/scripts/build-rootfs-tar.sh" "$base_tar"
+        run_sudo env "PATH=$PATH" "BOARD=$BOARD" "MACOSONIPAD_VOLUME_LAYOUT=single" "$REPO/scripts/build-rootfs-tar.sh" "$base_tar"
     fi
 }
 
@@ -448,6 +489,14 @@ cmd_setup() {
             info "Installing missing Homebrew packages: ${need_brew[*]}"
             NONINTERACTIVE=1 HOMEBREW_NO_ENV_HINTS=1 brew install "${need_brew[@]}" </dev/null
         fi
+        case "$BOARD" in j317*|j318*|j320*|j321*)
+            # A12X: fetch-firmware.sh reads the board files with `ipsw extract --ranged` (v3.1.750 or newer)
+            if [[ "$("$IPSW" extract --help 2>&1 || true)" != *"--ranged"* ]]; then
+                info "Updating ipsw: $BOARD needs v3.1.750 or newer..."
+                NONINTERACTIVE=1 HOMEBREW_NO_ENV_HINTS=1 brew upgrade blacktop/tap/ipsw </dev/null || \
+                    warn "Could not update ipsw. Please run: brew upgrade blacktop/tap/ipsw"
+            fi
+        esac
     else
         info "Warning: Homebrew not found — assuming ipsw/irecovery/iproxy/libusb/cmake/ninja are already on PATH."
     fi
@@ -583,7 +632,19 @@ print_stick_boot_instructions() {
     else
         printf '  2. Connect the iPad to your PIO-USB breakout on %s using a short USB data cable.\n\n' "$RP2350_PIO_PINS"
     fi
-    if [ "$RP2350_LED_TYPE" = "rgb" ]; then
+    local autostart=0
+    case "$BOARD:$RP2350_BOARD" in
+        j31[78]*:waveshare_rp2350_usb_[ac]|j32[01]*:waveshare_rp2350_usb_[ac]) autostart=1 ;;
+    esac
+    if [ "$autostart" -eq 1 ]; then
+        # The recovery screen of an A12X iPad does not answer on USB behind these boards, so the LED cannot guide you
+        printf 'How to enter DFU on the 2018 iPad Pro (A12X), starting from the switched-off iPad:\n'
+        printf '  1. Shut the iPad down, unplug every cable from it, and wait 10 seconds.\n'
+        printf '  2. Hold Top + physical Vol Down (farther from the Top button) and plug the RP2350 cable in.\n'
+        printf '  3. Release Top after 4 seconds, keep holding Vol Down until the LED turns blue.\n'
+        printf '  macOS starts by itself about 15 seconds after the LED has turned green. Leave the iPad plugged in.\n'
+        printf '  If the iPad starts iPadOS instead, the exploit missed: start again at step 1.\n'
+    elif [ "$RP2350_LED_TYPE" = "rgb" ]; then
         printf 'Easiest way into DFU — let the LED guide you, starting from the iPad recovery screen:\n'
         printf '  1. Tap BOOT on the RP2350. The LED blinks amber for 3 seconds: get ready.\n'
         printf '  2. White/magenta: hold Top + physical Vol Down (farther from the Top button).\n'
@@ -593,7 +654,7 @@ print_stick_boot_instructions() {
         printf '  recovery screen (the LED flashes green while it sees the iPad there).\n\n'
         printf 'Without the recovery screen:\n'
     fi
-    print_button_dfu_instructions
+    [ "$autostart" -eq 1 ] || print_button_dfu_instructions
     if [ "$RP2350_BOARD" = "waveshare_rp2350_usb_cm" ]; then
         printf '\nOne more step on this board, when the LED blinks white after blue:\n'
         printf '  Unplug the power cable from the RP2350 for ~3 seconds (the LED must go out), then plug it\n'
@@ -978,14 +1039,18 @@ cmd_boot_nvme() {
 
     if [ "$from_recovery" -eq 0 ]; then
         info "Uploading iBSS-stick.patched.raw ($set) to pwned DFU (NVMe fsboot)..."
-        "$PYTHON" "$SEND_IBSS" "$bd/iBSS-stick.patched.raw" --pwned-timeout 120
+        "$PYTHON" "$SEND_IBSS" "$bd/iBSS-stick.patched.raw" --pwned-timeout 120 || \
+            die "iBSS upload failed (no iPad in pwned DFU?)."
         info "Waiting for iBoot-11881 Recovery mode..."
         wait_recovery 45 || die "Timed out waiting for Recovery mode after iBSS-stick upload."
         sleep 1
     fi
     assert_iboot_11881
 
-    if [ "${MACOSONIPAD_AUTO_SERIAL:-1}" = "1" ] && [ -x "$MACVDMTOOL" ]; then
+    local rc=0
+    if no_serial_over_usb2_cable; then
+        serial_ok=0
+    elif [ "${MACOSONIPAD_AUTO_SERIAL:-1}" = "1" ] && [ -x "$MACVDMTOOL" ]; then
         info "Enabling USB-C SBU UART serial console (/dev/cu.debug-console)..."
         run_sudo "$MACVDMTOOL" serial || { serial_ok=0; warn "macvdmtool serial returned non-zero (continuing)"; }
     fi
@@ -998,7 +1063,7 @@ cmd_boot_nvme() {
 
     local log_file="$LOG_DIR/${set}-nvme-$(date +%Y%m%d-%H%M%S).log"
     info "Triggering NVMe fsboot via 'bootx' and capturing SBU UART (up to ${uart_secs}s) -> $log_file"
-    "$PYTHON" - "$IRECOVERY" "$log_file" "$uart_secs" <<'PY'
+    "$PYTHON" - "$IRECOVERY" "$log_file" "$uart_secs" <<'PY' || rc=$?
 import os, select, subprocess, sys, termios, time
 
 irec, log_path, secs = sys.argv[1], sys.argv[2], float(sys.argv[3])
@@ -1088,11 +1153,13 @@ if rc != 0:
     print(f"\n[macOSOniPad] Error: irecovery bootx exited with status {rc}", file=sys.stderr)
     sys.exit(rc)
 if total == 0:
-    print(f"\n[macOSOniPad] Error: no UART output received after bootx ({secs:.0f}s) — boot did not reach kernel serial (log: {log_path})", file=sys.stderr)
-    sys.exit(1)
+    print(f"\n[macOSOniPad] Error: no UART output received after bootx ({secs:.0f}s): the kernel hangs early, or its serial console does not reach this Mac (log: {log_path})", file=sys.stderr)
+    sys.exit(3)
 ms_str = ", ".join(milestones) if milestones else "serial-active"
 print(f"\n[macOSOniPad] Boot UART verified (milestones: {ms_str}; {total} bytes saved to {log_path})")
 PY
+    if [ "$rc" -eq 3 ] && silent_boot_ok; then rc=0; fi
+    return "$rc"
 }
 
 cmd_rebuild() {
@@ -1103,7 +1170,7 @@ cmd_rebuild() {
     "$REPO/scripts/build-bootset.sh" "$mac_set"
     verify_bootset "$rd_set"
     verify_bootset "$mac_set"
-    PYTHONPATH="$REPO" "$PYTHON" -m patcher.verify_static
+    PYTHONPATH="$REPO" "$PYTHON" -m patcher.verify_static --board "$BOARD"
     info "All bootsets built and strictly verified."
 }
 
@@ -1131,7 +1198,8 @@ cmd_ibss() {
     [ -f "$SEND_IBSS" ] || die "Missing $SEND_IBSS"
 
     info "Uploading verified 22G100 iBSS ($set) to pwned DFU (works on RP2350 or direct Mac USB-C!)..."
-    "$PYTHON" "$SEND_IBSS" "$bd/iBSS.patched.raw" --pwned-timeout 120
+    "$PYTHON" "$SEND_IBSS" "$bd/iBSS.patched.raw" --pwned-timeout 120 || \
+        die "iBSS upload failed (no iPad in pwned DFU?)."
     info "Waiting for iBoot-11881 Recovery mode..."
     wait_recovery 45 || die "Timed out waiting for Recovery mode after iBSS upload."
     sleep 1
@@ -1167,7 +1235,10 @@ cmd_boot_from_recovery() {
     wait_recovery 15 || die "iPad not detected in Recovery mode on Mac USB."
     assert_iboot_11881
 
-    if [ "${MACOSONIPAD_AUTO_SERIAL:-1}" = "1" ] && [ -x "$MACVDMTOOL" ]; then
+    local rc=0
+    if no_serial_over_usb2_cable; then
+        serial_ok=0
+    elif [ "${MACOSONIPAD_AUTO_SERIAL:-1}" = "1" ] && [ -x "$MACVDMTOOL" ]; then
         info "Enabling USB-C SBU UART serial console (/dev/cu.debug-console)..."
         run_sudo "$MACVDMTOOL" serial || { serial_ok=0; warn "macvdmtool serial returned non-zero (continuing boot)"; }
     fi
@@ -1274,7 +1345,7 @@ cmd_boot_from_recovery() {
 
     local log_file="$LOG_DIR/${set}-$(date +%Y%m%d-%H%M%S).log"
     info "[6/6] Executing bootx and capturing SBU UART (up to ${uart_secs}s; fails non-zero on panic or silent hang) -> $log_file"
-    "$PYTHON" - "$IRECOVERY" "$log_file" "$uart_secs" "$single_user" <<'PY'
+    "$PYTHON" - "$IRECOVERY" "$log_file" "$uart_secs" "$single_user" <<'PY' || rc=$?
 import os, select, subprocess, sys, termios, time
 
 irecovery, log_path, secs, single_user = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4] == "1"
@@ -1371,14 +1442,16 @@ if rc != 0:
     print(f"\n[macOSOniPad] Error: irecovery bootx exited with status {rc}", file=sys.stderr)
     sys.exit(rc)
 if total == 0:
-    print(f"\n[macOSOniPad] Error: no UART output received after bootx ({secs:.0f}s) — boot did not reach kernel serial (log: {log_path})", file=sys.stderr)
-    sys.exit(1)
+    print(f"\n[macOSOniPad] Error: no UART output received after bootx ({secs:.0f}s): the kernel hangs early, or its serial console does not reach this Mac (log: {log_path})", file=sys.stderr)
+    sys.exit(3)
 ms_str = ", ".join(milestones) if milestones else "serial-active"
 if stopped_reason:
     print(f"\n[macOSOniPad] Boot UART verified ({stopped_reason}; milestones: {ms_str}; {total} bytes saved to {log_path})")
 else:
     print(f"\n[macOSOniPad] Boot UART verified (milestones: {ms_str}; {total} bytes saved to {log_path})")
 PY
+    if [ "$rc" -eq 3 ] && silent_boot_ok; then rc=0; fi
+    return "$rc"
 }
 
 overlay_multitouch_if_needed() {
@@ -1386,9 +1459,12 @@ overlay_multitouch_if_needed() {
     [ -s "${APTICKET:-}" ] || return 0
     [ "$APTICKET" -nt "$ref_tar" ] || return 0
 
-    local mt_im4p="" mt_tag=""
+    # The touch firmware comes with the board's own iPadOS release (A12X: not the one of the kernelcache)
+    local mt_im4p="" mt_tag="" board_fw=""
+    board_fw="$(PYTHONPATH="$REPO" "$PYTHON" -m patcher.boards "$BOARD" "$SCRATCH_DIR" \
+        | "$PYTHON" -c 'import json,sys; print(json.load(sys.stdin)["manifest_dir"])')"
     for mt_tag in "${BOARD:-j417}" "${IBOOT_TAG:-j417}"; do
-        mt_im4p="$(find "$SCRATCH_DIR/fw/ipad_${IPAD_BUILD}" \
+        mt_im4p="$(find "$board_fw" \
             -iname "${mt_tag}_Multitouch.im4p" ! -name '._*' -size +100k 2>/dev/null | head -n 1 || true)"
         [ -n "$mt_im4p" ] && break
     done
@@ -1430,7 +1506,7 @@ cmd_install() {
             *) die "Unknown install option: $1" ;;
         esac
     done
-    local base_tar="$SCRATCH_DIR/${RELEASE_PROFILE}-${MAC_BUILD}-ipad.tar"
+    local base_tar="${ROOTFS_TAR:-$SCRATCH_DIR/${RELEASE_PROFILE}-${MAC_BUILD}-ipad.tar}"
     local kb_tar="$SCRATCH_DIR/keyboard_overlay.tar"
     local layout="${MACOSONIPAD_VOLUME_LAYOUT:-split}"
     local mac_set="${BOOTSET_NAME:-${RELEASE_PROFILE}-${BOARD}}"
@@ -1697,11 +1773,21 @@ cmd_guided_boot() {
             fi
         fi
 
+        printf '     Missed more than once? Change the order: unplug the RP2350 from the Mac, plug the iPad into the\n'
+        printf '     RP2350, then plug the RP2350 into the Mac (it starts, powers the iPad, and runs by itself).\n'
+
         printf '\nStep 3 of 3 — Move iPad back to your Mac DFU port:\n'
         printf '  1. As soon as the RP2350 LED turns solid green, unplug the iPad from the RP2350.\n'
         printf '  2. Plug the iPad directly back into your Mac DFU port using your USB-C to USB-C 3.0+ data cable.\n'
         printf '     (The screen stays completely black — that is normal in pwned DFU.)\n'
-        pause_enter "Press Return once the iPad is plugged back into your Mac DFU port..."
+        printf '  If the LED never turned green, the exploit missed: type r and press Return to start over.\n'
+        local led_ans=""
+        printf '\nPress Return once the iPad is plugged back into your Mac DFU port (r = LED was not green)... '
+        read -r led_ans
+        if [ "$led_ans" = "r" ] || [ "$led_ans" = "R" ]; then
+            printf '\n'
+            continue
+        fi
 
         if [ "$use_nvme" -eq 1 ]; then
             if ( cmd_boot_nvme "$set" --uart-secs "$uart_secs" ); then
@@ -1722,7 +1808,7 @@ cmd_guided_boot() {
     if [ "$mode" = "ramdisk" ]; then
         info "Waiting for ipad_ramdiskd over USB..."
         local ok=0 t=0
-        while [ "$t" -lt 20 ]; do
+        while [ "$t" -lt 90 ]; do
             if "$PYTHON" "$REPO/scripts/install-ramdisk.sh" ping >/dev/null 2>&1; then
                 ok=1
                 break
@@ -1817,6 +1903,8 @@ cmd_detect_board() {
         warn "No supported iPad detected over USB (checked passive IOUSB DFU/Recovery and ideviceinfo)."
         info "Supported A12Z boards:"
         PYTHONPATH="$REPO" "$PYTHON" -m patcher.boards --a12z
+        info "A12X boards (j320 boots macOS, the others are not proven on a device yet):"
+        PYTHONPATH="$REPO" "$PYTHON" -m patcher.boards --a12x
         return 1
     fi
 }
@@ -1844,6 +1932,8 @@ wizard_configure_env() {
     else
         printf 'Target iPad board (current: %s):\n' "$BOARD"
         printf '  A12Z configurations: j417 (11" Wi-Fi), j418 (11" Cellular), j420 (12.9" Wi-Fi), j421 (12.9" Cellular)\n'
+        printf '  A12X configurations: j317 (11" Wi-Fi), j318 (11" Cellular), j320 (12.9" Wi-Fi), j321 (12.9" Cellular);\n'
+        printf '                       add an x for the 1 TB models (j320x)\n'
         if ask_yes_no "Change target board?" "N"; then
             printf 'Enter board key [%s]: ' "$BOARD"
             local new_board
@@ -1978,7 +2068,7 @@ cmd_install_rosetta() {
 }
 
 wizard_print_status() {
-    local base_tar="$SCRATCH_DIR/${RELEASE_PROFILE}-${MAC_BUILD}-ipad.tar"
+    local base_tar="${ROOTFS_TAR:-$SCRATCH_DIR/${RELEASE_PROFILE}-${MAC_BUILD}-ipad.tar}"
     local mac_set="${BOOTSET_NAME:-${RELEASE_PROFILE}-${BOARD}}"
     local rd_set="${RAMDISK_NAME:-ramdisk${IPAD_VERSION:-27.3.1}-${BOARD}}"
     local layout="${MACOSONIPAD_VOLUME_LAYOUT:-split}"
@@ -2048,7 +2138,8 @@ cmd_wizard_full() {
     printf 'experimental standalone USB-stick untethered mode at the end).\n'
     printf 'Stock iPadOS stays completely intact (macOS installs to its own split APFS volumes).\n\n'
     printf 'Hardware checklist:\n'
-    printf '  - iPad Pro (A12Z, 2020: 11-inch j417/j418 or 12.9-inch j420/j421)\n'
+    printf '  - iPad Pro (A12Z, 2020: 11-inch j417/j418 or 12.9-inch j420/j421;\n'
+    printf '    A12X, 2018: 11-inch j317/j318 or 12.9-inch j320/j321, only j320 is proven on a device)\n'
     printf '  - Waveshare RP2350-USB-A (or another RP2350 board via RP2350_BOARD)\n'
     printf '  - 1x USB-C to USB-C 3.0+ (5 Gbps+) data cable for Mac DFU port <-> iPad\n'
     printf '    (not the USB 2.0 charging cable included in the box — VDM DFU & serial require USB 3.0+ pins)\n'

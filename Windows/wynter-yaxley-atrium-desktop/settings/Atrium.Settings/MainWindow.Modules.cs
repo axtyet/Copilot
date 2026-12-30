@@ -219,6 +219,7 @@ public sealed partial class MainWindow
         protected readonly Canvas Marks = new() { IsHitTestVisible = false };
         private readonly ScaleTransform _marksScale = new();
         private readonly List<Image> _glass = [];
+        private GlassOverlay? _shownBar;
         private readonly LatestWorker<GlassJob> _worker;
 
         protected double W, H, S;
@@ -509,7 +510,12 @@ public sealed partial class MainWindow
             if (!Active || f.Id < _applied) return;
             _applied = f.Id;
             if (f.Low) _motion = _motion == 0 && f.Ms > 16 ? 1 : _motion == 1 && f.Ms < 7 ? 0 : _motion;
-            Show(_barGlass, f.Tiles[0], f.Overlays[0], f.Rs);
+            // A moving popup often reuses the same bar. Its cache key includes placement and scale.
+            if (!ReferenceEquals(_shownBar, f.Overlays[0]))
+            {
+                Show(_barGlass, f.Tiles[0], f.Overlays[0], f.Rs);
+                _shownBar = f.Overlays[0];
+            }
             _barDark = DarkInk(f.Overlays[0].Luma);
             for (int i = 1; i < f.Tiles.Length; i++)
             {

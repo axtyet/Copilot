@@ -194,6 +194,7 @@ struct ThemeImportPreviewView: View {
                     Label(store.theme.id == summary.id ? "正在使用此 ID 的主题，替换后会立即应用。" : "已安装同 ID 的主题，安装会替换它。", systemImage: "arrow.triangle.2.circlepath")
                 }
             }
+            .inkListRowSurface()
 
             if !candidate.ignoredFiles.isEmpty {
                 Section {
@@ -205,9 +206,11 @@ struct ThemeImportPreviewView: View {
                 } footer: {
                     Text("当前版本的主题只读取 theme.json，其余文件不会被安装。")
                 }
+                .inkListRowSurface()
             }
         }
         .listStyle(.insetGrouped)
+        .appSettingsSurface()
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 10) {
                 Button {
@@ -299,9 +302,11 @@ struct ThemeImportPreviewView: View {
                 } footer: {
                     Text("主题是用 AI 生成的？复制问题清单发回给 AI，让它逐条修改 theme.json 后再导入。")
                 }
+                .inkListRowSurface()
             }
         }
         .listStyle(.insetGrouped)
+        .appSettingsSurface()
         .safeAreaInset(edge: .bottom) {
             if !error.issues.isEmpty {
                 Button {
@@ -445,9 +450,11 @@ struct ThemeManagerView: View {
             } footer: {
                 Text("作品保存在本机。点主题切换，左滑我的主题可编辑、收藏或删除，点右侧菜单可复制或导出。电脑上可用 AI 修改 JSON，再从右上角导入。")
             }
+            .inkListRowSurface()
             gallerySections
         }
         .listStyle(.insetGrouped)
+        .appSettingsSurface()
         .disabled(isSwitching || sharePresenter.isBusy)
         .navigationTitle("主题广场")
         .searchable(text: $search, prompt: "搜索主题或作者")
@@ -544,6 +551,7 @@ struct ThemeManagerView: View {
                     }
                 }
             }
+            .inkListRowSurface()
         }
         if !samples.isEmpty {
             Section("精选配色 · 点开试改") {
@@ -557,6 +565,7 @@ struct ThemeManagerView: View {
                     .buttonStyle(.plain)
                 }
             }
+            .inkListRowSurface()
         }
         if !builtins.isEmpty {
             Section("内置模板") {
@@ -564,6 +573,7 @@ struct ThemeManagerView: View {
                     galleryRow(theme, subtitle: Self.builtinSubtitle(theme))
                 }
             }
+            .inkListRowSurface()
         }
     }
 
@@ -640,19 +650,15 @@ struct ThemeManagerView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(theme.title).foregroundStyle(.primary)
-                        if theme.requiredFeature != nil {
-                            Text("Pro").font(.caption2.weight(.semibold))
-                                .foregroundStyle(Color.skin(.appTint))
-                                .padding(.horizontal, 5).padding(.vertical, 1)
-                                .overlay(Capsule().stroke(Color.skin(.appTint).opacity(0.5), lineWidth: 0.5))
-                                .accessibilityLabel("需要 Pro")
+                        if let feature = theme.requiredFeature {
+                            PremiumLockedBadge(feature)
                         }
                     }
                     Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 if isCurrent {
-                    Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(Color.accentColor)
+                    Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(AppPalette.interactiveAccent)
                 }
             }
             .contentShape(Rectangle())

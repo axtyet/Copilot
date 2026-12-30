@@ -133,6 +133,7 @@ struct SpeechListeningSetupView: View {
     let request: SpeechListeningRequest
     let onStart: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var container: DependencyContainer
     @ObservedObject private var profiles = TTSProfileStore.shared
     @ObservedObject private var officialQuota = OfficialListeningQuotaStore.shared
     @State private var requestedMode: SpeechListeningMode
@@ -526,6 +527,7 @@ struct SpeechListeningSetupView: View {
         SpeechRoleEditor(
             role: edit.role,
             isNarrator: edit.id == book.narrator.id,
+            environment: container.environment,
             fallback: profile,
             sample: book.annotations.first { $0.roleID == edit.id }?.text,
             onInlineClose: { editing = nil }
@@ -669,7 +671,7 @@ struct SpeechListeningSetupView: View {
             ?? String(localized: "你好，我是\(role.name)。这是我的声音。")
         let start = {
             auditioningRoleID = role.id
-            audition.start(profile: target, text: sample)
+            audition.start(profile: target, text: sample, environment: container.environment)
         }
         if CloudTTSConsentStore.shared.isGranted(for: target) {
             start()
@@ -1054,7 +1056,10 @@ struct SpeechListeningSetupView: View {
                 voice = (try? config.voiceID(for: voice)) ?? config.catalog.defaultVoice
             } else {
                 guard CloudTTSConsentStore.shared.isGranted(for: profile) else { return }
-                list = try await TTSProviderFactory.makeProvider(for: profile).voices()
+                list = try await TTSProviderFactory.makeProvider(
+                    for: profile,
+                    environment: container.environment
+                ).voices()
                 if profile.kind == .system && list.isEmpty {
                     throw TTSServiceError.synthesisFailed("暂时无法读取系统声音，请在系统设置中检查已下载的声音后重试。")
                 }
@@ -1062,7 +1067,7 @@ struct SpeechListeningSetupView: View {
             try Task.checkCancellation()
             guard self.profileID == profile.id else { return }
             if profile.kind == .httpTTS {
-                let httpProvider = HTTPTTSProvider(profile: profile)
+                let httpProvider = HTTPTTSProvider(profile: profile, environment: container.environment)
                 if !httpProvider.loginUIVoiceOptions.isEmpty {
                     // 下拉选中项以已落盘的 preset 为准（如登录页选了"说书人 · 温柔"→ 勾在"说书人"）。
                     voice = httpProvider.selectedLoginUIVoiceID(preferring: last ?? profile.voice) ?? ""
@@ -1078,7 +1083,7 @@ struct SpeechListeningSetupView: View {
     @MainActor
     private func handleLoginUIVoiceSelection(_ newVoice: String) {
         guard mode == .single, let profile, profile.kind == .httpTTS else { return }
-        let provider = HTTPTTSProvider(profile: profile)
+        let provider = HTTPTTSProvider(profile: profile, environment: container.environment)
         let options = provider.loginUIVoiceOptions
         guard let option = options.first(where: { $0.id == newVoice }) else { return }
         let persisted = provider.selectedLoginUIVoiceID()
@@ -1173,14 +1178,15 @@ struct SpeechListeningSetupView: View {
         }
         if action == .play {
             if mode == .single, selected.kind == .httpTTS {
-                let provider = HTTPTTSProvider(profile: selected)
+                let environment = container.environment
+                let provider = HTTPTTSProvider(profile: selected, environment: environment)
                 if !provider.loginUIVoiceOptions.isEmpty {
                     let pending = pendingVoiceSelection
                     let targetVoice = voice
                     Task { @MainActor in
                         do {
                             try await pending?.value
-                            let provider = HTTPTTSProvider(profile: selected)
+                            let provider = HTTPTTSProvider(profile: selected, environment: environment)
                             let optionID = provider.selectedLoginUIVoiceID(preferring: targetVoice) ?? targetVoice
                             if !optionID.isEmpty, provider.selectedLoginUIVoiceID() != optionID {
                                 try await provider.selectLoginUIVoiceSerialized(optionID)

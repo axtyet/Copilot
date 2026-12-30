@@ -17,7 +17,7 @@ func RunPluginWrapper() {
 		fmt.Fprintln(os.Stderr, "krss plugin wrap: 缺少目标插件路径")
 		os.Exit(1)
 	}
-	applyHostProcessLimits()
+	applyHostProcessLimits(remoteAccessFromEnv())
 	if err := syscall.Exec(target, []string{target}, os.Environ()); err != nil {
 		fmt.Fprintf(os.Stderr, "krss plugin wrap: exec %s: %v\n", target, err)
 		os.Exit(1)

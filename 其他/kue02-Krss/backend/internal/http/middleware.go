@@ -11,6 +11,19 @@ import (
 	"krss/backend/pkg/logger"
 )
 
+// redactLogPath 对带一次性 token 的插件验证代理路径脱敏，避免日志泄露可复用会话 token。
+func redactLogPath(path string) string {
+	const prefix = "/api/plugin-login-verify/"
+	if strings.HasPrefix(path, prefix) {
+		rest := strings.TrimPrefix(path, prefix)
+		if rest == "" {
+			return path
+		}
+		return prefix + "***"
+	}
+	return path
+}
+
 // AuthCookieName is the name of the authentication cookie.
 const AuthCookieName = "krss_auth"
 
@@ -45,7 +58,7 @@ func RequestLoggerMiddleware() echo.MiddlewareFunc {
 					"resource", resource,
 					"result", result,
 					"method", req.Method,
-					"path", req.URL.Path,
+					"path", redactLogPath(req.URL.Path),
 					"status_code", status,
 					"duration_ms", latency.Milliseconds(),
 					"remote_ip", remoteIP,
@@ -58,7 +71,7 @@ func RequestLoggerMiddleware() echo.MiddlewareFunc {
 					"resource", resource,
 					"result", result,
 					"method", req.Method,
-					"path", req.URL.Path,
+					"path", redactLogPath(req.URL.Path),
 					"status_code", status,
 					"duration_ms", latency.Milliseconds(),
 					"remote_ip", remoteIP,
@@ -71,7 +84,7 @@ func RequestLoggerMiddleware() echo.MiddlewareFunc {
 					"resource", resource,
 					"result", result,
 					"method", req.Method,
-					"path", req.URL.Path,
+					"path", redactLogPath(req.URL.Path),
 					"status_code", status,
 					"duration_ms", latency.Milliseconds(),
 					"remote_ip", remoteIP,
@@ -87,7 +100,9 @@ func RequestLoggerMiddleware() echo.MiddlewareFunc {
 // JWTAuthMiddleware creates a middleware that validates JWT tokens.
 // It checks both Authorization header (for API calls) and Cookie (for browser resource requests like images).
 type authOptions struct {
-	plugintTokens func(token string) (pluginID string, ok bool)
+	plugintTokens    func(token string) (pluginID string, ok bool)
+	pluginAPIMatch   func(path string) bool
+	pluginAPIHandler func(c echo.Context) (handled bool, err error)
 }
 
 // AuthOption 认证中间件的可选能力（变参，既有调用方不用改）。
@@ -97,6 +112,16 @@ type AuthOption func(*authOptions)
 // 只在 /api/plugins/<id>/data/... 上生效，且 token 换回的 id 必须等于路径里的 id。
 func WithPluginDataTokens(resolve func(token string) (pluginID string, ok bool)) AuthOption {
 	return func(o *authOptions) { o.plugintTokens = resolve }
+}
+
+// WithPluginAPIHTTP 让命中 manifest.apiRoutes 的对外 API 请求绕过宿主 JWT 登录态，
+// 直接交给插件的 API HTTP handler（插件自行鉴权；启用 / 授权 / 限流 / 安全头由 handler 统一校验）。
+// 不经过此分支时 /api/* 会被受保护 API 组的 RouteNotFound 吞掉而不是落到静态兜底的 API hook。
+func WithPluginAPIHTTP(match func(path string) bool, serve func(c echo.Context) (bool, error)) AuthOption {
+	return func(o *authOptions) {
+		o.pluginAPIMatch = match
+		o.pluginAPIHandler = serve
+	}
 }
 
 func JWTAuthMiddleware(authService service.AuthService, opts ...AuthOption) echo.MiddlewareFunc {
@@ -115,6 +140,14 @@ func JWTAuthMiddleware(authService service.AuthService, opts ...AuthOption) echo
 			}
 
 			path := c.Request().URL.Path
+
+			// 插件需鉴权对外 API 路由（api:http）：/api/<单段> 等路径优先于受保护 /api 组的登录态校验，
+			// 由插件自行鉴权（Basic / Authorization / Cookie / 登录换取 token 等）。
+			if options.pluginAPIMatch != nil && options.pluginAPIHandler != nil && options.pluginAPIMatch(path) {
+				if handled, err := options.pluginAPIHandler(c); handled {
+					return err
+				}
+			}
 
 			// Authorization: Bearer 头里的 token（有则优先作为第一候选）。
 			var headerToken string
@@ -242,8 +275,12 @@ func IsPluginUIAssetPath(path string) bool {
 	return tail == "" || strings.HasPrefix(tail, "/")
 }
 
-// pluginTokenPathID 从 /api/plugins/<id>/data[/...] 或 /api/plugins/<id>/net 里取出插件 id。
-// 这两条是插件进程凭自己的 token 能走的全部门（数据通道 + 宿主代抓），别的插件接口照旧要登录。
+// pluginTokenPathID 从插件进程凭自身 token 可访问的路径里取出插件 id：
+//   - /api/plugins/<id>/data[/...]（插件专属数据）
+//   - /api/plugins/<id>/net（宿主代抓）
+//   - /api/plugins/<id>/host/<feeds|folders|filters|entries|stats|entry-ids|credentials|themes>[/...]（宿主数据 / 统计 / 凭证 / 写 API / 主题库）
+//
+// 其它插件接口照旧必须登录态 JWT；这里只白名单上述路径，具体权限门由 handler/service 校验。
 func pluginTokenPathID(path string) (string, bool) {
 	rest, ok := strings.CutPrefix(path, "/api/plugins/")
 	if !ok {
@@ -252,6 +289,14 @@ func pluginTokenPathID(path string) (string, bool) {
 	// 宿主代抓：整条路径就是 /api/plugins/<id>/net（没有子路径）。
 	if id, ok := strings.CutSuffix(rest, "/net"); ok && id != "" && !strings.Contains(id, "/") {
 		return id, true
+	}
+	if id, tail, ok := strings.Cut(rest, "/host/"); ok && id != "" && !strings.Contains(id, "/") {
+		seg := strings.SplitN(tail, "/", 2)
+		switch seg[0] {
+		case "feeds", "folders", "filters", "entries", "stats", "entry-ids", "credentials", "themes":
+			return id, true
+		}
+		return "", false
 	}
 	id, tail, ok := strings.Cut(rest, "/data")
 	if !ok || id == "" || strings.Contains(id, "/") {

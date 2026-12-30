@@ -111,6 +111,26 @@ TEST(VolumeStoreTest, AddRenameDeleteAndPathRebuild)
     EXPECT_EQ(store.BuildPath(102), L"C:\\Archive\\OldMain.cpp");
 }
 
+TEST(VolumeStoreTest, MetadataPromotionPreservesAllHardLinks)
+{
+    VolumeStore store(L"C:", kRootFrn, 1);
+    for (uint64_t i = 0; i < 255; ++i)
+        store.Upsert(100 + i, kRootFrn, L"file_" + std::to_wstring(i), 0);
+    store.AddLink(100, kRootFrn, L"alias", 0);
+
+    // At half occupancy the sparse FRN map becomes a dense, per-link array.
+    for (uint64_t i = 0; i < 128; ++i)
+        ASSERT_TRUE(store.UpdateMetadata(100 + i, i + 42, kNowTime + i));
+    ASSERT_EQ(store.DenseMetadata().size(), store.Size());
+    FileMetadata meta{};
+    ASSERT_TRUE(store.GetMetadataAt(store.FindLinkIndex(100, kRootFrn, L"alias"), meta));
+    EXPECT_EQ(meta.size, 42u);
+    EXPECT_EQ(meta.lastWrite, kNowTime);
+    ASSERT_TRUE(store.GetMetadata(227, meta));
+    EXPECT_EQ(meta.size, 169u);
+    EXPECT_FALSE(store.GetMetadata(228, meta));
+}
+
 TEST(VolumeStoreTest, MemoryFootprintWithinTarget)
 {
     // Test NTFS-style records (lazy metadata) and dense-metadata records against the ~80 B/file target.
@@ -315,6 +335,30 @@ TEST(QueryEngineTest, MultiVolumeParallelScanResetsDirCacheAcrossVolumes)
     const bool hasD = (res.items[0].path == L"D:\\Beta\\needle_target.md" || res.items[1].path == L"D:\\Beta\\needle_target.md");
     EXPECT_TRUE(hasC);
     EXPECT_TRUE(hasD);
+
+    // A path filter must not reuse the prefix at the same parent index on another volume.
+    const auto scoped = ParseQuery(L"*\\Beta\\needle_target.md");
+    const auto onlyD = ExecuteQuery(stores, scoped, ctx);
+    ASSERT_EQ(onlyD.items.size(), 1u);
+    EXPECT_EQ(onlyD.items.front().path, L"D:\\Beta\\needle_target.md");
+    ASSERT_TRUE(volD.Rename(10, kRootFrn, L"存", kFlagFolder));
+    EXPECT_TRUE(ExecuteQuery(stores, scoped, ctx).items.empty());
+    const auto renamed = ExecuteQuery(stores, ParseQuery(L"*\\?\\needle_target.md"), ctx);
+    ASSERT_EQ(renamed.items.size(), 1u);
+    EXPECT_EQ(renamed.items.front().path, L"D:\\存\\needle_target.md");
+}
+
+TEST(QueryEngineTest, PathFilterStillRejectsPrivateAndOrphanedFiles)
+{
+    auto store = MakeSampleStore();
+    store.Upsert(100, 999, L"report.docx", 0);
+    QueryContext ctx;
+    ctx.userProfileDir = L"C:\\Users\\Alice";
+    ctx.profilesRootDir = L"C:\\Users";
+    const auto hits = ExecuteQuery(store, L"*\\*report.docx", ctx);
+    EXPECT_EQ(hits.totalMatches, 3u);
+    EXPECT_TRUE(ExecuteQuery(store, L"\\Bob\\", ctx).items.empty());
+    EXPECT_TRUE(ExecuteQuery(store, L"\"\\System Volume Information\\\"", ctx).items.empty());
 }
 
 TEST(QueryEngineTest, PenalizesExpandedNoiseSegmentsProfileDotFoldersAppDataAndNoiseExts)
@@ -333,6 +377,9 @@ TEST(QueryEngineTest, PenalizesExpandedNoiseSegmentsProfileDotFoldersAppDataAndN
     EXPECT_TRUE(IsNoisePath(L"d:\\dev\\__pycache__"));
     EXPECT_TRUE(IsNoisePath(L"d:\\dev\\.venv\\lib"));
     EXPECT_TRUE(IsNoisePath(L"d:\\dev\\venv\\lib"));
+    EXPECT_FALSE(IsNoisePath(L"d:\\dev\\venv_notes\\lib"));
+    EXPECT_FALSE(IsNoisePath(L"c:\\windows\\prefetcher"));
+    EXPECT_TRUE(IsNoisePath(L"c:\\windows\\prefetcher\\node_modules\\package"));
 
     VolumeStore store(L"C:", kRootFrn, 1);
     store.Upsert(10, kRootFrn, L"Windows", kFlagFolder);

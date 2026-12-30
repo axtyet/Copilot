@@ -10,6 +10,22 @@ const { getViewMatchedFeedsMock } = vi.hoisted(() => ({
   getViewMatchedFeedsMock: vi.fn(),
 }));
 
+// 插件插槽打桩：记录传入的 surface / selection，验证挂点与上下文透传
+const { pluginSlotCalls } = vi.hoisted(() => ({
+  pluginSlotCalls: [] as Array<{ surface: string; variant: string; selection: Record<string, unknown> }>,
+}));
+
+vi.mock("@/plugins/PluginSlot", () => ({
+  PluginSlot: (props: {
+    surface: string;
+    variant: string;
+    selection: Record<string, unknown>;
+  }) => {
+    pluginSlotCalls.push(props);
+    return <div data-testid="plugin-slot" data-surface={props.surface} />;
+  },
+}));
+
 vi.mock("@/api", () => ({
   getViewMatchedFeeds: getViewMatchedFeedsMock,
 }));
@@ -33,6 +49,27 @@ vi.mock("./FeedItem", () => ({
     </div>
   ),
 }));
+
+// context-menu 只做包裹，避免在 jsdom 里拉起 Radix 的 portal / 菜单内容
+vi.mock("@/components/ui/context-menu", () => {
+  const Fragment = ({ children }: { children?: ReactNode }) => <>{children}</>;
+  const Item = ({
+    children,
+    ...props
+  }: { children?: ReactNode } & Record<string, unknown>) => (
+    <div role="menuitem" {...props}>
+      {children}
+    </div>
+  );
+  return {
+    ContextMenu: Fragment,
+    ContextMenuTrigger: Fragment,
+    ContextMenuContent: Fragment,
+    ContextMenuItem: Item,
+    ContextMenuLabel: Fragment,
+    ContextMenuSeparator: () => null,
+  };
+});
 
 function makeView(overrides: Partial<FilterRule> = {}): FilterRule {
   return {
@@ -92,9 +129,24 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  pluginSlotCalls.length = 0;
 });
 
 describe("SmartViewFolder", () => {
+  it("插件插槽挂到 filter.contextmenu，并把 filterId 带进 selection；无宿主分享项", () => {
+    const view = makeView({ id: "view-share" });
+    renderFolder(view);
+
+    expect(pluginSlotCalls).toHaveLength(1);
+    expect(pluginSlotCalls[0]).toMatchObject({
+      surface: "filter.contextmenu",
+      variant: "menu",
+      selection: { filterId: "view-share" },
+    });
+    // 旧宿主分享入口已移除
+    expect(screen.queryByText("actions.share")).toBeNull();
+  });
+
   it("折叠时不请求；展开后才按 view.id 拉取并渲染动态匹配的订阅名", async () => {
     getViewMatchedFeedsMock.mockResolvedValue({
       feeds: [{ feedId: "1", feedTitle: "少数派", count: 3 }],

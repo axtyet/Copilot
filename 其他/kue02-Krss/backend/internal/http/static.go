@@ -12,22 +12,66 @@ import (
 	"krss/backend/pkg/logger"
 )
 
+// RegisterStaticHook 在静态资源兜底之前尝试处理一个匿名请求：handled=true 表示已响应（成功或错误）。
+type RegisterStaticHook func(c echo.Context) (handled bool, err error)
+
 func registerStatic(e *echo.Echo, dir string) {
-	if dir == "" {
+	registerStaticWithHooks(e, dir, nil, nil)
+}
+
+// registerStaticWithHooks 注册兜底路由：
+//   - GET/HEAD：公开只读路由 hook → 需鉴权 API 路由 hook → 静态资源 / SPA；
+//   - 其余方法（POST/PUT/PATCH/DELETE/OPTIONS）：只走需鉴权 API 路由 hook，未命中直接 404，
+//     不再回落到 SPA 200（也不允许插件用非 GET 方法处理匿名公开面）。
+func registerStaticWithHooks(e *echo.Echo, dir string, publicHook, apiHook RegisterStaticHook) {
+	var static echo.HandlerFunc
+	if dir != "" {
+		indexPath := filepath.Join(dir, "index.html")
+		info, err := os.Stat(indexPath)
+		if err != nil || info.IsDir() {
+			logger.Warn("static index missing", "module", "http", "action", "request", "resource", "http", "result", "failed", "path", indexPath)
+		} else {
+			logger.Info("static assets enabled", "module", "http", "action", "request", "resource", "http", "result", "ok", "dir", dir)
+			static = makeStaticHandler(dir, indexPath)
+		}
+	}
+	if static == nil && publicHook == nil && apiHook == nil {
 		return
 	}
-	indexPath := filepath.Join(dir, "index.html")
-	info, err := os.Stat(indexPath)
-	if err != nil || info.IsDir() {
-		logger.Warn("static index missing", "module", "http", "action", "request", "resource", "http", "result", "failed", "path", indexPath)
-		return
+	fallback := func(c echo.Context) error {
+		if publicHook != nil {
+			if handled, err := publicHook(c); handled {
+				return err
+			}
+		}
+		if apiHook != nil {
+			if handled, err := apiHook(c); handled {
+				return err
+			}
+		}
+		if static == nil {
+			return echo.ErrNotFound
+		}
+		return static(c)
 	}
+	e.GET("/*", fallback)
+	e.HEAD("/*", fallback)
+	if apiHook != nil {
+		apiOnly := func(c echo.Context) error {
+			if handled, err := apiHook(c); handled {
+				return err
+			}
+			return echo.ErrNotFound
+		}
+		for _, method := range []string{nethttp.MethodPost, nethttp.MethodPut, nethttp.MethodPatch, nethttp.MethodDelete, nethttp.MethodOptions} {
+			e.Add(method, "/*", apiOnly)
+		}
+	}
+}
 
-	logger.Info("static assets enabled", "module", "http", "action", "request", "resource", "http", "result", "ok", "dir", dir)
-
+func makeStaticHandler(dir, indexPath string) echo.HandlerFunc {
 	fileServer := nethttp.FileServer(nethttp.Dir(dir))
-
-	e.GET("/*", func(c echo.Context) error {
+	return func(c echo.Context) error {
 		requestPath := c.Request().URL.Path
 		if requestPath == "/api" || strings.HasPrefix(requestPath, "/api/") {
 			return echo.ErrNotFound
@@ -61,7 +105,7 @@ func registerStatic(e *echo.Echo, dir string) {
 		setStaticHeaders(c.Response().Header(), "index.html")
 		logger.Debug("static fallback", "module", "http", "action", "fetch", "resource", "http", "result", "ok", "path", requestPath)
 		return c.File(indexPath)
-	})
+	}
 }
 
 func shouldBypassSPA(cleanPath string) bool {

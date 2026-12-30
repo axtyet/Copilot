@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { isSafeUrl } from "@/lib/url";
 
 interface OriginalSiteViewProps {
   url: string;
@@ -27,6 +28,9 @@ interface OriginalSiteViewProps {
 export function OriginalSiteView({ url, frameSrc, reserveHeaderSpace = true, pending = false }: OriginalSiteViewProps) {
   const { t } = useTranslation();
   const [isLoading, setIsLoading] = useState(true);
+  // 只允许 http/https 原站地址挂 iframe（历史数据里可能残留 javascript: 等危险 scheme）
+  const safeUrl = isSafeUrl(url) ? url : null;
+  if (!safeUrl) return null;
 
   return (
     <div className={reserveHeaderSpace ? "flex h-full min-h-0 w-full flex-col pt-12" : "flex h-full min-h-0 w-full flex-col"}>
@@ -51,16 +55,18 @@ export function OriginalSiteView({ url, frameSrc, reserveHeaderSpace = true, pen
               // 带鉴权的 /api/proxy/image 子资源请求不发 cookie，图片 401），但去掉
               // allow-scripts：脚本由服务端净化 + CSP script-src 'none' + 此处三层禁止，
               // 不能读宿主 localStorage / 调 /api。直接内嵌的原站 URL 保留交互能力。
+              // 直接内嵌原站时不带 allow-same-origin：iframe 以唯一源隔离，读不到宿主 cookie/localStorage，
+              // 去掉 allow-forms 与 allow-popups-to-escape-sandbox，弹窗也不能逃逸沙箱。
               sandbox={
                 frameSrc
                   ? "allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-                  : "allow-scripts allow-same-origin allow-popups allow-forms allow-popups-to-escape-sandbox"
+                  : "allow-scripts allow-popups"
               }
               referrerPolicy="no-referrer"
             />
             {!isLoading && (
               <a
-                href={url}
+                href={safeUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 title={t("entry.original_site_hint")}

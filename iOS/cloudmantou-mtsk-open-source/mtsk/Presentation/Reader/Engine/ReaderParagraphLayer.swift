@@ -39,8 +39,12 @@ struct ReaderParagraphMark: Equatable, Sendable {
 }
 
 /// 只在当前阅读会话保存。按章节和 UTF-16 绝对末端定位，异步计数不进入排版缓存。
+/// 连续阅读时阅读器按章节保存多份，页面只取自己那一章的层。
 @MainActor
-final class ReaderParagraphLayer {
+final class ReaderParagraphLayer: Equatable {
+    nonisolated static func == (lhs: ReaderParagraphLayer, rhs: ReaderParagraphLayer) -> Bool {
+        lhs === rhs
+    }
     let chapterID: String
     let sourceID: String
     let marks: [ReaderParagraphMark]

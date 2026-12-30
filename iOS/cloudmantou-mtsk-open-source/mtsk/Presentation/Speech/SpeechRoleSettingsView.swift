@@ -73,6 +73,7 @@ struct SpeechRoleSettingsView: View {
     let bookID: String
     let chapterText: String
     let selection: ReaderRoleSelection
+    let environment: AppEnvironment
     var onRead: ((ReaderRoleSelection) -> Void)?
     @State private var configuration: SpeechRoleConfiguration
     @State private var selectedRange: NSRange
@@ -88,11 +89,18 @@ struct SpeechRoleSettingsView: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    init(bookID: String, chapterText: String, selection: ReaderRoleSelection, onRead: ((ReaderRoleSelection) -> Void)? = nil) {
-        self.onRead = onRead
+    init(
+        bookID: String,
+        chapterText: String,
+        selection: ReaderRoleSelection,
+        environment: AppEnvironment,
+        onRead: ((ReaderRoleSelection) -> Void)? = nil
+    ) {
         self.bookID = bookID
         self.chapterText = chapterText
         self.selection = selection
+        self.environment = environment
+        self.onRead = onRead
         _configuration = State(initialValue: SpeechRoleStore.shared.configuration(for: bookID))
         _selectedRange = State(initialValue: selection.range)
     }
@@ -334,6 +342,7 @@ struct SpeechRoleSettingsView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .sheet(item: $editor) { request in
                 SpeechRoleEditor(role: request.role, isNarrator: request.role.id == configuration.narrator.id,
+                    environment: environment,
                     sample: currentSelection.sentence(in: chapterText).map { (chapterText as NSString).substring(with: $0) }) { updated in
                     try SpeechRoleStore.shared.saveRole(updated, replacing: request.isNew ? nil : request.role, for: bookID)
                     configuration = SpeechRoleStore.shared.configuration(for: bookID)
@@ -570,6 +579,7 @@ struct SpeechRoleEditor: View {
     @State private var role: SpeechRole
     @State private var aliases: String
     @StateObject private var audition = SpeechVoiceAudition()
+    let environment: AppEnvironment
     let fallback: TTSProviderProfile?
     let sample: String
     let isNarrator: Bool
@@ -585,11 +595,12 @@ struct SpeechRoleEditor: View {
     @State private var loginUIVoiceSelectionToken = UUID()
     @Environment(\.dismiss) private var dismiss
 
-    init(role: SpeechRole, isNarrator: Bool, fallback: TTSProviderProfile? = nil, sample: String? = nil,
+    init(role: SpeechRole, isNarrator: Bool, environment: AppEnvironment, fallback: TTSProviderProfile? = nil, sample: String? = nil,
          onInlineClose: (() -> Void)? = nil,
          onSave: @escaping (SpeechRole) throws -> Void) {
         _role = State(initialValue: role)
         _aliases = State(initialValue: (role.aliases ?? []).joined(separator: "，"))
+        self.environment = environment
         self.fallback = fallback
         self.sample = sample ?? String(localized: "好，且听我慢慢道来。")
         self.isNarrator = isNarrator
@@ -743,9 +754,12 @@ struct SpeechRoleEditor: View {
                 .font(.footnote).foregroundStyle(.secondary)
             Button(audition.active ? "停止试听" : "试听声音") {
                 if audition.active { audition.stop() }
-                else if CloudTTSConsentStore.shared.isGranted(for: profile) { audition.start(profile: profile, text: sample) }
-                else {
-                    pendingConsentAction = { audition.start(profile: profile, text: sample) }
+                else if CloudTTSConsentStore.shared.isGranted(for: profile) {
+                    audition.start(profile: profile, text: sample, environment: environment)
+                } else {
+                    pendingConsentAction = {
+                        audition.start(profile: profile, text: sample, environment: environment)
+                    }
                     consent = profile
                 }
             }.accessibilityIdentifier("speech.roles.preview")
@@ -809,7 +823,10 @@ struct SpeechRoleEditor: View {
     private func loadVoices(_ profile: TTSProviderProfile) {
         Task { @MainActor in
             do {
-                let loaded = try await TTSProviderFactory.makeProvider(for: profile).voices()
+                let loaded = try await TTSProviderFactory.makeProvider(
+                    for: profile,
+                    environment: environment
+                ).voices()
                 guard self.profile?.id == profile.id else { return }
                 voices = loaded
                 voiceError = loaded.isEmpty ? String(localized: "服务未提供音色列表，请手动填写音色 ID。") : nil
@@ -825,7 +842,7 @@ struct SpeechRoleEditor: View {
     private func applyLoginUIVoiceSelectionIfNeeded() {
         guard let profile, profile.kind == .httpTTS else { return }
         let selectedVoice = role.voice
-        let provider = HTTPTTSProvider(profile: profile)
+        let provider = HTTPTTSProvider(profile: profile, environment: environment)
         let options = provider.loginUIVoiceOptions
         guard options.contains(where: { $0.id == selectedVoice }) else { return }
         guard LoginUIVoiceSelectionCoordinator.shouldEnqueue(

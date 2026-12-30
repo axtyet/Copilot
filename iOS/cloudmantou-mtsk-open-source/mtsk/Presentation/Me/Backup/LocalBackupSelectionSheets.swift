@@ -37,7 +37,7 @@ private struct LocalBackupSelectionContainer<ListContent: View>: View {
                 content()
                 BackupSelectionBottomBar(text: footerText)
             }
-            .tint(XiangseStyle.accent)
+            .appThemeTint()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -98,10 +98,11 @@ private struct LocalBackupInventoryList: View {
                             Text(warningReasons.joined(separator: "\n"))
                                 .font(.caption).foregroundStyle(Color.skin(.secondaryText))
                             Button("重新加载", action: onReload)
-                                .font(.footnote.weight(.semibold)).foregroundStyle(XiangseStyle.accent)
+                                .font(.footnote.weight(.semibold)).foregroundStyle(AppPalette.interactiveAccent)
                         }
                         .padding(.vertical, 2)
                     }
+                    .inkListRowSurface()
                 }
                 ForEach(LocalBackupGroup.allCases) { group in
                     Section {
@@ -116,11 +117,13 @@ private struct LocalBackupInventoryList: View {
                             }
                         }
                     } header: { Text(group.title) }
+                    .inkListRowSurface()
                 }
                 Section {
                     Text(footnote)
                         .font(.footnote).foregroundStyle(Color.skin(.secondaryText))
                 }
+                .inkListRowSurface()
             }
             .appSettingsSurface()
         }
@@ -443,6 +446,7 @@ struct LocalBackupRestoreSheet: View {
                     }
                     .padding(.vertical, 2)
                 }
+                .inkListRowSurface()
                 ForEach(LocalBackupGroup.allCases) { group in
                     let matching = group.items.compactMap { id in prepared.descriptors.first(where: { $0.id == id }) }
                     if !matching.isEmpty {
@@ -456,12 +460,14 @@ struct LocalBackupRestoreSheet: View {
                                 )
                             }
                         } header: { Text(group.title) }
+                        .inkListRowSurface()
                     }
                 }
                 Section {
                     Text("不含系统字体、密码、登录状态或购买权益。")
                         .font(.footnote).foregroundStyle(Color.skin(.secondaryText))
                 }
+                .inkListRowSurface()
             }
             .appSettingsSurface()
             .background(
@@ -519,6 +525,7 @@ private struct LocalBackupRestoreReviewView: View {
                 }
                 .padding(.vertical, 2)
             } header: { Text("已选 \(preview.selectedNames.count) 项") }
+            .inkListRowSurface()
 
             if !preview.impacts.isEmpty {
                 Section {
@@ -533,10 +540,10 @@ private struct LocalBackupRestoreReviewView: View {
                     }
                 } header: { Text("恢复时的变化") }
                 footer: { Text("此处是预览，点击右上角「恢复」后才会写入本机数据。") }
+                .inkListRowSurface()
             }
         }
         .appSettingsSurface()
-        .tint(XiangseStyle.accent)
         .navigationTitle("确认恢复")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

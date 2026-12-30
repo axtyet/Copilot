@@ -8,6 +8,7 @@ export const KNOWN_RESULT_KINDS = [
   "toast",
   "inline",
   "dialog",
+  "pageModal",
   "qr",
   "preview",
   "review",

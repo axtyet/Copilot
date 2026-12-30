@@ -43,6 +43,9 @@ type Core struct {
 	// tunRelease drops this core's hold on the computer-wide enhanced
 	// mode mark (tunmark), while a box with a TUN inbound runs.
 	tunRelease func()
+	// oneWayStop removes the table for one-way TCP (oneway.go) that this
+	// core wrote, while a box runs.
+	oneWayStop func()
 	// pending is the box CheckRules built last, for Start (prepared).
 	pmu     sync.Mutex
 	pending *prepared
@@ -373,16 +376,26 @@ func (c *Core) startLocked(rest, same []byte, lims map[string]core.Limit) error 
 	// Last: listeners' speed limits wrap what the others hand on.
 	c.limits.setAll(lims)
 	b.Router().AppendTracker(checkAware{&limitTracker{limits: c.limits}})
+	// Before the box starts to capture.
+	oneWayStop := func() {}
+	if c.platform == nil {
+		oneWayStop = startOneWay(opts, c.lanRefusalLogf)
+	}
 	if err := b.Start(); err != nil {
 		_ = b.Close()
+		oneWayStop()
 		owner.Close()
 		cancel()
 		return fmt.Errorf("sing-box start: %w", err)
 	}
 	c.owner = owner
 	c.tunRelease, release = release, func() {}
+	c.oneWayStop = oneWayStop
 	c.box, c.cancel, c.ctrl, c.totals, c.closed, c.ctx, c.notes = b, cancel, controllerFrom(opts), totals, closed, ctx, notes
 	c.runConfig, c.runLimits = same, lims
+	if c.platform == nil {
+		startKeepHostDNS(ctx, opts)
+	}
 	return nil
 }
 
@@ -404,6 +417,10 @@ func (c *Core) stopLocked() error {
 	if c.tunRelease != nil {
 		c.tunRelease()
 		c.tunRelease = nil
+	}
+	if c.oneWayStop != nil {
+		c.oneWayStop()
+		c.oneWayStop = nil
 	}
 	c.owner = nil
 	c.box, c.cancel, c.ctrl, c.runConfig, c.runLimits = nil, nil, nil, nil, nil

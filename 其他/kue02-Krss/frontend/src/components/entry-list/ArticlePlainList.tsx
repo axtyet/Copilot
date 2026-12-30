@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { FeedAvatar } from "@/components/ui/feed-avatar";
+import { FeedIconBadges } from "@/components/feed/FeedIconBadges";
 import {
   ContextMenu,
   ContextMenuTrigger,
@@ -149,8 +149,9 @@ export function ArticlePlainListRow({
             className="shrink-0"
           >
             {feed ? (
-              <FeedAvatar
-                iconPath={feed.iconPath}
+              <FeedIconBadges
+                feed={feed}
+                placement="entry"
                 size={16}
                 className="shrink-0"
               />

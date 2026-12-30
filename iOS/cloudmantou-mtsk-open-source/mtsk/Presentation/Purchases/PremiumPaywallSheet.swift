@@ -22,6 +22,38 @@ struct PremiumFeatureBadge: View {
     }
 }
 
+/// 仅在指定 Pro 功能当前受限（开启内购校验且未解锁）时显示 `Pro` 徽章，随权益变化自动显隐。
+struct PremiumLockedBadge: View {
+    let feature: PremiumFeature
+    var isRequired: Bool = true
+    var gate: PremiumGate? = nil
+
+    init(_ feature: PremiumFeature, isRequired: Bool = true, gate: PremiumGate? = nil) {
+        self.feature = feature
+        self.isRequired = isRequired
+        self.gate = gate
+    }
+
+    @ViewBuilder
+    var body: some View {
+        if isRequired, let activeGate = gate ?? PremiumGate.current, activeGate.isEnforced {
+            ObservedBadge(entitlements: activeGate.entitlements, feature: feature)
+        }
+    }
+
+    private struct ObservedBadge: View {
+        @ObservedObject var entitlements: EntitlementStore
+        let feature: PremiumFeature
+
+        @ViewBuilder
+        var body: some View {
+            if !entitlements.isUnlocked(feature) {
+                PremiumFeatureBadge()
+            }
+        }
+    }
+}
+
 private struct PremiumPaywallSheetModifier: ViewModifier {
     @Binding var feature: PremiumFeature?
     let onUnlocked: ((PremiumFeature) -> Void)?

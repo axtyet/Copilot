@@ -202,7 +202,8 @@ struct HTTPTTSConcurrentSynthesisBaselineTests {
             profile: profile,
             secureStore: env.store,
             urlSession: env.urlSession,
-            cookieManager: env.cookieManager
+            cookieManager: env.cookieManager,
+            environment: .current
         )
     }
 
@@ -284,7 +285,8 @@ struct HTTPTTSConcurrentSynthesisBaselineTests {
             profile: Self.makeProfile(rule: rule),
             secureStore: env.store,
             urlSession: URLSession(configuration: configuration),
-            cookieManager: env.cookieManager
+            cookieManager: env.cookieManager,
+            environment: .current
         )
         let output = try await provider.synthesize(
             TTSSynthesisRequest(text: "重试", voice: "评书先生", speed: 1.0, format: .mp3)

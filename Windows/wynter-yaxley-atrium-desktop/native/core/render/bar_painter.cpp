@@ -758,7 +758,7 @@ void BarPainter::DrawContent(ID2D1DeviceContext2* d2d, const BarScene& scene, In
         const float h = std::max(design::kControlBadgeHeight * s, size * 0.44f);
         if (IDWriteTextFormat* f = Format(h * design::kTypeCaption / design::kControlBadgeHeight, DWRITE_FONT_WEIGHT_SEMI_BOLD)) {
             d2d->SetTransform(badge.transform);
-            kit::DrawCountBadge(d2d, dwrite_.get(), f, brush.get(), badge.icon, size, s, badge.count, badge.color, badge.opacity, badge.bounds);
+            kit::DrawCountBadge(d2d, dwrite_.get(), f, brush.get(), badge.icon, size, s, badge.count, badge.color, badge.opacity, badge.bounds, text_);
         }
     }
     d2d->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -799,17 +799,15 @@ void BarPainter::DrawContent(ID2D1DeviceContext2* d2d, const BarScene& scene, In
         }
         float lineT = timePx * 1.22f, lineD = datePx * 1.25f;
         float top = (clock.top + clock.bottom) / 2 - (lineT + lineD) / 2;
-        auto text = [&](const std::wstring& str, IDWriteTextFormat* f, float y0, float y1) {
-            if (!f)
-                return;
-            float o = std::max(1.0f, s * 0.6f);
-            brush->SetColor(halo);
-            DrawUiText(d2d, dwrite_.get(), str, f, D2D1::RectF(clock.left, y0 + o, clock.right, y1 + o), brush.get());
-            brush->SetColor(ink);
-            DrawUiText(d2d, dwrite_.get(), str, f, D2D1::RectF(clock.left, y0, clock.right, y1), brush.get());
-        };
-        text(time, Format(timePx, DWRITE_FONT_WEIGHT_SEMI_BOLD), top, top + lineT);
-        text(date, Format(datePx, DWRITE_FONT_WEIGHT_NORMAL), top + lineT, top + lineT + lineD);
+        auto* timeFormat = Format(timePx, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        auto* dateFormat = Format(datePx, DWRITE_FONT_WEIGHT_NORMAL);
+        const float o = std::max(1.0f, s * 0.6f);
+        const float mid = top + lineT, bottom = mid + lineD;
+        text_.Draw(d2d, dwrite_.get(), brush.get(),
+                   {{time, timeFormat, D2D1::RectF(clock.left, top + o, clock.right, mid + o), halo},
+                    {time, timeFormat, D2D1::RectF(clock.left, top, clock.right, mid), ink},
+                    {date, dateFormat, D2D1::RectF(clock.left, mid + o, clock.right, bottom + o), halo},
+                    {date, dateFormat, D2D1::RectF(clock.left, mid, clock.right, bottom), ink}});
         d2d->SetTransform(D2D1::Matrix3x2F::Identity());
     }
 }

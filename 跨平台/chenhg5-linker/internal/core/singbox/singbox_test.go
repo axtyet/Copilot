@@ -127,10 +127,10 @@ rule_sets:
   - {name: later, url: "https://example.com/later.list", format: list}
 groups:
   - {name: Proxy, type: select, proxies: [Auto, SS, VLESS, DIRECT, REJECT]}
-  - {name: Auto, type: url-test, proxies: [SS, VLESS, GRPC, TROJAN, HY2, TUIC, VMESS, XHTTP, XHTTP TLS, MIERU, MIERU UDP], interval: 10m, tolerance: 80}
+  - {name: Auto, type: url-test, proxies: [SS, VLESS, GRPC, TROJAN, HY2, TUIC, VMESS, XHTTP, XHTTP TLS, MIERU, MIERU UDP], url: "http://own.example/generate_204", interval: 10m, tolerance: 80}
   - {name: Backup, type: fallback, proxies: [SOCKS, HTTP], interval: 1h, timeout: 3000}
   - {name: Tunnels, type: url-test, proxies: [DNSTT, DNSTT SSH, DNSTT DoT]}
-  - {name: Smart, type: smart, proxies: [SOCKS, HTTP], interval: 1h, timeout: 3000}
+  - {name: Smart, type: smart, proxies: [SOCKS, HTTP], url: "http://own.example/generate_204", interval: 1h, timeout: 3000}
   - {name: Everything, type: url-test, include_all: true}
   - {name: Fastest, type: select, include_all: true, pick: speed}
   - {name: "App: Slack", type: select, include_all: true, proxies: [DIRECT, Proxy, Fastest, Auto all, Auto JP]}

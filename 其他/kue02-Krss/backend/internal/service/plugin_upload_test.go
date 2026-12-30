@@ -85,14 +85,22 @@ func TestInstallPackage_InstallsZipAndStaysDisabled(t *testing.T) {
 	require.Contains(t, string(manifest), `"hello-pack"`)
 }
 
-func TestInstallPackage_RejectsUnknownPermissionWord(t *testing.T) {
+func TestInstallPackage_AllowsUnknownPermissionWord(t *testing.T) {
 	svc, _, _ := newUploadTestService(t, t.TempDir())
 	payload := buildPluginZip(t, map[string]string{
 		"plugin.json": `{"id":"odd-pack","name":"怪词","version":"0.1.0","transport":"http","entrypoint":"./odd-pack","permissions":["feeds:read","comments.read"]}`,
 		"odd-pack":    "#!/bin/sh\n",
 	})
-	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "odd.zip", bytes.NewReader(payload), int64(len(payload)), true)
-	require.ErrorIs(t, err, service.ErrPluginPackageInvalid, "manifest 里的未知权限词必须拒收")
+	items, err := svc.(packageInstaller).InstallPackage(context.Background(), "odd.zip", bytes.NewReader(payload), int64(len(payload)), true)
+	require.NoError(t, err, "未知权限词只应标为未授权，不能拒装整包")
+	var found *plugin.CatalogItem
+	for i := range items {
+		if items[i].ID == "odd-pack" {
+			found = &items[i]
+		}
+	}
+	require.NotNil(t, found)
+	require.False(t, found.Enabled)
 
 	// 内部词 settings 仍放行（插件读写自身设置用），已装/上传不拦。
 	okPayload := buildPluginZip(t, map[string]string{
@@ -103,14 +111,60 @@ func TestInstallPackage_RejectsUnknownPermissionWord(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestInstallPackage_RejectsUnknownManifestIcon(t *testing.T) {
-	svc, _, _ := newUploadTestService(t, t.TempDir())
-	payload := buildPluginZip(t, map[string]string{
-		"plugin.json":   `{"id":"bad-icon-pack","name":"怪图标","version":"0.1.0","transport":"http","entrypoint":"./bad-icon-pack","icon":"not-a-brand-icon"}`,
-		"bad-icon-pack": "#!/bin/sh\n",
+func TestInstallPackage_IconAssetResolution(t *testing.T) {
+	pluginsDir := t.TempDir()
+	svc, _, _ := newUploadTestService(t, pluginsDir)
+
+	// 只有旧式图标名、没有包内图标文件：照常安装，图标留空（前端统一默认图标）。
+	nameOnly := buildPluginZip(t, map[string]string{
+		"plugin.json":    `{"id":"name-icon-pack","name":"旧图标名","version":"0.1.0","transport":"http","entrypoint":"./name-icon-pack","icon":"not-a-brand-icon"}`,
+		"name-icon-pack": "#!/bin/sh\n",
 	})
-	_, err := svc.(packageInstaller).InstallPackage(context.Background(), "bad-icon.zip", bytes.NewReader(payload), int64(len(payload)), true)
-	require.ErrorIs(t, err, service.ErrPluginPackageInvalid, "manifest 里的未知图标名必须拒收")
+	items, err := svc.(packageInstaller).InstallPackage(context.Background(), "name-icon.zip", bytes.NewReader(nameOnly), int64(len(nameOnly)), true)
+	require.NoError(t, err, "未知图标名不再拒装")
+	found := findCatalogItem(items, "name-icon-pack")
+	require.NotNil(t, found)
+	require.Empty(t, found.Icon, "没有包内图标文件时 icon 为空，由前端统一默认图标")
+
+	// 插件包内自带 icon.svg：安装后解析成公开图标地址，并能取到真实文件。
+	withIcon := buildPluginZip(t, map[string]string{
+		"plugin.json":     `{"id":"asset-icon-pack","name":"自带图标","version":"0.1.0","transport":"http","entrypoint":"./asset-icon-pack","icon":"icon.svg"}`,
+		"asset-icon-pack": "#!/bin/sh\n",
+		"icon.svg":        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>`,
+	})
+	items, err = svc.(packageInstaller).InstallPackage(context.Background(), "asset-icon.zip", bytes.NewReader(withIcon), int64(len(withIcon)), true)
+	require.NoError(t, err)
+	found = findCatalogItem(items, "asset-icon-pack")
+	require.NotNil(t, found)
+	require.Equal(t, "/api/plugin-icons/asset-icon-pack", found.Icon)
+	iconFile, err := svc.(interface {
+		PluginIconFile(string) (string, error)
+	}).PluginIconFile("asset-icon-pack")
+	require.NoError(t, err)
+	require.FileExists(t, iconFile)
+	raw, err := os.ReadFile(iconFile)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), "<svg")
+
+	// 越界路径不会解析成图标，但也不拒装。
+	traversal := buildPluginZip(t, map[string]string{
+		"plugin.json":      `{"id":"escape-icon-pack","name":"越界图标","version":"0.1.0","transport":"http","entrypoint":"./escape-icon-pack","icon":"../x.svg"}`,
+		"escape-icon-pack": "#!/bin/sh\n",
+	})
+	items, err = svc.(packageInstaller).InstallPackage(context.Background(), "escape-icon.zip", bytes.NewReader(traversal), int64(len(traversal)), true)
+	require.NoError(t, err)
+	found = findCatalogItem(items, "escape-icon-pack")
+	require.NotNil(t, found)
+	require.Empty(t, found.Icon)
+}
+
+func findCatalogItem(items []plugin.CatalogItem, id string) *plugin.CatalogItem {
+	for i := range items {
+		if items[i].ID == id {
+			return &items[i]
+		}
+	}
+	return nil
 }
 
 func TestInstallPackage_RejectsIncompatibleHostVersion(t *testing.T) {

@@ -28,6 +28,8 @@ export interface ProjectItem {
     imageSrc: string;
     /* krss: 条目来源图标（对上游的扩展，见文末说明） */
     iconSrc?: string;
+    /* krss: 来源图标插槽（角标组件等自定义节点；优先于 iconSrc） */
+    iconNode?: ReactNode;
     /* 29-3：该条目的全部图片；为空/缺省时退回 imageSrc（单图行为与原来一致） */
     imageSrcs?: string[];
 }
@@ -416,9 +418,9 @@ export function HoverImg({ projects = defaultProjects, className, isContained = 
                     <div className="hover-img-project" key={index}>
                         {/* krss: 标题前加来源图标（上游只有 h2 + p） */}
                         <h2>
-                            {project.iconSrc ? (
+                            {project.iconNode ?? (project.iconSrc ? (
                                 <AuthedImage className="hover-img-icon" src={project.iconSrc} alt="" loading="lazy" />
-                            ) : null}
+                            ) : null)}
                             <span className="hover-img-title">{project.title}</span>
                         </h2>
                         <p>{project.label}</p>

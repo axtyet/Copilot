@@ -312,6 +312,29 @@ describe("出向：Krss 作为 MCP 服务器（设置 → 数据控制）", () =
     );
   });
 
+  it("展开后按「服务状态 / 接入与令牌 / 客户端配置」三组组织，控件可读", async () => {
+    render(<MCPOutboundSection />);
+    await expandSection();
+    await screen.findByText("/mcp");
+
+    expect(screen.getByText("data_control.mcp_group_service")).toBeTruthy();
+    expect(screen.getByText("data_control.mcp_group_access")).toBeTruthy();
+    expect(screen.getByText("data_control.mcp_group_client")).toBeTruthy();
+    expect(screen.getByText("data_control.mcp_client_config_copy")).toBeTruthy();
+  });
+
+  it("加载失败可点重试重新拉取状态", async () => {
+    mocks.getMCPOutbound.mockRejectedValueOnce(new Error("boom-outbound"));
+    render(<MCPOutboundSection />);
+    await screen.findByText("data_control.mcp_outbound_summary_error");
+    await expandSection();
+    expect(await screen.findByText("boom-outbound")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("actions.retry"));
+    await waitFor(() => expect(mocks.getMCPOutbound).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("/mcp")).toBeTruthy();
+  });
+
   it("对外访问地址：库里有值时示例优先用它，不用浏览器地址", async () => {
     mocks.getMCPOutbound.mockResolvedValue(
       status({ baseUrl: "http://192.0.2.1:8082" }),

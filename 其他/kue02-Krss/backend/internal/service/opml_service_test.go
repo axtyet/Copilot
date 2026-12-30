@@ -453,8 +453,12 @@ func (s *iconServiceStub) FetchAndSaveIcon(ctx context.Context, feedImageURL, si
 }
 
 // FetchAndSaveIconForFeed / EnsureIconForFeed：14 批新增的接口方法（按来源取代理那条），stub 里不需要真抓。
-func (s *iconServiceStub) FetchAndSaveIconForFeed(ctx context.Context, feedID int64, feedImageURL, siteURL string) (string, error) {
-	return "", nil
+func (s *iconServiceStub) FetchAndSaveIconForFeed(ctx context.Context, feedID int64, feedImageURL, siteURL string) (string, string, error) {
+	return "", "", nil
+}
+
+func (s *iconServiceStub) RefreshProviderIcons(ctx context.Context) error {
+	return nil
 }
 
 func (s *iconServiceStub) EnsureIconForFeed(ctx context.Context, feedID int64, iconPath, siteURL string) error {
@@ -506,11 +510,15 @@ func strPtr(value string) *string {
 
 // Ensure we satisfy the io.Reader interface import when not used in build tags.
 
-func (s *feedServiceStub) UpdateAIOverrides(ctx context.Context, id int64, autoTranslate, autoSummary, readerMode, isR18, qualityAutoScore service.TriStateBool) (model.Feed, error) {
+func (s *feedServiceStub) UpdateAIOverrides(ctx context.Context, id int64, autoTranslate, autoSummary service.TriStateBool, articleMode service.TriStateString, isR18, qualityAutoScore service.TriStateBool) (model.Feed, error) {
 	return model.Feed{}, nil
 }
 
 // UpdateProxyOverride 14 批新增的接口方法：stub 里不需要真的写库。
 func (s *feedServiceStub) UpdateProxyOverride(ctx context.Context, id int64, update service.ProxyOverrideUpdate) (model.Feed, error) {
 	return model.Feed{ID: id}, nil
+}
+
+func (s *feedServiceStub) UpdateIconBadgeOverrides(context.Context, int64, *model.FeedIconBadgeOverrides) (model.Feed, error) {
+	return model.Feed{}, nil
 }

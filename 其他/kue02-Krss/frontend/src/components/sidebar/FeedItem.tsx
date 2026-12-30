@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/tooltip";
 import { ErrorIcon } from "@/components/ui/icons";
 import { FeedContextMenuItems } from "@/components/feed/FeedContextMenuItems";
-import { FeedIconWithSyncSourceBadge } from "@/components/feed/FeedIconWithSyncSourceBadge";
+import { FeedIconBadges } from "@/components/feed/FeedIconBadges";
 import { ContentTypeBadge } from "@/components/ui/content-type-badge";
 import { ListBox, Label, Description } from "@heroui/react";
 import { useContextMenu } from "@/hooks/useContextMenu";
@@ -22,7 +22,8 @@ import { resolveFeedSiteUrl } from "@/lib/feed-site";
 import { describeRefreshError } from "@/lib/refresh-error";
 import { useUISettingKey } from "@/hooks/useUISettings";
 import { feedItemStyles, sidebarItemIconStyles, feedIconImageStyles } from "./styles";
-import type { ContentType, Feed, Folder } from "@/types/api";
+import { resolveFeedBadgeSettings, coversPlacement, FEED_BADGE_KEY_VIEW } from "@/lib/feed-badges";
+import type { ContentType, Feed, FeedIconBadgeOverrides, Folder } from "@/types/api";
 import type { FeedSyncSource } from "@/types/api";
 import { useSidebarDndOptional } from "./sidebar-dnd";
 
@@ -41,6 +42,14 @@ interface FeedItemProps {
    */
   asListBoxItem?: boolean;
   iconPath?: string;
+  /** 订阅图标右下角小徽标（插件提供的作者/项目头像） */
+  iconBadgePath?: string;
+  /** 插件通用徽标键（`<pluginId>:<badgeId>`） */
+  pluginBadges?: string[];
+  /** 动态徽标状态（排序 / 消费用） */
+  badgeStates?: Feed["badgeStates"];
+  /** 订阅级图标角标覆盖 */
+  iconBadgeOverrides?: FeedIconBadgeOverrides | null;
   unreadCount?: number;
   isActive?: boolean;
   errorMessage?: string;
@@ -105,6 +114,10 @@ export function FeedItem({
   siteUrl,
   asListBoxItem = false,
   iconPath,
+  iconBadgePath,
+  pluginBadges,
+  badgeStates,
+  iconBadgeOverrides,
   unreadCount,
   isActive = false,
   errorMessage,
@@ -138,6 +151,22 @@ export function FeedItem({
       return null;
     }
   }, [feedAppearance, siteUrlResolved]);
+  // 图标角标：推荐视图的视图角标收进头像右下角后，名称旁不再显示文字药丸；
+  // 关闭角标 / 仅条目显示 / 隐藏视图徽标时，恢复原来的文字药丸（现状不变）。
+  const badgesEnabled = useUISettingKey("feedIconBadges");
+  const badgesScope = useUISettingKey("feedIconBadgeScope");
+  const badgesHidden = useUISettingKey("feedIconBadgeHidden");
+  const badgeSettings = resolveFeedBadgeSettings(iconBadgeOverrides, {
+    enabled: badgesEnabled,
+    scope: badgesScope,
+    hidden: badgesHidden ?? [],
+  });
+  const showViewBadgeInStack =
+    showTypeBadge &&
+    Boolean(contentType) &&
+    badgeSettings.enabled &&
+    coversPlacement(badgeSettings.scope, "sidebar") &&
+    badgeSettings.isVisible(FEED_BADGE_KEY_VIEW);
   const hasError = !!errorMessage;
   // 51 批 2：RSSHub 失败分类的错误串翻译成人话（其余原样）
   const errorTooltip = useMemo(
@@ -194,9 +223,18 @@ export function FeedItem({
               hasError && "text-red-500 dark:text-red-400",
             )}
           >
-            <FeedIconWithSyncSourceBadge
+            <FeedIconBadges
+              feedId={feedId}
+              badgeStates={badgeStates}
               iconPath={iconPath}
               syncSource={syncSource}
+              iconBadgePath={iconBadgePath}
+              pluginBadges={pluginBadges}
+              overrides={iconBadgeOverrides}
+              contentType={contentType}
+              showViewBadge={showViewBadgeInStack}
+              placement="sidebar"
+              size={16}
               className={sidebarItemIconStyles}
               imageClassName={feedIconImageStyles}
               placeholderClassName="size-4 text-muted-foreground"
@@ -255,7 +293,7 @@ export function FeedItem({
           {(showTypeBadge ||
             (unreadCount !== undefined && unreadCount > 0)) && (
             <span className="flex shrink-0 items-center gap-1.5">
-              {showTypeBadge && contentType && (
+              {showTypeBadge && contentType && !showViewBadgeInStack && (
                 <ContentTypeBadge type={contentType} />
               )}
               {unreadCount !== undefined && unreadCount > 0 && (
@@ -379,9 +417,18 @@ export function FeedItem({
               hasError && "text-red-500 dark:text-red-400",
             )}
           >
-            <FeedIconWithSyncSourceBadge
+            <FeedIconBadges
+              feedId={feedId}
+              badgeStates={badgeStates}
               iconPath={iconPath}
               syncSource={syncSource}
+              iconBadgePath={iconBadgePath}
+              pluginBadges={pluginBadges}
+              overrides={iconBadgeOverrides}
+              contentType={contentType}
+              showViewBadge={showViewBadgeInStack}
+              placement="sidebar"
+              size={16}
               className={sidebarItemIconStyles}
               imageClassName={feedIconImageStyles}
               placeholderClassName="size-4 text-muted-foreground"

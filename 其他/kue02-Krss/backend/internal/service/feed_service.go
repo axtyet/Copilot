@@ -64,10 +64,12 @@ type FeedService interface {
 	// feed 不存在返回 ErrNotFound。
 	GetStats(ctx context.Context, id int64) (FeedStats, error)
 	// UpdateAIOverrides 单独设置某个订阅的自动翻译/自动摘要/正文打开方式/质量打分/R18。
-	// 每个字段都是 TriStateBool：不修改（保持原值）/ 清空覆盖（跟随全局）/ 写入具体值。
-	UpdateAIOverrides(ctx context.Context, id int64, autoTranslate, autoSummary, readerMode, isR18, qualityAutoScore TriStateBool) (model.Feed, error)
+	// 布尔字段是 TriStateBool，正文打开方式是 TriStateString：不修改 / 清空覆盖（跟随全局）/ 写入具体值。
+	UpdateAIOverrides(ctx context.Context, id int64, autoTranslate, autoSummary TriStateBool, articleMode TriStateString, isR18, qualityAutoScore TriStateBool) (model.Feed, error)
 	// UpdateProxyOverride 单独设置某个订阅的代理覆盖（迁移 26）：跟随上级 / 走代理 / 直连
 	UpdateProxyOverride(ctx context.Context, id int64, update ProxyOverrideUpdate) (model.Feed, error)
+	// UpdateIconBadgeOverrides 单独设置某个订阅的订阅图标角标覆盖（迁移 91）：nil = 清除覆盖、全部跟随全局。
+	UpdateIconBadgeOverrides(ctx context.Context, id int64, overrides *model.FeedIconBadgeOverrides) (model.Feed, error)
 	// UpdateMCPConfig 改 MCP 订阅的取数配置（16-14 编辑模式）：连接/工具-资源/参数/映射/分页/标题/文件夹。
 	// 只允许 source_type='mcp' 的源；不立刻重拉（向导里预览门禁已经验过），下次刷新按新配置取。
 	UpdateMCPConfig(ctx context.Context, id int64, input MCPFeedAddInput) (model.Feed, error)
@@ -118,6 +120,21 @@ func SetTriState(v bool) TriStateBool { return TriStateBool{Set: true, Value: &v
 
 // ClearTriState 表示「清空覆盖 = 跟随全局」。
 func ClearTriState() TriStateBool { return TriStateBool{Set: true, Value: nil} }
+
+// TriStateString 是字符串枚举版三态：不修改 / 清空覆盖（跟随全局）/ 写入具体值。
+type TriStateString struct {
+	Set   bool
+	Value *string
+}
+
+// KeepTriStateString 表示「不修改」。
+func KeepTriStateString() TriStateString { return TriStateString{} }
+
+// SetTriStateString 表示「写入具体值」。
+func SetTriStateString(v string) TriStateString { return TriStateString{Set: true, Value: &v} }
+
+// ClearTriStateString 表示「清空覆盖 = 跟随全局」。
+func ClearTriStateString() TriStateString { return TriStateString{Set: true, Value: nil} }
 
 // MCPFeedAddInput 新建 MCP 订阅的入参（建源向导最后一步传进来的那份配置）。
 // UpdateMCPConfig 复用它（忽略 FeedType）：编辑模式回填的连接/工具-资源/参数/映射/分页/标题/文件夹。
@@ -277,7 +294,12 @@ func (s *feedService) Add(ctx context.Context, feedURL string, folderID *int64, 
 			ErrorMessage: &errMsg,
 			IsR18:        isR18,
 		}
-		return s.feeds.Create(ctx, feed)
+		created, err := s.feeds.Create(ctx, feed)
+		if err != nil {
+			return model.Feed{}, err
+		}
+		publishFeedEvent(plugin.EventFeedCreated, created)
+		return created, nil
 	}
 
 	finalTitle := strings.TrimSpace(titleOverride)
@@ -308,6 +330,8 @@ func (s *feedService) Add(ctx context.Context, feedURL string, folderID *int64, 
 	}
 
 	logger.Info("feed created", "module", "service", "action", "create", "resource", "feed", "result", "ok", "feed_id", created.ID, "feed_title", created.Title, "host", network.ExtractHost(created.URL))
+	// 先发 feed.created 再发首批条目的 entry.created，保证订阅者收到条目事件时已知道这个订阅。
+	publishFeedEvent(plugin.EventFeedCreated, created)
 
 	// 异步补图标：不阻塞新增订阅的返回；稍后由图标队列下载并回填 icon_path。
 	if s.icons != nil {
@@ -340,6 +364,7 @@ func (s *feedService) Add(ctx context.Context, feedURL string, folderID *int64, 
 			continue
 		}
 		newEntries = append(newEntries, entry)
+		PluginEventBusFn().Publish(plugin.EventEntryCreated, plugin.EventEntryCreatedPayload{Feed: sanitizeFeedForEvent(created), Entry: entry})
 	}
 
 	// 规则引擎挂在入库之后：新订阅的第一批条目也要过一遍
@@ -431,6 +456,8 @@ func (s *feedService) AddMCP(ctx context.Context, input MCPFeedAddInput) (model.
 	}
 	logger.Info("mcp feed created", "module", "service", "action", "create", "resource", "feed", "result", "ok",
 		"feed_id", created.ID, "feed_title", created.Title, "mcp_server_id", config.ServerID.Int64(), "kind", config.Kind)
+	// 先发 feed.created 再发首批条目事件。
+	publishFeedEvent(plugin.EventFeedCreated, created)
 
 	// 首批条目：立刻拉一次（这条路径与刷新路径共用 MCPService.FetchFeedItems）。
 	// 取数失败不吞：写进该源的 error_message（界面行内红字），订阅行照样建出来。
@@ -462,6 +489,7 @@ func (s *feedService) AddMCP(ctx context.Context, input MCPFeedAddInput) (model.
 			continue
 		}
 		newEntries = append(newEntries, entry)
+		PluginEventBusFn().Publish(plugin.EventEntryCreated, plugin.EventEntryCreatedPayload{Feed: sanitizeFeedForEvent(created), Entry: entry})
 	}
 
 	// 规则引擎挂在入库之后（与 Add 同一处）：MCP 订阅的第一批条目也要过一遍
@@ -559,6 +587,7 @@ func (s *feedService) AddWithoutFetch(ctx context.Context, feedURL string, folde
 	}
 
 	logger.Info("feed created without fetch", "module", "service", "action", "create", "resource", "feed", "result", "ok", "feed_id", created.ID, "feed_title", created.Title, "host", network.ExtractHost(created.URL))
+	publishFeedEvent(plugin.EventFeedCreated, created)
 	return created, true, nil
 }
 
@@ -643,6 +672,7 @@ func (s *feedService) addManagedFeed(ctx context.Context, trimmedURL string, fol
 		return model.Feed{}, err
 	}
 	logger.Info("managed feed created", "module", "service", "action", "create", "resource", "feed", "result", "ok", "feed_id", created.ID, "feed_title", created.Title, "plugin_id", remote.PluginID)
+	publishFeedEvent(plugin.EventFeedCreated, created)
 	return created, nil
 }
 
@@ -883,7 +913,11 @@ func (s *feedService) updateManagedFeed(ctx context.Context, feed model.Feed, in
 			return model.Feed{}, err
 		}
 	}
-	return s.feeds.GetByID(ctx, feed.ID)
+	saved, err := s.feeds.GetByID(ctx, feed.ID)
+	if err == nil {
+		publishFeedEvent(plugin.EventFeedUpdated, saved)
+	}
+	return saved, err
 }
 
 // updateManagedFeedLocalOnly 插件不可用时只允许更新本地字段；远端字段有变更则明确拒绝，避免半写。
@@ -914,7 +948,11 @@ func (s *feedService) updateManagedFeedLocalOnly(ctx context.Context, feed model
 			return model.Feed{}, err
 		}
 	}
-	return s.feeds.GetByID(ctx, feed.ID)
+	saved, err := s.feeds.GetByID(ctx, feed.ID)
+	if err == nil {
+		publishFeedEvent(plugin.EventFeedUpdated, saved)
+	}
+	return saved, err
 }
 
 // resolveManagedFolderID 按远端分类名解析本地顶层文件夹；不存在则按 article 建一个。
@@ -1029,6 +1067,7 @@ func (s *feedService) Update(ctx context.Context, id int64, title string, folder
 		updated.SortOrder = int(*sortOrder)
 	}
 	logger.Info("feed updated", "module", "service", "action", "update", "resource", "feed", "result", "ok", "feed_id", updated.ID, "feed_title", updated.Title)
+	publishFeedEvent(plugin.EventFeedUpdated, updated)
 	return updated, nil
 }
 
@@ -1095,6 +1134,7 @@ func (s *feedService) MoveToFolder(ctx context.Context, id int64, folderID *int6
 			return model.Feed{}, err
 		}
 		logger.Info("managed feed moved", "module", "service", "action", "move", "resource", "feed", "result", "ok", "feed_id", updated.ID, "folder_id", targetID)
+		publishFeedEvent(plugin.EventFeedUpdated, updated)
 		return updated, nil
 	}
 
@@ -1109,6 +1149,7 @@ func (s *feedService) MoveToFolder(ctx context.Context, id int64, folderID *int6
 		return model.Feed{}, err
 	}
 	logger.Info("feed moved", "module", "service", "action", "move", "resource", "feed", "result", "ok", "feed_id", updated.ID, "folder_id", folderID)
+	publishFeedEvent(plugin.EventFeedUpdated, updated)
 	return updated, nil
 }
 
@@ -1168,6 +1209,25 @@ func (s *feedService) UpdateProxyOverride(ctx context.Context, id int64, update 
 	feed.ProxyConfig = cfg
 	// 只记「档位 + 有没有单独指定」：地址与密码一律不进日志
 	logger.Info("feed proxy override updated", "module", "service", "action", "update", "resource", "proxy", "result", "ok", "feed_id", id, "mode", ProxyModeToString(mode), "custom_config", cfg.Usable())
+	publishFeedEvent(plugin.EventFeedUpdated, feed)
+	return feed, nil
+}
+
+// UpdateIconBadgeOverrides 写订阅级「订阅图标角标」覆盖（迁移 91）；只写本地列，不触发远端同步/重抓。
+func (s *feedService) UpdateIconBadgeOverrides(ctx context.Context, id int64, overrides *model.FeedIconBadgeOverrides) (model.Feed, error) {
+	feed, err := s.feeds.GetByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return model.Feed{}, ErrNotFound
+		}
+		return model.Feed{}, fmt.Errorf("get feed: %w", err)
+	}
+	normalized := overrides.Normalize()
+	if err := s.feeds.UpdateIconBadgeOverrides(ctx, id, normalized); err != nil {
+		logger.Error("feed icon badge overrides update failed", "module", "service", "action", "update", "resource", "feed_badge_overrides", "result", "failed", "feed_id", id, "error", err)
+		return model.Feed{}, err
+	}
+	feed.IconBadgeOverrides = normalized
 	return feed, nil
 }
 
@@ -1235,13 +1295,14 @@ func (s *feedService) UpdateMCPConfig(ctx context.Context, id int64, input MCPFe
 	}
 	logger.Info("mcp feed config updated", "module", "service", "action", "update", "resource", "feed", "result", "ok",
 		"feed_id", updated.ID, "mcp_server_id", config.ServerID.Int64(), "kind", config.Kind)
+	publishFeedEvent(plugin.EventFeedUpdated, updated)
 	return updated, nil
 }
 
 // UpdateAIOverrides 覆盖单个订阅的自动翻译/自动摘要/正文打开方式/质量打分/R18 标记。
-// 每个字段都是 TriStateBool：不修改（保持原值）/ 清空覆盖（跟随全局）/ 写入具体值。
-// readerMode: true=阅读模式，false=原文。
-func (s *feedService) UpdateAIOverrides(ctx context.Context, id int64, autoTranslate, autoSummary, readerMode, isR18, qualityAutoScore TriStateBool) (model.Feed, error) {
+// 每个字段都是三态：不修改（保持原值）/ 清空覆盖（跟随全局）/ 写入具体值。
+// articleMode: reader=阅读模式，rss=显示原文，site=原文网站；同时同步旧 reader_mode 列。
+func (s *feedService) UpdateAIOverrides(ctx context.Context, id int64, autoTranslate, autoSummary TriStateBool, articleMode TriStateString, isR18, qualityAutoScore TriStateBool) (model.Feed, error) {
 	feed, err := s.feeds.GetByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1256,8 +1317,19 @@ func (s *feedService) UpdateAIOverrides(ctx context.Context, id int64, autoTrans
 	if autoSummary.Set {
 		feed.AutoSummary = autoSummary.Value
 	}
-	if readerMode.Set {
-		feed.ReaderMode = readerMode.Value
+	if articleMode.Set {
+		if articleMode.Value == nil {
+			feed.ArticleMode = nil
+			feed.ReaderMode = nil
+		} else {
+			mode := strings.TrimSpace(*articleMode.Value)
+			if !model.IsValidArticleMode(mode) {
+				return model.Feed{}, ErrInvalid
+			}
+			feed.ArticleMode = &mode
+			legacy := mode == model.ArticleModeReader
+			feed.ReaderMode = &legacy
+		}
 	}
 	if isR18.Set && isR18.Value != nil {
 		feed.IsR18 = *isR18.Value
@@ -1272,6 +1344,7 @@ func (s *feedService) UpdateAIOverrides(ctx context.Context, id int64, autoTrans
 		return model.Feed{}, err
 	}
 	logger.Info("feed ai overrides updated", "module", "service", "action", "update", "resource", "feed", "result", "ok", "feed_id", updated.ID)
+	publishFeedEvent(plugin.EventFeedUpdated, updated)
 	return updated, nil
 }
 
@@ -1322,6 +1395,7 @@ func (s *feedService) UpdateURL(ctx context.Context, id int64, feedURL string) (
 			return model.Feed{}, err
 		}
 		logger.Info("managed feed url updated", "module", "service", "action", "update", "resource", "feed", "result", "ok", "feed_id", updated.ID)
+		publishFeedEvent(plugin.EventFeedUpdated, updated)
 		return updated, nil
 	}
 	if feed.URL == trimmed {
@@ -1345,6 +1419,7 @@ func (s *feedService) UpdateURL(ctx context.Context, id int64, feedURL string) (
 		return model.Feed{}, err
 	}
 	logger.Info("feed url updated", "module", "service", "action", "update", "resource", "feed", "result", "ok", "feed_id", updated.ID)
+	publishFeedEvent(plugin.EventFeedUpdated, updated)
 	return updated, nil
 }
 
@@ -1390,12 +1465,14 @@ func (s *feedService) Delete(ctx context.Context, id int64) error {
 	}
 	// P4-1 级联：订阅删除连带级联删掉的条目，其条目级插件数据一并清掉（best-effort）。
 	s.cleanupOrphanPluginData(ctx)
+	publishFeedEvent(plugin.EventFeedDeleted, feed)
 	logger.Info("feed deleted", "module", "service", "action", "delete", "resource", "feed", "result", "ok", "feed_id", id)
 	return nil
 }
 
 func (s *feedService) UpdateType(ctx context.Context, id int64, feedType string) error {
-	if _, err := s.feeds.GetByID(ctx, id); err != nil {
+	feed, err := s.feeds.GetByID(ctx, id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -1405,6 +1482,8 @@ func (s *feedService) UpdateType(ctx context.Context, id int64, feedType string)
 		logger.Error("feed update type failed", "module", "service", "action", "update", "resource", "feed", "result", "failed", "feed_id", id, "type", feedType, "error", err)
 		return err
 	}
+	feed.Type = feedType
+	publishFeedEvent(plugin.EventFeedUpdated, feed)
 	logger.Info("feed type updated", "module", "service", "action", "update", "resource", "feed", "result", "ok", "feed_id", id, "type", feedType)
 	return nil
 }
@@ -1457,6 +1536,16 @@ func (s *feedService) DeleteBatch(ctx context.Context, ids []int64) error {
 	}
 	// P4-1 级联：批量删除连带级联删掉的条目，其条目级插件数据一并清掉（best-effort）。
 	s.cleanupOrphanPluginData(ctx)
+	// 只对本地确实删掉的订阅投递 feed.deleted（远端删除失败而保留的那条不算）。
+	deletedIDs := make(map[int64]bool, len(localIDs))
+	for _, id := range localIDs {
+		deletedIDs[id] = true
+	}
+	for _, feed := range feeds {
+		if deletedIDs[feed.ID] {
+			publishFeedEvent(plugin.EventFeedDeleted, feed)
+		}
+	}
 	logger.Info("feed batch deleted", "module", "service", "action", "delete", "resource", "feed", "result", "ok", "count", len(localIDs))
 	return firstRemoteErr
 }
@@ -1710,6 +1799,25 @@ func hasDynamicTime(items []*gofeed.Item) bool {
 	return firstTime != nil
 }
 
+// sanitizeEntryLink 只保留带 host 的 http/https 链接：订阅源可能塞入 javascript:/data: 等危险 scheme，
+// 而条目链接会被「原文网站」直接挂进 iframe、也会被外链按钮/新窗口打开。
+func sanitizeEntryLink(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return trimmed
+	default:
+		return ""
+	}
+}
+
 func itemToEntry(feedID int64, item *gofeed.Item, ignoreDynamicTime bool) model.Entry {
 	entry := model.Entry{
 		FeedID: feedID,
@@ -1721,9 +1829,7 @@ func itemToEntry(feedID int64, item *gofeed.Item, ignoreDynamicTime bool) model.
 		entry.Title = &title
 	}
 
-	var link string
-	if item.Link != "" {
-		link = strings.TrimSpace(item.Link)
+	if link := sanitizeEntryLink(item.Link); link != "" {
 		entry.URL = &link
 	}
 
@@ -1734,7 +1840,9 @@ func itemToEntry(feedID int64, item *gofeed.Item, ignoreDynamicTime bool) model.
 		entry.EnclosureURL = audioURL
 		entry.EnclosureType = audioType
 		if entry.URL == nil || *entry.URL == "" {
-			entry.URL = audioURL
+			if safeAudioURL := sanitizeEntryLink(*audioURL); safeAudioURL != "" {
+				entry.URL = &safeAudioURL
+			}
 		}
 	}
 	entry.DurationSeconds = extractDurationSeconds(item)
@@ -2266,7 +2374,8 @@ func (s *feedService) MergeInto(ctx context.Context, sourceID, targetID int64) (
 	s.cleanupOrphanPluginData(ctx)
 
 	// 来源有分类、目标没有 → 把分类补过去（目标已有分类就不动，以保留的那条为准）
-	if target.FolderID == nil && source.FolderID != nil {
+	carriedOver := target.FolderID == nil && source.FolderID != nil
+	if carriedOver {
 		target.FolderID = source.FolderID
 		if _, err := s.feeds.Update(ctx, target); err != nil {
 			return FeedMergeResult{}, fmt.Errorf("carry over folder: %w", err)
@@ -2275,6 +2384,11 @@ func (s *feedService) MergeInto(ctx context.Context, sourceID, targetID int64) (
 
 	if err := s.feeds.Delete(ctx, source.ID); err != nil {
 		return FeedMergeResult{}, fmt.Errorf("delete merged feed: %w", err)
+	}
+	publishFeedEvent(plugin.EventFeedDeleted, source)
+	if carriedOver {
+		// 只在目标确实补过分类时发 feed.updated，载荷用已更新的内存快照，不再多查一次库。
+		publishFeedEvent(plugin.EventFeedUpdated, target)
 	}
 
 	logger.Info("feed merged", "module=service", "action=merge", "resource=feed", "result=ok",

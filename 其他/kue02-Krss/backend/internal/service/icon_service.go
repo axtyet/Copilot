@@ -55,8 +55,9 @@ type IconService interface {
 	// FetchAndSaveIcon downloads and saves the icon locally
 	// Returns relative path like "example.com.ico" or "example.com.png" based on domain and detected format
 	FetchAndSaveIcon(ctx context.Context, feedImageURL, siteURL string) (string, error)
-	// FetchAndSaveIconForFeed 同上，但按这条订阅生效的代理出网（订阅 → 文件夹父级链 → 全局）
-	FetchAndSaveIconForFeed(ctx context.Context, feedID int64, feedImageURL, siteURL string) (string, error)
+	// FetchAndSaveIconForFeed 同上，但按这条订阅生效的代理出网（订阅 → 文件夹父级链 → 全局）。
+	// 返回 (主图标文件名, 小徽标文件名, error)；徽标为空串表示没有小徽标。
+	FetchAndSaveIconForFeed(ctx context.Context, feedID int64, feedImageURL, siteURL string) (string, string, error)
 	// EnqueueIconFetch 把「刷新后补图标」丢进异步有界队列：同一 feedID 在途去重、
 	// 队列满时非阻塞丢弃。调用方不再同步等待下载，刷新热路径因此不再被图标拖慢。
 	EnqueueIconFetch(feedID int64, imageURL, siteURL string)
@@ -70,6 +71,8 @@ type IconService interface {
 	EnsureIconByFeedID(ctx context.Context, feedID int64, iconPath string) error
 	// BackfillIcons fetches icons for all feeds that don't have one
 	BackfillIcons(ctx context.Context) error
+	// RefreshProviderIcons 重新询问 FeedIconProvider 插件（如插件设置变更后）并同步主图标 / 小徽标。
+	RefreshProviderIcons(ctx context.Context) error
 	// GetIconPath returns the full path for an icon file
 	GetIconPath(filename string) string
 	// SaveRemoteIcon 校验同步源插件提供的远端图标字节并写入本地图标存储，
@@ -179,7 +182,7 @@ func (s *iconService) iconWorker() {
 func (s *iconService) processIconJob(job iconJob) {
 	ctx, cancel := context.WithTimeout(context.Background(), iconWorkerTimeout)
 	defer cancel()
-	iconPath, err := s.FetchAndSaveIconForFeed(ctx, job.feedID, job.imageURL, job.siteURL)
+	iconPath, badgePath, err := s.FetchAndSaveIconForFeed(ctx, job.feedID, job.imageURL, job.siteURL)
 	if err != nil {
 		logger.Warn("async icon fetch failed", "module", "service", "action", "icon", "resource", "feed", "result", "failed", "feed_id", job.feedID, "error", err)
 		return
@@ -189,6 +192,9 @@ func (s *iconService) processIconJob(job iconJob) {
 	}
 	if err := s.feeds.UpdateIconPath(ctx, job.feedID, iconPath); err != nil {
 		logger.Warn("async icon update path failed", "module", "service", "action", "icon", "resource", "feed", "result", "failed", "feed_id", job.feedID, "error", err)
+	}
+	if err := s.feeds.UpdateIconBadgePath(ctx, job.feedID, badgePath); err != nil {
+		logger.Warn("async icon update badge path failed", "module", "service", "action", "icon", "resource", "feed", "result", "failed", "feed_id", job.feedID, "error", err)
 	}
 }
 
@@ -226,35 +232,111 @@ func (s *iconService) findExistingIcon(baseName string) string {
 	return ""
 }
 
-// providerIconURL 询问已启用的 FeedIconProvider 插件，返回该订阅的专用图标 URL；没有则空串。
-// 每家 provider 只给 1s 超时，出错只记日志并继续下一家，绝不影响主流程。
-func (s *iconService) providerIconURL(ctx context.Context, feedID int64) string {
-	if feedID <= 0 || s.plugins == nil {
-		return ""
-	}
-	feed, err := s.feeds.GetByID(ctx, feedID)
-	if err != nil {
-		logger.Debug("icon provider feed lookup failed", "module", "service", "action", "fetch", "resource", "icon", "feed_id", feedID, "error", err)
-		return ""
+// providerIconTimeout 单家 FeedIconProvider 的单次判定预算。
+// GitHub 头像等插件可能需要经由宿主代抓调用 GitHub API 扫仓库，1s 不够；图标抓取本身
+// 全程走异步队列 / 启动回填 / 设置保存后的有界刷新，不会阻塞刷新热路径。
+const providerIconTimeout = 8 * time.Second
+
+// providerIconDownloadTimeout 插件主图标 / 小徽标单次下载预算：插件给的 URL 可能指向已失效的
+// 外部站点，不能按通用 iconTimeout 拖满 30 秒；超时后主图标可立即退回另一头像作为主图标。
+const providerIconDownloadTimeout = 10 * time.Second
+
+// resolveProviderIcon 询问已启用的 FeedIconProvider 插件，返回该订阅的主图标 URL 与可选小徽标 URL；
+// 没有 provider 认领则两者都为空串。出错只记日志并继续下一家，绝不影响主流程。
+func (s *iconService) resolveProviderIcon(ctx context.Context, feed model.Feed, haveFeed bool) (iconURL, badgeURL string) {
+	if !haveFeed || s.plugins == nil {
+		return "", ""
 	}
 	for _, np := range s.plugins.FeedIconProviders() {
-		pctx, cancel := context.WithTimeout(ctx, time.Second)
-		iconURL, perr := np.Provider.FeedIcon(pctx, feed)
+		pctx, cancel := context.WithTimeout(ctx, providerIconTimeout)
+		var res plugin.FeedIconResult
+		var perr error
+		if bp, ok := np.Provider.(plugin.FeedIconWithBadgeProvider); ok {
+			res, perr = bp.FeedIconWithBadge(pctx, feed)
+		} else {
+			res.Icon, perr = np.Provider.FeedIcon(pctx, feed)
+		}
 		cancel()
 		if perr != nil {
-			logger.Debug("icon provider failed", "module", "service", "action", "fetch", "resource", "icon", "plugin", np.PluginID, "feed_id", feedID, "error", perr)
+			logger.Debug("icon provider failed", "module", "service", "action", "fetch", "resource", "icon", "plugin", np.PluginID, "feed_id", feed.ID, "error", perr)
 			continue
 		}
-		if iconURL = strings.TrimSpace(iconURL); iconURL != "" {
-			return iconURL
+		iconURL = strings.TrimSpace(res.Icon)
+		badgeURL = strings.TrimSpace(res.BadgeIcon)
+		if iconURL == "" {
+			continue
 		}
+		if badgeURL == iconURL {
+			badgeURL = ""
+		}
+		return iconURL, badgeURL
 	}
-	return ""
+	return "", ""
+}
+
+// iconPathMatchesURL 判断已存的图标文件名是否就是该 URL 的 hash 落盘文件（且文件仍在）。
+// url 为空时，只有当前也为空才算匹配。
+func (s *iconService) iconPathMatchesURL(iconPath *string, iconURL string) bool {
+	iconURL = strings.TrimSpace(iconURL)
+	current := ""
+	if iconPath != nil {
+		current = strings.TrimSpace(*iconPath)
+	}
+	if iconURL == "" {
+		return current == ""
+	}
+	if current == "" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(iconURL))
+	base := filepath.Base(current)
+	currentBase := strings.TrimSuffix(base, filepath.Ext(base))
+	if currentBase != hex.EncodeToString(sum[:8]) {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(s.dataDir, "icons", base))
+	return err == nil
+}
+
+// ensureProviderBadgeFile 把插件给的小徽标 URL 下载为 hash 命名的图标文件并返回文件名。
+// 已有同名文件直接复用；下载或格式校验失败只记日志返回空串（徽标是锦上添花，不阻塞主图标）。
+func (s *iconService) ensureProviderBadgeFile(ctx context.Context, feedID int64, badgeURL, primaryURL string) string {
+	badgeURL = strings.TrimSpace(badgeURL)
+	if badgeURL == "" || badgeURL == strings.TrimSpace(primaryURL) {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(badgeURL))
+	base := hex.EncodeToString(sum[:8])
+	if existing := s.findExistingIcon(base); existing != "" {
+		return existing
+	}
+	dctx, cancel := context.WithTimeout(ctx, providerIconDownloadTimeout)
+	result, _, lastErr := s.tryDownloadIconURLs(dctx, []string{badgeURL}, feedID)
+	cancel()
+	if result == nil {
+		logger.Debug("plugin badge icon download failed", "module", "service", "action", "fetch", "resource", "icon", "feed_id", feedID, "error", lastErr)
+		return ""
+	}
+	badgePath := base + "." + result.format.ext
+	fullPath := filepath.Join(s.dataDir, "icons", badgePath)
+	if _, err := os.Stat(fullPath); err == nil {
+		return badgePath
+	}
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
+		logger.Debug("plugin badge icon create dir failed", "module", "service", "action", "save", "resource", "icon", "feed_id", feedID, "error", err)
+		return ""
+	}
+	if err := os.WriteFile(fullPath, result.data, 0644); err != nil {
+		logger.Debug("plugin badge icon write failed", "module", "service", "action", "save", "resource", "icon", "feed_id", feedID, "error", err)
+		return ""
+	}
+	return badgePath
 }
 
 // FetchAndSaveIcon 不带来源信息（凑不齐 feed 的老调用点）：走全局代理。
 func (s *iconService) FetchAndSaveIcon(ctx context.Context, feedImageURL, siteURL string) (string, error) {
-	return s.FetchAndSaveIconForFeed(ctx, 0, feedImageURL, siteURL)
+	iconPath, _, err := s.FetchAndSaveIconForFeed(ctx, 0, feedImageURL, siteURL)
+	return iconPath, err
 }
 
 // resolveIconSite 决定「图标该向哪个站点要」。
@@ -408,23 +490,38 @@ var rsshubRouteRules = []rsshubRouteRule{
 //
 // **绝不拿 RSSHub 实例自己的 favicon 当订阅图标** —— 那会让几十条不同订阅共用同一个文件，
 // 表现就是「一堆源看起来都没图标」（28-1：25/74 条共用 rsshub.wxhdj.xyz.png）。
-func (s *iconService) FetchAndSaveIconForFeed(ctx context.Context, feedID int64, feedImageURL, siteURL string) (string, error) {
+func (s *iconService) FetchAndSaveIconForFeed(ctx context.Context, feedID int64, feedImageURL, siteURL string) (string, string, error) {
+	var feed model.Feed
+	haveFeed := false
 	// 同步源插件写入的远端图标优先：通用 favicon / 插件头像抓取不得覆盖它。
 	if feedID > 0 && s.feeds != nil {
-		if feed, err := s.feeds.GetByID(ctx, feedID); err == nil && feed.IconPath != nil {
-			if hash := s.RemoteIconHash(*feed.IconPath); hash != "" {
-				return *feed.IconPath, nil
+		if f, err := s.feeds.GetByID(ctx, feedID); err == nil {
+			feed = f
+			haveFeed = true
+			// 通用插件徽标（FeedBadgeProvider）：每次图标抓取顺带按订阅重算并缓存。
+			s.updateFeedBadges(ctx, feed)
+			if feed.IconPath != nil {
+				if hash := s.RemoteIconHash(*feed.IconPath); hash != "" {
+					return *feed.IconPath, "", nil
+				}
 			}
 		}
 	}
 	feedImageURL = strings.TrimSpace(feedImageURL)
 	// 插件头像优先于 RSS 自带 image：插件（如 GitHub 头像）为这条订阅提供了图标 URL 就用它，
-	// 后续复用现有的 hash 命名与下载流程，不另写下载逻辑。
-	pluginProvided := false
-	if pURL := s.providerIconURL(ctx, feedID); pURL != "" {
-		feedImageURL = pURL
-		pluginProvided = true
+	// 后续复用现有的 hash 命名与下载流程，不另写下载逻辑。可选小徽标一并返回。
+	pluginIconURL, pluginBadgeURL := s.resolveProviderIcon(ctx, feed, haveFeed)
+	if pluginIconURL != "" {
+		feedImageURL = pluginIconURL
 	}
+	return s.fetchAndSaveIconForFeedResolved(ctx, feedID, feedImageURL, siteURL, pluginBadgeURL, pluginIconURL != "")
+}
+
+// fetchAndSaveIconForFeedResolved 是 FetchAndSaveIconForFeed 的落盘核心：调用方已解析好主图标 URL
+// 与可选小徽标 URL（插件路径下 pluginProvided=true，失败不退回站点 favicon）。
+func (s *iconService) fetchAndSaveIconForFeedResolved(ctx context.Context, feedID int64, feedImageURL, siteURL, pluginBadgeURL string, pluginProvided bool) (string, string, error) {
+	feedImageURL = strings.TrimSpace(feedImageURL)
+	pluginBadgeURL = strings.TrimSpace(pluginBadgeURL)
 	// 图标该向哪个站点要：RSSHub 之类的聚合实例不算「站点」，要换成它背后那个真实站点。
 	realSite := s.resolveIconSite(ctx, feedID, siteURL)
 
@@ -435,13 +532,14 @@ func (s *iconService) FetchAndSaveIconForFeed(ctx context.Context, feedID int64,
 		hash := sha256.Sum256([]byte(feedImageURL))
 		baseName := hex.EncodeToString(hash[:8])
 		if existing := s.findExistingIcon(baseName); existing != "" {
-			return existing, nil
+			badgePath := s.ensureProviderBadgeFile(ctx, feedID, pluginBadgeURL, feedImageURL)
+			return existing, badgePath, nil
 		}
 	} else if realSite != "" {
 		if parsed, err := url.Parse(realSite); err == nil && parsed.Hostname() != "" {
 			baseName := filepath.Clean(parsed.Hostname())
 			if existing := s.findExistingIcon(baseName); existing != "" {
-				return existing, nil
+				return existing, "", nil
 			}
 		}
 	}
@@ -471,16 +569,31 @@ func (s *iconService) FetchAndSaveIconForFeed(ctx context.Context, feedID int64,
 	}
 
 	if len(urlsToTry) == 0 {
-		return "", nil
+		return "", "", nil
 	}
 
 	// Try each URL until one succeeds
-	result, successURL, lastErr := s.tryDownloadIconURLs(ctx, urlsToTry, feedID)
+	var result *iconDownloadResult
+	var successURL string
+	var lastErr error
+	if pluginProvided {
+		dctx, cancel := context.WithTimeout(ctx, providerIconDownloadTimeout)
+		result, successURL, lastErr = s.tryDownloadIconURLs(dctx, urlsToTry, feedID)
+		cancel()
+	} else {
+		result, successURL, lastErr = s.tryDownloadIconURLs(ctx, urlsToTry, feedID)
+	}
 
-	// 插件给了专用图标时，只认它：失败就下次再试，绝不退回站点 favicon。
+	// 插件给了专用图标时，只认插件给的地址：失败绝不退回站点 favicon（否则会把通用
+	// GitHub favicon 固化成头像）。主头像下载失败但插件还给了另一头像（小徽标）时，
+	// 用另一头像顶上主图标，避免整条订阅丢图标。
 	if result == nil && pluginProvided {
+		if badgePath := s.ensureProviderBadgeFile(ctx, feedID, pluginBadgeURL, feedImageURL); badgePath != "" {
+			logger.Info("plugin icon fallback to badge", "module", "service", "action", "fetch", "resource", "icon", "result", "fallback", "feed_id", feedID, "path", badgePath)
+			return badgePath, "", nil
+		}
 		logger.Debug("plugin icon download failed", "module", "service", "action", "fetch", "resource", "icon", "feed_id", feedID, "error", lastErr)
-		return "", fmt.Errorf("plugin icon download failed: %w", lastErr)
+		return "", "", fmt.Errorf("plugin icon download failed: %w", lastErr)
 	}
 
 	// 25-2：站点把图标放在别处（CDN / 子路径 / 相对路径）时，唯一的出路是去读首页 HTML。
@@ -505,7 +618,7 @@ func (s *iconService) FetchAndSaveIconForFeed(ctx context.Context, feedID int64,
 
 	if result == nil {
 		logger.Debug("icon download attempts failed", "module", "service", "action", "fetch", "resource", "icon", "result", "failed", "error", lastErr)
-		return "", nil // All attempts failed, icon is optional
+		return "", "", nil // All attempts failed, icon is optional
 	}
 
 	// Determine filename based on source:
@@ -520,7 +633,7 @@ func (s *iconService) FetchAndSaveIconForFeed(ctx context.Context, feedID int64,
 		// Favicon: domain-based filename（用真实站点域名，28-1：不再用 RSSHub 实例域名）
 		iconPath = iconFilename(realSite, result.format.ext)
 		if iconPath == "" {
-			return "", nil
+			return "", "", nil
 		}
 	}
 
@@ -528,20 +641,22 @@ func (s *iconService) FetchAndSaveIconForFeed(ctx context.Context, feedID int64,
 
 	// Check if icon already exists
 	if _, err := os.Stat(fullPath); err == nil {
-		return iconPath, nil
+		badgePath := s.ensureProviderBadgeFile(ctx, feedID, pluginBadgeURL, feedImageURL)
+		return iconPath, badgePath, nil
 	}
 
 	// Save to file
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
-		return "", fmt.Errorf("create icons dir: %w", err)
+		return "", "", fmt.Errorf("create icons dir: %w", err)
 	}
 
 	if err := os.WriteFile(fullPath, result.data, 0644); err != nil {
-		return "", fmt.Errorf("write icon file: %w", err)
+		return "", "", fmt.Errorf("write icon file: %w", err)
 	}
 
+	badgePath := s.ensureProviderBadgeFile(ctx, feedID, pluginBadgeURL, feedImageURL)
 	logger.Info("icon saved", "module", "service", "action", "save", "resource", "icon", "result", "ok", "path", iconPath, "host", network.ExtractHost(siteURL), "format", result.format.ext)
-	return iconPath, nil
+	return iconPath, badgePath, nil
 }
 
 // EnsureIcon 不带来源信息（凑不齐 feed 的老调用点）：走全局代理。
@@ -717,34 +832,30 @@ func (s *iconService) BackfillIcons(ctx context.Context) error {
 	// 先于通用过期循环执行，被 provider 认领的订阅后面直接跳过，避免头像又被换回 favicon。
 	providerSynced := make(map[int64]bool)
 	for _, feed := range allFeeds {
+		s.updateFeedBadges(ctx, feed)
 		if feed.IconPath != nil && isRemoteIconPath(*feed.IconPath) {
 			providerSynced[feed.ID] = true // 同步源远端图标优先，保持不动
 			continue
 		}
-		iconURL := s.providerIconURL(ctx, feed.ID)
+		iconURL, badgeURL := s.resolveProviderIcon(ctx, feed, true)
 		if iconURL == "" {
-			continue // 没有插件认领，保持原有回填逻辑
-		}
-		sum := sha256.Sum256([]byte(iconURL))
-		expectedBase := hex.EncodeToString(sum[:8])
-
-		matches := false
-		if feed.IconPath != nil && *feed.IconPath != "" {
-			base := filepath.Base(*feed.IconPath)
-			currentBase := strings.TrimSuffix(base, filepath.Ext(base))
-			if currentBase == expectedBase {
-				if _, statErr := os.Stat(filepath.Join(s.dataDir, "icons", base)); statErr == nil {
-					matches = true // 已经是这张头像且文件在，无需重抓
+			if feed.IconBadgePath != nil && *feed.IconBadgePath != "" {
+				if updErr := s.feeds.UpdateIconBadgePath(ctx, feed.ID, ""); updErr != nil {
+					logger.Warn("icon provider clear badge failed", "module", "service", "action", "backfill", "resource", "icon", "feed_id", feed.ID, "error", updErr)
 				}
 			}
+			continue // 没有插件认领，保持原有回填逻辑
 		}
-		if !matches {
-			iconPath, fetchErr := s.FetchAndSaveIconForFeed(ctx, feed.ID, "", derefSiteURL(feed.SiteURL))
+		if !s.iconPathMatchesURL(feed.IconPath, iconURL) || !s.iconPathMatchesURL(feed.IconBadgePath, badgeURL) {
+			iconPath, badgePath, fetchErr := s.fetchAndSaveIconForFeedResolved(ctx, feed.ID, iconURL, derefSiteURL(feed.SiteURL), badgeURL, true)
 			if fetchErr != nil {
 				logger.Debug("icon provider sync fetch failed", "module", "service", "action", "backfill", "resource", "icon", "feed_id", feed.ID, "error", fetchErr)
 			} else if iconPath != "" {
 				if updErr := s.feeds.UpdateIconPath(ctx, feed.ID, iconPath); updErr != nil {
 					logger.Warn("icon provider sync update path failed", "module", "service", "action", "backfill", "resource", "icon", "feed_id", feed.ID, "error", updErr)
+				}
+				if updErr := s.feeds.UpdateIconBadgePath(ctx, feed.ID, badgePath); updErr != nil {
+					logger.Warn("icon provider sync update badge path failed", "module", "service", "action", "backfill", "resource", "icon", "feed_id", feed.ID, "error", updErr)
 				}
 			}
 		}
@@ -819,6 +930,61 @@ func (s *iconService) BackfillIcons(ctx context.Context) error {
 	return nil
 }
 
+// RefreshProviderIcons 重新询问 FeedIconProvider 插件并同步所有被认领订阅的主图标与小徽标。
+// 用于插件设置（如 GitHub 头像的主头像选择）保存后立即生效：对比 hash 命中文件就跳过下载。
+func (s *iconService) RefreshProviderIcons(ctx context.Context) error {
+	if s.plugins == nil || s.feeds == nil {
+		return nil
+	}
+	iconProviders := s.plugins.FeedIconProviders()
+	allFeeds, err := s.feeds.List(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("list feeds: %w", err)
+	}
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(maxConcurrentIcons)
+	for _, feed := range allFeeds {
+		feed := feed
+		g.Go(func() error {
+			if len(feed.PluginBadges) > 0 || len(s.plugins.FeedBadgeProviders()) > 0 {
+				s.updateFeedBadges(gctx, feed)
+			}
+			if len(iconProviders) == 0 {
+				return nil
+			}
+			if feed.IconPath != nil && isRemoteIconPath(*feed.IconPath) {
+				return nil
+			}
+			iconURL, badgeURL := s.resolveProviderIcon(gctx, feed, true)
+			if iconURL == "" {
+				if feed.IconBadgePath != nil && *feed.IconBadgePath != "" {
+					_ = s.feeds.UpdateIconBadgePath(gctx, feed.ID, "")
+				}
+				return nil
+			}
+			if s.iconPathMatchesURL(feed.IconPath, iconURL) && s.iconPathMatchesURL(feed.IconBadgePath, badgeURL) {
+				return nil
+			}
+			iconPath, badgePath, ferr := s.fetchAndSaveIconForFeedResolved(gctx, feed.ID, iconURL, derefSiteURL(feed.SiteURL), badgeURL, true)
+			if ferr != nil {
+				logger.Debug("icon provider refresh fetch failed", "module", "service", "action", "refresh", "resource", "icon", "feed_id", feed.ID, "error", ferr)
+				return nil
+			}
+			if iconPath == "" {
+				return nil
+			}
+			if uerr := s.feeds.UpdateIconPath(gctx, feed.ID, iconPath); uerr != nil {
+				logger.Warn("icon provider refresh update path failed", "module", "service", "action", "refresh", "resource", "icon", "feed_id", feed.ID, "error", uerr)
+			}
+			if uerr := s.feeds.UpdateIconBadgePath(gctx, feed.ID, badgePath); uerr != nil {
+				logger.Warn("icon provider refresh update badge path failed", "module", "service", "action", "refresh", "resource", "icon", "feed_id", feed.ID, "error", uerr)
+			}
+			return nil
+		})
+	}
+	return g.Wait()
+}
+
 // fetchIconsForFeeds parses RSS feeds to get imageURL and fetches icons concurrently
 // （parser 在每条订阅的 goroutine 里各建一个：要把「按来源生效的代理」装进去，共享实例会被并发改 Client）
 func (s *iconService) fetchIconsForFeeds(ctx context.Context, feeds []model.Feed) {
@@ -842,7 +1008,7 @@ func (s *iconService) fetchIconsForFeeds(ctx context.Context, feeds []model.Feed
 				imageURL = strings.TrimSpace(parsed.Image.URL)
 			}
 
-			iconPath, err := s.FetchAndSaveIconForFeed(ctx, feed.ID, imageURL, siteURL)
+			iconPath, badgePath, err := s.FetchAndSaveIconForFeed(ctx, feed.ID, imageURL, siteURL)
 			if err != nil || iconPath == "" {
 				if err != nil {
 					logger.Debug("icon fetch failed", "module", "service", "action", "fetch", "resource", "icon", "result", "failed", "feed_id", feed.ID, "error", err)
@@ -850,6 +1016,7 @@ func (s *iconService) fetchIconsForFeeds(ctx context.Context, feeds []model.Feed
 				return nil // Don't propagate error, continue with other feeds
 			}
 			_ = s.feeds.UpdateIconPath(ctx, feed.ID, iconPath)
+			_ = s.feeds.UpdateIconBadgePath(ctx, feed.ID, badgePath)
 			return nil
 
 		})

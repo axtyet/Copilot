@@ -8,7 +8,6 @@ import (
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/urltest"
-	"github.com/sagernet/sing-box/protocol/group"
 	"github.com/sagernet/sing/service"
 
 	"github.com/chenhg5/linker/internal/core"
@@ -84,7 +83,7 @@ func (c *Core) recordSpeedTest(ctx context.Context, b *box.Box, out []core.Delay
 		switch g := ob.(type) {
 		case speedTested:
 			g.speedTested(res, now, user)
-		case *group.URLTest:
+		case *urlTest:
 			g.PerformUpdateCheck()
 		}
 	}

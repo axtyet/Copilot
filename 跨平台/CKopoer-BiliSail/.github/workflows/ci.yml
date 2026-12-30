@@ -307,8 +307,8 @@ jobs:
           xcrun --sdk macosx --show-sdk-version
           xcrun --sdk iphoneos --show-sdk-version
           pod --version
-      - name: Install iOS libmpv build tools
-        if: matrix.target == 'ios-arm64'
+      - name: Install Apple libmpv build tools
+        if: startsWith(matrix.target, 'macos-') || matrix.target == 'ios-arm64'
         shell: bash
         run: brew install meson ninja pkg-config
       - uses: ./.github/actions/restore-flutter
@@ -413,6 +413,15 @@ jobs:
           cache: ${{ needs.prepare.outputs.cache-write == 'true' }}
           msystem: ${{ steps.mux-cache.outputs.msystem }}
           install: ${{ steps.mux-cache.outputs.install }}
+      - name: Download and verify the pinned Windows video SDK
+        if: startsWith(matrix.target, 'windows-')
+        shell: pwsh
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+        run: |
+          $sdk = ./tool/prepare-windows-layered-sdk.ps1 -Target $env:BUILD_TARGET
+          "BILISAIL_WINDOWS_LAYERED_SDK=$($sdk.Path)" >> $env:GITHUB_ENV
+          "BILISAIL_WINDOWS_LAYERED_SHA256=$($sdk.Sha256)" >> $env:GITHUB_ENV
       - name: Build and package preview
         id: package
         timeout-minutes: ${{ startsWith(matrix.target, 'macos-') && 30 || 90 }}
@@ -459,6 +468,10 @@ jobs:
             if ((Get-Item -LiteralPath "$component/bili_mux.dll").LastWriteTimeUtc -ne $before) {
               throw 'A verified Windows mux cache hit recompiled the DLL.'
             }
+          } else {
+            $message = "$env:BUILD_TARGET built without a reusable mux snapshot. Check Mux component preparation and tool/windows-mux-toolchains.json."
+            Write-Host "::warning::$message"
+            $message >> $env:GITHUB_STEP_SUMMARY
           }
       - name: Save verified native mux component
         if: >-

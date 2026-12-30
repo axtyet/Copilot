@@ -9,6 +9,7 @@ import SwiftUI
 
 struct VoicePackLoginSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var container: DependencyContainer
 
     let profile: TTSProviderProfile
     let service: LegadoAccessActionService
@@ -222,10 +223,11 @@ struct VoicePackLoginSheet: View {
         feedbackMessage = nil
         isError = false
         let values = fieldValues
+        let environment = container.environment
         Task { @MainActor in
             defer { isExecuting = false }
             do {
-                let provider = HTTPTTSProvider(profile: profile)
+                let provider = HTTPTTSProvider(profile: profile, environment: environment)
                 if let row, trimmedNonEmptyString(row.action) != nil {
                     let before = profile.loadCredential("loginInfo")
                     let url = try await provider.performFormAction(row, values: values, using: service)

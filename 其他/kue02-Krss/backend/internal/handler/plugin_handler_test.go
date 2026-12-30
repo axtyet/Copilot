@@ -91,6 +91,129 @@ func TestPluginHandler_List(t *testing.T) {
 	require.True(t, resp.Plugins[0].Actions[0].Enabled)
 }
 
+// TestPluginHandler_ListCarriesBadges 通用角标声明必须随 /api/plugins 出参下发，
+// 否则设置页统一列表与订阅头像解析不到插件徽标的标签/图标（宿主只存命中 id 列表）。
+func TestPluginHandler_ListCarriesBadges(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	svc := mock.NewMockPluginService(ctrl)
+	svc.EXPECT().Catalog(gomock.Any()).Return([]plugin.CatalogItem{{
+		Meta: plugin.Meta{
+			ID:      "gh",
+			Name:    "GitHub",
+			Version: "1.0.0",
+			Badges: []plugin.FeedBadgeSpec{{
+				ID:          "repo",
+				Label:       "GitHub 仓库",
+				Description: "来自 GitHub 的仓库徽标",
+				Icon:        "badges/repo.svg",
+			}},
+		},
+	}}, nil)
+
+	h := handler.NewPluginHandler(svc)
+	c, rec := newPluginTestContext(http.MethodGet, "/api/plugins", nil)
+	require.NoError(t, h.List(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		Plugins []struct {
+			Badges []struct {
+				ID          string `json:"id"`
+				Label       string `json:"label"`
+				Description string `json:"description"`
+				Icon        string `json:"icon"`
+			} `json:"badges"`
+		} `json:"plugins"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Len(t, resp.Plugins, 1)
+	require.Len(t, resp.Plugins[0].Badges, 1)
+	require.Equal(t, "repo", resp.Plugins[0].Badges[0].ID)
+	require.Equal(t, "GitHub 仓库", resp.Plugins[0].Badges[0].Label)
+	require.Equal(t, "来自 GitHub 的仓库徽标", resp.Plugins[0].Badges[0].Description)
+	require.Equal(t, "badges/repo.svg", resp.Plugins[0].Badges[0].Icon)
+}
+
+func TestPluginHandler_ListIncludesRequirementsAndCompatibility(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	items := []plugin.CatalogItem{{
+		Meta: plugin.Meta{
+			ID:             "future",
+			Name:           "Future",
+			Version:        "1.0.0",
+			SDKVersion:     "0.2.0",
+			MinHostVersion: "99.99.99",
+		},
+		Enabled: true,
+	}}
+	svc := mock.NewMockPluginService(ctrl)
+	svc.EXPECT().Catalog(gomock.Any()).Return(items, nil)
+
+	h := handler.NewPluginHandler(svc)
+	c, rec := newPluginTestContext(http.MethodGet, "/api/plugins", nil)
+	require.NoError(t, h.List(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		Plugins []struct {
+			SDKVersion     string                      `json:"sdkVersion"`
+			MinHostVersion string                      `json:"minHostVersion"`
+			Compatibility  service.PluginCompatibility `json:"compatibility"`
+		} `json:"plugins"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Len(t, resp.Plugins, 1)
+	require.Equal(t, "0.2.0", resp.Plugins[0].SDKVersion)
+	require.Equal(t, "99.99.99", resp.Plugins[0].MinHostVersion)
+	require.False(t, resp.Plugins[0].Compatibility.Compatible)
+	require.Len(t, resp.Plugins[0].Compatibility.Issues, 2)
+	require.Equal(t, service.PluginCompatSDKMinor, resp.Plugins[0].Compatibility.Issues[0].Code)
+	require.Equal(t, service.PluginCompatHostTooOld, resp.Plugins[0].Compatibility.Issues[1].Code)
+}
+
+type pluginSizeStubService struct {
+	*mock.MockPluginService
+	sizes map[string]int64
+}
+
+func (s pluginSizeStubService) PluginSizeBytes(id string) int64 { return s.sizes[id] }
+
+func TestPluginHandler_ListIncludesExternalPluginSize(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	items := []plugin.CatalogItem{
+		{Meta: plugin.Meta{ID: "builtin", Name: "Builtin", Builtin: true}, Enabled: true},
+		{Meta: plugin.Meta{ID: "ext", Name: "Ext", Builtin: false}, Enabled: true},
+	}
+	svc := mock.NewMockPluginService(ctrl)
+	svc.EXPECT().Catalog(gomock.Any()).Return(items, nil)
+
+	// 只给真实现补 PluginSizeBytes；内置插件即便目录存在也不走大小统计。
+	h := handler.NewPluginHandler(pluginSizeStubService{
+		MockPluginService: svc,
+		sizes:             map[string]int64{"ext": 25320497, "builtin": 999},
+	})
+	c, rec := newPluginTestContext(http.MethodGet, "/api/plugins", nil)
+	require.NoError(t, h.List(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		Plugins []struct {
+			ID   string `json:"id"`
+			Size int64  `json:"size"`
+		} `json:"plugins"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Len(t, resp.Plugins, 2)
+	require.Zero(t, resp.Plugins[0].Size)
+	require.Equal(t, int64(25320497), resp.Plugins[1].Size)
+}
+
 // TestPluginHandler_List_CarriesSettings 目录项必须带出 settings（契约 v2 §3.2）：
 // 之前手写投影漏了 Settings 字段，前端拿不到 schema 就 fallback legacy。
 func TestPluginHandler_List_CarriesSettings(t *testing.T) {
@@ -772,4 +895,114 @@ func TestPluginHandler_ListOriginalSiteMatch_Unavailable(t *testing.T) {
 	c, rec := newPluginTestContext(http.MethodGet, target, nil)
 	require.NoError(t, h.ListOriginalSiteMatch(c))
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+}
+
+// ---- 宿主能力补齐：依赖状态投影 / 诊断端点 ----
+
+func TestPluginHandler_ListIncludesResolvedDependencies(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	items := []plugin.CatalogItem{
+		{
+			Meta: plugin.Meta{
+				ID: "app", Name: "App", Version: "1.0.0",
+				Dependencies: []plugin.PluginDependency{{ID: "core", MinVersion: "1.2.0"}, {ID: "off"}, {ID: "ghost"}},
+			},
+		},
+		{Meta: plugin.Meta{ID: "core", Name: "Core", Version: "1.2.0"}, Enabled: true},
+		{Meta: plugin.Meta{ID: "off", Name: "Off", Version: "1.0.0"}, Enabled: false},
+	}
+	svc := mock.NewMockPluginService(ctrl)
+	svc.EXPECT().Catalog(gomock.Any()).Return(items, nil)
+
+	h := handler.NewPluginHandler(svc)
+	c, rec := newPluginTestContext(http.MethodGet, "/api/plugins", nil)
+	require.NoError(t, h.List(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		Plugins []struct {
+			ID           string                           `json:"id"`
+			Dependencies []service.PluginDependencyStatus `json:"dependencies"`
+		} `json:"plugins"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Len(t, resp.Plugins, 3)
+	deps := resp.Plugins[0].Dependencies
+	require.Len(t, deps, 3)
+	require.Equal(t, service.PluginDependencyOK, deps[0].Code)
+	require.True(t, deps[0].Satisfied)
+	require.Equal(t, "Core", deps[0].Name)
+	require.Equal(t, service.PluginDependencyDisabled, deps[1].Code)
+	require.False(t, deps[1].Satisfied)
+	require.Equal(t, service.PluginDependencyMissing, deps[2].Code)
+	require.Empty(t, resp.Plugins[1].Dependencies)
+}
+
+type pluginDiagnosticsStubService struct {
+	*mock.MockPluginService
+	diag *service.PluginDiagnostics
+	err  error
+}
+
+func (s pluginDiagnosticsStubService) PluginDiagnostics(context.Context, string) (*service.PluginDiagnostics, error) {
+	return s.diag, s.err
+}
+
+func TestPluginHandler_Diagnostics(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	diag := &service.PluginDiagnostics{
+		GeneratedAt: "2026-12-30T00:00:00Z",
+		HostVersion: "1.5.0",
+		SDKVersion:  plugin.SDKVersion,
+		Plugin: service.PluginDiagnosticsPlugin{
+			ID: "demo", Name: "Demo", Version: "1.0.0", Builtin: false, Enabled: true, Transport: "http",
+		},
+		Runtime:      service.PluginDiagnosticsRuntime{Running: true, PID: 1234},
+		Dependencies: []service.PluginDependencyStatus{},
+		Storage:      service.PluginDiagnosticsStorage{InstallSizeBytes: 2048, DataDirBytes: 512},
+		LogTail:      "line\n",
+	}
+	svc := mock.NewMockPluginService(ctrl)
+	h := handler.NewPluginHandler(pluginDiagnosticsStubService{MockPluginService: svc, diag: diag})
+	c, rec := newPluginTestContext(http.MethodGet, "/api/plugins/demo/diagnostics", nil, "id")
+	c.SetParamNames("id")
+	c.SetParamValues("demo")
+	require.NoError(t, h.Diagnostics(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var got service.PluginDiagnostics
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Equal(t, "demo", got.Plugin.ID)
+	require.Equal(t, "1.5.0", got.HostVersion)
+	require.True(t, got.Runtime.Running)
+	require.Equal(t, int64(512), got.Storage.DataDirBytes)
+	require.Equal(t, "line\n", got.LogTail)
+	require.NotContains(t, rec.Body.String(), "settings")
+}
+
+func TestPluginHandler_DiagnosticsErrors(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	// 不存在 → 404
+	svc := mock.NewMockPluginService(ctrl)
+	h := handler.NewPluginHandler(pluginDiagnosticsStubService{MockPluginService: svc, err: service.ErrPluginNotFound})
+	c, rec := newPluginTestContext(http.MethodGet, "/api/plugins/missing/diagnostics", nil, "id")
+	c.SetParamNames("id")
+	c.SetParamValues("missing")
+	require.NoError(t, h.Diagnostics(c))
+	require.Equal(t, http.StatusNotFound, rec.Code)
+
+	// 旧 service 未实现诊断能力 → 501
+	plain := mock.NewMockPluginService(ctrl)
+	h2 := handler.NewPluginHandler(plain)
+	c2, rec2 := newPluginTestContext(http.MethodGet, "/api/plugins/demo/diagnostics", nil, "id")
+	c2.SetParamNames("id")
+	c2.SetParamValues("demo")
+	require.NoError(t, h2.Diagnostics(c2))
+	require.Equal(t, http.StatusNotImplemented, rec2.Code)
 }

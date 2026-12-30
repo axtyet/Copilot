@@ -216,6 +216,52 @@ final class DetailExplicitChapterSelectionTests: XCTestCase {
         XCTAssertEqual(store.content?.cleanContent.contains("第3章正文"), true)
     }
 
+    func testReaderActionBookURLPrefersBookDetailURLOverEmptyOrStaleChapterBookURL() {
+        let canonicalDetailURL = "https://example.com/book/1"
+        let runner = ExplicitSelectionRunner(chapters: [])
+        let progressRepo = CapturingProgressRepo(initial: nil)
+
+        let emptyChapter = ChapterItem(sourceID: "src-1", title: "第1章", url: "https://example.com/ch/1", bookUrl: "  ", index: 0)
+        let emptyStore = makeStore(
+            bookDetailURL: canonicalDetailURL,
+            chapter: emptyChapter,
+            chapters: [emptyChapter],
+            initialCatalogNeedsRefresh: false,
+            runner: runner,
+            progressRepo: progressRepo,
+            restoreSavedProgress: false,
+            chapterListLoader: nil
+        )
+        XCTAssertEqual(emptyStore.readerActionBookURL, canonicalDetailURL)
+
+        let staleChapter = ChapterItem(sourceID: "src-1", title: "第1章", url: "https://example.com/ch/1", bookUrl: "https://example.com/toc/1", index: 0)
+        let staleStore = makeStore(
+            bookDetailURL: canonicalDetailURL,
+            chapter: staleChapter,
+            chapters: [staleChapter],
+            initialCatalogNeedsRefresh: false,
+            runner: runner,
+            progressRepo: progressRepo,
+            restoreSavedProgress: false,
+            chapterListLoader: nil
+        )
+        XCTAssertEqual(staleStore.readerActionBookURL, canonicalDetailURL)
+
+        let fallbackChapter = ChapterItem(sourceID: "src-1", title: "第1章", url: "https://example.com/ch/1", bookUrl: "https://example.com/book/fallback", index: 0)
+        let fallbackStore = makeStore(
+            bookID: "opaque-book-id",
+            bookDetailURL: nil,
+            chapter: fallbackChapter,
+            chapters: [fallbackChapter],
+            initialCatalogNeedsRefresh: false,
+            runner: runner,
+            progressRepo: progressRepo,
+            restoreSavedProgress: false,
+            chapterListLoader: nil
+        )
+        XCTAssertEqual(fallbackStore.readerActionBookURL, "https://example.com/book/fallback")
+    }
+
     private func makeChapters(count: Int) -> [ChapterItem] {
         (0..<count).map { idx in
             ChapterItem(
@@ -263,6 +309,8 @@ final class DetailExplicitChapterSelectionTests: XCTestCase {
     }
 
     private func makeStore(
+        bookID overrideBookID: String? = nil,
+        bookDetailURL: String? = nil,
         chapter: ChapterItem,
         chapters: [ChapterItem],
         initialCatalogNeedsRefresh: Bool,
@@ -275,9 +323,10 @@ final class DetailExplicitChapterSelectionTests: XCTestCase {
         let cacheRepo = ExplicitCacheRepo()
         let extraRepo = ExplicitExtraRepo()
         return ReaderStore(
-            bookID: bookID,
+            bookID: overrideBookID ?? bookID,
             bookTitle: "测试书",
             bookAuthor: "作者",
+            bookDetailURL: bookDetailURL,
             sourceType: "text",
             chapter: chapter,
             chapters: chapters,

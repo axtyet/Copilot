@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:media_kit/media_kit.dart' as mk;
 
 import '../playback_cache_limits.dart';
@@ -41,6 +42,7 @@ final class MediaKitBackend
     this.onDiagnostic,
     bool? experimentalVideoFrameQueue,
     bool? experimentalAndroidViewport,
+    VideoDimensions? androidBenchmarkSize,
     this.experimentalAudioAutosync,
     Future<mk.Player> Function()? createPlayer,
   }) : _createPlayer =
@@ -50,6 +52,7 @@ final class MediaKitBackend
            )),
        _videoOutput = MediaKitVideoOutput(
          limitAndroidOutputToViewport: experimentalAndroidViewport,
+         androidBenchmarkSize: androidBenchmarkSize,
        ),
        experimentalVideoFrameQueue = resolveVideoFrameQueueEnabled(
          isAndroid: Platform.isAndroid,
@@ -83,7 +86,7 @@ final class MediaKitBackend
   bool _requiresVideoColorMapping = false;
   bool _embeddedGpuNext = false;
   bool _hdrHint = false;
-  String? _appleCodecHint;
+  String? _videoCodecHint;
   OpenOptions? _lastOptions;
   final _audioRoute = MobileAudioRoute();
   AndroidAudioOutput _androidOutput = defaultAndroidAudioOutput;
@@ -349,12 +352,16 @@ final class MediaKitBackend
     final androidSize = Platform.isAndroid
         ? await read('android-surface-size')
         : null;
+    final directVideo = await _videoOutput.directVideo;
     if (_disposed || generation != _generation || !identical(_player, player)) {
       return const {};
     }
     return {
       'audioOutput': ao,
       'videoOutput': vo,
+      if (Platform.isWindows) 'textureCreated': _videoOutput.hasTexture,
+      'layeredSurface': _videoOutput.hasLayeredSurface,
+      'directVideo': directVideo,
       'superResolution': _videoOutput.appliedSuperResolution.name,
       'interpolation': interpolation,
       'displaySyncActive': displaySyncActive,
@@ -379,31 +386,6 @@ final class MediaKitBackend
           ? version
           : null,
     };
-  }
-
-  /// Validation-only SurfaceView experiment. The caller must pause first and
-  /// retain the JNI Surface reference until this engine has stopped/disposed.
-  Future<void> replaceAndroidSurfaceForBenchmark(int surface) async {
-    final player = _player;
-    final generation = _generation;
-    if (!Platform.isAndroid ||
-        player == null ||
-        _disposed ||
-        surface <= 0 ||
-        _snapshot.desiredPlaying) {
-      throw StateError(
-        'The Android surface experiment requires paused playback.',
-      );
-    }
-    await player.setPropertyAsync('vo', 'null');
-    await player.setPropertyAsync('wid', '$surface');
-    await player.setPropertyAsync('vo', 'mediacodec_embed');
-    if (_disposed ||
-        generation != _generation ||
-        !identical(player, _player) ||
-        await player.getPropertyAsync('wid') != '$surface') {
-      throw StateError('The Android surface experiment was superseded.');
-    }
   }
 
   Duration _remaining(Stopwatch watch, Duration budget) {
@@ -456,6 +438,74 @@ final class MediaKitBackend
     mappingVideoColor: _requiresVideoColorMapping,
   );
 
+  PreparedTracks? _probedTracks;
+  bool _probeDirectHdr = false;
+  bool _rejectedBeforeBinding = false;
+
+  // Prepare a paused decoder without publishing it. A rejected probe must
+  // leave the parent's cancellation identity and remaining budget intact.
+  Future<PlaybackBackend?> tryDirectHdr(
+    ValidatedSource plan,
+    PlaybackOperation parent,
+  ) async {
+    final probe = PlaybackOperation(parent.generation, parent.remaining ~/ 3);
+    final cancellation = parent.changes.listen((_) => probe.cancel());
+    void checkFallback() {
+      parent.check();
+      if (probe.isCancelled) probe.check();
+      if (_rejectedBeforeBinding || _networkOpenError) {
+        throw PlayerFailure(
+          _rejectedBeforeBinding
+              ? PlayerFailureKind.networkRejected
+              : PlayerFailureKind.networkOpen,
+          '当前线路未能完成媒体读取',
+          parent.generation,
+        );
+      }
+    }
+
+    var accepted = false;
+    try {
+      if (!plan.canDirectAndroidHdr) return null;
+      _probeDirectHdr = true;
+      final tracks = await prepare(plan, probe);
+      if (!_videoOutput.hasDirectLayer || !tracks.externalAudioSelected) {
+        return null;
+      }
+      await confirmVideo(probe);
+      probe.check();
+      parent.check();
+      _probedTracks = tracks;
+      accepted = true;
+      return this;
+    } on SourceSuperseded {
+      // A startup cache timeout can cancel the child with a typed failure.
+      if (probe.isCancelled) probe.check();
+      rethrow;
+    } on PlatformException {
+      checkFallback();
+      return null;
+    } on TimeoutException {
+      checkFallback();
+      return null;
+    } on PlayerFailure catch (failure) {
+      checkFallback();
+      // Renderer selection must not consume a second CDN attempt.
+      if (failure.kind != PlayerFailureKind.nativePlayback &&
+          failure.kind != PlayerFailureKind.unsupportedVideoColor &&
+          failure.kind != PlayerFailureKind.videoInterrupted) {
+        rethrow;
+      }
+      return null;
+    } on StateError {
+      checkFallback();
+      return null;
+    } finally {
+      await cancellation.cancel();
+      if (!accepted) await dispose();
+    }
+  }
+
   @override
   Future<PreparedTracks> prepare(
     ValidatedSource plan,
@@ -463,6 +513,35 @@ final class MediaKitBackend
     Future<void> Function()? onLiveLoaded,
   }) async {
     _preparation = operation;
+    if (_probedTracks case final tracks?) {
+      operation.check();
+      _probedTracks = null;
+      // A later ranged read can already have been rejected while the paused
+      // first frame was valid. Replay that observation to the normal monitor.
+      if (_rejectedBeforeBinding) {
+        _rejectedBeforeBinding = false;
+        _emit(
+          const BackendEvent(
+            BackendEventKind.networkError,
+            failureKind: PlayerFailureKind.networkRejected,
+          ),
+        );
+      }
+      // Track discovery can precede the duration event. The shared engine
+      // subscribes only after this paused candidate has been accepted.
+      final state = _player!.state;
+      return PreparedTracks(
+        hasVideo: tracks.hasVideo,
+        hasAudio: tracks.hasAudio,
+        externalAudioSelected: tracks.externalAudioSelected,
+        duration: state.duration > Duration.zero
+            ? state.duration
+            : tracks.duration,
+        position: state.position,
+        dimensions:
+            videoDisplayDimensions(state.videoParams) ?? tracks.dimensions,
+      );
+    }
     _bufferDiagnostics?.dispose();
     _bufferDiagnostics = null;
     _generation = operation.generation;
@@ -482,7 +561,7 @@ final class MediaKitBackend
       _ => plan.live,
     };
     _hdrHint = video.isHdr;
-    _appleCodecHint = video.codec;
+    _videoCodecHint = video.codec;
     final audio = plan.audio;
     _lastOptions = options;
     final watch = Stopwatch()..start();
@@ -490,6 +569,8 @@ final class MediaKitBackend
     _videoOutput.resetSource(
       preview: source is DashVideoSource,
       live: plan.live,
+      preferAndroidUnderlay: plan.preferAndroidUnderlay,
+      nativeVideoOutput: options.nativeVideoOutput,
     );
     _videoOutput.advanceGeneration(generation);
     final mediaTrack = await _mediaLeases.open(video);
@@ -498,7 +579,6 @@ final class MediaKitBackend
       await _mediaLeases.close();
       throw const SourceSuperseded();
     }
-    mk.MediaKit.ensureInitialized();
     if (_player == null) {
       final creating = _creating = _createPlayer().then((player) {
         _player = player;
@@ -510,10 +590,14 @@ final class MediaKitBackend
     final player = _player!;
     _networkOpenError = false;
     _fatalLiveRead = null;
+    final audioOnly = source is ProgressiveSource && source.isAudioOnly;
     if (_nativeLoad == null) {
+      final windowsStart =
+          !audioOnly && _videoOutput.planWindowsStart(_configureTextureColor);
       final attaching = _attachingLoad =
           NativeLoadObserver.attach(
             player.native,
+            windowsLayerHdrHint: windowsStart ? video.isHdr : null,
             onFailure: (code) {
               _diagnose(
                 PlayerDiagnosticKind.openTerminated,
@@ -558,7 +642,6 @@ final class MediaKitBackend
             (track) => const {'http', 'https'}.contains(track.uri.scheme),
           ),
     );
-    final audioOnly = source is ProgressiveSource && source.isAudioOnly;
     if (!audioOnly) {
       await waitForNativeSignal(
         signal: _videoOutput.bindPlayer(
@@ -566,6 +649,13 @@ final class MediaKitBackend
           generation: generation,
           decoding: options.videoDecoding,
           androidOutput: options.androidVideoOutput,
+          directHdr: _probeDirectHdr,
+          androidDecoderMime:
+              _probeDirectHdr ||
+                  options.androidVideoOutput ==
+                      AndroidVideoOutputMode.layeredSurface
+              ? androidDecoderMime(video.codec)
+              : null,
         ),
         superseded: () => generation != _generation || _disposed,
         changes: [_generationChanges.stream],
@@ -802,31 +892,8 @@ final class MediaKitBackend
       );
       await operation.wait(output.start());
     }
-    if (requireVideoOutput) {
-      // Track metadata is available through the SDK before presentation is
-      // admitted. Configure the output, then verify its converted frame.
-      try {
-        // mpv exposes a user-data node as JSON, including string quotes.
-        _embeddedGpuNext =
-            (Platform.isWindows || Platform.isLinux) &&
-            player.getProperty('user-data/bilisail-renderer') == '"gpu-next"';
-        _requiresVideoColorMapping =
-            !usesAppleMetalOutput &&
-            configureNativeVideoColor(
-              embeddedGpuNext: _embeddedGpuNext,
-              read: player.getProperty,
-              write: player.setProperty,
-              isAndroid: Platform.isAndroid,
-              onAndroidDolbyVision: _videoOutput.enableAndroidGpuNext,
-              codecHint: video.codec,
-            );
-      } on Object {
-        throw PlayerFailure(
-          PlayerFailureKind.unsupportedVideoColor,
-          '当前播放后端无法正确显示此视频色彩',
-          generation,
-        );
-      }
+    if (requireVideoOutput && !_videoOutput.windowsStart) {
+      _configureTextureColor();
       await operation.wait(
         _videoOutput.prepareAndroidSurface(player.getProperty),
       );
@@ -869,9 +936,41 @@ final class MediaKitBackend
     );
   }
 
+  // The embedded renderer is known only after the controller exists.
+  // A Windows layer may need this for the first time during playback.
+  bool _configureTextureColor() {
+    final player = _player!;
+    try {
+      // mpv exposes a user-data node as JSON, including string quotes.
+      _embeddedGpuNext =
+          (Platform.isWindows || Platform.isLinux) &&
+          player.getProperty('user-data/bilisail-renderer') == '"gpu-next"';
+      return _requiresVideoColorMapping =
+          !usesAppleMetalOutput &&
+          configureNativeVideoColor(
+            embeddedGpuNext: _embeddedGpuNext,
+            read: player.getProperty,
+            write: player.setProperty,
+            isAndroid: Platform.isAndroid,
+            onAndroidDolbyVision: _videoOutput.enableAndroidGpuNext,
+            codecHint: _videoCodecHint,
+          );
+    } on Object {
+      throw PlayerFailure(
+        PlayerFailureKind.unsupportedVideoColor,
+        '当前播放后端无法正确显示此视频色彩',
+        _generation,
+      );
+    }
+  }
+
   @override
   Future<VideoDimensions?> confirmVideo(PlaybackOperation operation) async {
     final player = _player!;
+    if (_probeDirectHdr && _videoOutput.hasVideoOutput) {
+      operation.check();
+      return videoDisplayDimensions(player.state.videoParams);
+    }
     final generation = _generation;
     final watch = Stopwatch()..start();
     final openBudget = operation.remaining;
@@ -901,6 +1000,10 @@ final class MediaKitBackend
     _enterStage(NativeReadinessStage.videoOutput);
     // Decoder metadata alone does not establish a native video output.
     // mpv renders a video frame while paused; no audio probe is needed.
+    if (_videoOutput.windowsStart) {
+      _videoOutput.identifyHdrSource(hinted: _hdrHint);
+      await operation.wait(_videoOutput.prepareWindowsOutput());
+    }
     if (usesAppleMetalOutput && !_videoOutput.hasNativeSurface) {
       _videoOutput.identifyHdrSource(hinted: _hdrHint);
       await operation.wait(_videoOutput.presentHdrIfSupported());
@@ -908,7 +1011,7 @@ final class MediaKitBackend
         try {
           _requiresVideoColorMapping = _videoOutput.configureAppleTextureColor(
             player,
-            codecHint: _appleCodecHint,
+            codecHint: _videoCodecHint,
           );
         } on Object {
           throw PlayerFailure(
@@ -969,7 +1072,7 @@ final class MediaKitBackend
 
     _videoOutput.identifyHdrSource(hinted: _hdrHint);
     _videoOutput.confirmSourceFrame(
-      appleTextureMapped: _requiresVideoColorMapping,
+      textureColorMapped: _requiresVideoColorMapping,
       androidDriver: Platform.isAndroid
           ? player.getProperty('current-vo')
           : null,
@@ -1216,6 +1319,9 @@ final class MediaKitBackend
           if (networkSource &&
               _liveCache == false &&
               summary.isMediaAccessRejected) {
+            if (_probeDirectHdr && !_events.hasListener) {
+              _rejectedBeforeBinding = true;
+            }
             if (_snapshot.phase == PlaybackPhase.opening) {
               _networkOpenError = true;
             }
@@ -1422,7 +1528,9 @@ final class MediaKitBackend
         () async {
           // Keep mpv and its published DXGI swapchain alive until the native
           // compositor has taken its own reference.
-          if (_videoOutput.hasHdrSource) await _videoOutput.retireHdr();
+          if (_videoOutput.usesNativePresentation) {
+            await _videoOutput.retireHdr();
+          }
           if (!player.native.disposed) await player.native.command(['stop']);
         }().catchError((Object _) {}),
       );
@@ -1432,11 +1540,15 @@ final class MediaKitBackend
   @override
   bool canReuse(ValidatedSource plan) =>
       !_disposed &&
-      !(Platform.isAndroid && AndroidDolbyBackend.candidate(plan)) &&
-      !_videoOutput.hasHdrSource &&
+      !_videoOutput.isSurfaceBenchmark &&
+      !_videoOutput.hasDirectLayer &&
+      !(Platform.isAndroid &&
+          (plan.canDirectAndroidHdr || AndroidDolbyBackend.candidate(plan))) &&
+      !_videoOutput.usesNativePresentation &&
       _player != null &&
       !_requiresVideoColorMapping &&
       _lastOptions?.videoDecoding == plan.options.videoDecoding &&
+      _lastOptions?.nativeVideoOutput == plan.options.nativeVideoOutput &&
       _lastOptions?.androidVideoOutput == plan.options.androidVideoOutput;
 
   @override
@@ -1495,6 +1607,10 @@ final class MediaKitBackend
     final player = _player;
     // Keep the player and leases when native release is uncertain.
     if (player != null) await player.dispose();
+    await _videoOutput.releaseDirectLayer();
+    if (_videoOutput.isSurfaceBenchmark) {
+      await _videoOutput.releaseBenchmarkSurface();
+    }
     await _videoOutput.releaseHdrOutput();
     _player = null;
     await _mediaLeases.close();

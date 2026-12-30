@@ -37,7 +37,11 @@ struct BookshelfBatchExportPage: View {
                         }
                     }
                 } label: {
-                    Label("导出书架清单 TXT", systemImage: "books.vertical")
+                    HStack {
+                        Label("导出书架清单 TXT", systemImage: "books.vertical")
+                        Spacer()
+                        PremiumLockedBadge(.backupExport)
+                    }
                 }
                 .disabled(viewModel.isSyncingBackup)
                 .accessibilityIdentifier("bookshelfBatchExport.indexTXT")
@@ -46,6 +50,7 @@ struct BookshelfBatchExportPage: View {
             } footer: {
                 Text("将当前书架书名、作者、当前章节与更新时间导出为纯文本清单。")
             }
+            .inkListRowSurface()
 
             Section {
                 Picker("整本导出格式", selection: batchExportFormatBinding) {
@@ -122,7 +127,11 @@ struct BookshelfBatchExportPage: View {
                         }
                     }
                 } label: {
-                    Label("批量导出书架整本 ZIP", systemImage: "archivebox")
+                    HStack {
+                        Label("批量导出书架整本 ZIP", systemImage: "archivebox")
+                        Spacer()
+                        PremiumLockedBadge(.backupExport)
+                    }
                 }
                 .disabled(viewModel.isSyncingBackup || viewModel.selectedBookshelfExportIDs.isEmpty)
                 .accessibilityIdentifier("bookshelfBatchExport.archiveZIP")
@@ -131,9 +140,9 @@ struct BookshelfBatchExportPage: View {
             } footer: {
                 Text("多选书架书籍逐本刷新目录并导出整本 TXT 或 EPUB，最终打包为 ZIP。导出中可取消，失败项会保留用于重试。")
             }
+            .inkListRowSurface()
         }
         .appSettingsSurface()
-        .tint(XiangseStyle.accent)
         .navigationTitle("书架批量导出")
         .navigationBarTitleDisplayMode(.inline)
         .task {

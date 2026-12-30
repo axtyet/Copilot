@@ -92,6 +92,23 @@ public final class MTSKTextReadTV: UIView {
         layoutParagraphButtons()
     }
 
+    /// 气泡几何：左边缘在末字右侧 3pt 起，宽度钳制在本栏右界内 2pt，
+    /// 永不覆盖末字、永不越栏（双栏左栏满行也不会伸入右栏）。
+    static func paragraphBubbleFrame(glyphRect: CGRect, columnWidth: CGFloat,
+                                     bubbleSize: CGSize, leadingGap: CGFloat) -> CGRect {
+        let x = glyphRect.maxX + 3 + leadingGap
+        let width = min(bubbleSize.width, max(0, columnWidth - 2 - x))
+        // 真正满行（末字右侧不足 12pt）时不缩成零宽：改放本行左页边距的
+        // 独立位置，完整可见可点击，不盖正文也不越栏。
+        guard width >= 12 else {
+            let height = max(bubbleSize.height, 18)
+            return CGRect(x: 2, y: glyphRect.midY - height / 2 - 1,
+                          width: 18, height: height)
+        }
+        return CGRect(x: x, y: glyphRect.midY - bubbleSize.height / 2 - 1,
+                      width: width, height: bubbleSize.height)
+    }
+
     private func layoutParagraphButtons() {
         guard paragraphLayer != nil || !paragraphButtons.isEmpty else { return }
         paragraphButtons.forEach { $0.removeFromSuperview() }
@@ -108,28 +125,31 @@ public final class MTSKTextReadTV: UIView {
                 guard let self, let layer, layer === self.paragraphLayer else { return }
                 layer.open(mark)
             }
-            // 气泡一律按「左边缘」紧跟末字右侧，不再按中心点钳制到右页边：
-            // 旧实现满行时把 38pt 宽按钮的中心钳到页边，按钮左缘会压住最后一个标点（右下角内容挤压）。
-            // 现在多出的宽度只向右侧页边距外延，绝不回退覆盖已排版的文字。
-            let rightLimit = min(bounds.maxX + 14, (superview?.bounds.maxX ?? frame.maxX) - frame.minX + 8)
+            // 气泡左边缘紧跟末字右侧，只借用本栏右侧页边距：右界取本栏画布
+            // bounds（iPad 双栏时 superview 是整页，用它会伸入另一栏）。
+            // 满行放不下完整计数时改紧凑「…」气泡，绝不左移覆盖末字字形，
+            // 也不越出本栏；点击仍打开段评列表，计数见无障碍标签。
+            let rightLimit = bounds.maxX - 2
             let trailingGap: CGFloat = 3
-            let available = max(28, rightLimit - (rect.maxX + trailingGap))
+            let available = max(0, rightLimit - (rect.maxX + trailingGap))
             let button: UIButton
             if let count = mark.count, count > 0 {
                 // 段评气泡计数上限 99：超过 99 显示「99+」，避免 6 位数字撑破行尾气泡。
-                let label = count > 99 ? "99+" : String(count)
+                let fullLabel = count > 99 ? "99+" : String(count)
+                let compact = available < 20
+                let label = compact ? "…" : fullLabel
                 let attachment = ReaderInlineMediaAttachment(paragraphCount: label)
                 let fontSize = min(20, max(12, rect.height * 0.8))
                 let layout = ReaderInlineMedia.runLayout(for: attachment, fontSize: fontSize,
-                                                         maxWidth: available, maxHeight: rect.height + 8)
+                                                         maxWidth: max(available, 18), maxHeight: rect.height + 8)
                 let bubble = layout.bubbleSize
-                let countButton = ReaderInlineMediaButton(frame: CGRect(x: rect.maxX + trailingGap + layout.leadingGap,
-                                                                        y: rect.midY - bubble.height / 2 - 1,
-                                                                        width: bubble.width, height: bubble.height))
+                let frame = Self.paragraphBubbleFrame(glyphRect: rect, columnWidth: bounds.width,
+                                                      bubbleSize: bubble, leadingGap: layout.leadingGap)
+                let countButton = ReaderInlineMediaButton(frame: frame)
                 countButton.commentColor = inlineMediaColor
                 countButton.media = attachment
                 countButton.accessibilityIdentifier = "reader.paragraph.\(mark.index)"
-                countButton.accessibilityLabel = String(localized: "查看第 \(mark.index + 1) 段评论（\(label)条）")
+                countButton.accessibilityLabel = String(localized: "查看第 \(mark.index + 1) 段评论（\(fullLabel)条）")
                 countButton.onAction = { _ in open() }
                 button = countButton
             } else {
@@ -142,8 +162,9 @@ public final class MTSKTextReadTV: UIView {
                 icon.tintColor = inlineMediaColor
                 let symbol = UIImage.SymbolConfiguration(pointSize: size, weight: .medium)
                 icon.setImage(UIImage(systemName: "ellipsis.bubble", withConfiguration: symbol), for: .normal)
-                icon.frame = CGRect(x: rect.maxX + trailingGap, y: rect.midY - height / 2 - 1,
-                                    width: width, height: height)
+                icon.frame = Self.paragraphBubbleFrame(glyphRect: rect, columnWidth: bounds.width,
+                                                       bubbleSize: CGSize(width: width, height: height),
+                                                       leadingGap: 0)
                 icon.addAction(UIAction { _ in open() }, for: .touchUpInside)
                 button = icon
             }

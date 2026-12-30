@@ -2,7 +2,7 @@
 
 #include <d3d11_4.h>
 #include <dwmapi.h>
-#include <dxgi.h>
+#include <dxgi1_3.h>
 #include <roapi.h>
 #include <windows.foundation.h>
 #include <windows.graphics.capture.h>
@@ -145,10 +145,58 @@ HRESULT CapturedWindowFrame::Map(ID3D11DeviceContext* context, ID3D11Texture2D* 
     return S_OK;
 }
 
+HRESULT CapturedWindowFrame::CopyRegion(ID3D11DeviceContext* context, ID3D11Texture2D* source, const D3D11_BOX& region, ComPtr<ID3D11Texture2D>& slot)
+{
+    Reset();
+    D3D11_TEXTURE2D_DESC src{};
+    source->GetDesc(&src);
+    const UINT width = region.right - region.left, height = region.bottom - region.top;
+    if (slot) {
+        D3D11_TEXTURE2D_DESC cached{};
+        slot->GetDesc(&cached);
+        // Keep small crop changes in the same allocation, but never retain
+        // more than 25% spare pixels when switching to a smaller window.
+        const uint64_t needed = uint64_t(width) * height;
+        if (cached.Width < width || cached.Height < height || cached.Format != src.Format || uint64_t(cached.Width) * cached.Height > needed + needed / 4)
+            slot.Reset();
+    }
+    if (!slot) {
+        const D3D11_TEXTURE2D_DESC desc{width, height, 1, 1, src.Format, {1, 0}, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
+        ComPtr<ID3D11Device> device;
+        context->GetDevice(&device);
+        const HRESULT hr = device->CreateTexture2D(&desc, nullptr, &slot);
+        if (FAILED(hr))
+            return hr;
+    }
+    context->CopySubresourceRegion(slot.Get(), 0, 0, 0, 0, source, 0, &region);
+    const HRESULT hr = Map(context, slot.Get());
+    if (SUCCEEDED(hr)) {
+        // Only the copied rectangle contains pixels from this frame. Keep the
+        // mapped row pitch, which may include padding and unused columns.
+        width_ = static_cast<int>(width);
+        height_ = static_cast<int>(height);
+    }
+    return hr;
+}
+
 WindowFrameCapturer::~WindowFrameCapturer() { ResetDevice(); }
+
+void WindowFrameCapturer::ReleaseIdleStaging()
+{
+    if (!staging_)
+        return;
+    staging_.Reset();
+    // Submit deferred releases before trimming this worker's private device.
+    // Keep the device ready for the next fallback.
+    d3dContext_->Flush();
+    ComPtr<IDXGIDevice3> dxgi;
+    if (SUCCEEDED(d3dDevice_.As(&dxgi)))
+        dxgi->Trim();
+}
 
 void WindowFrameCapturer::ResetDevice()
 {
+    staging_.Reset();
     wgdDevice_.Reset();
     d3dContext_.Reset();
     d3dDevice_.Reset();
@@ -227,22 +275,8 @@ bool WindowFrameCapturer::ReadFrame(wgc::IDirect3D11CaptureFrame* frame, HWND wi
     if (!ComputeWindowCrop(window, maxW, maxH, cropX, cropY, cropW, cropH))
         return SetHr(E_FAIL, hrOut);
 
-    D3D11_TEXTURE2D_DESC desc{};
-    desc.Width = static_cast<UINT>(cropW);
-    desc.Height = static_cast<UINT>(cropH);
-    desc.MipLevels = 1;
-    desc.ArraySize = 1;
-    desc.Format = srcDesc.Format;
-    desc.SampleDesc = {1, 0};
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    ComPtr<ID3D11Texture2D> staging;
-    if (!CheckDeviceHr(d3dDevice_->CreateTexture2D(&desc, nullptr, &staging), hrOut) || !staging)
-        return false;
-
     const D3D11_BOX box{UINT(cropX), UINT(cropY), 0, UINT(cropX + cropW), UINT(cropY + cropH), 1};
-    d3dContext_->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, srcTex.Get(), 0, &box);
-    return CheckDeviceHr(out.Map(d3dContext_.Get(), staging.Get()), hrOut);
+    return CheckDeviceHr(out.CopyRegion(d3dContext_.Get(), srcTex.Get(), box, staging_), hrOut);
 }
 
 bool WindowFrameCapturer::Capture(HWND window, HANDLE stopEvent, DWORD timeoutMs, CapturedWindowFrame& out, HRESULT* hrOut)

@@ -64,15 +64,15 @@ func main() {
 }
 `
 
-// parseProbeKV 解析 probe 输出的 KEY=VALUE 行。
-func parseProbeKV(out string) map[string]int64 {
-	got := make(map[string]int64)
+// parseProbeKV 解析 probe 输出的 KEY=VALUE 行（rlimit 值可能是 RLIM_INFINITY=MaxUint64）。
+func parseProbeKV(out string) map[string]uint64 {
+	got := make(map[string]uint64)
 	for _, line := range strings.Split(out, "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok {
 			continue
 		}
-		n, err := strconv.ParseInt(v, 10, 64)
+		n, err := strconv.ParseUint(v, 10, 64)
 		if err == nil {
 			got[k] = n
 		}
@@ -98,11 +98,11 @@ func TestPluginWrapper_EnforcesLimitsOnLegacyPlugin(t *testing.T) {
 	require.NoError(t, err, "包装进程 exec 失败: %s", out)
 
 	got := parseProbeKV(string(out))
-	require.LessOrEqual(t, got["NOFILE"], int64(1024), "打开文件数被宿主压到 SDK 常量以内")
-	require.LessOrEqual(t, got["FSIZE"], int64(64<<20), "单文件大小被压住")
-	require.LessOrEqual(t, got["CPU"], int64(300), "CPU 时间被压住")
+	require.LessOrEqual(t, got["NOFILE"], uint64(1024), "打开文件数被宿主压到 SDK 常量以内")
+	require.LessOrEqual(t, got["FSIZE"], uint64(64<<20), "单文件大小被压住")
+	require.LessOrEqual(t, got["CPU"], uint64(300), "CPU 时间被压住")
 	if runtime.GOOS == "linux" {
-		require.LessOrEqual(t, got["AS"], int64(2<<30), "地址空间在 Linux 被压住")
+		require.LessOrEqual(t, got["AS"], uint64(2<<30), "地址空间在 Linux 被压住")
 	}
 }
 
@@ -140,7 +140,7 @@ func TestPluginSandbox_DeniesSensitiveAllowsOwn(t *testing.T) {
 	helperCopy := filepath.Join(pluginDir, "probe")
 	copyFile(helper, helperCopy)
 
-	profile, err := service.WriteSandboxProfileForTest(pluginDir, filepath.Dir(pluginsDir))
+	profile, err := service.WriteSandboxProfileForTest(pluginDir, filepath.Dir(pluginsDir), false)
 	require.NoError(t, err)
 
 	run := func(path string) (string, error) {
@@ -271,7 +271,7 @@ func TestPluginSandbox_BlocksHomeNetworkForkAllowsSocket(t *testing.T) {
 	helperCopy := filepath.Join(pluginDir, "probe")
 	copyFile(helper, helperCopy)
 
-	profile, err := service.WriteSandboxProfileForTest(pluginDir, pluginsDir)
+	profile, err := service.WriteSandboxProfileForTest(pluginDir, pluginsDir, false)
 	require.NoError(t, err)
 	run := func(args ...string) (string, error) {
 		c := exec.Command("/usr/bin/sandbox-exec", append([]string{"-f", profile, helperCopy}, args...)...)
@@ -327,6 +327,129 @@ func TestPluginSandbox_BlocksHomeNetworkForkAllowsSocket(t *testing.T) {
 	require.Contains(t, out, "operation not permitted")
 }
 
+// readProfileForTest 生成并读回 seatbelt profile 文本（Darwin 文本口径断言用）。
+func readProfileForTest(t *testing.T, pluginDir, dataDir string, remoteAccess bool) string {
+	t.Helper()
+	path, err := service.WriteSandboxProfileForTest(pluginDir, dataDir, remoteAccess)
+	require.NoError(t, err)
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(raw)
+}
+
+// TestSandboxProfile_StrictNetworkLocked 普通插件 profile：回环出站 / TCP 入站封死、fork 禁止、
+// 不出现 network-bind 放宽规则；自身 plugin.sock 仍放行。
+func TestSandboxProfile_StrictNetworkLocked(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("profile 仅 Darwin 生成")
+	}
+	pluginsDir := shortTempDir(t)
+	pluginDir := filepath.Join(pluginsDir, "sb-strict")
+	require.NoError(t, os.MkdirAll(pluginDir, 0o755))
+
+	profile := readProfileForTest(t, pluginDir, pluginsDir, false)
+	require.Contains(t, profile, `(deny network-outbound (remote ip "localhost:*"))`)
+	require.Contains(t, profile, "(deny network-inbound)")
+	require.Contains(t, profile, "(deny process-fork)")
+	require.Contains(t, profile, "plugin.sock")
+	require.NotContains(t, profile, "network-bind")
+	require.NotContains(t, profile, `(allow network-inbound (local ip "localhost:*"))`)
+	// 自身 socket 路径用引号包住（EvalSymlinks 后的真实路径，/tmp → /private/tmp 这类解析）。
+	realPluginDir, err := filepath.EvalSymlinks(pluginDir)
+	require.NoError(t, err)
+	require.Contains(t, profile, fmt.Sprintf("%q", filepath.Join(realPluginDir, "plugin.sock")))
+}
+
+// TestSandboxProfile_DataDirAllowsOnlyOwnPluginData 持久数据目录：只放行本插件自己的
+// <dataDir>/plugin-data/<id>，同一根下的其它插件数据目录仍被 deny 拦住。
+func TestSandboxProfile_DataDirAllowsOnlyOwnPluginData(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("profile 仅 Darwin 生成")
+	}
+	root := shortTempDir(t)
+	pluginDir := filepath.Join(root, "plugins", "sb-data")
+	require.NoError(t, os.MkdirAll(pluginDir, 0o755))
+	ownData := filepath.Join(root, "plugin-data", "sb-data")
+	otherData := filepath.Join(root, "plugin-data", "other")
+	require.NoError(t, os.MkdirAll(ownData, 0o700))
+	require.NoError(t, os.MkdirAll(otherData, 0o700))
+
+	profile := readProfileForTest(t, pluginDir, root, false)
+	realOwn, err := filepath.EvalSymlinks(ownData)
+	require.NoError(t, err)
+	realOther, err := filepath.EvalSymlinks(otherData)
+	require.NoError(t, err)
+	require.Contains(t, profile, fmt.Sprintf("(allow file-read* file-write* (subpath %q))", realOwn))
+	require.NotContains(t, profile, fmt.Sprintf("(allow file-read* file-write* (subpath %q))", realOther))
+	// 宿主数据目录整体仍被 deny（放行规则只是追加在 deny 之后的例外）。
+	realRoot, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+	require.Contains(t, profile, fmt.Sprintf("(deny file-read* file-write* (subpath %q))", realRoot))
+}
+
+// TestSandboxProfile_RemoteAccessRelaxedNetworkKeepsForkAndFileDeny 远程访问插件 profile：
+// 回环出站 / 入站 / 本地绑定放行，但 fork 拒绝、家目录与数据目录读写拒绝保持不变。
+func TestSandboxProfile_RemoteAccessRelaxedNetworkKeepsForkAndFileDeny(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("profile 仅 Darwin 生成")
+	}
+	pluginsDir := shortTempDir(t)
+	pluginDir := filepath.Join(pluginsDir, "sb-remote")
+	require.NoError(t, os.MkdirAll(pluginDir, 0o755))
+
+	profile := readProfileForTest(t, pluginDir, pluginsDir, true)
+	require.Contains(t, profile, `(allow network-outbound (remote ip "localhost:*"))`)
+	require.Contains(t, profile, `(allow network-inbound (local ip "localhost:*"))`)
+	require.Contains(t, profile, `(allow network-bind (local ip "localhost:*"))`)
+	require.Contains(t, profile, "plugin.sock")
+	require.Contains(t, profile, "(deny process-fork)")
+	require.NotContains(t, profile, `(deny network-outbound (remote ip "localhost:*"))`)
+	// 宿主数据目录 + 家目录两道内容读写拒绝都在。
+	require.GreaterOrEqual(t, strings.Count(profile, "deny file-read* file-write*"), 2)
+}
+
+// TestSandboxProfile_WrittenFileMode0600 profile 文件权限收紧到 owner 读写。
+func TestSandboxProfile_WrittenFileMode0600(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("profile 仅 Darwin 生成")
+	}
+	pluginsDir := shortTempDir(t)
+	pluginDir := filepath.Join(pluginsDir, "sb-mode")
+	require.NoError(t, os.MkdirAll(pluginDir, 0o755))
+	path, err := service.WriteSandboxProfileForTest(pluginDir, pluginsDir, false)
+	require.NoError(t, err)
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}
+
+// TestPluginWrapper_RemoteAccessSkipsCPUAndAS 远程访问标记下，包装进程跳过 CPU / 地址空间 rlimit，
+// NOFILE / FSIZE 仍收紧（长驻隧道进程口径，与 SDK 自限一致）。
+func TestPluginWrapper_RemoteAccessSkipsCPUAndAS(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("re-exec 包装进程仅 Unix")
+	}
+	server := serverBinary(t)
+	probe := buildTempGoBinary(t, rlimitProbeSource)
+
+	cmd := exec.Command(server, wrapFlagForTest, probe)
+	cmd.Env = append(os.Environ(),
+		"KRSS_PLUGIN_WRAP=1",
+		"KRSS_PLUGIN_TARGET="+probe,
+		"KRSS_PLUGIN_REMOTE_ACCESS=1",
+	)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "包装进程 exec 失败: %s", out)
+
+	got := parseProbeKV(string(out))
+	require.LessOrEqual(t, got["NOFILE"], uint64(1024), "打开文件数仍被收紧")
+	require.LessOrEqual(t, got["FSIZE"], uint64(64<<20), "单文件大小仍被收紧")
+	require.Greater(t, got["CPU"], uint64(300), "CPU 累计时间上限跳过（长驻隧道进程）")
+	if runtime.GOOS == "linux" {
+		require.Greater(t, got["AS"], uint64(2<<30), "地址空间上限跳过（Linux）")
+	}
+}
+
 // TestPluginSandbox_AllowsHostAPILoopbackOnly：插件回调宿主 HTTP API 时，seatbelt 必须只放行
 // 宿主 API 基址的精确回环端口（KRSS_PLUGIN_API），其它回环端口仍然拒绝。
 func TestPluginSandbox_AllowsHostAPILoopbackOnly(t *testing.T) {
@@ -351,7 +474,7 @@ func TestPluginSandbox_AllowsHostAPILoopbackOnly(t *testing.T) {
 	require.NoError(t, err)
 	defer other.Close()
 
-	profile, err := service.WriteSandboxProfileForTest(pluginDir, pluginsDir, "http://"+hostAPI.Addr().String())
+	profile, err := service.WriteSandboxProfileForTest(pluginDir, pluginsDir, false, "http://"+hostAPI.Addr().String())
 	require.NoError(t, err)
 	raw, err := os.ReadFile(profile)
 	require.NoError(t, err)
@@ -371,7 +494,7 @@ func TestPluginSandbox_AllowsHostAPILoopbackOnly(t *testing.T) {
 
 	// apiBase 为空 / 非回环 / 非 http 时不生成放行规则。
 	for _, base := range []string{"", "https://127.0.0.1:8080", "http://192.168.1.5:8080", "http://127.0.0.1:bad"} {
-		p, err := service.WriteSandboxProfileForTest(pluginDir, pluginsDir, base)
+		p, err := service.WriteSandboxProfileForTest(pluginDir, pluginsDir, false, base)
 		require.NoError(t, err)
 		b, err := os.ReadFile(p)
 		require.NoError(t, err)

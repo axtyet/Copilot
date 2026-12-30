@@ -785,7 +785,7 @@ void ConfigureBar(Bar& bar)
     bar.keepShown = [&bar] { return g_app.activeBar == &bar && (BarPopupOpen() || g_app.notes->CenterVisible() || g_app.menu->Visible()); };
     bar.onStatusWheel = [](int notches) {
         AdjustVolume(2 * notches);
-        UpdateStatus();
+        UpdateVolumeStatus();
     };
     bar.onFileDragHover = [&bar](const std::wstring& key) {
         if (HWND w = OwnWindow(bar, key))

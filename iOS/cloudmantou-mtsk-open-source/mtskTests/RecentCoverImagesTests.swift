@@ -106,5 +106,32 @@ struct RecentCoverImagesTests {
         RecentCoverImages.removeAll()
         #expect(RecentCoverImages.recentImage(forKey: key, reuseKey: reuse) == nil)
     }
+
+    @Test func localBookCoverCacheKeyIsolatesBooksSharingRelativeEPUBCoverPath() {
+        let sharedRelativePath = "contents/OEBPS/Images/cover.jpg"
+        let firstKey = LocalBookCover.cacheKey(
+            bookID: String(repeating: "a", count: 64),
+            path: sharedRelativePath,
+            width: 90,
+            height: 120
+        )
+        let secondKey = LocalBookCover.cacheKey(
+            bookID: String(repeating: "b", count: 64),
+            path: sharedRelativePath,
+            width: 90,
+            height: 120
+        )
+        #expect(firstKey != secondKey)
+
+        let firstCover = Self.image(.red)
+        let secondCover = Self.image(.blue)
+        defer { RecentCoverImages.removeAll() }
+
+        RecentCoverImages.store(firstCover, forKey: firstKey)
+        #expect(RecentCoverImages.cache.object(forKey: secondKey as NSString) == nil)
+        RecentCoverImages.store(secondCover, forKey: secondKey)
+        #expect(RecentCoverImages.cache.object(forKey: firstKey as NSString) === firstCover)
+        #expect(RecentCoverImages.cache.object(forKey: secondKey as NSString) === secondCover)
+    }
 }
 #endif

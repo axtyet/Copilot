@@ -88,10 +88,13 @@ definitions:
         description: TranslateChannel：旧的单值通道（兼容用，缺失时后端会从 TranslateChannels 推导）
         type: string
       translateChannels:
-        description: TranslateChannels：免费翻译通道轮询列表（顺序即轮询顺序）；为空 = 翻译直接走模型
+        description: TranslateChannels：翻译通道轮询列表（内置免 key + 插件通道，顺序即轮询顺序）；为空 = 翻译直接走模型
         items:
           type: string
         type: array
+      translationDisplayMode:
+        description: TranslationDisplayMode：译文展示方式 translated（仅译文，默认）| bilingual（双语对照）
+        type: string
       useProxy:
         description: UseProxy：AI 调用是否走代理（含智能代理），默认 false（默认直连）
         type: boolean
@@ -151,10 +154,13 @@ definitions:
         description: TranslateChannel：旧的单值通道（兼容用，缺失时后端会从 TranslateChannels 推导）
         type: string
       translateChannels:
-        description: TranslateChannels：免费翻译通道轮询列表（顺序即轮询顺序）；为空 = 翻译直接走模型
+        description: TranslateChannels：翻译通道轮询列表（内置免 key + 插件通道，顺序即轮询顺序）；为空 = 翻译直接走模型
         items:
           type: string
         type: array
+      translationDisplayMode:
+        description: TranslationDisplayMode：译文展示方式 translated（仅译文，默认）| bilingual（双语对照）
+        type: string
       useProxy:
         description: UseProxy：AI 调用是否走代理（含智能代理），默认 false（默认直连）
         type: boolean
@@ -358,6 +364,22 @@ definitions:
       learnedAt:
         type: string
     type: object
+  internal_handler.commentReplyRequest:
+    properties:
+      cursor:
+        type: string
+      rootId:
+        type: string
+      sort:
+        type: string
+    type: object
+  internal_handler.commentRequest:
+    properties:
+      cursor:
+        type: string
+      sort:
+        type: string
+    type: object
   internal_handler.createFeedRequest:
     properties:
       folderId:
@@ -477,6 +499,11 @@ definitions:
         type: array
       hasMore:
         type: boolean
+      providerHits:
+        description: ProviderHits 插件搜索扩展来源补充命中（search.provider）；仅搜索接口填。
+        items:
+          $ref: '#/definitions/plugin.SearchHit'
+        type: array
       total:
         description: Total 仅搜索接口填（命中总数，供前端分页/「共 N 条」）；列表接口不填，序列化为 0 但前端忽略。
         type: integer
@@ -664,10 +691,17 @@ definitions:
     type: object
   internal_handler.feedResponse:
     properties:
+      articleMode:
+        type: string
       autoSummary:
         type: boolean
       autoTranslate:
         type: boolean
+      badgeStates:
+        additionalProperties:
+          $ref: '#/definitions/model.FeedBadgeState'
+        description: BadgeStates 动态徽标状态（迁移 92）：动态文案 / 版本 / 最近变化时间；前端按 changedAt 排序与判断消费。
+        type: object
       createdAt:
         type: string
       description:
@@ -677,6 +711,12 @@ definitions:
       etag:
         type: string
       folderId:
+        type: string
+      iconBadgeOverrides:
+        allOf:
+        - $ref: '#/definitions/model.FeedIconBadgeOverrides'
+        description: IconBadgeOverrides 订阅级「订阅图标角标」覆盖（迁移 91）；缺省 = 全部跟随全局。
+      iconBadgePath:
         type: string
       iconPath:
         type: string
@@ -690,6 +730,12 @@ definitions:
       mcpConfig:
         items:
           type: integer
+        type: array
+      pluginBadges:
+        description: PluginBadges 通用 FeedBadgeProvider 插件给这条订阅命中的徽标键（"<pluginId>:<badgeId>"，迁移
+          91）。
+        items:
+          type: string
         type: array
       proxyConfig:
         allOf:
@@ -1498,18 +1544,58 @@ definitions:
       openedAt:
         type: string
     type: object
+  internal_handler.pluginBundleImportRequest:
+    properties:
+      url:
+        type: string
+    type: object
+  internal_handler.pluginBundleInstalledRequest:
+    properties:
+      id:
+        type: string
+    type: object
+  internal_handler.pluginBundleRemoveResponse:
+    properties:
+      failed:
+        items:
+          $ref: '#/definitions/krss_backend_internal_service.BundleMemberFailure'
+        type: array
+      plugins:
+        items:
+          $ref: '#/definitions/internal_handler.pluginCatalogItem'
+        type: array
+    type: object
+  internal_handler.pluginBundleResponse:
+    properties:
+      bundle:
+        $ref: '#/definitions/krss_backend_internal_service.MarketItem'
+    type: object
   internal_handler.pluginCatalogItem:
     properties:
       actions:
         items:
           $ref: '#/definitions/plugin.ActionMeta'
         type: array
+      badges:
+        description: Badges 通用订阅图标角标声明（manifest "badges" 段）：设置页统一列表据此列出插件徽标。
+        items:
+          $ref: '#/definitions/plugin.FeedBadgeSpec'
+        type: array
       builtin:
         type: boolean
+      compatibility:
+        allOf:
+        - $ref: '#/definitions/krss_backend_internal_service.PluginCompatibility'
+        description: Compatibility 相对当前宿主的兼容状态（与安装拦截同一套规则）。
       credentialSites:
         description: CredentialSites 插件声明要读的站点（契约 v2）；设置页据此渲染「站点凭证」输入框。
         items:
           type: string
+        type: array
+      dependencies:
+        description: Dependencies 插件依赖解析结果（每个声明的依赖当前是 ok / missing / disabled / version）。
+        items:
+          $ref: '#/definitions/krss_backend_internal_service.PluginDependencyStatus'
         type: array
       description:
         type: string
@@ -1522,6 +1608,8 @@ definitions:
       lastError:
         description: LastError 外部插件最近一次故障（非空 ⇒ UI 显示「已崩溃 / 起不来」）
         type: string
+      minHostVersion:
+        type: string
       name:
         type: string
       permissions:
@@ -1530,6 +1618,15 @@ definitions:
         items:
           type: string
         type: array
+      repo:
+        description: Repo 来源仓库 owner/repo（宿主按来源填；审核匹配用）
+        type: string
+      reviewed:
+        description: Reviewed 是否命中官方审核清单（repo + id + 版本同时命中）
+        type: boolean
+      sdkVersion:
+        description: SDKVersion / MinHostVersion 插件声明的 SDK 与最低宿主版本要求（缺省 = 不限）。
+        type: string
       sections:
         items:
           $ref: '#/definitions/plugin.SettingsSection'
@@ -1540,6 +1637,9 @@ definitions:
         description: |-
           Settings 原生设置 schema（契约 v2 §3.2）；前端据此走通用 SettingsSchemaForm。
           CatalogItem 虽嵌了 Meta 带 Settings，但这个手写投影必须显式带出，否则目录接口丢字段。
+      size:
+        description: Size 外部插件目录静态占用（字节，不含 .home / tmp / 日志 / socket）；内置插件缺省。
+        type: integer
       source:
         type: string
       sync:
@@ -1547,8 +1647,7 @@ definitions:
         - $ref: '#/definitions/plugin.SyncCapabilities'
         description: Sync 同步源通用订阅能力声明（manifest "sync" 段）：订阅写操作、额外字段、文件夹约束、新增路由。
       tier:
-        description: Tier / Source 插件来源（builtin / official / thirdparty / community
-          / local）
+        description: Tier / Source 插件来源（builtin / official / community / local）
         type: string
       title:
         description: |-
@@ -1580,6 +1679,13 @@ definitions:
           type: array
         type: object
     type: object
+  internal_handler.pluginCredentialAccountRequest:
+    properties:
+      accountId:
+        type: string
+      site:
+        type: string
+    type: object
   internal_handler.pluginCredentialWriteRequest:
     properties:
       site:
@@ -1591,6 +1697,16 @@ definitions:
     type: object
   internal_handler.pluginCredentialsResponse:
     properties:
+      accounts:
+        additionalProperties:
+          items:
+            $ref: '#/definitions/krss_backend_internal_service.CredentialLibraryAccount'
+          type: array
+        type: object
+      selection:
+        additionalProperties:
+          type: string
+        type: object
       sites:
         additionalProperties:
           additionalProperties:
@@ -1657,6 +1773,11 @@ definitions:
   internal_handler.pluginMarketInstallRequest:
     properties:
       id:
+        type: string
+      source:
+        description: |-
+          Source 可选：来源 registry 基地址；非空时只从该源定位 id，tier 按官方源匹配实时判定。
+          留空保持旧行为：在市场清单里按 id 查找。
         type: string
       version:
         type: string
@@ -2242,6 +2363,10 @@ definitions:
     type: object
   internal_handler.updateFeedAIRequest:
     properties:
+      articleMode:
+        items:
+          type: integer
+        type: array
       autoSummary:
         items:
           type: integer
@@ -2267,6 +2392,13 @@ definitions:
     properties:
       folderId:
         type: string
+    type: object
+  internal_handler.updateFeedIconBadgeOverridesRequest:
+    properties:
+      overrides:
+        items:
+          type: integer
+        type: array
     type: object
   internal_handler.updateFeedRequest:
     properties:
@@ -2520,6 +2652,91 @@ definitions:
         type: string
       qn:
         type: integer
+    type: object
+  krss_backend_internal_service.BundleMember:
+    properties:
+      error:
+        type: string
+      minVersion:
+        type: string
+      plugin:
+        $ref: '#/definitions/krss_backend_internal_service.MarketItem'
+      url:
+        type: string
+    type: object
+  krss_backend_internal_service.BundleMemberFailure:
+    properties:
+      error:
+        type: string
+      id:
+        type: string
+      name:
+        type: string
+    type: object
+  krss_backend_internal_service.CommentProviderSummary:
+    properties:
+      id:
+        description: ID 来源标识（plugin 内 ID）。
+        type: string
+      label:
+        description: Label 来源展示名。
+        type: string
+      pluginId:
+        description: PluginID 归属插件 id。
+        type: string
+    type: object
+  krss_backend_internal_service.CommentsResult:
+    properties:
+      available:
+        description: Available 是否命中可用评论来源；false 时 provider / sorts 为空（omitempty）。
+        type: boolean
+      error:
+        allOf:
+        - $ref: '#/definitions/plugin.CommentError'
+        description: Error 插件调用失败归类；成功为 nil。
+      hasMore:
+        description: HasMore 是否还有下一页。
+        type: boolean
+      items:
+        description: Items 本页评论；恒非 null（空页也是 []）。
+        items:
+          $ref: '#/definitions/plugin.CommentItem'
+        type: array
+      nextCursor:
+        description: NextCursor 下一页游标；空 + HasMore=false 表示到末尾。
+        type: string
+      provider:
+        allOf:
+        - $ref: '#/definitions/krss_backend_internal_service.CommentProviderSummary'
+        description: Provider 命中的来源；available:false 时为 nil。
+      sort:
+        description: Sort 实际生效的排序。
+        type: string
+      sorts:
+        description: Sorts 来源支持的排序；为空时宿主回落 ["hot","new"]。
+        items:
+          type: string
+        type: array
+      total:
+        description: Total 评论总数（负数归零）。
+        type: integer
+    type: object
+  krss_backend_internal_service.CredentialLibraryAccount:
+    properties:
+      avatar:
+        type: string
+      id:
+        type: string
+      label:
+        type: string
+      name:
+        type: string
+      primary:
+        type: boolean
+      site:
+        type: string
+      source:
+        type: string
     type: object
   krss_backend_internal_service.ExportFile:
     properties:
@@ -2807,7 +3024,19 @@ definitions:
     properties:
       author:
         type: string
+      bundleId:
+        description: |-
+          BundleID 清单自报的插件包原始 id（命名空间化前）；命名空间后的 id 在 ID 字段。
+          审核清单按原始 BundleID 匹配，记录里也保留原始 id。
+        type: string
+      bundleInstalled:
+        description: BundleInstalled 本地已有这个插件包的安装记录（记录与来源解耦，来源失效仍保留）。
+        type: boolean
+      compatibility:
+        $ref: '#/definitions/krss_backend_internal_service.PluginCompatibility'
       description:
+        type: string
+      error:
         type: string
       homepage:
         description: 插件主页（仓库里的插件目录）
@@ -2818,11 +3047,22 @@ definitions:
         type: array
       icon:
         type: string
+      iconUrl:
+        description: 市场图标原始 https 地址（未安装时由宿主代理拉取缓存）
+        type: string
       id:
         type: string
+      imported:
+        description: Imported / Error 只用于通过链接导入的插件包：卡片标「导入」，拉取失败时保留占位并可移除。
+        type: boolean
       installed:
         type: boolean
       installedVersion:
+        type: string
+      kind:
+        description: |-
+          Kind 条目类型：plugin（缺省，省略不写）或 bundle（插件包）。
+          插件包与插件同在发现列表里混排，但点开是「文件夹」：成员是 Plugins 里的插件引用。
         type: string
       minHostVersion:
         type: string
@@ -2838,6 +3078,13 @@ definitions:
         additionalProperties:
           $ref: '#/definitions/krss_backend_internal_service.MarketPlatform'
         type: object
+      plugins:
+        description: |-
+          Plugins 插件包的成员引用（仅 kind=bundle）：成员是指向某个 registry 条目的链接，
+          不含下载地址 / 权限 / 凭证，解析与安装都走成员插件自己的市场条目。
+        items:
+          $ref: '#/definitions/krss_backend_internal_service.BundleMember'
+        type: array
       readme:
         description: README 原文（旧字段，兼容内联清单）
         type: string
@@ -2847,14 +3094,30 @@ definitions:
       readmeUrl:
         description: 插件自身 README 的原始地址（详情弹窗按需拉取）
         type: string
+      repo:
+        description: |-
+          Repo 来源仓库 owner/repo（GitHub raw / github.com / html_url / 额外源路径推导）；
+          审核匹配与已安装清单回退解析都用它，宿主按来源填，不读 registry 自报。
+        type: string
+      reviewed:
+        description: |-
+          Reviewed 是否命中官方审核清单（reviewed.json）：repo + id + 版本三者同时命中。
+          仅展示用，不构成信任保证；宿主按清单实时比对。
+        type: boolean
       sdkVersion:
         description: |-
           SDKVersion / MinHostVersion 兼容声明（registry 索引 + 包内 manifest 同源）：
           缺省 = 旧插件，不拦截；显式声明后安装/更新由 checkPluginCompat 校验。
         type: string
+      size:
+        description: Size 当前平台安装包大小（字节，取 platforms[当前平台].size）；当前平台无包时缺省。
+        type: integer
       source:
         description: 来自哪个源（registry 地址）；只由宿主按来源填
         type: string
+      sourceRemovable:
+        description: SourceRemovable 导入来源仍可「移除来源」（只有导入链接支持；本地快照与其它来源为 false）。
+        type: boolean
       tier:
         type: string
       updateAvailable:
@@ -2939,6 +3202,170 @@ definitions:
           type: object
         description: I18n 插件自带字典：pluginID → lang → key → 文案。
         type: object
+    type: object
+  krss_backend_internal_service.PluginCompatIssue:
+    properties:
+      code:
+        type: string
+      currentVersion:
+        type: string
+      requiredVersion:
+        type: string
+    type: object
+  krss_backend_internal_service.PluginCompatibility:
+    properties:
+      compatible:
+        type: boolean
+      issues:
+        items:
+          $ref: '#/definitions/krss_backend_internal_service.PluginCompatIssue'
+        type: array
+    type: object
+  krss_backend_internal_service.PluginDependencyStatus:
+    properties:
+      code:
+        type: string
+      enabled:
+        type: boolean
+      id:
+        type: string
+      installed:
+        type: boolean
+      minVersion:
+        type: string
+      name:
+        type: string
+      optional:
+        type: boolean
+      satisfied:
+        description: Satisfied 依赖是否满足（可选依赖缺失/未启用/版本不足也视为满足，不阻塞启用）。
+        type: boolean
+      version:
+        type: string
+    type: object
+  krss_backend_internal_service.PluginDiagnostics:
+    properties:
+      compatibility:
+        $ref: '#/definitions/krss_backend_internal_service.PluginCompatibility'
+      dependencies:
+        items:
+          $ref: '#/definitions/krss_backend_internal_service.PluginDependencyStatus'
+        type: array
+      generatedAt:
+        type: string
+      hostVersion:
+        type: string
+      lifecycleVersion:
+        type: string
+      logTail:
+        type: string
+      logTruncated:
+        type: boolean
+      permissions:
+        $ref: '#/definitions/krss_backend_internal_service.PluginDiagnosticsPermission'
+      plugin:
+        $ref: '#/definitions/krss_backend_internal_service.PluginDiagnosticsPlugin'
+      replaces:
+        $ref: '#/definitions/krss_backend_internal_service.PluginDiagnosticsReplaces'
+      runtime:
+        $ref: '#/definitions/krss_backend_internal_service.PluginDiagnosticsRuntime'
+      sdkVersion:
+        type: string
+      storage:
+        $ref: '#/definitions/krss_backend_internal_service.PluginDiagnosticsStorage'
+    type: object
+  krss_backend_internal_service.PluginDiagnosticsPermission:
+    properties:
+      declared:
+        items:
+          type: string
+        type: array
+      granted:
+        items:
+          type: string
+        type: array
+      hostsDeclared:
+        items:
+          type: string
+        type: array
+      hostsGranted:
+        items:
+          type: string
+        type: array
+      hostsMissing:
+        items:
+          type: string
+        type: array
+      missing:
+        items:
+          type: string
+        type: array
+      unknown:
+        items:
+          type: string
+        type: array
+    type: object
+  krss_backend_internal_service.PluginDiagnosticsPlugin:
+    properties:
+      builtin:
+        type: boolean
+      enabled:
+        type: boolean
+      id:
+        type: string
+      name:
+        type: string
+      repo:
+        type: string
+      reviewed:
+        type: boolean
+      sdkVersion:
+        type: string
+      source:
+        type: string
+      tier:
+        type: string
+      transport:
+        type: string
+      version:
+        type: string
+    type: object
+  krss_backend_internal_service.PluginDiagnosticsReplaces:
+    properties:
+      declared:
+        items:
+          type: string
+        type: array
+      granted:
+        items:
+          type: string
+        type: array
+      unknown:
+        items:
+          type: string
+        type: array
+    type: object
+  krss_backend_internal_service.PluginDiagnosticsRuntime:
+    properties:
+      crashed:
+        type: boolean
+      lastError:
+        type: string
+      pid:
+        type: integer
+      restarts:
+        type: integer
+      running:
+        type: boolean
+      startedAt:
+        type: string
+    type: object
+  krss_backend_internal_service.PluginDiagnosticsStorage:
+    properties:
+      dataDirBytes:
+        type: integer
+      installSizeBytes:
+        type: integer
     type: object
   krss_backend_internal_service.PluginGrants:
     properties:
@@ -3305,6 +3732,38 @@ definitions:
       updated:
         type: integer
     type: object
+  krss_backend_internal_service.RemoteAccessItem:
+    properties:
+      description:
+        type: string
+      enabled:
+        type: boolean
+      endpoints:
+        items:
+          $ref: '#/definitions/plugin.RemoteAccessEndpoint'
+        type: array
+      error:
+        type: string
+      granted:
+        type: boolean
+      message:
+        type: string
+      name:
+        type: string
+      pluginId:
+        type: string
+      state:
+        type: string
+      version:
+        type: string
+    type: object
+  krss_backend_internal_service.RemoteAccessListResult:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/krss_backend_internal_service.RemoteAccessItem'
+        type: array
+    type: object
   krss_backend_internal_service.SettingsExport:
     properties:
       excludedKeys:
@@ -3577,6 +4036,28 @@ definitions:
         description: Signature base64url（无填充）的 ed25519 签名，64 字节。
         type: string
     type: object
+  model.FeedBadgeState:
+    properties:
+      changedAt:
+        type: string
+      description:
+        type: string
+      label:
+        type: string
+      revision:
+        type: string
+    type: object
+  model.FeedIconBadgeOverrides:
+    properties:
+      enabled:
+        type: boolean
+      scope:
+        type: string
+      visibility:
+        additionalProperties:
+          type: string
+        type: object
+    type: object
   model.FilterCondition:
     properties:
       field:
@@ -3803,6 +4284,81 @@ definitions:
         description: top|left
         type: string
     type: object
+  plugin.CommentAuthor:
+    properties:
+      avatarUrl:
+        description: AvatarURL 头像地址（宿主只保留 http/https，其余清空）。
+        type: string
+      id:
+        description: ID 作者在原平台的标识（可选；无主页时为空）。
+        type: string
+      name:
+        description: Name 作者展示名。
+        type: string
+      profileUrl:
+        description: ProfileURL 原平台主页；空 = 不可点。
+        type: string
+    type: object
+  plugin.CommentError:
+    properties:
+      kind:
+        $ref: '#/definitions/plugin.CommentErrorKind'
+      message:
+        type: string
+      retryable:
+        type: boolean
+    type: object
+  plugin.CommentErrorKind:
+    enum:
+    - unknown
+    - network
+    - auth
+    - risk
+    - unavailable
+    - unsupported
+    type: string
+    x-enum-varnames:
+    - CommentErrorUnknown
+    - CommentErrorNetwork
+    - CommentErrorAuth
+    - CommentErrorRisk
+    - CommentErrorUnavailable
+    - CommentErrorUnsupported
+  plugin.CommentItem:
+    properties:
+      author:
+        allOf:
+        - $ref: '#/definitions/plugin.CommentAuthor'
+        description: Author 作者。
+      content:
+        description: Content 评论正文（纯文本，换行保留）。
+        type: string
+      createdAt:
+        description: CreatedAt RFC3339 时间（可选；空 = 未知）。
+        type: string
+      createdAtText:
+        description: CreatedAtText 平台相对时间兜底（如 YouTube 的 "2 days ago"）；有 CreatedAt
+          时可省略。
+        type: string
+      id:
+        description: ID 插件内评论标识；与来源组合后宿主据此去重 / 定位。
+        type: string
+      likeCount:
+        description: LikeCount 点赞数（可选）。
+        type: integer
+      likeText:
+        description: LikeText 点赞文案兜底（YouTube 可给 "1.2K" 之类）。
+        type: string
+      repliesCursor:
+        description: RepliesCursor 顶层：楼中楼第一页游标（不透明）。
+        type: string
+      replyCount:
+        description: ReplyCount 顶层楼中楼总数（仅顶层评论填）。
+        type: integer
+      rootId:
+        description: RootID 楼中楼回复所属的顶层评论 ID；顶层评论为空。
+        type: string
+    type: object
   plugin.ComponentNode:
     properties:
       children:
@@ -3827,6 +4383,11 @@ definitions:
         type: array
       group:
         type: string
+      height:
+        description: |-
+          Height 沙箱富页面（settings.section page）的建议高度（px；0 = 宿主默认 420）。
+          只对带 Page 的富面板生效，宿主会收敛到安全区间。
+        type: integer
       icon:
         type: string
       id:
@@ -3859,6 +4420,12 @@ definitions:
           声明了 Page 的贡献必须是富面板 surface（见 registry.sanitizeContributions），
           否则丢弃 —— 防止把 iframe 面板塞进按钮 / 右键菜单。
         type: string
+      panel:
+        description: |-
+          Panel 设置卡片里的宿主渲染声明式面板（settings.section 专用）：该贡献不带 Page，
+          宿主在插件授权区下方调用 Action，按返回的 ResultKindPanel（PanelSpec）用原生组件渲染并负责刷新。
+          与 Page 互斥；不需要 ui:custom 权限。
+        type: boolean
       permissions:
         description: |-
           Permissions 由宿主在聚合时注入该插件声明的 Meta.Permissions（与 View.Permissions 同口径），
@@ -4022,6 +4589,19 @@ definitions:
       mime:
         type: string
     type: object
+  plugin.FeedBadgeSpec:
+    properties:
+      description:
+        type: string
+      icon:
+        type: string
+      id:
+        type: string
+      label:
+        type: string
+      lifecycle:
+        type: string
+    type: object
   plugin.Field:
     properties:
       help:
@@ -4041,6 +4621,38 @@ definitions:
       type:
         description: '"text" | "secret" | "select" | "bool"'
         type: string
+    type: object
+  plugin.HostTheme:
+    properties:
+      builtin:
+        type: boolean
+      id:
+        type: string
+      mode:
+        type: string
+      name:
+        type: string
+    type: object
+  plugin.HostThemeDetail:
+    properties:
+      builtin:
+        type: boolean
+      detail:
+        additionalProperties: {}
+        type: object
+      id:
+        type: string
+      mode:
+        type: string
+      name:
+        type: string
+    type: object
+  plugin.HostThemesResponse:
+    properties:
+      themes:
+        items:
+          $ref: '#/definitions/plugin.HostTheme'
+        type: array
     type: object
   plugin.InvokeResult:
     properties:
@@ -4192,6 +4804,18 @@ definitions:
       en:
         type: string
       zh:
+        type: string
+    type: object
+  plugin.RemoteAccessEndpoint:
+    properties:
+      kind:
+        description: public | tailnet | login
+        type: string
+      label:
+        description: 界面展示名，如「临时隧道」「自有域名」「Tailnet」
+        type: string
+      url:
+        description: 地址（http(s) URL）
         type: string
     type: object
   plugin.RowAction:
@@ -4361,6 +4985,27 @@ definitions:
       key:
         type: string
     type: object
+  plugin.SearchHit:
+    properties:
+      author:
+        description: Author 可选作者。
+        type: string
+      id:
+        description: ID 插件内条目标识。
+        type: string
+      sourceLabel:
+        description: SourceLabel 可选覆盖展示名；缺省时宿主用 SearchProviderInfo.Label。
+        type: string
+      summary:
+        description: Summary 可选摘要（纯文本）。
+        type: string
+      title:
+        description: Title 结果标题。
+        type: string
+      url:
+        description: URL 可选原文链接。
+        type: string
+    type: object
   plugin.SearchSpec:
     properties:
       button:
@@ -4382,6 +5027,8 @@ definitions:
           type: integer
         type: array
       filterId:
+        type: integer
+      folderId:
         type: integer
       textRange:
         $ref: '#/definitions/plugin.TextRange'
@@ -4436,12 +5083,17 @@ definitions:
     - entry.reader.toolbar
     - entry.reader.body
     - feed.contextmenu
+    - folder.contextmenu
+    - filter.contextmenu
     - filter.editor.footer
     - settings.section
     - app.command
     - view.toolbar
     - entry.detail.footer
     - feed.edit
+    - add-feed.source
+    - reader.sidebar
+    - entry.detail.sidebar
     type: string
     x-enum-varnames:
     - SurfaceEntryContextMenu
@@ -4449,12 +5101,17 @@ definitions:
     - SurfaceEntryReaderToolbar
     - SurfaceEntryReaderBody
     - SurfaceFeedContextMenu
+    - SurfaceFolderContextMenu
+    - SurfaceFilterContextMenu
     - SurfaceFilterEditorFooter
     - SurfaceSettingsSection
     - SurfaceAppCommand
     - SurfaceViewToolbar
     - SurfaceEntryDetailFooter
     - SurfaceFeedEdit
+    - SurfaceAddFeedSource
+    - SurfaceReaderSidebar
+    - SurfaceEntryDetailSidebar
   plugin.SyncCapabilities:
     properties:
       allowNestedFolders:
@@ -5198,6 +5855,71 @@ paths:
       summary: Update a domain rate limit
       tags:
       - domain-rate-limits
+  /api/entries/{id}/comments:
+    post:
+      description: 按条目原文 URL 匹配已启用、已授权的评论来源，分页拉取顶层评论；未命中可用来源回 available:false。
+      parameters:
+      - description: 条目 ID 或 favorite:<id>
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 排序与分页游标
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/internal_handler.commentRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.CommentsResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 条目顶层评论
+      tags:
+      - comments
+  /api/entries/{id}/comments/replies:
+    post:
+      description: 按顶层评论 ID 分页拉取楼中楼回复；rootId 为空回 400。
+      parameters:
+      - description: 条目 ID 或 favorite:<id>
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 顶层评论 ID、排序与分页游标
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.commentReplyRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.CommentsResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 评论楼中楼回复
+      tags:
+      - comments
   /api/entries/{id}/decorations:
     get:
       description: |-
@@ -5305,7 +6027,7 @@ paths:
     patch:
       consumes:
       - application/json
-      description: Per-feed override for auto translate / auto summary / reader mode
+      description: Per-feed override for auto translate / auto summary / article mode
         / quality score / R18 (omitted = keep, null = follow global)
       parameters:
       - description: Feed ID
@@ -5325,6 +6047,41 @@ paths:
           schema:
             $ref: '#/definitions/internal_handler.feedResponse'
       summary: Update feed AI overrides
+      tags:
+      - feeds
+  /api/feeds/{id}/icon-badge-overrides:
+    patch:
+      consumes:
+      - application/json
+      description: 'Set or clear per-feed overrides (enabled / scope / per-badge visibility)
+        for the feed icon badge stack. Send overrides: null to follow global settings
+        again.'
+      parameters:
+      - description: Feed ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 'Icon badge overrides (overrides: null clears)'
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.updateFeedIconBadgeOverridesRequest'
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.feedResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: Update feed icon badge overrides
       tags:
       - feeds
   /api/feeds/{id}/mcp-config:
@@ -5695,6 +6452,44 @@ paths:
       summary: 按能力 key 派发（K0 · F3 能力注册表）
       tags:
       - plugins
+  /api/plugins/{id}/credential-account:
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: 插件 id
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: '{site, accountId}'
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.pluginCredentialAccountRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.pluginCredentialsResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 为插件选择某站点要使用的凭证库账号（accountId 为空 = 用站点默认账号）
+      tags:
+      - plugins
   /api/plugins/{id}/credentials:
     get:
       produces:
@@ -5738,14 +6533,14 @@ paths:
           schema:
             $ref: '#/definitions/internal_handler.errorResponse'
         "403":
-          description: 该站点未在 manifest.credentialSites 声明
+          description: 该站点未在 manifest.credentialSites 声明，或未获 credentials 能力
           schema:
             $ref: '#/definitions/internal_handler.errorResponse'
         "404":
           description: Not Found
           schema:
             $ref: '#/definitions/internal_handler.errorResponse'
-      summary: 写插件声明过的站点共享凭证（未声明站点 403）
+      summary: 写插件声明过的站点共享凭证（未声明站点 403；外部插件需申请并获授 credentials 能力）
       tags:
       - plugins
   /api/plugins/{id}/data/{collection}:
@@ -5967,6 +6762,31 @@ paths:
       summary: 写 / 覆盖插件自己的一个键（同键再写 = 覆盖）
       tags:
       - plugins
+  /api/plugins/{id}/diagnostics:
+    get:
+      description: |-
+        汇总依赖状态 / 运行时 / 兼容性 / 权限声明与授权 / 存储占用 / 日志尾部（最多 32 KiB）。
+        绝不包含插件设置值与凭证。内置插件也可读（无运行时与日志）。
+      parameters:
+      - description: 插件 id
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.PluginDiagnostics'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 读取一个插件的诊断快照
+      tags:
+      - plugins
   /api/plugins/{id}/grants:
     get:
       parameters:
@@ -6033,6 +6853,83 @@ paths:
           schema:
             $ref: '#/definitions/internal_handler.errorResponse'
       summary: 写一个插件的逐条授权（能力词 + 出网域名 + 替换设施）
+      tags:
+      - plugins
+  /api/plugins/{id}/host/themes:
+    get:
+      parameters:
+      - description: 插件 id
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/plugin.HostThemesResponse'
+      summary: 列出主题库导入主题（插件 token 域，theme:read）
+      tags:
+      - plugins
+  /api/plugins/{id}/host/themes/{themeId}:
+    delete:
+      parameters:
+      - description: 插件 id
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 主题 id
+        in: path
+        name: themeId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 删除一条导入主题（插件 token 域，theme.write；内置主题不可删）
+      tags:
+      - plugins
+    get:
+      parameters:
+      - description: 插件 id
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 主题 id
+        in: path
+        name: themeId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/plugin.HostThemeDetail'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 读取单条主题详情（插件 token 域，theme:read）
       tags:
       - plugins
   /api/plugins/{id}/net:
@@ -6430,8 +7327,8 @@ paths:
   /api/plugins/market:
     get:
       description: |-
-        清单来自官方 registry（可用 KRSS_PLUGIN_MARKET_URL 换源）；installed / installedVersion / updateAvailable 按本机插件目录现算。
-        更新判定按语义版本比大小，不会把「源里更旧」也算成可更新。
+        清单来自官方 registry（可用 KRSS_PLUGIN_MARKET_URL 换源）+ GitHub topic krss-plugin 社区仓的 registry.json（tier=community，最佳努力合并）；reviewed 由宿主按官方 reviewed.json 清单比对。
+        installed / installedVersion / updateAvailable 按本机插件目录现算；更新判定按语义版本比大小，不会把「源里更旧」也算成可更新。
       produces:
       - application/json
       responses:
@@ -6443,7 +7340,139 @@ paths:
           description: 市场不可用
           schema:
             $ref: '#/definitions/internal_handler.errorResponse'
-      summary: 官方插件市场清单（带本机安装 / 更新状态）
+      summary: 插件市场清单（官方 + 社区插件仓，带本机安装 / 更新状态）
+      tags:
+      - plugins
+  /api/plugins/market/bundles/import:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        拉取并校验插件包 JSON（GitHub blob 链接自动转 raw），成功后记住该链接；之后 GET /api/plugins/market 会以 imported 条目返回。
+        服务端对链接做 SSRF 守卫。插件包只含插件 id 清单，不含下载地址/权限/凭证。
+      parameters:
+      - description: 插件包链接
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.pluginBundleImportRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.pluginBundleResponse'
+        "400":
+          description: 链接或插件包格式不合法
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "502":
+          description: 拉取失败
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 导入一个插件包链接
+      tags:
+      - plugins
+  /api/plugins/market/bundles/imported:
+    delete:
+      description: 只删除记住的导入链接与发现列表里的导入卡片，不动任何已安装插件。
+      parameters:
+      - description: 导入时使用的插件包链接
+        in: query
+        name: url
+        required: true
+        type: string
+      responses:
+        "204":
+          description: 已移除
+        "400":
+          description: 缺少或不合法的链接
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 移除导入的插件包（?url=）
+      tags:
+      - plugins
+  /api/plugins/market/bundles/installed:
+    delete:
+      description: 默认只移除本地安装记录、保留已装插件；uninstallMembers=true 时一并逐个卸载包内已装插件成员（单个失败不阻断）。
+      parameters:
+      - description: 插件包 id
+        in: query
+        name: id
+        required: true
+        type: string
+      - description: 是否同时卸载包内已装插件（true/false）
+        in: query
+        name: uninstallMembers
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.pluginBundleRemoveResponse'
+        "400":
+          description: 缺少插件包 id
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: 没有这个插件包的安装记录
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 移除已安装插件包记录（?id=&uninstallMembers=）
+      tags:
+      - plugins
+    post:
+      consumes:
+      - application/json
+      description: 记录当前来源与成员清单快照；来源失效/移除后仍可在发现与已安装页查看管理。
+      parameters:
+      - description: 插件包 id
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.pluginBundleInstalledRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.pluginBundleResponse'
+        "400":
+          description: 参数或插件包内容不合法
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: 找不到这个插件包
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 把插件包加入「已安装」（只写本地安装记录，不安装插件）
+      tags:
+      - plugins
+  /api/plugins/market/icon/{id}:
+    get:
+      description: 清单里只放 iconUrl，打开发现页时由宿主代理拉取并按 URL 缓存；返回图片字节，未配置 / 拉取失败返回 404。
+      parameters:
+      - description: 市场条目插件 id
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - image/*
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "404":
+          description: 未配置图标或拉取失败
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 按需拉取发现页市场图标（registry iconUrl）
       tags:
       - plugins
   /api/plugins/market/install:
@@ -6451,10 +7480,10 @@ paths:
       consumes:
       - application/json
       description: |-
-        服务端按本机平台下载、校验 sha256（官方包必须带校验值）后落盘并启用；更新时先归档旧目录、失败回滚，插件数据与设置保留。
-        包内 manifest.id 必须与索引 id 一致，否则拒绝并清理。
+        服务端按本机平台下载、校验 sha256（官方包必须带校验值）后落盘；非官方（community / local）来源不要求官方公钥签名，但仍校验 sha256。更新时先归档旧目录、失败回滚，插件数据与设置保留。
+        包内 manifest.id 必须与索引 id 一致，否则拒绝并清理；可选 source 指定来源 registry 地址，跨仓库成员安装带其解析出的来源。
       parameters:
-      - description: 插件 id 与版本（version 留空 = 最新）
+      - description: 插件 id、版本（version 留空 = 最新）与可选来源 source
         in: body
         name: body
         required: true
@@ -6523,7 +7552,7 @@ paths:
       - plugins
   /api/plugins/market/search:
     get:
-      description: 官方清单按 id / 名称 / 描述过滤；同时尽力并入带 krss-plugin topic 的社区仓（失败只记日志，不影响官方结果）。
+      description: 在市场清单（官方 / 配置源 + GitHub topic 社区仓）里按 id / 名称 / 描述过滤。
       parameters:
       - description: 关键字（留空 = 全部）
         in: query
@@ -9310,6 +10339,20 @@ paths:
       summary: List proxy sources
       tags:
       - proxy
+  /remote-access:
+    get:
+      description: 聚合所有声明 remote.access 的插件及其隧道状态；单条调用超时 / 失败 / panic 只把该条降级为 error，不阻塞其它插件。Message
+        / Endpoints 由插件保证不含凭据。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.RemoteAccessListResult'
+      summary: 远程访问插件清单
+      tags:
+      - plugins
   /settings/ai:
     get:
       description: Get the AI provider configuration with masked API keys

@@ -22,7 +22,7 @@ import {
   FAVORITE_KIND_ORDER,
   FAVORITE_SOURCE_ORDER,
   favoriteKindIcons,
-  favoriteSourceMeta,
+  getFavoriteSourceMeta,
 } from "./favorites-meta";
 import {
   cooldownMinutes,
@@ -145,7 +145,7 @@ function FavoriteSourceRow({
               <span
                 className={cn(
                   "size-2 rounded-full",
-                  favoriteSourceMeta[filter.key].dotClass,
+                  getFavoriteSourceMeta(filter.key).dotClass,
                 )}
               />
             )}
@@ -278,7 +278,7 @@ export function FavoritesSidebarFilters({
     { key: null, label: t("favorites.all"), count: totalAll },
     ...FAVORITE_SOURCE_ORDER.map((key) => ({
       key,
-      label: favoriteSourceMeta[key].label,
+      label: getFavoriteSourceMeta(key).label,
       count: counts[key] ?? 0,
     })),
   ];
@@ -400,10 +400,10 @@ export function FavoritesSidebarFilters({
                       <span
                         className={cn(
                           "size-1.5 rounded-full",
-                          favoriteSourceMeta[group.source].dotClass,
+                          getFavoriteSourceMeta(group.source).dotClass,
                         )}
                       />
-                      {favoriteSourceMeta[group.source].label}
+                      {getFavoriteSourceMeta(group.source).label}
                     </div>
                   )}
                   {group.items.map((item) => {

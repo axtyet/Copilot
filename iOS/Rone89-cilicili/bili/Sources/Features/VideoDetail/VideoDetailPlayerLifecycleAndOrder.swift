@@ -276,6 +276,8 @@ extension VideoDetailViewModel {
             cid: resumeCandidate.cid, status: resumeTime > 0.25 ? "创建播放器，等待首轮 seek" : "从头播放",
             reason: resumeCandidate.reason)
         let cdnPreference = libraryStore.effectivePlaybackCDNPreference
+        StabilityDiagnosticsCoordinator.shared.updateActiveRoute(
+            "视频 \(detail.bvid.isEmpty ? "id\(detail.aid ?? 0)" : detail.bvid) q\(variant.quality)")
         PlayerMetricsLog.record(
             .playerCreated, metricsID: detail.bvid, title: detail.title,
             message: "\(variant.title) · CDN \(cdnPreference.title)\(adoptedFromStandby ? " · standby=hit" : "")")
@@ -534,6 +536,8 @@ extension VideoDetailViewModel {
         cancelRelatedRefreshTask()
         cancelUploaderInteractionTask()
         uploaderInteractionLoadIdentity = nil
+        cancelTagsLoadTask()
+        tagsLoadIdentity = nil
         finishPlaybackStartupWaiters(with: nil)
     }
     nonisolated static func cancelMediaWarmupsPreservingCache() {
@@ -637,6 +641,7 @@ extension VideoDetailViewModel {
         isPlaybackInvalidatedForNavigation = true
         let exitingBVID = detail.bvid
         if !exitingBVID.isEmpty {
+            StabilityDiagnosticsCoordinator.shared.recordBreadcrumb(category: "player", message: "离开视频 \(exitingBVID)")
             Task { await VideoPreloadCenter.shared.releasePlaybackPriority(for: exitingBVID) }
         }
         if isAwaitingRelatedVideoReturnPlayback {
@@ -912,8 +917,15 @@ extension VideoDetailViewModel {
         cancelBackgroundTasks()
         recordAutoPlayVisitedKey(for: video)
         if playbackOptions.recordsPlaybackHistory { libraryStore.recordSessionWatchedVideo(bvid: video.bvid) }
+        let previousTagsIdentity = currentTagsLoadIdentity
         detail = video
         selectedCID = video.pages?.first?.cid ?? video.cid
+        let tagsIdentityChanged = previousTagsIdentity != currentTagsLoadIdentity
+        if tagsIdentityChanged {
+            cancelTagsLoadTask()
+            tagsLoadIdentity = nil
+            videoTags = []
+        }
         hasResolvedDetailMetadata = true
         manuallySelectedPageCID = nil
         didResolveCloudHistoryResume = true
@@ -930,6 +942,9 @@ extension VideoDetailViewModel {
         syncRelatedRenderStore()
         scheduleRelatedLoadIfNeeded()
         scheduleUploaderAndInteractionLoadIfNeeded()
+        if tagsIdentityChanged || tagsLoadIdentity == nil {
+            scheduleTagsLoadIfNeeded()
+        }
         beginInitialCommentsLoadIfNeeded(waitForPlaybackStart: false)
         PlayerMetricsLog.record(
             .playbackRecovery, metricsID: video.bvid, title: video.title,

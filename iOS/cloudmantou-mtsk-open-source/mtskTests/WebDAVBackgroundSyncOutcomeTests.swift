@@ -338,6 +338,106 @@ final class WebDAVBackgroundSyncOutcomeTests: XCTestCase {
         XCTAssertNil(fixture.defaults.object(forKey: BackupConstants.lastBackupAtKey))
     }
 
+    @MainActor
+    func testWebDAVUploadHoldsSharedBusyStateAcrossUploadAndPruneAndBlocksConcurrentOperations() async throws {
+        let fixedNow = Date(timeIntervalSince1970: 1_760_000_000)
+        let uploadEntered = AsyncSignal()
+        let releaseUpload = AsyncSignal()
+        let pruneEntered = AsyncSignal()
+        let releasePrune = AsyncSignal()
+        let uploadCounter = UploadCounter()
+        let deleteCounter = UploadCounter()
+        let downloadCounter = UploadCounter()
+        let existingRemote = WebDAVBackupRemoteFile(
+            name: "mtsk-backup-20250101-000000.mtskbackup",
+            url: Self.remoteBackupURL(filename: "mtsk-backup-20250101-000000.mtskbackup"),
+            size: 128,
+            modifiedAt: fixedNow.addingTimeInterval(-3600)
+        )
+
+        let fixture = try await makeFixture(
+            now: { fixedNow },
+            webDAVOperations: MeViewModel.WebDAVOperations(
+                upload: { _, filename, _ in
+                    await uploadCounter.increment()
+                    await uploadEntered.signal()
+                    await releaseUpload.wait()
+                    return WebDAVBackupUploadResult(
+                        finalURL: Self.remoteBackupURL(filename: filename),
+                        statusCode: 201
+                    )
+                },
+                listBackups: { _ in
+                    await pruneEntered.signal()
+                    await releasePrune.wait()
+                    return []
+                },
+                delete: { _, _ in
+                    await deleteCounter.increment()
+                },
+                download: { _, _ in
+                    await downloadCounter.increment()
+                    return Data()
+                }
+            )
+        )
+        defer { fixture.cleanup() }
+
+        let firstUploadTask = Task { @MainActor in
+            await fixture.viewModel.uploadBackupToWebDAV(configuration: Self.testConfiguration)
+        }
+
+        // 上传进行中：共享忙碌态必须仍为 true，且详情页/自动同步触发的并发操作全部被拒绝。
+        await uploadEntered.wait()
+        XCTAssertTrue(fixture.viewModel.isSyncingBackup)
+        XCTAssertTrue(fixture.viewModel.isUploadingWebDAVBackup)
+
+        let duplicateDuringUpload = await fixture.viewModel.uploadBackupToWebDAV(configuration: Self.testConfiguration)
+        XCTAssertFalse(duplicateDuringUpload)
+        let deleteDuringUpload = await fixture.viewModel.deleteWebDAVBackup(existingRemote, configuration: Self.testConfiguration)
+        XCTAssertFalse(deleteDuringUpload)
+        await fixture.viewModel.previewWebDAVBackup(existingRemote, configuration: Self.testConfiguration)
+        XCTAssertNil(fixture.viewModel.webDAVRestoreSession)
+        let autoDuringUpload = await fixture.viewModel.performWebDAVAutoSyncIfNeeded(
+            configuration: Self.testConfiguration,
+            enabled: true,
+            intervalHours: 6
+        )
+        XCTAssertEqual(autoDuringUpload, .failed)
+
+        let uploadsDuringUpload = await uploadCounter.count
+        let deletesDuringUpload = await deleteCounter.count
+        let downloadsDuringUpload = await downloadCounter.count
+        XCTAssertEqual(uploadsDuringUpload, 1)
+        XCTAssertEqual(deletesDuringUpload, 0)
+        XCTAssertEqual(downloadsDuringUpload, 0)
+
+        // 上传完成进入旧备份清理阶段：共享忙碌态不可提前复位，仍需拒绝并发写入/删除。
+        await releaseUpload.signal()
+        await pruneEntered.wait()
+        XCTAssertTrue(fixture.viewModel.isSyncingBackup)
+        XCTAssertTrue(fixture.viewModel.isUploadingWebDAVBackup)
+
+        let duplicateDuringPrune = await fixture.viewModel.uploadBackupToWebDAV(configuration: Self.testConfiguration)
+        XCTAssertFalse(duplicateDuringPrune)
+        let deleteDuringPrune = await fixture.viewModel.deleteWebDAVBackup(existingRemote, configuration: Self.testConfiguration)
+        XCTAssertFalse(deleteDuringPrune)
+
+        // 全流程结束后，共享忙碌态正确复位，且没有发生重复上传或误删。
+        await releasePrune.signal()
+        let firstUploadSucceeded = await firstUploadTask.value
+        XCTAssertTrue(firstUploadSucceeded)
+        XCTAssertFalse(fixture.viewModel.isSyncingBackup)
+        XCTAssertFalse(fixture.viewModel.isUploadingWebDAVBackup)
+
+        let finalUploads = await uploadCounter.count
+        let finalDeletes = await deleteCounter.count
+        let finalDownloads = await downloadCounter.count
+        XCTAssertEqual(finalUploads, 1)
+        XCTAssertEqual(finalDeletes, 0)
+        XCTAssertEqual(finalDownloads, 0)
+    }
+
     // MARK: - Helpers
 
     private static func remoteBackupURL(filename: String) -> URL {

@@ -14,7 +14,8 @@
  * Works across all processes (including App Sandbox & Hardened Runtime).
  * Queue/node metadata lives in a small static .bss pool; raw message payloads
  * are allocated from XNU's KHEAP_DATA_BUFFERS via kalloc_data/kfree_data
- * strictly outside the spinlock (respecting kalloc_type data isolation).
+ * (respecting kalloc_type data isolation). One mutex protects the tables, and
+ * msleep() gives it back and falls asleep in one step, so no wake-up is lost.
  *
  * Compiled with -mgeneral-regs-only -Oz.
  */
@@ -49,6 +50,7 @@
 
 #define PZERO       22
 #define PCATCH      0x100
+#define PDROP       0x400
 
 #define MSG_MAX_QUEUES     16
 #define MSG_MAX_NODES      64
@@ -59,8 +61,14 @@
 
 extern int copyin(uint64_t uaddr, void *kaddr, uint64_t len);
 extern int copyout(const void *kaddr, uint64_t uaddr, uint64_t len);
-extern int bsd_tsleep(void *chan, int pri, const char *wmsg, int timo);
 extern void bsd_wakeup(void *chan);
+extern int k_msleep(void *chan, void *mtx, int pri, const char *wmsg, const void *timeout);
+extern void *k_lck_grp_alloc_init(const char *name, const void *attr);
+extern void *k_lck_mtx_alloc_init(void *grp, const void *attr);
+extern void k_lck_mtx_free(void *mtx, void *grp);
+extern void k_lck_mtx_lock(void *mtx);
+extern void k_lck_mtx_unlock(void *mtx);
+extern void k_clock_get_calendar_microtime(uint64_t *secs, uint32_t *microsecs);
 extern void *k_kalloc_data(uint64_t size, uint32_t flags);
 extern void k_kfree_data(void *addr, uint64_t size);
 extern void *k_proc_ucred(void *p);
@@ -77,6 +85,9 @@ extern int cave_semop(void *p, void *uap, int32_t *retval);
  *   +48 (ds[12]): msg_qbytes (u64 LE)
  *   +56 (ds[14]): msg_lspid
  *   +60 (ds[15]): msg_lrpid
+ *   +64 (ds[16]): msg_stime (u64 LE)
+ *   +76 (ds[19]): msg_rtime (u64 LE, 4-byte aligned)
+ *   +88 (ds[22]): msg_ctime (u64 LE)
  */
 
 struct msg_node {
@@ -106,28 +117,38 @@ struct msg_queue {
     uint32_t qnum;
     uint32_t cbytes;
     uint32_t qbytes;
+    uint64_t stime;
+    uint64_t rtime;
+    uint64_t ctime;
 };
 
-static volatile uint32_t g_msg_lock;
-static uint64_t g_msg_saved_daif;
+static void *g_msg_mtx;
 static uint32_t g_msg_next_seq;
 static struct msg_queue g_msg_queues[MSG_MAX_QUEUES];
 static struct msg_node  g_msg_nodes[MSG_MAX_NODES];
 static const char k_msg_wmsg[] = "sysvmsg";
 
 __attribute__((noinline)) static void msg_lock(void) {
-    uint64_t daif;
-    __asm__ volatile("mrs %0, daif\n\tmsr daifset, #2" : "=r"(daif) :: "memory");
-    while (__atomic_exchange_n(&g_msg_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
-        __asm__ volatile("yield");
+    void *mtx = __atomic_load_n(&g_msg_mtx, __ATOMIC_ACQUIRE);
+    if (!mtx) {
+        void *grp = k_lck_grp_alloc_init(k_msg_wmsg, (const void *)0);
+        void *mine = k_lck_mtx_alloc_init(grp, (const void *)0);
+        if (__atomic_compare_exchange_n(&g_msg_mtx, &mtx, mine, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            mtx = mine;
+        } else {
+            k_lck_mtx_free(mine, grp); /* another thread was faster, mtx is its mutex */
+        }
     }
-    g_msg_saved_daif = daif;
+    k_lck_mtx_lock(mtx);
 }
 
-__attribute__((noinline)) static void msg_unlock(void) {
-    uint64_t daif = g_msg_saved_daif;
-    __atomic_store_n(&g_msg_lock, 0u, __ATOMIC_RELEASE);
-    __asm__ volatile("msr daif, %0" :: "r"(daif) : "memory");
+__attribute__((noinline)) static void msg_unlock(void) { k_lck_mtx_unlock(g_msg_mtx); }
+
+static uint64_t now_sec(void) {
+    uint64_t sec = 0u;
+    uint32_t usec = 0u;
+    k_clock_get_calendar_microtime(&sec, &usec);
+    return sec;
 }
 
 static inline int32_t cur_pid(void *p) {
@@ -217,6 +238,7 @@ int cave_msgget(void *p, void *uap, int32_t *retval) {
     q->cuid = uid;
     q->cgid = gid;
     q->qbytes = MSG_DEFAULT_QBYTES;
+    q->ctime = now_sec();
     q->head = -1;
     q->tail = -1;
     msg_unlock();
@@ -296,6 +318,12 @@ int cave_msgctl(void *p, void *uap, int32_t *retval) {
             ds[12] = q->qbytes;
             ds[14] = (uint32_t)q->lspid;
             ds[15] = (uint32_t)q->lrpid;
+            ds[16] = (uint32_t)q->stime;
+            ds[17] = (uint32_t)(q->stime >> 32);
+            ds[19] = (uint32_t)q->rtime;
+            ds[20] = (uint32_t)(q->rtime >> 32);
+            ds[22] = (uint32_t)q->ctime;
+            ds[23] = (uint32_t)(q->ctime >> 32);
             msg_unlock();
             if (copyout(ds, ubuf, sizeof(ds)) != 0) return EFAULT;
         } else {
@@ -306,6 +334,7 @@ int cave_msgctl(void *p, void *uap, int32_t *retval) {
             q->gid = ds[1];
             q->mode = (uint16_t)(ds[4] & 0x01ffu);
             q->qbytes = qb;
+            q->ctime = now_sec();
             msg_unlock();
             bsd_wakeup((void *)q);
         }
@@ -369,6 +398,7 @@ int cave_msgsnd(void *p, void *uap, int32_t *retval) {
                 q->qnum++;
                 q->cbytes += (uint32_t)msgsz;
                 q->lspid = pid;
+                q->stime = now_sec();
                 msg_unlock();
                 bsd_wakeup((void *)q);
                 retval[0] = 0;
@@ -381,11 +411,9 @@ int cave_msgsnd(void *p, void *uap, int32_t *retval) {
             if (buf) k_kfree_data(buf, msgsz);
             return EAGAIN;
         }
-        void *chan = pool_full ? (void *)g_msg_nodes : (void *)q;
-        msg_unlock();
         waited = 1;
-        int serr = bsd_tsleep(chan, PCATCH | PZERO, k_msg_wmsg, 10 /* 100 ms */);
-        if (serr && serr != EAGAIN) {
+        if (k_msleep(pool_full ? (void *)g_msg_nodes : (void *)q, g_msg_mtx, PCATCH | PZERO | PDROP, k_msg_wmsg,
+                     (const void *)0)) {
             if (buf) k_kfree_data(buf, msgsz);
             return EINTR;
         }
@@ -451,6 +479,7 @@ int cave_msgrcv(void *p, void *uap, int32_t *retval) {
             q->qnum--;
             q->cbytes -= sz;
             q->lrpid = pid;
+            q->rtime = now_sec();
 
             nd->data = (void *)0;
             nd->size = 0;
@@ -477,11 +506,8 @@ int cave_msgrcv(void *p, void *uap, int32_t *retval) {
             msg_unlock();
             return ENOMSG;
         }
-        void *chan = (void *)q;
-        msg_unlock();
         waited = 1;
-        int serr = bsd_tsleep(chan, PCATCH | PZERO, k_msg_wmsg, 10 /* 100 ms */);
-        if (serr && serr != EAGAIN) return EINTR;
+        if (k_msleep(q, g_msg_mtx, PCATCH | PZERO | PDROP, k_msg_wmsg, (const void *)0)) return EINTR;
     }
 }
 

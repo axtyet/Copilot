@@ -53,12 +53,13 @@ struct RSSSubscriptionsPage: View {
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
+                .inkListRowSurface()
             }
 
             if subscriptions.isEmpty {
-                emptySubscriptionsSection
+                emptySubscriptionsSection.inkListRowSurface()
             } else {
-                articlesSection
+                articlesSection.inkListRowSurface()
                 subscriptionsSection
 
                 if let subscription = selectedSubscription,
@@ -84,6 +85,7 @@ struct RSSSubscriptionsPage: View {
                             .buttonStyle(.borderless)
                         }
                     }
+                    .inkListRowSurface()
                 }
 
                 if let feedInfo {
@@ -94,6 +96,7 @@ struct RSSSubscriptionsPage: View {
                         }
                         infoRow("条目", value: "\(feedInfo.entries.count)")
                     }
+                    .inkListRowSurface()
                 }
             }
         }
@@ -198,8 +201,8 @@ struct RSSSubscriptionsPage: View {
                                         .font(.caption2.weight(.semibold))
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
-                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                        .foregroundStyle(Color.accentColor)
+                                        .background(AppPalette.interactiveAccent.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(AppPalette.interactiveAccent)
                                 }
                             }
                             if let author = article.author, !author.isEmpty {

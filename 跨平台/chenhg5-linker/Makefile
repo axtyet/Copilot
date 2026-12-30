@@ -118,6 +118,7 @@ GATEWAY_E2E_DIR ?=
 gateway-e2e: build
 	$(SUDO) env GATEWAY_E2E_DIR="$(GATEWAY_E2E_DIR)" unshare -n sh scripts/gateway-e2e/run.sh
 	$(SUDO) env GATEWAY_E2E_DIR="$(GATEWAY_E2E_DIR)" unshare -n sh scripts/gateway-e2e/desktop.sh
+	$(SUDO) env GATEWAY_E2E_DIR="$(GATEWAY_E2E_DIR)" unshare -n sh scripts/gateway-e2e/portforward.sh
 
 # The built UI (internal/webui/dist) against a real daemon in Chromium:
 # every page in light and dark at 1100 and 860 px, plus key interactions.

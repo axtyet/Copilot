@@ -93,6 +93,7 @@ type BackupFeed struct {
 	MCPConfig             *string                    `json:"mcpConfig,omitempty"`
 	AutoTranslate         *bool                      `json:"autoTranslate,omitempty"`
 	AutoSummary           *bool                      `json:"autoSummary,omitempty"`
+	ArticleMode           *string                    `json:"articleMode,omitempty"`
 	ReaderMode            *bool                      `json:"readerMode,omitempty"`
 	IsR18                 bool                       `json:"isR18"`
 	ProxyMode             *model.ProxyMode           `json:"proxyMode,omitempty"`
@@ -227,6 +228,7 @@ func (s *backupService) ExportWithOptions(ctx context.Context, opts BackupExport
 				MCPConfig:             f.MCPConfig,
 				AutoTranslate:         f.AutoTranslate,
 				AutoSummary:           f.AutoSummary,
+				ArticleMode:           f.ArticleMode,
 				ReaderMode:            f.ReaderMode,
 				IsR18:                 f.IsR18,
 				ProxyMode:             f.ProxyMode,
@@ -509,6 +511,7 @@ func (s *backupService) importFeeds(ctx context.Context, feeds []BackupFeed, fol
 			MCPConfig:             bf.MCPConfig,
 			AutoTranslate:         bf.AutoTranslate,
 			AutoSummary:           bf.AutoSummary,
+			ArticleMode:           bf.ArticleMode,
 			ReaderMode:            bf.ReaderMode,
 			IsR18:                 bf.IsR18,
 			ProxyMode:             bf.ProxyMode,

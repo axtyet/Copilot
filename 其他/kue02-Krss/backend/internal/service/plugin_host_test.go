@@ -251,6 +251,28 @@ func TestPluginHost_CrashRestartsAndCapsOut(t *testing.T) {
 	require.Contains(t, items[0].LastError, "崩溃")
 }
 
+func TestPluginHost_DecorateReadsRequirementsFromDiskManifest(t *testing.T) {
+	pluginsDir := shortTempDir(t)
+	extDir := filepath.Join(pluginsDir, "disk-meta")
+	require.NoError(t, os.MkdirAll(extDir, 0o755))
+	manifest := `{"id":"disk-meta","name":"Disk Meta","version":"1.2.3","transport":"http","entrypoint":"./x","sdkVersion":"0.2.0","minHostVersion":"99.99.99"}`
+	require.NoError(t, os.WriteFile(filepath.Join(extDir, "plugin.json"), []byte(manifest), 0o644))
+
+	host := service.NewPluginHost(plugin.NewRegistry(), newFakePluginRepo(), pluginsDir)
+	items := []plugin.CatalogItem{
+		// 运行中 /meta 自报的旧值不可信，Decorate 必须以磁盘 manifest 覆盖。
+		{Meta: plugin.Meta{ID: "disk-meta", Name: "Disk Meta", Version: "9.9.9", SDKVersion: "0.0.1", MinHostVersion: "1.4.0"}},
+		// 内置插件不走外部 manifest。
+		{Meta: plugin.Meta{ID: "builtin", Name: "Builtin", Builtin: true, SDKVersion: "0.1.0"}},
+	}
+	host.Decorate(items)
+	require.Equal(t, "1.2.3", items[0].Version)
+	require.Equal(t, "0.2.0", items[0].SDKVersion)
+	require.Equal(t, "99.99.99", items[0].MinHostVersion)
+	require.Equal(t, "0.1.0", items[1].SDKVersion)
+	require.Empty(t, items[1].MinHostVersion)
+}
+
 // TestPluginHost_DisableKillsProcess 停用 ⇒ 进程真没了（SIGTERM 后等它退出），再启用 ⇒ 又起来。
 func TestPluginHost_DisableKillsProcess(t *testing.T) {
 	ctx := context.Background()
@@ -467,17 +489,18 @@ func TestPluginHost_ManifestDeclaresUI(t *testing.T) {
 	raw, err := os.ReadFile(pluginsrvBinary(t))
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "demo-ext"), raw, 0o755))
-	manifest := `{"id":"demo-ext","name":"Demo 外部插件","version":"1.0.0","icon":"miniflux","transport":"http","entrypoint":"./demo-ext","autostart":true,
+	manifest := `{"id":"demo-ext","name":"Demo 外部插件","version":"1.0.0","icon":"icon.svg","transport":"http","entrypoint":"./demo-ext","autostart":true,
 	  "permissions":["entries:read","data","sync.source"],
 	  "contributions":[{"id":"log-entry","surface":"entry.contextmenu","action":"log","label":"记一条日志","selection":"single"}],
 	  "views":[{"id":"demo","label":"演示","kind":"declarative","layout":"list"}]}`
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugin.json"), []byte(manifest), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "icon.svg"), []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`), 0o644))
 
 	require.NoError(t, host.Ensure(ctx))
 	require.False(t, reg.Enabled("demo-ext"), "新发现默认停用")
 	shellMeta, ok := reg.Meta("demo-ext")
 	require.True(t, ok)
-	require.Equal(t, "miniflux", shellMeta.Icon, "停用壳也要保留 manifest 图标供前端展示")
+	require.Equal(t, "/api/plugin-icons/demo-ext", shellMeta.Icon, "停用壳也要保留 manifest 图标供前端展示")
 	require.Contains(t, shellMeta.Permissions, "sync.source", "停用壳也要保留 manifest 权限供前端识别同步源插件")
 	// 启用后才拉起真身、才带上 manifest 声明的贡献 / 视图 / 权限。
 	svc := service.NewPluginService(reg, repo, newSettingsStub(), service.WithPluginHost(host))
@@ -497,7 +520,7 @@ func TestPluginHost_ManifestDeclaresUI(t *testing.T) {
 	meta, ok := reg.Meta("demo-ext")
 	require.True(t, ok)
 	require.Equal(t, []string{"entries:read", "data", "sync.source"}, meta.Permissions, "权限也要从 manifest 带出来")
-	require.Equal(t, "miniflux", meta.Icon, "启用后的真身也要带 manifest 图标")
+	require.Equal(t, "/api/plugin-icons/demo-ext", meta.Icon, "启用后的真身也要带 manifest 图标")
 }
 
 // 插件运行时安全：外部插件子进程只拿到最小环境变量白名单，宿主敏感变量不外泄。
@@ -510,7 +533,7 @@ func TestPluginChildEnv_OnlyWhitelistedAndInjected(t *testing.T) {
 	t.Setenv("HOME", "/Users/real-user")
 	t.Setenv("TMPDIR", "/tmp/real-tmp-placeholder")
 
-	env := service.PluginChildEnv(pluginDir, "/tmp/plugin.sock", "tok-123", "demo-ext", "http://127.0.0.1:8082")
+	env := service.PluginChildEnv(pluginDir, "/tmp/plugin.sock", "tok-123", "demo-ext", "http://127.0.0.1:8082", false, "")
 	joined := strings.Join(env, "\n")
 
 	require.NotContains(t, joined, "KRSS_TEST_SECRET", "宿主敏感变量不许继承给插件")
@@ -537,6 +560,15 @@ func TestPluginChildEnv_OnlyWhitelistedAndInjected(t *testing.T) {
 	} {
 		require.Contains(t, joined, want, "四个 KRSS_PLUGIN_* 必须注入")
 	}
+	require.NotContains(t, joined, "KRSS_PLUGIN_REMOTE_ACCESS", "普通插件不注入远程访问标记")
+}
+
+// 远程访问插件（已授权）：包装进程据此跳过 CPU / 地址空间 rlimit，环境标记必须注入。
+func TestPluginChildEnv_RemoteAccessInjectsFlag(t *testing.T) {
+	pluginDir := filepath.Join(t.TempDir(), "remote-ext")
+	env := service.PluginChildEnv(pluginDir, "/tmp/plugin.sock", "tok-123", "remote-ext", "http://127.0.0.1:8082", true, "")
+	joined := strings.Join(env, "\n")
+	require.Contains(t, joined, "KRSS_PLUGIN_REMOTE_ACCESS=1")
 }
 
 // 插件运行时安全：entrypoint 逃逸出插件目录会被拒收（纵深防御，安装包解压时已有同名校验）。

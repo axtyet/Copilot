@@ -6,6 +6,8 @@ import { useSyncExternalStore } from "react";
  * 项目里原本没有 toast，这里只做最小可用版本：模块级 store + useSyncExternalStore，
  * 一条消息自动消失，不引入新依赖。
  */
+export type ToastTone = "default" | "danger";
+
 export interface Toast {
   id: number;
   message: string;
@@ -14,6 +16,16 @@ export interface Toast {
    * 不点就等它自己消失。没有这个字段的 Toast 仍是「点一下关掉」。
    */
   onClick?: () => void;
+  /** 「同 key 互相替换」的槽位（issue #31）：刷新进度与结果共用一条，不叠加。 */
+  key?: string;
+  /** 语义色调：失败类提示用 danger，配一个警示图标，避免和普通完成提示混在一起。 */
+  tone?: ToastTone;
+}
+
+export interface KeyedToastOptions {
+  durationMs?: number;
+  onClick?: () => void;
+  tone?: ToastTone;
 }
 
 let toasts: Toast[] = [];
@@ -36,6 +48,15 @@ function getSnapshot() {
   return toasts;
 }
 
+function resetDismissTimer(id: number, durationMs: number) {
+  const timer = timers.get(id);
+  if (timer) clearTimeout(timer);
+  timers.set(
+    id,
+    setTimeout(() => dismissToast(id), durationMs),
+  );
+}
+
 export function showToast(
   message: string,
   durationMs = DURATION_MS,
@@ -49,12 +70,7 @@ export function showToast(
   // 这里改成：已经有一条同文案 → 只把它的倒计时重置，不再新增。
   const existing = toasts.find((toast) => toast.message === message);
   if (existing) {
-    const timer = timers.get(existing.id);
-    if (timer) clearTimeout(timer);
-    timers.set(
-      existing.id,
-      setTimeout(() => dismissToast(existing.id), durationMs),
-    );
+    resetDismissTimer(existing.id, durationMs);
     // 位置也重新排到最底（让它看起来是「刚刚又响了一次」，而不是被压在中间）；
     // 58-3：同文案再发一次时，动作跟着换成最新那次（闭包里的 scrollToTop 引用可能已换）
     toasts = [
@@ -68,9 +84,38 @@ export function showToast(
   const id = nextId++;
   toasts = [...toasts, { id, message, onClick }];
   emit();
+  resetDismissTimer(id, durationMs);
+}
 
-  const timer = setTimeout(() => dismissToast(id), durationMs);
-  timers.set(id, timer);
+/**
+ * 同 key 的 Toast 互相替换（issue #31）：刷新从「正在刷新 N 个订阅」到结果只保留一条，
+ * 换文案时复用原胶囊（不重新播入场动画、不叠第二条）。成果提示仍按同文案去重。
+ */
+export function showKeyedToast(
+  key: string,
+  message: string,
+  { durationMs = DURATION_MS, onClick, tone = "default" }: KeyedToastOptions = {},
+): void {
+  const existing = toasts.find((toast) => toast.key === key);
+  if (existing) {
+    resetDismissTimer(existing.id, durationMs);
+    toasts = [
+      ...toasts.filter((toast) => toast.id !== existing.id),
+      { ...existing, message, onClick, tone },
+    ];
+    emit();
+    return;
+  }
+
+  // 已有同文案的旧提示（例如别处用 showToast 发过同一句）先收掉，避免叠两条一样的
+  for (const duplicate of toasts.filter((toast) => toast.message === message)) {
+    dismissToast(duplicate.id);
+  }
+
+  const id = nextId++;
+  toasts = [...toasts, { id, message, onClick, key, tone }];
+  emit();
+  resetDismissTimer(id, durationMs);
 }
 
 export function dismissToast(id: number): void {

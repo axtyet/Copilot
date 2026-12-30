@@ -210,6 +210,8 @@ extension LibraryStore {
         updateValue(s, \.cellularPreferredVideoQuality,
             readVideoQuality(Self.cellularPreferredVideoQualityKey, default: Self.defaultCellularPreferredVideoQuality),
             notifyObjectWillChange: n)
+        updateValue(s, \.anonymous1080PEnabled, readBool(Self.anonymous1080PEnabledKey, default: true),
+            subject: s.anonymous1080PEnabledSubject, notifyObjectWillChange: n)
         updateValue(s, \.preferredLiveQuality,
             readLiveQuality(Self.preferredLiveQualityKey, default: Self.defaultPreferredLiveQuality),
             notifyObjectWillChange: n)
@@ -315,11 +317,6 @@ extension LibraryStore {
             readBool(Self.resumesPlaybackOnAppReturnEnabledKey, default: false), notifyObjectWillChange: n)
         updateValue(s, \.playerPerformanceOverlayEnabled,
             readBool(Self.playerPerformanceOverlayEnabledKey, default: false), notifyObjectWillChange: n)
-        updateValue(s, \.resourceLoadingResumePacketWarmupEnabled,
-            readBool(Self.resourceLoadingResumePacketWarmupEnabledKey, default: true), notifyObjectWillChange: n)
-        updateValue(s, \.playbackPlayableFallbackDeadlineExperimentEnabled,
-            readBool(Self.playbackPlayableFallbackDeadlineExperimentEnabledKey,
-                default: PlayableFallbackDeadlineExperiment.defaultIsEnabled), notifyObjectWillChange: n)
         updateValue(s, \.videoRotationFrameReportOverlayEnabled,
             readBool(Self.videoRotationFrameReportOverlayEnabledKey, default: false), notifyObjectWillChange: n)
         updateValue(s, \.videoDetailNavigationLatencyDiagnosticsEnabled,
@@ -348,6 +345,9 @@ extension LibraryStore {
         updateValue(s, \.videoDetailDefaultExpandDescriptionEnabled,
             Self.boolValue(forKey: Self.videoDetailDefaultExpandDescriptionEnabledKey, in: userDefaults)
                 ?? Self.defaultVideoDetailDefaultExpandDescriptionEnabled, notifyObjectWillChange: n)
+        updateValue(s, \.showsVideoDetailTags,
+            Self.boolValue(forKey: Self.showsVideoDetailTagsKey, in: userDefaults)
+                ?? Self.defaultShowsVideoDetailTags, notifyObjectWillChange: n)
         updateValue(s, \.videoDetailSwipeTabSwitchEnabled,
             Self.boolValue(forKey: Self.videoDetailSwipeTabSwitchEnabledKey, in: userDefaults)
                 ?? Self.defaultVideoDetailSwipeTabSwitchEnabled, notifyObjectWillChange: n)

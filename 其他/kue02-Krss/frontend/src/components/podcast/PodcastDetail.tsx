@@ -34,7 +34,9 @@ import { OriginalSiteView } from "@/components/entry-content/OriginalSiteView";
 import { FeedIcon } from "@/components/ui/feed-icon";
 import { CalendarIcon, ClockIcon, HeadphonesIcon } from "@/components/ui/icons";
 import { formatDuration } from "@/components/video/video-duration";
-import { PluginPanel } from "@/plugins/PluginPanel";
+import { PluginSidebar } from "@/plugins/PluginSidebar";
+import { EntryCommentSlot } from "@/components/comments/EntryComments";
+import { BackToTopButton } from "@/components/entry-content/BackToTopButton";
 import {
   resolveOriginalSiteFrame,
   useOriginalSiteMatch,
@@ -434,14 +436,26 @@ export function PodcastDetail({
             </Tabs.Root>
 
             <div className="mt-4">
-              <PluginPanel
-                surface="entry.detail.footer"
+              {/* 详情页侧栏挂点：动作入口 / 沙箱面板，位于评论面板之上；无贡献时整块不占位 */}
+              <PluginSidebar
+                surface="entry.detail.sidebar"
                 entry={{
                   id: entry.id,
                   title: entry.title,
                   url: entry.url,
                   feedId: entry.feedId,
                 }}
+                selection={{ entryIds: [entry.id] }}
+              />
+              <EntryCommentSlot
+                key={entry.id}
+                entry={{
+                  id: entry.id,
+                  title: entry.title,
+                  url: entry.url,
+                  feedId: entry.feedId,
+                }}
+                scrollNode={scrollNode}
               />
             </div>
           </div>
@@ -454,6 +468,7 @@ export function PodcastDetail({
           />
         )}
       </div>
+      {scrollNode && pageActive && <BackToTopButton scrollNode={scrollNode} />}
       {isMobile && pageActive && !showOriginalSite && !pager?.switching && (
         <MobileEntryEdgePeek
           entryId={entryId}

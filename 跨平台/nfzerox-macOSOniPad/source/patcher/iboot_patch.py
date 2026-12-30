@@ -481,6 +481,104 @@ def _apply_stick_fsboot_patches(buf: bytearray) -> dict[str, int]:
     return patches
 
 
+def patch_stick_autostart(in_path: str | Path, out_path: str | Path, delay_s: int = 15) -> int:
+    """Let an iBSS-stick image start macOS by itself when no command arrives within delay_s seconds.
+
+    The task that runs iBoot's commands waits for the first one without a time limit. Give that wait a
+    limit. When it is over, take `bootx` from the command table, as if it had come over USB. After any
+    command the task waits like before. Returns the offset of the new code.
+    """
+    buf = bytearray(Path(in_path).read_bytes())
+    base = _detect_iboot_base(buf)
+    n = len(buf) // 4
+    words = struct.unpack_from(f"<{n}I", buf, 0)
+
+    def branch_target(off: int) -> int:
+        imm26 = words[off // 4] & 0x3FFFFFF
+        return off + (imm26 - (1 << 26) if imm26 & (1 << 25) else imm26) * 4
+
+    def adrp_add_target(off: int) -> int:
+        imm = (((words[off // 4] >> 5) & 0x7FFFF) << 2) | ((words[off // 4] >> 29) & 3)
+        page = (off & ~0xFFF) + ((imm - (1 << 21) if imm & (1 << 20) else imm) << 12)
+        return page + ((words[off // 4 + 1] >> 10) & 0xFFF)
+
+    # `bootx` in the command table (pointer, first and last address, type). Its handler is `b do_fsboot`,
+    # so the code behind that branch is unused
+    name = buf.find(b"bootx\x00")
+    record = buf.find(struct.pack("<QQ", base + name, base + name), 0x100000)
+    entry = buf.find(struct.pack("<QQ", base + record, base + record), 0x100000)
+    if -1 in (name, record, entry):
+        raise LookupError("Could not locate 'bootx' in the command table")
+    do_bootx = struct.unpack_from("<Q", buf, record + 0x20)[0] - base
+    do_fsboot = _find_cmd_func(buf, base, b"fsboot")
+    if words[do_bootx // 4] >> 26 != 0x05 or branch_target(do_bootx) != do_fsboot:
+        raise ValueError("bootx does not run do_fsboot: not an iBSS-stick image")
+
+    # Command task: `ldr x8, [x8, #0x20]; cbz x8, ...; ...; blraaz x8` calls the handler. The first `bl` of
+    # the function is the wait, x21 holds the address of the command to run
+    calls = [
+        i
+        for i in range(n - 9)
+        if words[i] == 0xF9401108 and words[i + 1] & 0xFF00001F == 0xB4000008 and 0xD63F091F in words[i + 2 : i + 9]
+    ]
+    if len(calls) != 1:
+        raise LookupError("Could not locate the task that runs the commands")
+    start = next(i for i in range(calls[0], 0, -1) if words[i] == PACIBSP)
+    wait_site = next(i for i in range(start, calls[0]) if words[i] >> 26 == 0x25) * 4
+    current = next(i for i in range(start, calls[0]) if words[i] & 0x9F00001F == 0x90000015) * 4
+    command = adrp_add_target(current)
+
+    # The wait is `adrp x8, ...; ldrh w0, [x8, #event]; b wait_forever`, and the same wait with a time limit
+    # (event, microseconds; returns 0 when the time is over) follows right behind wait_forever
+    wait = branch_target(wait_site)
+    w0, w1, w2 = words[wait // 4 : wait // 4 + 3]
+    if w0 & 0x9F00001F != 0x90000008 or w1 & 0xFFC003FF != 0x79400100 or w2 >> 26 != 0x05:
+        raise LookupError("Could not read the event of the command task")
+    event = (adrp_add_target(wait) & ~0xFFF) + ((w1 >> 10) & 0xFFF) * 2
+    wait_limit = branch_target(wait + 8) + 0x10
+    svc = (0xD4000A21, 0xF100001F, 0x1A9F07E0)  # svc #0x51; cmp x0, #0; cset w0, ne
+    if words[wait_limit // 4] != PACIBSP or words[wait_limit // 4 + 14 : wait_limit // 4 + 17] != svc:
+        raise LookupError("Could not locate the wait with a time limit")
+
+    code = do_bootx + 4
+    delay_us = delay_s * 1000000
+    done, forever = 21, 23
+
+    def address(reg: int, i: int, target: int) -> list[int]:
+        return [_encode_adrp(code + i * 4, target, reg), _encode_add_imm(reg, reg, target & 0xFFF)]
+
+    stub = [
+        0xA9BF7BFD,  # stp x29, x30, [sp, #-0x10]!
+        0x910003FD,  # mov x29, sp
+        *address(8, 2, command),
+        0xF9400109,  # ldr x9, [x8]
+        0xB5000009 | (forever - 5) << 5,  # cbnz x9, forever
+        *address(8, 6, event),
+        0x79400100,  # ldrh w0, [x8]
+        0x52800001 | (delay_us & 0xFFFF) << 5,  # mov w1, #delay_us
+        0x72A00001 | (delay_us >> 16) << 5,
+        0x80000000 | _encode_b(code + 11 * 4, wait_limit),  # bl wait_limit
+        0x35000000 | (done - 12) << 5,  # cbnz w0, done
+        *address(9, 13, entry),
+        *address(8, 15, command),
+        0xA9402D2A,  # ldp x10, x11, [x9]
+        0xA941352C,  # ldp x12, x13, [x9, #0x10]
+        0xA9002D0A,  # stp x10, x11, [x8]
+        0xA901350C,  # stp x12, x13, [x8, #0x10]
+        0xA8C17BFD,  # done: ldp x29, x30, [sp], #0x10
+        RET,
+        0xA8C17BFD,  # forever: ldp x29, x30, [sp], #0x10
+        _encode_b(code + 24 * 4, wait),  # b wait
+    ]
+    if PACIBSP in words[code // 4 : code // 4 + len(stub)]:
+        raise LookupError("Not enough room behind bootx")
+    struct.pack_into(f"<{len(stub)}I", buf, code, *stub)
+    struct.pack_into("<I", buf, wait_site, 0x80000000 | _encode_b(wait_site, code))
+
+    Path(out_path).write_bytes(buf)
+    return code
+
+
 def patch_iboot(
     in_path: str | Path,
     out_path: str | Path,

@@ -481,7 +481,7 @@ struct CatalogChapterTableView: UIViewRepresentable {
         if #available(iOS 15.0, *) {
             tableView.sectionHeaderTopPadding = 0
         }
-        tableView.estimatedSectionHeaderHeight = 46
+        tableView.estimatedSectionHeaderHeight = 48
         tableView.sectionHeaderHeight = UITableView.automaticDimension
         tableView.estimatedSectionFooterHeight = 0
         tableView.sectionFooterHeight = 0
@@ -1750,8 +1750,8 @@ final class CatalogClassicChapterCell: UITableViewCell {
         backgroundColor = canvas
         contentView.backgroundColor = canvas
 
-        let fontSize = AppScaledFont.scaledSize(15, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
-        let font = UIFont.systemFont(ofSize: fontSize, weight: .regular)
+        let fontSize = AppScaledFont.scaledSize(chapter.isVolume ? 16 : 15, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
+        let font = UIFont.systemFont(ofSize: fontSize, weight: chapter.isVolume ? .semibold : .regular)
         numberLabel.font = chapter.isVolume ? font : UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .regular)
         numberLabel.textColor = textColor
         numberLabel.text = numberText
@@ -1897,7 +1897,7 @@ final class CatalogInkChapterCell: UITableViewCell {
         rowLeadingConstraint?.constant = 22 + indent
         hairlineLeadingConstraint?.constant = 22 + indent
 
-        let titleSize = AppScaledFont.scaledSize(16, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
+        let titleSize = AppScaledFont.scaledSize(chapter.isVolume ? 16.5 : 16, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
         let indexSize = AppScaledFont.scaledSize(13, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
         let indexFont = UIFont.monospacedDigitSystemFont(ofSize: indexSize, weight: .regular)
         indexLabel.font = indexFont
@@ -1992,7 +1992,7 @@ final class CatalogDengxiaChapterCell: UITableViewCell {
         volumeLabel.lineBreakMode = .byTruncatingTail
         volumeContainer.addSubview(volumeLabel)
         NSLayoutConstraint.activate([
-            volumeLabel.topAnchor.constraint(equalTo: volumeContainer.topAnchor, constant: 22),
+            volumeLabel.topAnchor.constraint(equalTo: volumeContainer.topAnchor, constant: 16),
             volumeLabel.bottomAnchor.constraint(equalTo: volumeContainer.bottomAnchor, constant: -8),
             volumeLabel.leadingAnchor.constraint(equalTo: volumeContainer.leadingAnchor, constant: Dengxia.gutter),
             volumeLabel.trailingAnchor.constraint(equalTo: volumeContainer.trailingAnchor, constant: -Dengxia.gutter)
@@ -2100,12 +2100,13 @@ final class CatalogDengxiaChapterCell: UITableViewCell {
         if chapter.isVolume {
             volumeContainer.isHidden = false
             chapterContainer.isHidden = true
+            volumeLabel.numberOfLines = dynamicTypeSize.isAccessibilitySize ? 2 : 1
 
-            let volumeSize = AppScaledFont.scaledSize(12, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
+            let volumeSize = AppScaledFont.scaledSize(15.5, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: volumeSize, weight: .medium),
-                .foregroundColor: InkPaper.uiInkSecondary,
-                .kern: 1.2
+                .font: UIFont.systemFont(ofSize: volumeSize, weight: .semibold),
+                .foregroundColor: InkPaper.uiInk,
+                .kern: 0.4
             ]
             volumeLabel.attributedText = NSAttributedString(string: title, attributes: attrs)
             selectionStyle = .none
@@ -2360,9 +2361,10 @@ final class CatalogVolumeSectionHeaderView: UITableViewHeaderFooterView {
         self.onTap = onTap
         self.isInteractive = !isSearchActive
 
-        let badgeFontSize = AppScaledFont.scaledSize(11.5, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
-        let countFontSize = AppScaledFont.scaledSize(style == .dengxia ? 12 : 12.5, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
-        let chevronSize = AppScaledFont.scaledSize(style == .classic ? 12 : 11, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
+        let badgeFontSize = AppScaledFont.scaledSize(12, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
+        let countFontSize = AppScaledFont.scaledSize(13, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
+        let chevronSize = AppScaledFont.scaledSize(style == .classic ? 12.5 : 12, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
+        titleLabel.numberOfLines = dynamicTypeSize.isAccessibilitySize ? 2 : 1
 
         switch style {
         case .classic:
@@ -2375,9 +2377,9 @@ final class CatalogVolumeSectionHeaderView: UITableViewHeaderFooterView {
             rowTrailingConstraint?.constant = -AppSpacing.standard
             hairlineLeadingConstraint?.constant = 0
             hairlineTrailingConstraint?.constant = 0
-            minHeightConstraint?.constant = 44
+            minHeightConstraint?.constant = 46
 
-            let titleSize = AppScaledFont.scaledSize(14.5, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
+            let titleSize = AppScaledFont.scaledSize(16, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
             titleLabel.attributedText = nil
             titleLabel.font = UIFont.systemFont(ofSize: titleSize, weight: .semibold)
             titleLabel.textColor = AppSkinPalette.active.ui(.labelText)
@@ -2405,9 +2407,9 @@ final class CatalogVolumeSectionHeaderView: UITableViewHeaderFooterView {
             rowTrailingConstraint?.constant = -22
             hairlineLeadingConstraint?.constant = 22
             hairlineTrailingConstraint?.constant = -22
-            minHeightConstraint?.constant = 46
+            minHeightConstraint?.constant = 48
 
-            let titleSize = AppScaledFont.scaledSize(15, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
+            let titleSize = AppScaledFont.scaledSize(16.5, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
             titleLabel.attributedText = nil
             titleLabel.font = UIFont.systemFont(ofSize: titleSize, weight: .semibold)
             titleLabel.textColor = InkPaper.uiInk
@@ -2435,13 +2437,13 @@ final class CatalogVolumeSectionHeaderView: UITableViewHeaderFooterView {
             rowTrailingConstraint?.constant = -Dengxia.gutter
             hairlineLeadingConstraint?.constant = Dengxia.gutter
             hairlineTrailingConstraint?.constant = -Dengxia.gutter
-            minHeightConstraint?.constant = 44
+            minHeightConstraint?.constant = 48
 
-            let titleSize = AppScaledFont.scaledSize(13, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
+            let titleSize = AppScaledFont.scaledSize(16, dynamicTypeSize: dynamicTypeSize, cap: AppScaledFont.contentCap)
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: titleSize, weight: .medium),
-                .foregroundColor: (containsCurrentChapter && !isExpanded) ? InkPaper.uiInk : InkPaper.uiInkSecondary,
-                .kern: 0.8
+                .font: UIFont.systemFont(ofSize: titleSize, weight: .semibold),
+                .foregroundColor: InkPaper.uiInk,
+                .kern: 0.4
             ]
             titleLabel.attributedText = NSAttributedString(string: title, attributes: attrs)
 

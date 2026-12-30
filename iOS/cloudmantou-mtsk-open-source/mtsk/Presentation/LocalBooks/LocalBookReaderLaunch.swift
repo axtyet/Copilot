@@ -128,7 +128,10 @@ final class LocalBookReaderController: ObservableObject {
         }
         let anchor = Self.anchorID(for: book, opensFromDetail: opensFromDetail)
         lastOpenedID = anchor
-        let animated = BookOpenAnimator.shared.open(bookID: anchor) { [weak self] in
+        let animated = BookOpenAnimator.shared.open(
+            bookID: anchor,
+            appearanceBookID: LocalBookReaderView.initialAppearanceBookID(for: book, epubSpineLayout: epubSpineLayout)
+        ) { [weak self] in
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) { self?.readingBook = book }

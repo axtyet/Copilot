@@ -701,6 +701,7 @@ final class BookshelfViewModel: ObservableObject {
             title: item.chapterTitle,
             url: anchoredChapterURL,
             detailUrl: item.detailURL,
+            bookUrl: item.detailURL,
             index: item.chapterIndex
         )
         guard let cachedChapters = item.cachedChapters, !cachedChapters.isEmpty else {

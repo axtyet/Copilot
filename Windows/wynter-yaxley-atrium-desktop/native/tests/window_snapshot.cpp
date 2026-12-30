@@ -3,6 +3,7 @@
 
 #include "render/gpu.h"
 #include "render/window_capture.h"
+#include "ui/snapshot_rows.h"
 
 #include <gtest/gtest.h>
 
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -200,6 +202,40 @@ TEST(WindowSnapshotTest, MappedCapturePreservesBothPicturesAndReleasesStaging)
     }
 }
 
+TEST(WindowSnapshotTest, ReusesStagingForMovedCropsAndReplacesItOnResize)
+{
+    const auto gpu = atrium::Gpu::ForWarp();
+    constexpr int kW = 157, kH = 89, kStride = kW * 4;
+    const auto pixels = MakePatternBgra(kW, kH, kStride);
+    const D3D11_TEXTURE2D_DESC desc{kW, kH, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, 0, 0, 0};
+    const D3D11_SUBRESOURCE_DATA data{pixels.data(), kStride, 0};
+    winrt::com_ptr<ID3D11Texture2D> source;
+    ASSERT_EQ(gpu.device->CreateTexture2D(&desc, &data, source.put()), S_OK);
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> slot;
+    const auto read = [&](D3D11_BOX crop) {
+        atrium::CapturedWindowFrame frame;
+        ASSERT_EQ(frame.CopyRegion(gpu.context.get(), source.get(), crop, slot), S_OK);
+        ASSERT_EQ(frame.Width(), int(crop.right - crop.left));
+        ASSERT_EQ(frame.Height(), int(crop.bottom - crop.top));
+        for (int y = 0; y < frame.Height(); ++y) {
+            const auto* row = frame.Data() + size_t(y) * frame.Stride();
+            const auto* expected = pixels.data() + size_t(crop.top + y) * kStride + crop.left * 4;
+            ASSERT_TRUE(std::equal(row, row + frame.Width() * 4, expected));
+        }
+    };
+    read({0, 0, 0, 121, 70, 1});
+    const auto first = slot; // keep the old resource alive to distinguish reallocation
+    read({17, 11, 0, 138, 81, 1});
+    EXPECT_EQ(slot.Get(), first.Get());
+    read({7, 16, 0, 121, 81, 1}); // slightly smaller: the extra rows and columns must not be exposed
+    EXPECT_EQ(slot.Get(), first.Get());
+    read({9, 8, 0, 130, 79, 1});
+    EXPECT_NE(slot.Get(), first.Get());
+    const auto grown = slot;
+    read({9, 8, 0, 50, 41, 1});
+    EXPECT_NE(slot.Get(), grown.Get());
+}
+
 TEST(WindowSnapshotTest, SameSizeNonTightStride)
 {
     // 1. Same-size fast path with non-tight stride and varying source alpha (0, 128, 255).
@@ -264,6 +300,63 @@ TEST(WindowSnapshotTest, SmallerPaddedRoundTrip)
     const uint8_t* paddedSrc = large.image.Data() + size_t(kPicturePad) * padStride + size_t(kPicturePad) * 4;
     const WindowPicture ref = LegacyReference(paddedSrc, large.width, large.height, padStride, 100, 60, 6.f, false);
     ExpectMatch(smaller, ref, "Smaller() padded round-trip byte equivalence");
+}
+
+TEST(WindowSnapshotTest, CompactParkedPicturePreservesCornersAndLaterResize)
+{
+    // Partial last span, a non-tight capture, repeated rows and one isolated change.
+    constexpr int kWidth = 1031, kHeight = 520, kStride = kWidth * 4 + 8;
+    std::vector<uint8_t> src(size_t(kStride) * kHeight, 255);
+    src[17 * kStride + (kWidth - 1) * 4] = 9;
+    auto large = std::make_shared<WindowPicture>(BuildWindowPictureFromBgra(src.data(), kWidth, kHeight, kStride, kWidth, kHeight, 13.f, false));
+    large->corner = 13.f;
+    constexpr UINT kMsg = WM_APP + 77;
+    NotifyWindowGuard notify{CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr)};
+    ASSERT_NE(notify.hwnd, nullptr);
+    WindowSnapshots snapshots(notify.hwnd, kMsg);
+    snapshots.RequestShrink(notify.hwnd, 17, large, 4096);
+    const auto results = WaitForSnapshotBatch(snapshots, notify.hwnd, kMsg, 3000);
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results.front().shrinkGen, 17u);
+    const auto& compact = results.front().large;
+    ASSERT_TRUE(compact.rows);
+    EXPECT_TRUE(compact.image.Empty());
+    EXPECT_TRUE(compact.rows->Expand().Bytes() == large->image.Bytes());
+    ExpectMatch(Smaller(compact, 317), Smaller(*large, 317), "resizing a compact picture");
+}
+
+TEST(WindowSnapshotTest, DetailedPictureKeepsOriginalStorage)
+{
+    const IconImage detail(257, 200, MakePatternBgra(257, 200, 257 * 4));
+    EXPECT_FALSE(atrium::SnapshotRows::Pack(detail));
+}
+
+TEST(WindowSnapshotTest, CompactPictureUploadsEveryPixelToWarp)
+{
+    constexpr int kWidth = 197, kHeight = 81;
+    std::vector<uint8_t> src(kWidth * kHeight * 4, 255);
+    src[37 * kWidth * 4 - 2] = 77;
+    const auto picture = BuildWindowPictureFromBgra(src.data(), kWidth, kHeight, kWidth * 4, kWidth, kHeight, 9.f, false);
+    const auto& image = picture.image;
+    const auto rows = atrium::SnapshotRows::Pack(image);
+    ASSERT_TRUE(rows);
+    const auto gpu = atrium::Gpu::ForWarp();
+    winrt::com_ptr<ID2D1Device> device;
+    ASSERT_HRESULT_SUCCEEDED(D2D1CreateDevice(gpu.device.as<IDXGIDevice>().get(), nullptr, device.put()));
+    winrt::com_ptr<ID2D1DeviceContext> dc;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, dc.put()));
+    const auto bitmap = rows->Upload(gpu.device.get(), dc.get());
+    ASSERT_TRUE(bitmap);
+    const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, bitmap->GetPixelFormat());
+    winrt::com_ptr<ID2D1Bitmap1> cpu;
+    ASSERT_HRESULT_SUCCEEDED(dc->CreateBitmap(bitmap->GetPixelSize(), nullptr, 0, &props, cpu.put()));
+    ASSERT_HRESULT_SUCCEEDED(cpu->CopyFromBitmap(nullptr, bitmap.get(), nullptr));
+    D2D1_MAPPED_RECT mapped{};
+    ASSERT_HRESULT_SUCCEEDED(cpu->Map(D2D1_MAP_OPTIONS_READ, &mapped));
+    const size_t stride = size_t(image.width) * 4;
+    for (int y = 0; y < image.height; ++y)
+        EXPECT_EQ(0, std::memcmp(mapped.bits + size_t(y) * mapped.pitch, image.Data() + size_t(y) * stride, stride)) << y;
+    EXPECT_HRESULT_SUCCEEDED(cpu->Unmap());
 }
 
 TEST(WindowSnapshotTest, InvalidInputsReturnNotOk)

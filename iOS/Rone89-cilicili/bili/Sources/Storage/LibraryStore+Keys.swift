@@ -14,6 +14,7 @@ extension LibraryStore {
     static let playbackHistorySyncThresholdSecondsKey = "cc.bili.playback.historySyncThresholdSeconds.v1"
     static let preferredVideoQualityKey = "cc.bili.playback.preferredVideoQuality.v1"
     static let cellularPreferredVideoQualityKey = "cc.bili.playback.cellularPreferredVideoQuality.v1"
+    static let anonymous1080PEnabledKey = "cc.bili.playback.anonymous1080PEnabled.v1"
     static let preferredLiveQualityKey = "cc.bili.playback.preferredLiveQuality.v1"
     static let cellularPreferredLiveQualityKey = "cc.bili.playback.cellularPreferredLiveQuality.v1"
     static let playbackStreamSourcePreferenceKey = "cc.bili.playback.streamSourcePreference.v1"
@@ -69,9 +70,6 @@ extension LibraryStore {
     static let backgroundPlaybackEnabledKey = "cc.bili.playback.backgroundPlaybackEnabled.v1"
     static let resumesPlaybackOnAppReturnEnabledKey = "cc.bili.playback.resumesPlaybackOnAppReturnEnabled.v1"
     nonisolated static let playerPerformanceOverlayEnabledKey = "cc.bili.playback.performanceOverlayEnabled.v1"
-    static let resourceLoadingResumePacketWarmupEnabledKey =
-        ResourceLoadingExperiment.Feature.resumePacketWarmup.storageKey
-    static let playbackPlayableFallbackDeadlineExperimentEnabledKey = PlayableFallbackDeadlineExperiment.storageKey
     static let videoRotationFrameReportOverlayEnabledKey = "cc.bili.playback.rotationFrameReportOverlayEnabled.v1"
     static let videoDetailNavigationLatencyDiagnosticsEnabledKey =
         "cc.bili.videoDetail.navigationLatencyDiagnosticsEnabled.v1"
@@ -104,6 +102,7 @@ extension LibraryStore {
     static let blockedHomeRecommendationUPMIDsKey = "cc.bili.home.blockedUPMIDs.v1"
     static let videoDetailActionButtonStyleKey = "cc.bili.videoDetail.actionButtonStyle.v1"
     static let showsVideoDetailActionCountsKey = "cc.bili.videoDetail.showsActionCounts.v1"
+    static let showsVideoDetailTagsKey = "cc.bili.videoDetail.showsTags.v1"
     static let showsTabBarLabelsKey = "cc.bili.display.showsTabBarLabels.v1"
     static let minimizesTabBarOnScrollKey = "cc.bili.display.minimizesTabBarOnScroll.v1"
     static let duoBarAxisKey = "cc.bili.display.duoBarAxis.v1"
@@ -269,10 +268,13 @@ extension LibraryStore {
         "cc.bili.dailyPicks.reminderEnabled.v1",
         "cc.bili.dailyPicks.reminderHour.v1",
         "cc.bili.dailyPicks.reminderMinute.v1",
+        "cc.bili.resourceLoading.resumePacketWarmupExperimentEnabled.v1",
+        "cc.bili.playback.playableFallbackDeadlineExperimentEnabled.v1",
         CommentInteractionSettings.limitsSheetMaxHeightKey,
     ]
 
     static let defaultShowsVideoDetailActionCounts = true
+    static let defaultShowsVideoDetailTags = true
     static let defaultShowsTabBarLabels = false
     static let supportedBlockedCommentAtLimits = [0, 1, 2, 3, 5, 10]
     static let defaultCommentBodyCollapseLineLimit = 6

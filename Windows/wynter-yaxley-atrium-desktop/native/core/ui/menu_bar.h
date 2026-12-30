@@ -65,6 +65,18 @@ struct MenuBarSysMon {
     bool operator==(const MenuBarSysMon&) const = default;
 };
 
+// The only status fields that affect the menu bar's layout or ink.
+struct MenuBarStatus {
+    enum class Network { Wifi, Ethernet, Airplane };
+    Network network = Network::Wifi;
+    int wifiSteps = 0;
+    bool battery = false;
+    int batteryPercent = -1;
+    bool charging = false;
+    static MenuBarStatus From(const SystemStatus& status);
+    bool operator==(const MenuBarStatus&) const = default;
+};
+
 // System: light or dark as Windows' own taskbar is (SystemUsesLightTheme), following it as it changes.
 enum class MenuBarStyle { Light, Dark, Transparent, System };
 
@@ -704,7 +716,7 @@ private:
     size_t dropInsert_ = 0;
     std::map<std::wstring, float> dragOffsets_;
     double dragMotionMs_ = 0;
-    SystemStatus status_;
+    MenuBarStatus status_;
     std::wstring ime_;
     std::shared_ptr<MusicFeed> musicFeed_;
     bool musicShown_ = false;

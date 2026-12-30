@@ -2,12 +2,14 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { renderHook, waitFor, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useInvokePluginAction } from "./useInvokePluginAction";
+import { parseActionResult } from "./action-result";
 import type { PluginContribution, PluginInvokeResult } from "./types";
 
 const mocks = vi.hoisted(() => ({
   invokePluginAction: vi.fn(),
   exportPluginFiles: vi.fn(),
   showToast: vi.fn(),
+  openAreaView: vi.fn(),
 }));
 
 vi.mock("@/plugins/api", () => ({
@@ -17,6 +19,14 @@ vi.mock("@/plugins/api", () => ({
 
 vi.mock("@/stores/toast-store", () => ({
   showToast: mocks.showToast,
+}));
+
+vi.mock("./areaHostStore", () => ({
+  openAreaView: mocks.openAreaView,
+}));
+
+vi.mock("./action-result", () => ({
+  parseActionResult: vi.fn((result: unknown) => ({ parsed: result })),
 }));
 
 const contribution: PluginContribution = {
@@ -83,6 +93,160 @@ describe("useInvokePluginAction", () => {
     await waitFor(() =>
       expect(mocks.showToast).toHaveBeenCalledWith("已翻译 2 条"),
     );
+  });
+
+  it("dialog 结果压进全局结果模态框（kind=result），无 message 时不弹空 toast", async () => {
+    const dialogResult: PluginInvokeResult = {
+      kind: "dialog",
+      message: "",
+      payload: { title: "只读链接", body: "正文", copy: "https://e.x/abc" },
+    };
+    mocks.invokePluginAction.mockResolvedValue(dialogResult);
+    const { result } = setup();
+
+    await act(async () => {
+      await result.current.mutateAsync({ selection });
+    });
+
+    expect(mocks.openAreaView).toHaveBeenCalledWith({
+      kind: "result",
+      plugin: "demo",
+      response: { parsed: dialogResult },
+    });
+    expect(mocks.showToast).not.toHaveBeenCalled();
+  });
+
+  it("pageModal 结果压进全局 pageModal 视图（带 title/page/size/context），不弹空 toast", async () => {
+    const pageModalResult: PluginInvokeResult = {
+      kind: "pageModal",
+      message: "",
+      payload: {
+        title: "分享文件夹",
+        page: "dialog.html",
+        size: "md",
+        context: { targetType: "folder", targetId: 12, targetName: "技术" },
+      },
+    };
+    mocks.invokePluginAction.mockResolvedValue(pageModalResult);
+    vi.mocked(parseActionResult).mockReturnValueOnce({
+      kind: "pageModal",
+      title: "分享文件夹",
+      page: "dialog.html",
+      size: "md",
+      context: { targetType: "folder", targetId: 12, targetName: "技术" },
+    });
+    const { result } = setup();
+
+    await act(async () => {
+      await result.current.mutateAsync({ selection });
+    });
+
+    expect(mocks.openAreaView).toHaveBeenCalledWith({
+      kind: "pageModal",
+      plugin: "demo",
+      spec: {
+        title: "分享文件夹",
+        page: "dialog.html",
+        size: "md",
+        context: { targetType: "folder", targetId: 12, targetName: "技术" },
+      },
+    });
+    expect(mocks.showToast).not.toHaveBeenCalled();
+  });
+
+  it("formModal 结果解析 FormSpec 后压进宿主表单模态框（带 surface/selection），非法 payload 回落结果模态框", async () => {
+    const payload = {
+      title: "分享文件夹「技术」",
+      fields: [
+        {
+          key: "expiryDays",
+          type: "select",
+          label: "有效期",
+          default: "30",
+          options: [
+            { value: "30", label: "30 天" },
+            { value: "0", label: "永久" },
+          ],
+        },
+        { key: "webEnabled", type: "switch", label: "开放网页版", default: true },
+      ],
+      rules: [{ type: "anyOf", keys: ["expiryDays", "webEnabled"], message: "必选其一" }],
+      submit: { action: "createLink", label: "生成链接", surface: "settings.section" },
+    };
+    mocks.invokePluginAction.mockResolvedValueOnce({
+      kind: "formModal",
+      message: "",
+      payload,
+    });
+    const { result } = setup();
+    await act(async () => {
+      await result.current.mutateAsync({ selection });
+    });
+    expect(mocks.openAreaView).toHaveBeenCalledWith({
+      kind: "formModal",
+      plugin: "demo",
+      surface: "entry.contextmenu",
+      selection,
+      spec: expect.objectContaining({
+        title: "分享文件夹「技术」",
+        fields: expect.arrayContaining([
+          expect.objectContaining({ key: "expiryDays", defaultValue: "30" }),
+          expect.objectContaining({ key: "webEnabled", defaultValue: true }),
+        ]),
+      }),
+    });
+    expect(mocks.showToast).not.toHaveBeenCalled();
+
+    mocks.openAreaView.mockClear();
+    const invalid = { kind: "formModal", payload: { ...payload, title: "  " } };
+    mocks.invokePluginAction.mockResolvedValueOnce(invalid);
+    await act(async () => {
+      await result.current.mutateAsync({ selection });
+    });
+    expect(mocks.openAreaView).toHaveBeenCalledWith({
+      kind: "result",
+      plugin: "demo",
+      response: { parsed: invalid },
+    });
+  });
+
+  it("linkResult 结果解析 LinkResultSpec 后压进宿主链接结果模态框；不安全 URL 整份回落结果模态框", async () => {
+    const payload = {
+      title: "分享链接已生成",
+      items: [
+        { label: "网页", url: "https://krss.example/share/abc", open: true },
+        { label: "JSON", url: "/share/abc/json" },
+      ],
+    };
+    mocks.invokePluginAction.mockResolvedValueOnce({
+      kind: "linkResult",
+      message: "",
+      payload,
+    });
+    const { result } = setup();
+    await act(async () => {
+      await result.current.mutateAsync({ selection });
+    });
+    expect(mocks.openAreaView).toHaveBeenCalledWith({
+      kind: "linkResult",
+      plugin: "demo",
+      spec: expect.objectContaining({ title: "分享链接已生成" }),
+    });
+
+    mocks.openAreaView.mockClear();
+    const invalid = {
+      kind: "linkResult",
+      payload: { title: "x", items: [{ label: "网页", url: "javascript:alert(1)" }] },
+    };
+    mocks.invokePluginAction.mockResolvedValueOnce(invalid);
+    await act(async () => {
+      await result.current.mutateAsync({ selection });
+    });
+    expect(mocks.openAreaView).toHaveBeenCalledWith({
+      kind: "result",
+      plugin: "demo",
+      response: { parsed: invalid },
+    });
   });
 
   it("refresh 里的 feeds → invalidateQueries({queryKey:[\"feeds\"]})", async () => {

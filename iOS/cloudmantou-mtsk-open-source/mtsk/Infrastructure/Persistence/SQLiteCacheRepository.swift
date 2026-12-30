@@ -41,7 +41,7 @@ actor SQLiteCacheRepository: CacheMaintenanceRepositoryProtocol {
         self.markScanObserver = markScanObserver
     }
 
-    private func withExclusiveCacheAccess<T>(
+    func withExclusiveCacheAccess<T>(
         _ operation: () async throws -> T
     ) async throws -> T {
         try await operationGate.acquire()

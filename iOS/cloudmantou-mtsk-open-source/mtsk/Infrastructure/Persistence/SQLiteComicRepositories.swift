@@ -35,6 +35,19 @@ actor SQLiteComicManifestRepository: ComicManifestRepositoryProtocol {
         return try decoder.decode(ComicChapterManifest.self, from: Data(row.string("manifest_json").utf8))
     }
 
+    func downloadBookIDs() async throws -> [(sourceID: String, bookID: String)] {
+        try await database.query("SELECT DISTINCT source_id, book_id FROM comic_chapter_manifest;")
+            .map { (sourceID: $0.string("source_id"), bookID: $0.string("book_id")) }
+    }
+
+    func downloadManifests(sourceID: String, bookID: String) async throws -> [ComicChapterManifest] {
+        let rows = try await database.query(
+            "SELECT manifest_json FROM comic_chapter_manifest WHERE source_id = ? AND book_id = ?;",
+            bindings: [.text(sourceID), .text(bookID)]
+        )
+        return rows.compactMap { try? decoder.decode(ComicChapterManifest.self, from: Data($0.string("manifest_json").utf8)) }
+    }
+
     func save(_ manifest: ComicChapterManifest) async throws {
         let data = try encoder.encode(manifest)
         try await database.execute(
@@ -169,6 +182,59 @@ actor SQLiteComicReadingProgressRepository: ComicReadingProgressRepositoryProtoc
         )
         if changed, generalProgress != nil { await didSaveProgress?() }
         return changed
+    }
+
+    /// 条件保存结果：`saved` 携带事务内回读的实际落库行，调用方据此构造真实版本。
+    enum ComicConditionalSaveResult: Equatable, Sendable {
+        case saved(locator: ComicReaderLocator, general: ReadingProgressEntry)
+        case conflict
+        case missing
+    }
+
+    /// 网页保存在线漫画进度：读取两表现值、复核期望版本与原子双写都在同一个 SQLite 事务内完成。
+    /// 手机漫画阅读器在网页校验之后保存了新位置时返回 `conflict`，不覆盖手机进度。
+    /// 版本摘要由调用方注入（网页端与事务内共用同一份算法），本层只负责比较与写入。
+    @discardableResult
+    func saveAtomic(
+        locator: ComicReaderLocator,
+        generalProgress: @escaping @Sendable (ReadingProgressEntry) -> ReadingProgressEntry,
+        expectedRevision: String,
+        revision: @escaping @Sendable (ComicReaderLocator?, ReadingProgressEntry?) -> String
+    ) async throws -> ComicConditionalSaveResult {
+        let result = try await database.withTransaction { db -> ComicConditionalSaveResult in
+            let generalRows = try db.query(
+                "SELECT * FROM reading_progress WHERE id = ? LIMIT 1;",
+                bindings: [.text(locator.bookID)]
+            )
+            guard let generalRow = generalRows.first else { return .missing }
+            let currentGeneral = SQLiteProgressRepository.makeProgressEntry(from: generalRow)
+            let comicRows = try db.query(
+                "SELECT * FROM comic_reading_progress WHERE book_id = ? LIMIT 1;",
+                bindings: [.text(locator.bookID)]
+            )
+            let storedLocator = comicRows.first.map(Self.makeLocator(from:))
+            guard revision(storedLocator, currentGeneral) == expectedRevision else { return .conflict }
+            let nextGeneral = generalProgress(currentGeneral)
+            let comicStmt = makeComicProgressInsertStatement(from: locator)
+            try db.execute(comicStmt.sql, bindings: comicStmt.bindings)
+            let generalStmt = makeProgressInsertStatement(from: nextGeneral, policy: .restore)
+            try db.execute(generalStmt.sql, bindings: generalStmt.bindings)
+            let savedComicRows = try db.query(
+                "SELECT * FROM comic_reading_progress WHERE book_id = ? LIMIT 1;",
+                bindings: [.text(locator.bookID)]
+            )
+            let savedGeneralRows = try db.query(
+                "SELECT * FROM reading_progress WHERE id = ? LIMIT 1;",
+                bindings: [.text(locator.bookID)]
+            )
+            guard let savedComic = savedComicRows.first.map(Self.makeLocator(from:)),
+                  let savedGeneral = savedGeneralRows.first.map(SQLiteProgressRepository.makeProgressEntry(from:)) else {
+                throw ReaderError.storageFailure("conditional comic progress save did not persist")
+            }
+            return .saved(locator: savedComic, general: savedGeneral)
+        }
+        if case .saved = result { await didSaveProgress?() }
+        return result
     }
 
     func remove(bookID: String) async throws {

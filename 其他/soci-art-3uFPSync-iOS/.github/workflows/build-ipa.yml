@@ -17,6 +17,11 @@ jobs:
           git clone --depth 1 https://github.com/jkcoxson/idevice /tmp/idevice-src
           cd /tmp/idevice-src
           printf '\n[patch.crates-io]\njktcp = { path = "%s/Vendor/jktcp-0.1.8" }\n' "$GITHUB_WORKSPACE" >> Cargo.toml
+          # Upstream idevice-ffi no longer exports idevice_to_stream; the
+          # vendored idevice.h declares it and the classic ATC TLS path links it.
+          if ! grep -q "fn idevice_to_stream" ffi/src/lib.rs; then
+            cat "$GITHUB_WORKSPACE/Scripts/idevice_to_stream.rs" >> ffi/src/lib.rs
+          fi
           cargo build --release -p idevice-ffi --target aarch64-apple-ios --no-default-features --features "full ring"
           cp target/aarch64-apple-ios/release/libidevice_ffi.a "$GITHUB_WORKSPACE/Vendor/IDevice.xcframework/ios-arm64/libidevice_ffi.a"
           ls -l "$GITHUB_WORKSPACE/Vendor/IDevice.xcframework/ios-arm64/libidevice_ffi.a"

@@ -61,7 +61,6 @@ struct BookshelfGroupManagerView: View {
         .listStyle(.insetGrouped)
         .modifier(BookshelfGroupScrollDismissKeyboardModifier())
         .appSettingsSurface()
-        .tint(XiangseStyle.accent)
         .navigationTitle(String(localized: "书架分组"))
         .navigationBarTitleDisplayMode(.inline)
         .hidesNavigationBarCompat(false)
@@ -106,7 +105,6 @@ struct BookshelfGroupManagerView: View {
                         .foregroundStyle(InkPaper.tertiaryStyle)
                 }
             }
-            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(AppRowHighlightButtonStyle())
@@ -124,7 +122,7 @@ struct BookshelfGroupManagerView: View {
             } label: {
                 Label("重命名", systemImage: "pencil")
             }
-            .tint(InkPaper.accent)
+            .tint(AppPalette.interactiveAccent)
             .accessibilityIdentifier("bookshelf.groups.rename.\(group.id)")
         }
         .contextMenu {
@@ -176,7 +174,6 @@ struct BookshelfGroupManagerView: View {
                     .accessibilityIdentifier("bookshelf.groups.inlineAdd.submit")
             }
         }
-        .frame(minHeight: 44)
     }
 
     private func shelfRow(title: String, selection: BookshelfShelfSelection) -> some View {
@@ -196,7 +193,7 @@ struct BookshelfGroupManagerView: View {
                         .foregroundStyle(InkPaper.tertiaryStyle)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(AppRowHighlightButtonStyle())

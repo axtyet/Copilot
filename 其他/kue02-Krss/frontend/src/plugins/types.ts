@@ -37,12 +37,115 @@ export interface PluginSection {
   fields: PluginField[];
 }
 
+/** 插件一条版本要求不满足：结构与后端 service.PluginCompatIssue 对齐。 */
+export interface PluginCompatIssue {
+  /** sdk_major | sdk_minor | sdk_too_old | host_too_old | version_invalid */
+  code: string;
+  requiredVersion: string;
+  currentVersion: string;
+}
+
+/** 插件相对当前宿主的版本兼容状态（后端按安装拦截同一套规则算好）。 */
+export interface PluginCompatibility {
+  compatible: boolean;
+  issues?: PluginCompatIssue[];
+}
+
+/** 一条依赖按当前清单解析后的状态（与后端 service.PluginDependencyStatus 对齐）。 */
+export interface PluginDependencyStatus {
+  id: string;
+  name?: string;
+  minVersion?: string;
+  optional?: boolean;
+  installed: boolean;
+  enabled: boolean;
+  version?: string;
+  satisfied: boolean;
+  /** ok | missing | disabled | version */
+  code: string;
+}
+
+/** GET /api/plugins/:id/diagnostics 的返回（与后端 service.PluginDiagnostics 对齐；不含设置值与凭证）。 */
+export interface PluginDiagnostics {
+  generatedAt: string;
+  hostVersion: string;
+  sdkVersion: string;
+  plugin: {
+    id: string;
+    name: string;
+    version: string;
+    sdkVersion?: string;
+    builtin: boolean;
+    enabled: boolean;
+    transport: string;
+    tier?: string;
+    source?: string;
+    repo?: string;
+    reviewed: boolean;
+  };
+  runtime: {
+    running: boolean;
+    pid?: number;
+    restarts: number;
+    crashed: boolean;
+    lastError?: string;
+    startedAt?: string;
+  };
+  compatibility: PluginCompatibility;
+  permissions: {
+    declared: string[];
+    granted: string[];
+    missing: string[];
+    unknown: string[];
+    hostsDeclared: string[];
+    hostsGranted: string[];
+    hostsMissing: string[];
+  };
+  replaces: {
+    declared: string[];
+    granted: string[];
+    unknown: string[];
+  };
+  dependencies: PluginDependencyStatus[];
+  storage: {
+    installSizeBytes: number;
+    dataDirBytes: number;
+  };
+  lifecycleVersion?: string;
+  logTail: string;
+  logTruncated: boolean;
+}
+
+/** 插件徽标的生命周期：persistent = 持续动态；oneshot = 一次性动态（被看过消费后沉底，有新变化再置顶） */
+export type PluginFeedBadgeLifecycle = "persistent" | "oneshot";
+
+/** 插件声明的一枚订阅图标角标（manifest badges） */
+export interface PluginFeedBadgeSpec {
+  id: string;
+  label: string;
+  description?: string;
+  /** 宿主解析后的徽标图标 URL（`/api/plugin-icons/<pluginId>/badges/<id>`）；缺省回落插件主图标 */
+  icon?: string;
+  /** 插件声明的生命周期；省略 = persistent */
+  lifecycle?: PluginFeedBadgeLifecycle;
+}
+
 export interface PluginMeta {
   id: string;
   name: string;
   description: string;
   version: string;
   builtin: boolean;
+  /** 外部插件目录静态占用（字节；不含 .home / tmp / 日志 / socket）；内置插件缺省 */
+  size?: number;
+  /** 插件声明的 SDK 版本要求（缺省 = 不限） */
+  sdkVersion?: string;
+  /** 插件要求的最低 Krss 宿主版本（缺省 = 不限） */
+  minHostVersion?: string;
+  /** 相对当前宿主的兼容判定（后端算好，前端不重写版本比较） */
+  compatibility?: PluginCompatibility;
+  /** 插件声明的依赖解析状态（后端按当前清单算好；空/缺省 = 无依赖） */
+  dependencies?: PluginDependencyStatus[];
   /** 55-7b：builtin = 编译进二进制（改代码才需重启）；http = 外部进程（即装即用） */
   transport: "builtin" | "http";
   enabled: boolean;
@@ -54,13 +157,17 @@ export interface PluginMeta {
    */
   icon?: string;
   /**
-   * 来源层级：official（官方）/ community（社区）/ thirdparty（第三方）。
-   * 由宿主按「来源」赋值（官方市场 → official，GitHub topic → thirdparty 等），
+   * 来源层级：official（官方）/ community（社区）/ local（本机）/ builtin（内置）。
+   * 由宿主按「来源」赋值（官方市场 → official，GitHub topic / 额外源 → community 等），
    * 安装时持久化；与 transport 无关（transport 说的是打包方式，不是来源）。
    */
   tier?: string;
   /** 来源别名（后端可能以 source 字段回传，取 tier 优先、source 兜底） */
   source?: string;
+  /** 来源仓库 owner/repo（宿主按来源推导；审核匹配用） */
+  repo?: string;
+  /** 是否命中官方审核清单（repo + id + 版本同时命中）；仅展示，不构成信任保证 */
+  reviewed?: boolean;
   /** 插件声明的权限词（如 ["sync.source"]）；宿主据此在卡片内挂对应通用区块 */
   permissions?: string[];
   /** 契约 v2：插件声明要读的站点（如 ["bilibili"]），设置页据此渲染站点凭证输入框 */
@@ -87,6 +194,8 @@ export interface PluginMeta {
    * 宿主只按声明做路由、渲染与约束，不写死任何具体同步源的字段名 / 语义。
    */
   sync?: SyncCapabilities;
+  /** 插件声明的订阅图标徽标（宿主按能力通用渲染） */
+  badges?: PluginFeedBadgeSpec[];
 }
 
 /** 同步源额外订阅字段的输入类型（与 SDK SyncFeedField.Type 对齐） */
@@ -159,6 +268,7 @@ export type PluginSelection = {
   entryIds?: string[];
   feedIds?: string[];
   filterId?: string;
+  folderId?: string;
   viewId?: string;
   textRange?: { start: number; end: number; text: string };
 };
@@ -225,6 +335,16 @@ export type PluginContribution = {
    * 声明了 page 的贡献渲染成沙箱 iframe 面板（见 PluginPanel），不带 action。
    */
   page?: string;
+  /**
+   * 富页面（settings.section 带 page）容器的建议高度（px）；缺省由宿主回落通用值。
+   * 只对带 page 的贡献有意义。
+   */
+  height?: number;
+  /**
+   * settings.section 的宿主渲染声明式面板：不带 page，宿主在插件授权区下方调 action，
+   * 按返回的 `panel`（PanelSpec）用原生控件渲染表单/列表并负责刷新。与 page 互斥。
+   */
+  panel?: boolean;
   /**
    * 主机后缀匹配（如 bilibili.com / youtube.com）：前端按当前条目 URL 的 host 过滤；
    * 空 = 不限制。只对带 page 的富面板有意义。
@@ -484,6 +604,11 @@ export interface SettingsField {
   /** credential 类：站点 + 该站点下字段名 */
   site?: string;
   field?: string;
+  /**
+   * 宿主自动补齐的站点凭证区：该站点的敏感值已由同页面的 password/secret 设置字段负责输入，
+   * 这里只显示已保存账号与切换选择，不再重复放第二个粘贴框。
+   */
+  accountsOnly?: boolean;
 }
 
 /** 动作执行前确认（AlertDialog） */
@@ -582,6 +707,27 @@ export type QrStatusValue =
  */
 export type QrStatusMap = Record<string, QrStatusValue>;
 
+/** 插件 QR 风控时声明的内嵌安全验证描述（宿主只当通用代理壳，不认识具体站点）。 */
+export interface QrVerifyDescriptor {
+  /** 插件负责代理一次验证请求的动作 id */
+  actionId: string;
+  /** 验证完成后用同一登录会话重新拉起二维码的动作 id */
+  resumeActionId?: string;
+  /** 传给动作的业务参数（如二维码会话 key） */
+  params?: Record<string, unknown>;
+  /** 验证页同源站点（如 https://www.zhihu.com） */
+  origin: string;
+  /** 除 origin 外允许验证页调用的同站子域（如 https://captcha.zhihu.com） */
+  allowedOrigins?: string[];
+  /** 初始验证页路径（含查询串） */
+  entryPath?: string;
+  /** 允许代理的路径前缀 */
+  allowedPathPrefixes?: string[];
+  /** 页面出现这些文案时视为验证完成 */
+  successTexts?: string[];
+  lang?: string;
+}
+
 /**
  * 二维码轮询结果（插件 `login.poll` 动作返回，契约 v2 §4.4）。
  * `status` 是宿主可识别的状态枚举；成功时带 `credentials` 供宿主落库到站点凭证库。
@@ -589,8 +735,10 @@ export type QrStatusMap = Record<string, QrStatusValue>;
 export interface QrPollResult {
   status: QrStatusValue;
   message?: string;
-  /** 风控等状态下插件给出的安全验证跳转地址（宿主渲染成「打开安全验证」链接）。 */
+  /** 风控等状态下插件给出的安全验证跳转地址（旧字段；新宿主用 verify 内嵌代理）。 */
   redirect?: string;
+  /** 风控时的内嵌安全验证描述：宿主用代理 iframe 完成验证后自动续扫。 */
+  verify?: QrVerifyDescriptor;
   credentials?: { site: string; values: Record<string, string> };
 }
 
@@ -632,7 +780,14 @@ export type HostOp =
 export type ActionResponse =
   | { kind: "toast"; message: string; level?: "success" | "error" | "info" }
   | { kind: "inline"; message: string; level?: "success" | "error" | "info" }
-  | { kind: "dialog"; title: string; body: string; danger?: boolean }
+  | { kind: "dialog"; title: string; body: string; danger?: boolean; copy?: string }
+  | {
+      kind: "pageModal";
+      title: string;
+      page: string;
+      size?: "sm" | "md" | "lg";
+      context?: Record<string, unknown>;
+    }
   | {
       kind: "qr";
       /** 二维码图片（data URL 或图床 URL）；兼容旧字段 `url`（宿主解析时回退） */
@@ -644,6 +799,8 @@ export type ActionResponse =
       message?: string;
       /** 首屏动作也可直接带安全验证跳转地址。 */
       redirect?: string;
+      /** 首屏动作也可直接带内嵌安全验证描述。 */
+      verify?: QrVerifyDescriptor;
     }
   | { kind: "preview"; title?: string; rows: PreviewRow[]; diff?: DiffBlock[] }
   | { kind: "review"; title?: string; rows: ReviewRow[]; submitAction?: string | SettingsAction }
@@ -685,7 +842,7 @@ export interface PluginProvider {
   pluginId: string;
   id: string;
   label: string;
-  /** 该 Provider 对应的图标名（manifest 声明，走 PLUGIN_ICONS 映射），可选 */
+  /** 该 Provider 对应的插件图标地址（来自插件 manifest 自带图标；缺失回落统一默认图标），可选 */
   icon?: string;
   fields?: unknown[];
   caps?: string[];

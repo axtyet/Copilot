@@ -18,11 +18,16 @@
  *               plugin:actions.invoke             {id, actionId, params?}
  *               plugin:ui.toast                   {message}
  *               plugin:ui.confirm                 {id, title, body}
+ *               plugin:ui.close                   {}（请求宿主关闭承载本页的模态框）
  *               plugin:navigate                   {viewId|entryId}
  *               plugin:net.get                    {id, url, method?, headers?, body?}
  *               plugin:credentials.get            {id, site}
  *               plugin:credentials.set            {id, site, values}（只限本插件声明过的站点）
- *   宿主 → 插件  host:init                         {version, pluginId, permissions, locale, theme, entry?, feed?, view?}
+ *               plugin:loginVerify.createSession  {id, descriptor}（扫码风控内嵌安全验证）
+ *               plugin:loginVerify.resume         {id, token}（验证完成后续扫，token 来自 createSession）
+ *               plugin:hostEffects.apply         {id, effect, input?}（宿主效果通用通道，如整页显示效果）
+ *               plugin:hostEffects.read          {id, effect}（读回某宿主效果当前持久化入参）
+ *   宿主 → 插件  host:init                         {version, pluginId, permissions, locale, theme, entry?, feed?, view?, context?}
  *               host:theme                        {theme}（主题变化时主动推送，theme 与 host:init 的 theme 同形）
  *               host:data.result                  {id, value?, error?}
  *               host:entries.result               {id, entry?, error?}
@@ -34,6 +39,8 @@
  *               host:settings.result              {id, values?, error?}
  *               host:net.result                   {id, status?, headers?, body?, error?}
  *               host:credentials.result           {id, values?, error?}
+ *               host:loginVerify.result           {id, session? | result?, error?}
+ *               host:hostEffects.result           {id, result? | input?, error?}
  *               host:export.result                {id, error?}
  *               host:event                        {type:"theme", theme, locale} 等（主题/语言变化；selection 等主动事件预留）
  *
@@ -189,10 +196,28 @@
       waiter.resolve(Array.isArray(payload.panels) ? payload.panels : []);
       return;
     }
+    if (type === "host:tasks.result") {
+      // 任务回执：list 回 {tasks: Task[]}，submit/get/cancel 回 {task: Task}；
+      // 出错已在上面按 payload.error reject 掉。
+      waiter.resolve(payload.tasks !== undefined
+        ? (Array.isArray(payload.tasks) ? payload.tasks : [])
+        : payload.task);
+      return;
+    }
     if (type === "host:actions.result") {
       // 动作回执：成功 {kind, message, payload}、失败走上面的 payload.error。
       // payload 必须原样带回：扫码登录的二维码在 payload.image 里，丢了插件就拿不到图。
       waiter.resolve({ kind: payload.kind, message: payload.message, payload: payload.payload });
+      return;
+    }
+    if (type === "host:hostEffects.result") {
+      // 宿主效果回执：apply 回 {result: {applied, skipped, failed}}，read 回 {input}（可空）；
+      // 出错已在上面按 payload.error reject 掉。
+      waiter.resolve(
+        payload.result !== undefined
+          ? payload.result
+          : (payload.input === undefined ? null : payload.input)
+      );
       return;
     }
     if (type === "host:net.result") {
@@ -202,6 +227,15 @@
         headers: payload.headers || {},
         body: payload.body === undefined || payload.body === null ? "" : payload.body
       });
+      return;
+    }
+    if (type === "host:loginVerify.result") {
+      // 内嵌安全验证回执：createSession 回 {token,url,expiresAt}；resume 回 InvokeResult
+      if (payload.session !== undefined) {
+        waiter.resolve(payload.session);
+        return;
+      }
+      waiter.resolve(payload.result);
       return;
     }
     waiter.resolve(payload.value);
@@ -263,7 +297,13 @@
   }
 
   function credentialsRequest(action, payload) {
-    return request("plugin:credentials." + action, payload);
+    // 读凭证时宿主可能在多账号站点上弹「选择账号」弹层，等用户操作的时间远超默认 10s；
+    // 用与大载荷请求一致的 5 分钟超时，避免弹层还开着插件就先超时放弃。
+    return request(
+      "plugin:credentials." + action,
+      payload,
+      action === "get" ? HEAVY_TIMEOUT_MS : TIMEOUT_MS
+    );
   }
 
   function requireText(name, value) {
@@ -389,6 +429,32 @@
       }
     },
 
+    /**
+     * 后台任务通道：提交 / 查询 / 取消 / 列任务。
+     * 复用宿主既有插件任务接口，归属校验与状态轮询在后端；bridge 只做 postMessage 转发。
+     *   submit(handler, input?) → Promise<Task>
+     *   get(taskId)             → Promise<Task>
+     *   cancel(taskId)          → Promise<Task>
+     *   list()                  → Promise<Task[]>
+     */
+    tasks: {
+      submit: function (handler, input) {
+        return request("plugin:tasks.submit", {
+          handler: requireText("handler", handler),
+          input: input === undefined || input === null ? null : input
+        });
+      },
+      get: function (taskId) {
+        return request("plugin:tasks.get", { taskId: requireText("taskId", taskId) });
+      },
+      cancel: function (taskId) {
+        return request("plugin:tasks.cancel", { taskId: requireText("taskId", taskId) });
+      },
+      list: function () {
+        return request("plugin:tasks.list", {});
+      }
+    },
+
     /** 调本插件自己声明的动作（契约 v2 §6.5）：只允许 manifest 里声明过的 actionId */
     actions: {
       invoke: function (options) {
@@ -397,6 +463,27 @@
           actionId: requireText("actionId", opts.actionId),
           params: opts.params && typeof opts.params === "object" ? opts.params : {}
         }, HEAVY_TIMEOUT_MS);
+      }
+    },
+
+    /**
+     * 宿主效果通用通道：apply 把中性参数交给宿主写状态（如整页显示效果 `screen.write`），
+     * read 读回某效果当前持久化入参。需要对应能力权限（如 `screen.write`）；未声明 / 未授权
+     * 宿主回 `permission denied: <capability>`。
+     *   apply(effect, input?) → Promise<{applied, skipped, failed}>
+     *   read(effect)          → Promise<unknown | null>（执行器无读回能力时为 null）
+     */
+    hostEffects: {
+      apply: function (effect, input) {
+        return request("plugin:hostEffects.apply", {
+          effect: requireText("effect", effect),
+          input: input === undefined || input === null ? null : input
+        });
+      },
+      read: function (effect) {
+        return request("plugin:hostEffects.read", {
+          effect: requireText("effect", effect)
+        });
       }
     },
 
@@ -442,6 +529,26 @@
       }
     },
 
+    /**
+     * 内嵌登录安全验证（扫码遇到风控时用）：
+     *   createSession(descriptor) → Promise<{token, url, expiresAt}>（宿主签发短期代理会话，iframe 加载 url）
+     *   resume(token) → Promise<InvokeResult>（验证完成后凭 createSession 返回的 token 续扫，重新拉起二维码）
+     * 需要 credentials 权限；descriptor 结构由插件 manifest 的二维码轮询结果给出。
+     */
+    loginVerify: {
+      createSession: function (descriptor) {
+        var d = descriptor && typeof descriptor === "object" && !Array.isArray(descriptor) ? descriptor : {};
+        return request("plugin:loginVerify.createSession", { descriptor: d });
+      },
+      resume: function (token) {
+        return request(
+          "plugin:loginVerify.resume",
+          { token: requireText("token", token) },
+          HEAVY_TIMEOUT_MS
+        );
+      }
+    },
+
     /** 宿主提示条（不等回执） */
     toast: function (message) {
       post("plugin:ui.toast", { message: message === undefined ? "" : String(message) });
@@ -453,6 +560,43 @@
         title: title === undefined ? "" : String(title),
         body: body === undefined ? "" : String(body)
       });
+    },
+
+    /** 请求宿主关闭承载本页的模态框（pageModal 的取消/完成按钮用；设置页里无效果） */
+    close: function () {
+      post("plugin:ui.close", {});
+    },
+
+    /**
+     * 把文本写进系统剪贴板：Promise<true>。优先 navigator.clipboard，被拒时宿主用
+     * execCommand("copy") 回退；文本上限 1 MiB，超限或宿主拒绝时 reject。
+     */
+    copyText: function (text) {
+      return request("plugin:clipboard.write", {
+        text: text === undefined || text === null ? "" : String(text)
+      });
+    },
+
+    /**
+     * 用系统浏览器打开外部链接：Promise<true>。只接受 http/https 绝对地址，
+     * 宿主以 noopener,noreferrer 打开新标签；非法 scheme 时 reject（浏览器拦截弹窗不报错）。
+     */
+    openExternal: function (url) {
+      return request("plugin:external.open", { url: requireText("url", url) });
+    },
+
+    /**
+     * 让宿主把文本存成文件（触发浏览器下载）：Promise<true>。
+     *   saveFile(filename, content, mime?)
+     * 文件名由宿主清洗（去路径/控制字符、限长 200），内容上限 10 MiB，mime 缺省 text/plain。
+     */
+    saveFile: function (filename, content, mime) {
+      var payload = {
+        filename: filename === undefined || filename === null ? "" : String(filename),
+        content: content === undefined || content === null ? "" : String(content)
+      };
+      if (mime) payload.mime = String(mime);
+      return request("plugin:file.save", payload);
     },
 
     /** 只允许「切视图 / 打开条目」两种，其余键丢掉（沙箱不能揣任意 URL 进宿主路由） */

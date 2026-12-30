@@ -106,7 +106,8 @@ for c in dt_changes:
 
 tcs = sorted(p for p in mac_fw.glob("*.trustcache") if not p.name.startswith("._"))
 # Also merge this release's iPadOS rootfs/firmware trustcaches so Apple-signed dexts/daemons (e.g. DriverKit-AppleBCMWLAN) are trusted
-ipad_fw_dir = paths["manifest_dir"] / "Firmware"
+# (kernel_manifest_dir: stage-rootfs.sh transplants the binaries of the release that supplies the kernelcache)
+ipad_fw_dir = paths["kernel_manifest_dir"] / "Firmware"
 ipad_tcs = sorted(
     p for p in ipad_fw_dir.glob("*.trustcache")
     if not p.name.startswith("._")
@@ -254,6 +255,7 @@ fk = apply_all_kernel_patches(
     out / "kernelcache.raw",
     single_volume=(os.environ.get("MACOSONIPAD_VOLUME_LAYOUT", "split") != "split"),
     gpu_core_count=_gpu_cores,
+    donor_kc=paths.get("kext_donor"),
 )
 print(f"  KernelCache ({paths['kernel'].name}): {len(fk.patches)} patches applied, corecrypto FIPS={fk.verify_corecrypto_fips()}")
 (out / "BOOTARGS.txt").write_text(bootargs + "\n")

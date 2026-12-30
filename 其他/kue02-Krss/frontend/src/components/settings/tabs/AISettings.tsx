@@ -285,6 +285,7 @@ function behaviorSnapshotOf(settings: AISettingsType): string {
     settings.summaryLanguage,
     settings.translateChannel,
     settings.translateChannels ?? [],
+    settings.translationDisplayMode ?? "translated",
     settings.fallbackToModel,
     settings.useProxy,
     settings.autoTranslate,
@@ -330,6 +331,11 @@ export function AISettings() {
 
   const queryClient = useQueryClient();
   const [settings, setSettings] = useState<AISettingsType | null>(null);
+  // 插件翻译通道（issue #31）：AI 设置里的「翻译通道」除了内置免 key 通道，
+  // 也列出已启用插件声明的 translate 类型 Provider（如 DeepL）。
+  const [translatePluginProviders, setTranslatePluginProviders] = useState<
+    Array<{ pluginId: string; id: string; label: string }>
+  >([]);
   const [providers, setProviders] = useState<AIProviderConfig[]>([]);
   const [activeProviderId, setActiveProviderId] = useState<string>("");
   /** 正在编辑的提供商草稿：null = 没有任何表单展开；id=null 表示新建 */
@@ -412,6 +418,21 @@ export function AISettings() {
   const draftRequestOptionsError = draftRequestOptions.ok
     ? null
     : t("ai_settings.request_options_invalid");
+
+  useEffect(() => {
+    let cancelled = false;
+    // 动态加载：设置页单测会整体 mock @/api，静态引入插件 API 会连带失败；
+    // 拉取失败不影响 AI 设置本身，只是不显示插件翻译通道。
+    import("@/plugins/api")
+      .then(({ fetchProviders }) => fetchProviders("translate"))
+      .then((list) => {
+        if (!cancelled) setTranslatePluginProviders(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     loadSettings();
@@ -638,12 +659,36 @@ export function AISettings() {
     }
   };
 
-  // 免费翻译通道轮询列表：顺序即轮询顺序，全部失败后再回退模型
+  // 翻译通道轮询列表：内置免 key 通道 + 插件翻译通道（plugin:<pluginId>.<providerId>），
+  // 顺序即轮询顺序，全部失败后再回退模型
   const translateChannels = settings?.translateChannels ?? [];
   const translateFreeOnly = settings?.sceneTranslate === "free";
-  const availableTranslateChannels = FREE_TRANSLATE_CHANNELS.filter(
-    (channel) => !translateChannels.includes(channel),
+  const pluginTranslateChannels = useMemo(
+    () =>
+      translatePluginProviders.map(
+        (provider) => `plugin:${provider.pluginId}.${provider.id}`,
+      ),
+    [translatePluginProviders],
   );
+  const availableTranslateChannels = [
+    ...FREE_TRANSLATE_CHANNELS,
+    ...pluginTranslateChannels,
+  ].filter((channel) => !translateChannels.includes(channel));
+  const pluginChannelLabel = (channel: string): string | null => {
+    if (!channel.startsWith("plugin:")) return null;
+    const rest = channel.slice("plugin:".length);
+    const dot = rest.indexOf(".");
+    if (dot <= 0) return null;
+    const pluginId = rest.slice(0, dot);
+    const providerId = rest.slice(dot + 1);
+    const found = translatePluginProviders.find(
+      (provider) =>
+        provider.pluginId === pluginId && provider.id === providerId,
+    );
+    return found
+      ? t("ai_settings.translate_channel_plugin", { label: found.label })
+      : channel;
+  };
   const channelLabel = (channel: string) =>
     channel === "google"
       ? t("ai_settings.translate_channel_google")
@@ -653,7 +698,7 @@ export function AISettings() {
           ? t("ai_settings.translate_channel_microsoft")
           : channel === "bilibili"
             ? t("ai_settings.translate_channel_bilibili")
-            : channel;
+            : (pluginChannelLabel(channel) ?? channel);
   const setTranslateChannels = (next: string[]) => {
     if (!settings) return;
     setSettings({
@@ -1926,6 +1971,32 @@ export function AISettings() {
                   handleChange("autoTranslate", checked)
                 }
                 className="shrink-0"
+              />
+            </SettingRow>
+
+            <SettingRow
+              label={t("ai_settings.translation_display_mode")}
+              hint={t("ai_settings.translation_display_mode_hint")}
+            >
+              <SegmentedControl
+                className="shrink-0"
+                value={settings.translationDisplayMode ?? "translated"}
+                onValueChange={(value) =>
+                  handleChange(
+                    "translationDisplayMode",
+                    value === "bilingual" ? "bilingual" : "translated",
+                  )
+                }
+                options={[
+                  {
+                    value: "translated",
+                    label: t("ai_settings.translation_display_translated"),
+                  },
+                  {
+                    value: "bilingual",
+                    label: t("ai_settings.translation_display_bilingual"),
+                  },
+                ]}
               />
             </SettingRow>
           </div>

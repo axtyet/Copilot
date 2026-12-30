@@ -39,11 +39,23 @@ describe("OriginalSiteView 原文 iframe 挂载", () => {
     );
   });
 
-  it("未命中（无 frameSrc）→ iframe 回退加载原 URL", () => {
+  it("未命中（无 frameSrc）→ iframe 回退加载原 URL，直接内嵌沙箱收紧", () => {
     render(<OriginalSiteView url="https://example.com/post/1" />);
 
     const iframe = document.querySelector("iframe");
     expect(iframe).not.toBeNull();
     expect(iframe?.getAttribute("src")).toBe("https://example.com/post/1");
+    const sandbox = iframe?.getAttribute("sandbox") ?? "";
+    expect(sandbox).toContain("allow-scripts");
+    expect(sandbox).not.toContain("allow-same-origin");
+    expect(sandbox).not.toContain("allow-forms");
+    expect(sandbox).not.toContain("allow-popups-to-escape-sandbox");
+  });
+
+  it("危险协议 URL 不挂 iframe，也不渲染外链出口", () => {
+    render(<OriginalSiteView url="javascript:alert(1)" />);
+
+    expect(document.querySelector("iframe")).toBeNull();
+    expect(screen.queryByText("entry.open_in_new_tab")).toBeNull();
   });
 });

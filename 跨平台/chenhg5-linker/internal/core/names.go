@@ -113,6 +113,14 @@ const FeatureDNSTT = "dnstt"
 // refusals of IPv6 off, which then never turn to silent drops; #573).
 const FeatureRejectNoDrop = "reject_no_drop"
 
+// FeatureRedirectMarks: the Helper takes the auto_redirect marks of a
+// router mode config.
+const FeatureRedirectMarks = "redirect_marks"
+
+// FeatureURLFallback: the Helper takes fallback_url on url-test and smart
+// groups (the test URL for when every member fails the group's own).
+const FeatureURLFallback = "url_fallback"
+
 // FeatureSystemProxy: the Helper sets and clears the system proxy when the
 // user may not (SystemProxySetter). macOS only.
 const FeatureSystemProxy = "system_proxy"
@@ -124,7 +132,7 @@ const HelperSetsSystemProxy = runtime.GOOS == "darwin"
 var HelperFeatures = helperFeatures()
 
 func helperFeatures() []string {
-	f := []string{FeatureLimits, FeatureDeviceMAC, FeatureUnboundDial, FeatureSystemDNS, FeatureCertificatePin, FeatureRejectNoDrop}
+	f := []string{FeatureLimits, FeatureDeviceMAC, FeatureUnboundDial, FeatureSystemDNS, FeatureCertificatePin, FeatureRejectNoDrop, FeatureURLFallback, FeatureRedirectMarks}
 	f = append(f, xhttpFeature...)
 	f = append(f, mieruFeature...)
 	f = append(f, dnsttFeature...)

@@ -392,6 +392,24 @@ extension View {
                     .visible, for: .navigationBar
                 ).toolbarColorScheme(navigationBarColorScheme, for: .navigationBar)
             }
+        }.navigationDestination(for: SearchKeywordRoute.self) { route in
+            DuoInnerFullscreenDestinationWrapper {
+                SearchKeywordDestinationView(route: route).toolbar(
+                    .visible, for: .navigationBar
+                ).toolbarColorScheme(navigationBarColorScheme, for: .navigationBar)
+            }
+        }.navigationDestination(for: TopicDetailRoute.self) { route in
+            DuoInnerFullscreenDestinationWrapper {
+                TopicDetailDestinationView(route: route)
+                    .toolbar(.visible, for: .navigationBar)
+                    .toolbarColorScheme(navigationBarColorScheme, for: .navigationBar)
+            }
+        }.navigationDestination(for: MusicDetailRoute.self) { route in
+            DuoInnerFullscreenDestinationWrapper {
+                MusicDetailDestinationView(route: route)
+                    .toolbar(.visible, for: .navigationBar)
+                    .toolbarColorScheme(navigationBarColorScheme, for: .navigationBar)
+            }
         }
     }
 }

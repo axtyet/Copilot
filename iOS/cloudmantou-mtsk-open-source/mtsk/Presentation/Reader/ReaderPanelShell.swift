@@ -23,6 +23,10 @@ struct ReaderPanelShell<Content: View>: View {
     var toolbarHeight: CGFloat = 0
     /// 卡片底边再上抬的距离。
     var bottomOffset: CGFloat = 0
+    /// 是否显示标准 44pt 顶部标题栏；设为 false 时仅保留可下拉收起的顶部抓手条（新中式阅读设置首层用）。
+    var showsHeader: Bool = true
+    /// 贴底单层抽屉模式：把底部安全区留白包进抽屉背景内部，左右与底边零缝隙贴合，杜绝漏光。
+    var includesSafeBottomPadding: Bool = false
     var cardAccessibilityIdentifier: String? = nil
     var contentAccessibilityIdentifier: String? = "reader.panel.content"
     @ViewBuilder let content: () -> Content
@@ -30,31 +34,41 @@ struct ReaderPanelShell<Content: View>: View {
     @State private var dragOffset: CGFloat = 0
     @State private var measuredContentHeight: CGFloat = 0
 
+    private static var grabberOnlyHeight: CGFloat { 18 }
+
     var body: some View {
         GeometryReader { proxy in
+            let headerReserve: CGFloat = showsHeader ? AppControlMetrics.minimumTouchTarget : Self.grabberOnlyHeight
             let resolvedIdeal = fitsContentHeight && measuredContentHeight > 0
                 ? measuredContentHeight
                 : idealContentHeight
+            let effectiveSafeBottom: CGFloat = includesSafeBottomPadding ? max(safeBottomInset, 14) : safeBottomInset
             let allocation = ReaderPanelLayoutPolicy.allocate(
                 idealContentHeight: resolvedIdeal,
                 containerHeight: proxy.size.height,
-                safeBottom: safeBottomInset,
+                safeBottom: effectiveSafeBottom,
                 toolbarHeight: toolbarHeight,
-                chromeReserve: AppControlMetrics.minimumTouchTarget
+                chromeReserve: headerReserve
             )
-            movingPanel(height: allocation.outerHeight) {
+            let internalBottomPadding: CGFloat = includesSafeBottomPadding ? effectiveSafeBottom : ReaderPanelMotion.seamOverlap
+            let outerFrameHeight = allocation.outerHeight
+            movingPanel(height: outerFrameHeight) {
                 VStack(spacing: 0) {
-                    ReaderToolbarPanelHeader(
-                        title: title,
-                        backTitle: backTitle,
-                        onBack: onBack,
-                        trailingAccessory: trailingAccessory,
-                        onClose: onClose
-                    )
-                    .appReadableWidth()
-                    .contentShape(Rectangle())
-                    .simultaneousGesture(panelDismissGesture)
-                    ScrollView(.vertical, showsIndicators: true) {
+                    if showsHeader {
+                        ReaderToolbarPanelHeader(
+                            title: title,
+                            backTitle: backTitle,
+                            onBack: onBack,
+                            trailingAccessory: trailingAccessory,
+                            onClose: onClose
+                        )
+                        .appReadableWidth()
+                        .contentShape(Rectangle())
+                        .simultaneousGesture(panelDismissGesture)
+                    } else {
+                        grabberDismissHandle
+                    }
+                    ScrollView(.vertical, showsIndicators: !fitsContentHeight) {
                         content()
                             .appReadableWidth()
                             .background(
@@ -70,7 +84,7 @@ struct ReaderPanelShell<Content: View>: View {
                     .clipped()
                     .optionalAccessibilityIdentifier(contentAccessibilityIdentifier)
                 }
-                .padding(.bottom, ReaderPanelMotion.seamOverlap)
+                .padding(.bottom, internalBottomPadding)
                 .modifier(InkPanelCardShell())
                 .offset(y: dragOffset)
                 .optionalAccessibilityIdentifier(cardAccessibilityIdentifier)
@@ -90,6 +104,19 @@ struct ReaderPanelShell<Content: View>: View {
             if visible { dragOffset = 0 }
         }
         .transition(reduceMotion ? .opacity : .offset(y: idealContentHeight + AppControlMetrics.minimumTouchTarget + bottomOffset + safeBottomInset + 32))
+    }
+
+    private var grabberDismissHandle: some View {
+        ZStack {
+            Capsule()
+                .fill(ReadingChromeStyle.onChrome(0.24))
+                .frame(width: 36, height: 4)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.grabberOnlyHeight)
+        .contentShape(Rectangle())
+        .simultaneousGesture(panelDismissGesture)
+        .accessibilityHidden(true)
     }
 
     private var panelDismissGesture: some Gesture {

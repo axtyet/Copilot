@@ -385,6 +385,7 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
     int has_pax_uid = 0, has_pax_gid = 0;
     uid_t pax_uid = 0;
     gid_t pax_gid = 0;
+    time_t pax_mtime = 0;
     uint64_t files_ok = 0;
     uint64_t failed = 0;
     char first_failed[1024] = {0};
@@ -409,6 +410,7 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
         mode_t mode = (mode_t)parse_octal(hdr + 100, 8);
         uid_t uid = has_pax_uid ? pax_uid : (uid_t)parse_octal(hdr + 108, 8);
         gid_t gid = has_pax_gid ? pax_gid : (gid_t)parse_octal(hdr + 116, 8);
+        time_t mtime = pax_mtime ? pax_mtime : (time_t)parse_octal(hdr + 136, 12);
         uint64_t pad = (512 - (size % 512)) % 512;
 
         /* PAX extended header ('x') or GNU longname/longlink ('L'/'K') */
@@ -452,6 +454,8 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
                             } else if (klen == 3 && memcmp(sp + 1, "gid", 3) == 0) {
                                 pax_gid = (gid_t)strtoull(eq + 1, NULL, 10);
                                 has_pax_gid = 1;
+                            } else if (klen == 5 && memcmp(sp + 1, "mtime", 5) == 0) {
+                                pax_mtime = (time_t)strtoll(eq + 1, NULL, 10);
                             } else if (klen == 13 && memcmp(sp + 1, "SCHILY.fflags", 13) == 0 && vlen > 0) {
                                 char fbuf[256];
                                 size_t fl = vlen < sizeof(fbuf) - 1 ? vlen : sizeof(fbuf) - 1;
@@ -501,6 +505,7 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
         pax_flags = 0;
         has_pax_uid = 0;
         has_pax_gid = 0;
+        pax_mtime = 0;
 
         /* Skip leading ./ or / and reject .. path-component traversal (allow ".." inside filenames) */
         const char *rp = rel;
@@ -576,6 +581,12 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
                 (void)fchown(fd, uid, gid);
                 (void)fchmod(fd, mode & 07777);
                 if (entry_flags) (void)fchflags(fd, entry_flags);
+                /* Whole seconds like on Apple's own system volume: secinitd reuses its cached sandbox
+                 * profiles only if the mtimes of the .sb files are exact (see stage-rootfs.sh). */
+                if (mtime > 0) {
+                    struct timespec ts[2] = {{.tv_nsec = UTIME_OMIT}, {.tv_sec = mtime}};
+                    (void)futimens(fd, ts);
+                }
                 if (close(fd) != 0 && !werr) werr = errno;
             }
             if (werr) untar_failed(&failed, first_failed, sizeof(first_failed), rp, werr);

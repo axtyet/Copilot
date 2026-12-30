@@ -1,6 +1,19 @@
 --- a/boot.c
 +++ b/boot.c
-@@ -286,6 +286,18 @@
+@@ -99,6 +99,12 @@
+ #define REQ_ABORT   6
+ #define REQ_BOOT    8
+ 
++// Set if the iPad does not answer in recovery mode behind this board, so that
++// `bootx` cannot reach it. The iBSS then starts macOS by itself after 15 s.
++#ifndef USBLITER8_STICK_AUTOSTART
++#define USBLITER8_STICK_AUTOSTART 0
++#endif
++
+ #define REC_ADDR    1
+ #define REC_BULK_EP 0x04
+ #define BULK_CHUNK  0x4000
+@@ -286,6 +292,18 @@
      return wait_recovery(b, 0);
  }
  
@@ -19,6 +32,24 @@
  static int recovery_boot(bus_t *b, __unused void *ctx) {
      // iBSS brings USB back up as a recovery mode device. Its disconnect can be
      // too short to see between frames, so poll for it instead.
+@@ -352,11 +370,16 @@
+     led_set_state(LED_STATE_SENDING);
+ 
+     if ((!in_recovery && usb_bus_execute(dfu_boot_ibss, NULL, 0)) ||
+-        usb_bus_execute(recovery_boot, NULL, 0)) {
++        ((in_recovery || !USBLITER8_STICK_AUTOSTART) && usb_bus_execute(recovery_boot, NULL, 0))) {
+         INFO("boot FAILED!");
+         return -1;
+     }
+ 
+     INFO("booted");
++#if USBLITER8_STICK_AUTOSTART
++    // nothing answers from now on, so keep the LED green for a minute
++    led_set_state(LED_STATE_SUCCESS);
++    sleep_ms(60000);
++#endif
+     return 0;
+ }
 --- a/boot.h
 +++ b/boot.h
 @@ -9,5 +9,8 @@

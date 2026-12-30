@@ -23,10 +23,11 @@
 
 `docs/dev/todo.md` 唯一任务清单（只留未完成/待观察/待拍板，完成批次进 `docs/dev/archive/`） · `docs/dev/IDEA.md` 想法/需求/决策/边界（不记进度） ·
 `docs/dev/变更记录.md` 批次流水 + 实测证据 · `docs/dev/移植笔记.md` 技术细节与坑 · `docs/dev/自动化-过滤规则.md` 过滤模块 ·
-`docs/dev/发版.md` 发版口径（**每次发版前必读**） · `AGENTS.md` 代码规范。
+`docs/dev/发版规则.md` 发版总规则（Krss 本体 / SDK / 官方插件，**每次发版前必读**） · `docs/dev/发版.md` Krss 本体发版细则 · `AGENTS.md` 代码规范。
 
-发版规则（细节见 `docs/dev/发版.md`）：版本号严格 Semantic Versioning 2.0.0（只 `MAJOR.MINOR.PATCH` 三段，禁四段），只改 `frontend/package.json` 与 `backend/internal/config/config.go` 两处；发布说明照 Keep a Changelog 1.1.0（`CHANGELOG.md` 为准，`docs/releases/v<版本>.md` 复制其版本节），**只写更新了什么，不出现批次号/内部编号**。顺序：功能先提交 → bump 版本 + 发布说明 → `git tag v<版本>` → 推 `main` 与 tag。
+发版规则（总规则见 `docs/dev/发版规则.md`，Krss 本体细则见 `docs/dev/发版.md`）：版本号严格 Semantic Versioning 2.0.0（只 `MAJOR.MINOR.PATCH` 三段，禁四段），只改 `frontend/package.json` 与 `backend/internal/config/config.go` 两处；发布说明照 Keep a Changelog 1.1.0（`CHANGELOG.md` 为准，`docs/releases/v<版本>.md` 复制其版本节），**只写更新了什么，不出现批次号/内部编号**。顺序：功能先提交 → bump 版本 + 发布说明 → `git tag v<版本>` → 推 `main` 与 tag。
 Docker 镜像同流程：tag 一推 `release.yml` 同时构建推 `ghcr.io/kue02/krss`（amd64+arm64）；发完必须核对 `:<版本>` 与 `:latest` 同 digest、且与上一版不同，不许只看 CI 绿就报「发版完成」。
+SDK 与插件规则同样见 `docs/dev/发版规则.md`：SDK 在最新已发布 `sdk/v*` tag 上递增（不跟 Krss 应用版本）；官方插件按单插件独立发版，版本 `0.0.1 → 0.0.2 → … → 0.0.9` 依次进位，tag 形如 `<plugin-id>/v<版本>`；三条版本线禁止串号。
 
 ## 三、代码与提交
 

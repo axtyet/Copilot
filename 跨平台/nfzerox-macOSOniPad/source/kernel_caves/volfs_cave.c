@@ -29,9 +29,6 @@
 #define VOLFS_STR2(x) #x
 #define VOLFS_STR(x)  VOLFS_STR2(x)
 
-extern int k_vnode_ref(void *vp);
-extern int k_vnode_rele(void *vp);
-extern int k_vnode_get(void *vp);
 extern int k_vnode_put(void *vp);
 extern void *k_vnode_getparent(void *vp);
 extern void *k_vnode_mount(void *vp);
@@ -39,6 +36,10 @@ extern int k_vnode_authorize(void *vp, void *dvp, uint32_t action, void *ctx);
 extern int k_vnode_getattr(void *vp, void *vap, void *ctx);
 extern int k_apfs_vfsop_vget(void *mp, uint64_t ino, void **vpp, void *ctx);
 extern int k_vget_with_fsid(int32_t *fsid, uint64_t ino, void **vpp, void *ctx);
+extern int k_build_path(void *vp, void *dvp, char *buf, int size, int *len, uint64_t *mnt_len, int flags, void *ctx);
+extern char k_kheap_namei[];
+extern void *k_kalloc_ext(void *heap, uint64_t size, uint32_t flags, void *owner);
+extern void k_kfree_ext(void *heap, void *ptr, uint64_t size);
 extern void *k_kalloc_data(uint64_t size, int flags);
 extern void k_kfree_data(void *ptr, uint64_t size);
 extern int k_copyin(uint64_t uaddr, void *kaddr, uint64_t len);
@@ -46,133 +47,79 @@ extern int k_copyout(const void *kaddr, uint64_t uaddr, uint64_t len);
 extern int orig_lookup(void *ndp);
 extern int orig_apfs_ioctl(void *ap);
 
-static uint32_t volfs_strlen1(const char *p) {
-    uint32_t n = 1;
-    while (*p++) n++;
+static uint64_t volfs_number(const char **p) {
+    uint64_t n = 0;
+    while (**p >= '0' && **p <= '9')
+        n = n * 10 + (uint64_t)(*(*p)++ - '0');
     return n;
 }
 
+/*
+ * As vfs_getrealpath() of macOS: `/.vol/<volume>/<file number>[/<rest>]` is turned into the real path and that one is
+ * looked up. So a file in a folder which the caller may not enter stays out of reach, and `..`, links and
+ * `..namedfork/rsrc` behind the number work. `@` stands for the root of the volume, like 2.
+ * A path which does not name a file by its number stays as it is.
+ */
 int fl_volfs_lookup_c(uint8_t *ndp) {
-    const char *pnbuf = *(const char *const *)(ndp + 0x170);
-    const char *np    = *(const char *const *)(ndp + 0x180);
-    if (!pnbuf || !np)
-        return orig_lookup(ndp);
-    if (pnbuf[0] != '/' || pnbuf[1] != '.' || pnbuf[2] != 'v' ||
-        pnbuf[3] != 'o' || pnbuf[4] != 'l' || pnbuf[5] != '/' ||
-        np != pnbuf + 1)
+    char *pn = *(char *const *)(ndp + 0x170);                   /* cn_pnbuf */
+    if (!pn || *(char *const *)(ndp + 0x180) != pn + 1 ||       /* cn_nameptr: first name of the path */
+        pn[0] != '/' || pn[1] != '.' || pn[2] != 'v' || pn[3] != 'o' || pn[4] != 'l' || pn[5] != '/')
         return orig_lookup(ndp);
 
-    const char *s = pnbuf + 6;
-    uint64_t dev = 0;
-    int ndig = 0;
-    while (*s >= '0' && *s <= '9') {
-        dev = dev * 10 + (uint64_t)(*s - '0');
-        s++;
-        ndig++;
-    }
-    if (ndig == 0 || *s != '/')
+    const char *s = pn + 6;
+    uint64_t dev = volfs_number(&s);
+    if (dev == 0 || dev > 0x7fffffffu || *s != '/')
         return orig_lookup(ndp);
-    s++;
-
-    uint64_t ino = 0;
-    ndig = 0;
-    while (*s >= '0' && *s <= '9') {
-        ino = ino * 10 + (uint64_t)(*s - '0');
-        s++;
-        ndig++;
-    }
-    if (ndig == 0 || (*s != '\0' && *s != '/'))
-        return orig_lookup(ndp);
-    int had_slash = (*s == '/');
     while (*s == '/') s++;
+    uint64_t ino = 2;
+    if (*s == '@')
+        s++;
+    else
+        ino = volfs_number(&s);
+    if (ino == 0 || (*s != '\0' && *s != '/'))
+        return orig_lookup(ndp);
 
-    int32_t fsid[2];
-    fsid[0] = (int32_t)(uint32_t)dev;
-    fsid[1] = 0;
+    int32_t fsid[2] = {(int32_t)dev, 0};
     void *ctx = *(void *const *)(ndp + 0x160);
     void *vp = 0;
-    int err = k_vget_with_fsid(fsid, ino, &vp, ctx);
-    if (err != 0 || !vp)
-        return err ? err : 2; /* ENOENT */
+    if (k_vget_with_fsid(fsid, ino, &vp, ctx) != 0 || !vp)
+        return orig_lookup(ndp);
 
-    uint8_t vtype = *(const uint8_t *)((const uint8_t *)vp + 0x71); /* VDIR=2, VLNK=5 */
-    uint32_t cn_flags = *(uint32_t *)(ndp + 0x15c);
-
-    /* Symlink that must be followed: subpath, trailing slash, or FOLLOW (0x40).
-     * _namei requires ni_dvp != NULL with a live iocount whenever ISSYMLINK (0x10000)
-     * is set (vnode_put on absolute target; ni_startdir on relative target). */
-    if (vtype == 5u && (*s != '\0' || had_slash || (cn_flags & 0x40u))) {
-        void *dvp = k_vnode_getparent(vp);
-        if (dvp) {
-            const char *rem = (*s != '\0' || had_slash) ? (s - 1) : s;
-            uint32_t is_last = (*s == '\0') ? 0x8000u : 0u;
-            *(void **)(ndp + 0x18) = 0;                       /* ni_startdir */
-            *(void **)(ndp + 0x30) = vp;                      /* ni_vp */
-            *(void **)(ndp + 0x38) = dvp;                     /* ni_dvp */
-            *(const char **)(ndp + 0x40) = rem;               /* ni_next */
-            *(uint32_t *)(ndp + 0x148) = volfs_strlen1(rem);  /* ni_pathlen */
-            *(const char **)(ndp + 0x180) = rem;              /* cn_nameptr */
-            *(uint32_t *)(ndp + 0x188) = 0;                   /* cn_namelen */
-            *(uint32_t *)(ndp + 0x190) = 0;                   /* cn_consume */
-            cn_flags = (cn_flags & ~0x1a000u) | 0x10000u | is_last; /* +ISSYMLINK */
-            *(uint32_t *)(ndp + 0x15c) = cn_flags;
-            return 0;
-        }
-        if (*s != '\0' || had_slash) {
-            k_vnode_put(vp);
-            return 20; /* ENOTDIR */
-        }
+    uint32_t rest = 1;                                          /* length of the rest, with the NUL */
+    while (s[rest - 1]) rest++;
+    uint32_t size = 0x400;                                      /* MAXPATHLEN .. MAXLONGPATHLEN */
+    int len = 0, err;
+    char *buf;
+    for (;;) {
+        buf = k_kalloc_ext(k_kheap_namei, size, 0x8004, 0);     /* Z_NOFAIL | Z_ZERO, as in namei() */
+        err = k_build_path(vp, 0, buf, (int)size, &len, 0, 0, ctx);
+        if (err == 0 && (uint32_t)len - 1 + rest > size)
+            err = 63;
+        if ((err != 28 && err != 63) || size >= 0x2000)         /* ENOSPC, ENAMETOOLONG */
+            break;
+        k_kfree_ext(k_kheap_namei, buf, size);
+        size *= 2;
     }
-
-    if (*s == '\0') {
-        if (had_slash && vtype != 2u) {
-            k_vnode_put(vp);
-            return 20; /* ENOTDIR */
-        }
-        uint32_t want_parent = cn_flags & 0x18u; /* LOCKPARENT | WANTPARENT */
-        void *dvp = 0;
-        if (want_parent) {
-            dvp = k_vnode_getparent(vp);
-            if (!dvp) {
-                if (k_vnode_get(vp) != 0) {
-                    k_vnode_put(vp);
-                    return 2;
-                }
-                dvp = vp;
-            }
-        }
-        *(void **)(ndp + 0x18) = 0;         /* ni_startdir = NULL */
-        *(void **)(ndp + 0x30) = vp;        /* ni_vp = vp (with iocount) */
-        *(void **)(ndp + 0x38) = dvp;       /* ni_dvp */
-        *(const char **)(ndp + 0x40) = s;   /* ni_next */
-        *(uint32_t *)(ndp + 0x148) = 1;     /* ni_pathlen (NUL only) */
-        *(const char **)(ndp + 0x180) = s;  /* cn_nameptr */
-        *(uint32_t *)(ndp + 0x188) = 0;     /* cn_namelen */
-        *(uint32_t *)(ndp + 0x190) = 0;     /* cn_consume */
-        cn_flags = (cn_flags & ~0x12000u) | 0x8000u; /* -ISSYMLINK -ISDOTDOT +ISLASTCN */
-        *(uint32_t *)(ndp + 0x15c) = cn_flags;
-        return 0;
-    }
-
-    if (vtype != 2u) {
-        k_vnode_put(vp);
-        return 20; /* ENOTDIR */
-    }
-    if (k_vnode_ref(vp) != 0) {
-        k_vnode_put(vp);
-        return 2;
-    }
-    void *saved_startdir = *(void **)(ndp + 0x18);
-    *(uint32_t *)(ndp + 0x148) = volfs_strlen1(s); /* ni_pathlen = remaining subpath + NUL */
-    *(void **)(ndp + 0x18) = vp;        /* ni_startdir = vp (with usecount) */
-    *(const char **)(ndp + 0x180) = s;  /* cn_nameptr = remaining subpath */
-    int lret = orig_lookup(ndp);
-    if (*(void **)(ndp + 0x18) == vp) {
-        *(void **)(ndp + 0x18) = saved_startdir;
-    }
-    k_vnode_rele(vp);
     k_vnode_put(vp);
-    return lret;
+    if (err != 0) {
+        k_kfree_ext(k_kheap_namei, buf, size);
+        return (err == 28 || err == 63) ? 63 : orig_lookup(ndp);
+    }
+
+    uint32_t n = (uint32_t)len - 1;                             /* len counts the NUL */
+    for (uint32_t i = 0; i < rest; i++)
+        buf[n + i] = s[i];
+    n += rest;
+    uint32_t cn_flags = *(uint32_t *)(ndp + 0x15c);
+    if (cn_flags & 0x400u)                                      /* HASBUF: nameidone() frees the new one */
+        k_kfree_ext(k_kheap_namei, pn, (uint64_t)(int64_t)*(int32_t *)(ndp + 0x178));
+    *(uint32_t *)(ndp + 0x15c) = cn_flags | 0x400u;
+    *(char **)(ndp + 0x170) = buf;                              /* cn_pnbuf */
+    *(uint32_t *)(ndp + 0x178) = size;                          /* cn_pnlen */
+    while (*buf == '/') buf++, n--;
+    *(char **)(ndp + 0x180) = buf;                              /* cn_nameptr */
+    *(uint32_t *)(ndp + 0x148) = n;                             /* ni_pathlen, with the NUL */
+    return orig_lookup(ndp);
 }
 
 /*

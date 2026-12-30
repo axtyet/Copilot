@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { ImageOff } from "lucide-react";
 import { AuthedImage } from "@/components/ui/authed-image";
-import { FeedAvatar } from "@/components/ui/feed-avatar";
+import { FeedIconBadges } from "@/components/feed/FeedIconBadges";
 import {
   ContextMenu,
   ContextMenuTrigger,
@@ -158,8 +158,9 @@ export function ArticleRowsListRow({
         </R18Blur>
         <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           {feed && (
-            <FeedAvatar
-              iconPath={feed.iconPath}
+            <FeedIconBadges
+              feed={feed}
+              placement="entry"
               size={14}
               className="shrink-0"
             />

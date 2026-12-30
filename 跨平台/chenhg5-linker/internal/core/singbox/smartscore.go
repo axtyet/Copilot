@@ -69,7 +69,7 @@ type smartHistory struct {
 	rates      []smartRate   // oldest first, at most smartRates
 	failures   int           // real connection failures in a row
 	failDests  []string      // the destinations of those failures (smart.result counts each once)
-	testFailed bool          // the latest health check failed
+	testFailed bool          // the latest health check failed, and nothing came back through the member since
 	limit      int
 }
 
@@ -94,7 +94,8 @@ func (h *smartHistory) add(r smartResult) {
 	}
 	switch {
 	case r.ok && r.dialed:
-		h.testFailed = false
+		// Says nothing about the far end: a member whose check failed
+		// stays down until a reply (smart.confirm) or a check that passes.
 	case r.ok:
 		h.failures, h.testFailed, h.failDests = 0, false, nil
 	case r.test:

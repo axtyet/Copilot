@@ -36,12 +36,17 @@ func SupportsFreeTranslateBatch(channel string) bool {
 
 // HasFreeTranslateBatchChannel 判断给定通道列表里是否有支持批量的通道。
 func HasFreeTranslateBatchChannel(channels []string) bool {
-	for _, channel := range NormalizeFreeTranslateChannels(channels) {
-		if SupportsFreeTranslateBatch(channel) {
+	for _, channel := range normalizeChannelsForBatch(channels) {
+		if IsPluginTranslateChannel(channel) || SupportsFreeTranslateBatch(channel) {
 			return true
 		}
 	}
 	return false
+}
+
+// normalizeChannelsForBatch 批量路径的通道归一：插件翻译通道走插件批量接口（一次收多段）。
+func normalizeChannelsForBatch(channels []string) []string {
+	return NormalizeTranslateChannels(channels)
 }
 
 // TranslateFreeTextsChannelsWithChannel 批量版免费翻译：按通道顺序尝试，一次请求翻译多句，

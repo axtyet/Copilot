@@ -232,6 +232,7 @@ private:
     void Pick(const Set& keys, bool add, HWND front = nullptr);
     void PictureTaken();       // WM_STAGE_PICTURE
     void ApplyShrinkResult(const WindowSnapshots::Result& r);
+    void CompactParkedPicture(HWND window);
     void ScheduleOldLargeShrinks();
     void Launch();
     void WarmFlight(HWND window);             // the flight layer, up for a flight

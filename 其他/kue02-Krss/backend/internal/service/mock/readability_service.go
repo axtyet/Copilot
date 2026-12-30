@@ -114,6 +114,20 @@ func (mr *MockReadabilityServiceMockRecorder) FetchReadableFromURL(ctx, rawURL, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FetchReadableFromURL", reflect.TypeOf((*MockReadabilityService)(nil).FetchReadableFromURL), ctx, rawURL, cookie)
 }
 
+// WithPipeline mocks base method.
+func (m *MockReadabilityService) WithPipeline(p *service.PipelineRunner) service.ReadabilityService {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithPipeline", p)
+	ret0, _ := ret[0].(service.ReadabilityService)
+	return ret0
+}
+
+// WithPipeline indicates an expected call of WithPipeline.
+func (mr *MockReadabilityServiceMockRecorder) WithPipeline(p any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithPipeline", reflect.TypeOf((*MockReadabilityService)(nil).WithPipeline), p)
+}
+
 // WithPlugins mocks base method.
 func (m *MockReadabilityService) WithPlugins(registry *plugin.Registry) service.ReadabilityService {
 	m.ctrl.T.Helper()

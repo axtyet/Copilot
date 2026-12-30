@@ -13,7 +13,7 @@ enum TTSProviderFactory {
         secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared,
         urlSession: URLSession = .shared,
         consent: CloudTTSConsentStore = .shared,
-        environment: AppEnvironment = .current
+        environment: AppEnvironment
     ) -> any TTSProvider {
         let provider = makeUncheckedProvider(
             for: profile,

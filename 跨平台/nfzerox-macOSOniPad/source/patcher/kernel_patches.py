@@ -10,6 +10,8 @@ from __future__ import annotations
 import struct
 from pathlib import Path
 
+from capstone import CS_ARCH_ARM64, CS_MODE_ARM, Cs
+
 from .kcc import compile_cave
 from .macho_fileset import FilesetKernel
 
@@ -685,6 +687,49 @@ def patch_ppl_allow_map_jit(fk: FilesetKernel) -> None:
         )
 
 
+def patch_ppl_second_program_file(fk: FilesetKernel) -> None:
+    """Let a process load a second program file like a library (Tailscale does this with its own network extension).
+
+    iPadOS PPL accepts one file with CS_EXECSEG_MAIN_BINARY per process, macOS has no such rule: the mapping of a second
+    one is refused, so it loses its execute right and the process dies at the first call ("CODESIGNING / Invalid Page").
+    pmap_cs_associate_internal_options ends that way at `cmp main, new; b.ne refuse; b associate`. Send the refused case
+    to the check for libraries instead, which every other file outside the main program goes through.
+    """
+    ppl = fk.entries["com.apple.kernel"].segments["__PPLTEXT"]
+
+    def target(va: int, w: int) -> int:
+        disp = (w >> 5) & 0x7FFFF
+        return va + 4 * (disp - (1 << 19) if disp & (1 << 18) else disp)
+
+    hits: list[tuple[int, int, int]] = []  # (b.ne, the word there, start of the check for libraries)
+    for va in range(ppl.vmaddr, ppl.vmaddr + ppl.filesize - 12, 4):
+        # cmp x8, x19 (signature of the main program, signature of the new mapping); b.ne refuse; b associate
+        w0, w1, w2 = struct.unpack("<3I", fk.read_bytes(va, 12))
+        if w0 != 0xEB13011F or (w1 & 0xFF00001F) != 0x54000001 or (w2 & 0xFC000000) != 0x14000000:
+            continue
+        refuse = target(va + 4, w1)
+        # the check for libraries: ldr x0, [x20, #main region]; bl signature_of_region; cbz x0, refuse
+        for lib in range(va - 0x200, va, 4):
+            w = fk.read_u32(lib + 8)
+            if (
+                (fk.read_u32(lib) & 0xFFC003FF) == 0xF9400280
+                and (fk.read_u32(lib + 4) & 0xFC000000) == 0x94000000
+                and (w & 0xFF00001F) == 0xB4000000
+                and target(lib + 8, w) == refuse
+            ):
+                hits.append((va + 4, w1, lib))
+    if len(hits) != 1:
+        raise LookupError(f"Expected 1 place that refuses a second program file, got {len(hits)}")
+    va, w1, lib = hits[0]
+    fk.patch_u32(
+        "ppl.pmap_cs_second_program_as_library",
+        va,
+        0x54000001 | ((((lib - va) >> 2) & 0x7FFFF) << 5),
+        expected_insn=w1,
+        note=f"Check a second program file like a library -> {lib:#x} (Tailscale)",
+    )
+
+
 def patch_vm_map_macos_jit(fk: FilesetKernel) -> None:
     """Match macOS MAP_JIT & RWX semantics in vm_map_enter (fixes Electron/V8/Node, IINA, GIMP, Rosetta 2).
 
@@ -1077,6 +1122,205 @@ def patch_ipc_policy_for_task_simulated(fk: FilesetKernel) -> None:
         raise LookupError(f"Expected 1 _ipc_policy_for_task site, got {len(policy_hits)}")
 
 
+def patch_plugin_hosts(fk: FilesetKernel, cave_dir: Path) -> None:
+    """Run Apple's programs that load plug-ins of other developers without pointer signing, as macOS does.
+
+    Compiles `kernel_caves/plugin_host_cave.c` and connects it to load_machfile(), exec_mach_imgact() and
+    ipc_policy_for_task(). MACOSONIPAD_PLUGIN_HOSTS sets kern.plugin_hosts at the start (0 = off, 1 = on).
+    """
+    import json
+    import os
+    from .config import resolve_symmap_path
+
+    sm = json.loads(resolve_symmap_path(fk.source_path).read_text())
+    syms = sm.get("symbols", sm)
+    copy_entitlement = "__ZN12IOUserClient26copyClientEntitlementVnodeEP5vnodexPKc"
+    release = (  # object->release(), as after every copyClientEntitlementVnode()
+        0xF9400010,  # ldr   x16, [x0]
+        0xAA0003F1,  # mov   x17, x0
+        0xF2F9B431,  # movk  x17, #0xcda1, lsl #48
+        0xDAC11A30,  # autda x16, x17
+        0xF8428E08,  # ldr   x8, [x16, #0x28]!
+    )
+
+    def words(va: int, n: int) -> list[int]:
+        return list(struct.unpack(f"<{n}I", fk.read_bytes(va, 4 * n)))
+
+    def one(name: str, size: int, pattern: tuple, what: str) -> int:
+        start = syms[name]
+        code = words(start, size // 4)
+        hits = [
+            i
+            for i in range(len(code) - len(pattern) + 1)
+            if all(p is None or p == w for p, w in zip(pattern, code[i:]))
+        ]
+        if len(hits) != 1:
+            raise LookupError(f"{name}: expected 1 {what}, found {len(hits)}")
+        return start + 4 * hits[0]
+
+    # load_machfile(): x20 = imgp, x24 = result, x21 = map
+    begin = one(
+        "_load_machfile",
+        0x5F0,
+        (
+            0xA904E7E8,  # stp   x8, x25, [sp, #0x48]     current task, header
+            0x53037F89,  # lsr   w9, w28, #3              result->is_64bit_addr = ip_flags & IMGPF_IS_64BIT_ADDR
+            0x79408B0A,  # ldrh  w10, [x24, #0x44]
+        ),
+        "begin",
+    ) + 4
+    flags = one(
+        "_load_machfile",
+        0x5F0,
+        (
+            0xB9404A89,  # ldr   w9, [x20, #0x48]
+            0x531D7D29,  # lsr   w9, w9, #29
+            0x121E0139,  # and   w25, w9, #4              PMAP_CREATE_DISABLE_JOP = ip_flags & IMGPF_NOJOP
+        ),
+        "choice of the flags of the address space",
+    )
+    loaded = one(
+        "_load_machfile",
+        0x5F0,
+        (
+            0x34000060,  # cbz   w0, +0xc                 parse_machfile() == LOAD_SUCCESS
+            0xF9017E95,  # str   x21, [x20, #0x2f8]       imgp->ip_free_map = map
+            None,
+            0xAA1403E0,  # mov   x0, x20
+            0x52800001,  # mov   w1, #0                   exec_check_security_entitlement(imgp, HARDENED_PROCESS)
+        ),
+        "end of the loading",
+    ) + 12
+    if not 0 < flags - begin < 0x40 or loaded < flags:
+        raise LookupError("load_machfile does not do its work in the known order")
+    # exec_mach_imgact(): result is at sp + 0x80, its thread state at +0x98 and the size of that at +0xa0
+    one("_exec_mach_imgact", 0x1100, (0x910203E4,), "place of the result (add x4, sp, #0x80)")
+    one("_exec_mach_imgact", 0x1100, (0xF9408FE1, None, 0xF94093E2, 0xF9008FFF), "release of the thread state")
+    region = one(
+        "_exec_mach_imgact",
+        0x1100,
+        (
+            0xF940D2C8,  # ldr   x8, [x22, #0x1a0]
+            0xB9400508,  # ldr   w8, [x8, #4]
+            0x6B14011F,  # cmp   w8, w20                  cpu_type() == CPU_TYPE_ARM64
+            0x52000348,  # eor   w8, w26, #1              the program is arm64e
+            0x1A9F0508,  # csinc w8, w8, wzr, eq
+            None,        # tbnz  w8, #0, <no arm64e>
+        ),
+        "choice of the shared region",
+    )
+    old_branch = fk.read_u32(region + 20)
+    if old_branch & 0xFFF8001F != 0x37000008 or fk.read_u32(region + 24) != 0xB945C6A8:  # ldr w8, [x21, #0x5c4]
+        raise LookupError("exec_mach_imgact chooses the shared region in another way")
+    # ipc_policy_for_task(): x19 = task, w0 = task_ro_flags_get(task)
+    policy = one(
+        "_ipc_policy_for_task",
+        0x80,
+        (
+            0x7219001F,  # tst   w0, #0x80                TFRO_PLATFORM
+            0x1A8A1129,  # csel  w9, w9, w10, ne
+            0x53047D08,  # lsr   w8, w8, #4
+        ),
+        "choice of the rules for a program of Apple",
+    ) + 4
+    if fk.read_u32(syms["_ipc_policy_for_task"] + 0x20) != 0xAA0003F3:  # mov x19, x0
+        raise LookupError("ipc_policy_for_task does not keep the task in x19")
+    # The fields that the cave uses
+    one("_machdep_ptrauth_enabled", 0x40, (0x394D6008,), "read of task->disable_user_jop (ldrb w8, [x0, #0x358])")
+    if words(syms["_csblob_get_platform_binary"], 2)[1] != 0x39437008:  # ldrb w8, [x0, #0xdc]
+        raise LookupError("struct cs_blob has csb_platform_binary somewhere else")
+    check = words(syms["_exec_check_security_entitlement"], 0x38)
+    at = [i for i in range(len(check) - 6) if tuple(check[i : i + 4]) == release[:4] and check[i + 4] == release[4]]
+    if len(at) != 2 or 0xF9401260 not in check or 0xF9404A61 not in check:  # ldr x0, [x19, #0x20]; ldr x1, [x19, #0x90]
+        raise LookupError("exec_check_security_entitlement does not ask for a right in the known way")
+    checker = "_exec_check_security_entitlement"
+    false_ref = one(checker, 0xE0, (0xF9450AA8, 0xEB08029F), "comparison with kOSBooleanFalse")
+    adrp = next((w for w in check if w & 0x9F00001F == 0x90000015), None)  # adrp x21, page
+    if adrp is None:
+        raise LookupError("no page of kOSBooleanFalse")
+    adrp_va = syms[checker] + 4 * check.index(adrp)
+    imm = ((adrp >> 5) & 0x7FFFF) << 2 | (adrp >> 29) & 3
+    imm -= (imm & (1 << 20)) << 1
+    boolean_false = (adrp_va & ~0xFFF) + (imm << 12) + ((fk.read_u32(false_ref) >> 10) & 0xFFF) * 8
+    if boolean_false != syms["_kOSBooleanFalse"]:
+        raise LookupError("kOSBooleanFalse is somewhere else")
+
+    src = cave_dir / "plugin_host_cave.c"
+    code_budget, data_budget = 0x600, 0x70
+    bb = fk.entries.get("com.apple.driver.AppleConvergedIPCBBControl")
+    if bb is None or "__TEXT_EXEC" not in bb.segments:
+        raise LookupError("no AppleConvergedIPCBBControl to take the code")
+    # Behind fdesc_cave, registered in _allocated_caves so that kextport skips these pages
+    code_va = (bb.segments["__TEXT_EXEC"].vmaddr + 0x16000 + 15) & ~15
+    fk._allocated_caves.append((code_va, code_va + code_budget))
+    data_va = fk.allocate_data_cave(data_budget, align=16)
+    code, cave, bss = compile_cave(
+        src,
+        code_va=code_va,
+        data_va=data_va,
+        externals={
+            "csvnode_get_blob": syms["_csvnode_get_blob"],
+            "csblob_get_identity": syms["_csblob_get_identity"],
+            "copy_entitlement": syms[copy_entitlement],
+            "vm_map_deallocate": syms["_vm_map_deallocate"],
+            "kfree_ext": syms["_kfree_ext"],
+            "sysctl_register_oid": syms["_sysctl_register_oid"],
+            "sysctl_handle_int": syms["_sysctl_handle_int"],
+            "k_heap_data": syms["_KHEAP_DATA_PRIVATE"],
+            "k_boolean_false": boolean_false,
+            "k_sysctl_kern_children": syms["_sysctl__kern_children"],
+            "load_machfile_begin": begin,
+            "ipc_policy_resume": policy + 4,
+        },
+        defines={"PLUGIN_HOSTS_DEFAULT": int(os.environ.get("MACOSONIPAD_PLUGIN_HOSTS", "0"))},
+    )
+    if len(code) > code_budget or bss > data_budget:
+        raise RuntimeError(
+            f"plugin_host_cave exceeded budget: code={len(code):#x}/{code_budget:#x}, bss={bss:#x}/{data_budget:#x}"
+        )
+    fk.patch_bytes(
+        "cave.plugin_host_code",
+        code_va,
+        code,
+        note=f"Compiled {src.name} ({len(code)} B code @ {code_va:#x}, {bss} B bss @ {data_va:#x})",
+    )
+    fk.patch_u32(
+        "bsd.exec_plugin_host_before",
+        flags,
+        fk.encode_b(flags, cave["cave_plugin_host_before"], link=True),
+        expected_insn=0xB9404A89,
+        note="A plug-in host that has been started before gets an address space without pointer signing",
+    )
+    fk.patch_u32(
+        "bsd.exec_plugin_host_loaded",
+        loaded,
+        fk.encode_b(loaded, cave["cave_plugin_host_loaded"], link=True),
+        expected_insn=0xAA1403E0,
+        note="Load a program again without pointer signing if it turns out to be a plug-in host",
+    )
+    fk.patch_bytes(
+        "bsd.exec_shared_region_nojop",
+        region,
+        struct.pack("<2I", 0xB9404A68, fk.encode_b(region + 4, region + 20)),  # ldr w8, [x19, #0x48]
+        expected=struct.pack("<2I", 0xF940D2C8, 0xB9400508),
+        note="An arm64e program without pointer signing uses the shared region like an arm64 program",
+    )
+    fk.patch_u32(
+        "bsd.exec_shared_region_nojop",
+        region + 20,
+        old_branch | 31 << 19,  # tbnz w8, #31, <no arm64e>
+        expected_insn=old_branch,
+        note="IMGPF_NOJOP decides, not the type of the program",
+    )
+    fk.patch_u32(
+        "ipc.policy_plugin_host",
+        policy,
+        fk.encode_b(policy, cave["cave_plugin_host_policy"]),
+        expected_insn=0x1A8A1129,
+        note="Plug-in hosts are opted out of the strict Mach message rules (task_disable_mach_hardening)",
+    )
+
+
 def patch_ppl_pmap_cs_allow_untrusted(fk: FilesetKernel) -> None:
     """Allow ad-hoc and Developer ID binaries outside TrustCache in pmap_cs (macOS parity).
 
@@ -1085,11 +1329,14 @@ def patch_ppl_pmap_cs_allow_untrusted(fk: FilesetKernel) -> None:
     that are not in a TrustCache by jumping to `mov w0, #0x15; b ret` (silently returning
     EPERM -> SIGKILL 137 with no crash log).
 
-    Rewriting that single rejection block to assign trust level 8
-    (PMAP_CS_IN_LOADED_TRUST_CACHE, which is also PMAP_CS_LOWEST_PLATFORM_BINARY_TRUST
-    inside PPL) and rejoin the normal CodeDirectory validation path
+    Rewriting that single rejection block to assign trust level 9
+    (PMAP_CS_IN_LOADED_TRUST_CACHE) and rejoin the normal CodeDirectory validation path
     (`str w8, [sp, #0x2c]; b validate_cd`) preserves full CD integrity & page-hash
     verification while allowing ad-hoc & Developer ID binaries outside TrustCache.
+
+    Not level 8: macOS 26.1 moved the numbers, 8 is now PMAP_CS_IN_MOBILE_ASSET_TRUST_CACHE (xnu osfmk/vm/pmap_cs.h).
+    There PPL takes a library only if it is in the same mobile asset trust cache as the main program, so
+    every app with its own libraries (Chrome, Electron) was killed ("CODESIGNING / Invalid Page").
     """
     ppl = fk.entries["com.apple.kernel"].segments["__PPLTEXT"]
     hits: list[tuple[int, int]] = []  # (rej_va, join_va)
@@ -1119,7 +1366,7 @@ def patch_ppl_pmap_cs_allow_untrusted(fk: FilesetKernel) -> None:
     import os
 
     dev_trust = os.environ.get("MACOSONIPAD_DEV_TRUST", "0") == "1"
-    trust_val = 0xA if dev_trust else 0x8  # 0xa = PMAP_CS_IN_STATIC_TRUST_CACHE (dev iteration without TrustCache rebuilds)
+    trust_val = 0xA if dev_trust else 0x9  # 0xa = PMAP_CS_IN_STATIC_TRUST_CACHE (dev iteration without TrustCache rebuilds)
     fk.patch_u32(
         "ppl.pmap_cs_allow_untrusted_trust",
         rej_va,
@@ -1133,6 +1380,77 @@ def patch_ppl_pmap_cs_allow_untrusted(fk: FilesetKernel) -> None:
         fk.encode_b(rej_va + 4, join_va),
         expected_insn=fk.read_u32(rej_va + 4),
         note=f"Rejoin pmap_cs CodeDirectory validation path @ {join_va:#x}",
+    )
+
+
+def patch_ppl_fork_split_program(fk: FilesetKernel) -> None:
+    """Keep a program executable in the child after fork() when its code is mapped in several pieces.
+
+    fork() registers the main program of the parent for the child in one piece (pmap_cs_fork_prepare) and then every
+    map entry by itself. pmap_cs_associate_internal_options takes an entry for already registered only if it is exactly
+    the main program. The code gets split as soon as one page of it differs, e.g. rewritten by arm64_dbt_cave.c: then
+    every piece collides with the main program and loses its execute right, and the child dies at its first instruction
+    ("CODESIGNING / Invalid Page", seen with the terminal helper of an Electron app). Accept a piece of the main
+    program too.
+    """
+    ppl = fk.entries["com.apple.kernel"].segments["__PPLTEXT"]
+    # x9 main region (+0x10 start, +0x18 size, +0x20 file offset), x8 its signature
+    # new mapping: x21 start, x22 size, x24 file offset, x19 signature
+    old = (
+        0xF940092A,  # ldr x10, [x9, #0x10]
+        0xEB15015F,  # cmp x10, x21
+        None,        # b.ne other
+        0xF9400D2A,  # ldr x10, [x9, #0x18]
+        0xEB16015F,  # cmp x10, x22
+        None,        # b.ne other
+        0xF9401129,  # ldr x9, [x9, #0x20]
+        0xEB18013F,  # cmp x9, x24
+        None,        # b.ne other
+        0xEB13011F,  # cmp x8, x19
+        None,        # b.ne panic
+    )
+
+    def target(va: int) -> int:
+        disp = (fk.read_u32(va) >> 5) & 0x7FFFF
+        return va + 4 * (disp - (1 << 19) if disp & (1 << 18) else disp)
+
+    hits: list[tuple[int, int]] = []
+    for va in range(ppl.vmaddr, ppl.vmaddr + ppl.filesize - 4 * len(old), 4):
+        if fk.read_u32(va) != old[0] or any(
+            fk.read_u32(va + 4 * i) != w if w is not None else (fk.read_u32(va + 4 * i) & 0xFF00001F) != 0x54000001
+            for i, w in enumerate(old)
+        ):
+            continue
+        # patch_ppl_allow_map_jit has sent the three mismatches to the code for other mappings: cmp x8, x19
+        other = target(va + 8)
+        if target(va + 20) == other and target(va + 32) == other and fk.read_u32(other) == 0xEB13011F:
+            hits.append((va, other))
+    if len(hits) != 1:
+        raise LookupError(f"Expected 1 comparison with the main program, got {len(hits)}")
+    va, other = hits[0]
+
+    def b_cond(i: int, cond: int) -> int:
+        return 0x54000000 | ((((other - va - 4 * i) >> 2) & 0x7FFFF) << 5) | cond
+
+    fk.patch_bytes(
+        "ppl.pmap_cs_piece_of_main_program",
+        va,
+        struct.pack(
+            "<11I",
+            0xA9412D2A,      # ldp  x10, x11, [x9, #0x10]
+            0xF9401129,      # ldr  x9, [x9, #0x20]
+            0xEB0A02AA,      # subs x10, x21, x10        distance from the start of the main program
+            0x8B16014C,      # add  x12, x10, x22
+            0xFA4B2182,      # ccmp x12, x11, #2, hs     does not begin before it and does not end behind it
+            b_cond(5, 0x8),  # b.hi other
+            0x8B0A0129,      # add  x9, x9, x10
+            0xEB18013F,      # cmp  x9, x24              same place in the file
+            0xFA530100,      # ccmp x8, x19, #0, eq      same signature
+            b_cond(9, 0x1),  # b.ne other
+            NOP,
+        ),
+        expected=bytes(fk.buf[fk.va_to_off(va) : fk.va_to_off(va) + 4 * len(old)]),
+        note="A piece of the main program is registered with it (code of a split program after fork())",
     )
 
 
@@ -2475,6 +2793,148 @@ def patch_vm_47bit_va(fk: FilesetKernel) -> bool:
     return True
 
 
+def _install_fdesc_cave(
+    fk: FilesetKernel,
+    syms: dict[str, int],
+    cave_dir: Path,
+    dev_root_ptr_va: int,
+    devfs_mutex_va: int,
+    uu_dupfd_off: int,
+) -> int:
+    """Build fdesc_cave.c (/dev/fd as on macOS) and connect it to devfs. Returns the address of cave_fdesc_init().
+
+    Six functions in the operation table of devfs folders are replaced in the static list from which the kernel fills
+    the table when it starts (devfs_vnodeop_entries), so nothing has to be changed in the running kernel.
+    """
+    # The cave uses these fields directly. Stop here if a new kernel has them somewhere else.
+    for name, insn, what in (
+        ("_vnode_vtype", 0x3941C400, "ldrb w0, [x0, #0x71]"),
+        ("_vnode_tag", 0x7940E400, "ldrh w0, [x0, #0x72]"),
+        ("_vnode_fsnode", 0xF9407000, "ldr x0, [x0, #0xe0]"),
+    ):
+        if fk.read_u32(syms[name]) != insn:
+            raise LookupError(f"{name} is not '{what}': struct vnode has changed")
+    findname = [fk.read_u32(syms["_dev_findname"] + off) for off in range(0, 0xA0, 4)]
+    if not any(
+        (a & 0xFFFFFFE0) == 0xF9404C00 and (b & 0xFFFFFFE0) == (0xF9405000 | ((a & 0x1F) << 5))
+        for a, b in zip(findname, findname[1:])  # ldr xN, [x0, #0x98] (parent); ldr xM, [xN, #0xa0] (myname)
+    ):
+        raise LookupError("dev_findname does not read Dir.parent/Dir.myname at +0x98/+0xa0: struct devnode has changed")
+    kseg = fk.entries["com.apple.kernel"].segments["__TEXT_EXEC"]
+    kfoff = fk.va_to_off(kseg.vmaddr)
+    fd_reads = 0  # mac_vnode_label_associate_fdesc: ldr w8, [x1, #0x1c] (fd_fd); cmn w8, #1
+    pos = fk.buf.find(struct.pack("<II", 0xB9401C28, 0x3100051F), kfoff, kfoff + kseg.filesize)
+    while pos != -1:
+        fd_reads += pos % 4 == 0
+        pos = fk.buf.find(struct.pack("<II", 0xB9401C28, 0x3100051F), pos + 4, kfoff + kseg.filesize)
+    if not fd_reads:
+        raise LookupError("mac_vnode_label_associate_fdesc does not read the descriptor number at +0x1c")
+
+    nfiles_off = None
+    for off in range(0, 0x100, 4):
+        w0, w1 = fk.read_u32(syms["_fp_lookup"] + off), fk.read_u32(syms["_fp_lookup"] + off + 4)
+        # ldr wN, [x0, #fd_nfiles]; cmp wM, wN
+        if (w0 & 0xFFC003E0) == 0xB9400000 and (w1 & 0xFFFFFC1F) == (0x6B00001F | ((w0 & 0x1F) << 16)):
+            nfiles_off = ((w0 >> 10) & 0xFFF) * 4
+            break
+    if nfiles_off is None:
+        raise LookupError("Could not extract the offset of fd_nfiles from fp_lookup")
+
+    src = cave_dir / "fdesc_cave.c"
+    code_budget = 0x1000
+    data_budget = 0x10
+    bb = fk.entries.get("com.apple.driver.AppleConvergedIPCBBControl")
+    if bb is not None and "__TEXT_EXEC" in bb.segments:
+        # Place at +0x15000 of zero-rdep AppleConvergedIPCBBControl (behind arm64_emu_fhm_cave)
+        # and register in _allocated_caves so kextport skips these pages cleanly.
+        code_va = (bb.segments["__TEXT_EXEC"].vmaddr + 0x15000 + 15) & ~15
+        fk._allocated_caves.append((code_va, code_va + code_budget))
+        expected_zero = False
+    else:
+        code_va = fk.allocate_exec_cave(code_budget, align=16, near_va=syms["_devfs_lookup"])
+        expected_zero = True
+    data_va = fk.allocate_data_cave(data_budget, align=16)
+    same_name = (
+        "devfs_lookup devfs_readdir devfs_vnop_remove devfs_rmdir devfs_rename devfs_link vn_default_error nullop "
+        "dev_add_entry devfs_propogate lck_mtx_lock lck_mtx_unlock current_proc vfs_context_proc fp_lookup fp_drop "
+        "vnode_create_internal vnode_mount vnode_recycle vnode_setneedinactive vnode_getfromfd vnode_getwithref "
+        "vnode_put vnode_authorize vnode_getattr pipe_stat soo_stat uiomove uio_resid uio_offset uio_setoffset"
+    ).split()
+    described = "open close access getattr setattr fsync inactive reclaim pathconf".split()
+    code, cave, bss = compile_cave(
+        src,
+        code_va=code_va,
+        data_va=data_va,
+        externals={
+            **{n: syms["_" + n] for n in same_name},
+            **{f"k_desc_{n}": syms[f"_vnop_{n}_desc"] for n in described},
+            "k_kalloc_data": syms["_kalloc_data"],
+            "k_kfree_data": syms["_kfree_data"],
+            "memset": syms["_memset"],
+            "k_dev_root_ptr": dev_root_ptr_va,
+            "k_devfs_mutex": devfs_mutex_va,
+        },
+        defines={"UU_DUPFD_OFF": f"{uu_dupfd_off:#x}u", "P_FD_NFILES_OFF": f"{nfiles_off:#x}u"},
+    )
+    if len(code) > code_budget or bss > data_budget:
+        raise RuntimeError(
+            f"fdesc_cave exceeded budget: code={len(code):#x}/{code_budget:#x}, bss={bss:#x}/{data_budget:#x}"
+        )
+
+    # devfs_vnodeop_entries[] = { { &vnop_default_desc, vn_default_error }, { &vnop_lookup_desc, devfs_lookup }, ... }
+    def target(q: int) -> int:
+        return fk.base_va + (q & 0x3FFFFFFF)
+
+    tables = []
+    needle = struct.pack("<I", syms["_devfs_lookup"] - fk.base_va)
+    for seg in fk.entries["com.apple.kernel"].segments.values():
+        if not seg.name.startswith("__DATA") or not seg.filesize:
+            continue
+        lo = seg.fileoff
+        pos = fk.buf.find(needle, lo, lo + seg.filesize)
+        while pos != -1:
+            if (pos - lo) % 8 == 0 and struct.unpack_from("<I", fk.buf, pos + 4)[0] & 0x8000FFFF == 0x8000307A:
+                tables.append(seg.vmaddr + (pos - lo) - 0x18)
+            pos = fk.buf.find(needle, pos + 4, lo + seg.filesize)
+    if len(tables) != 1:
+        raise LookupError(f"Expected one devfs_vnodeop_entries list, found {len(tables)}")
+    slots: dict[tuple[int, int], int] = {}
+    va = tables[0]
+    while fk.read_u64(va) and len(slots) < 80:
+        slots[(target(fk.read_u64(va)), target(fk.read_u64(va + 8)))] = va + 8
+        va += 16
+    if (syms["_vnop_default_desc"], syms["_vn_default_error"]) not in slots:
+        raise LookupError("devfs_vnodeop_entries does not begin with vnop_default_desc")
+
+    fk.patch_bytes(
+        "cave.fdesc_code",
+        code_va,
+        code,
+        expected=(b"\x00" * len(code)) if expected_zero else None,
+        note=f"Compiled {src.name} ({len(code)} B code @ {code_va:#x}, {bss} B bss @ {data_va:#x})",
+    )
+    for op, orig, repl in (
+        ("lookup", "_devfs_lookup", "cave_devfs_lookup"),
+        ("readdir", "_devfs_readdir", "cave_devfs_readdir"),
+        ("remove", "_devfs_vnop_remove", "cave_devfs_remove"),
+        ("rmdir", "_devfs_rmdir", "cave_devfs_rmdir"),
+        ("rename", "_devfs_rename", "cave_devfs_rename"),
+        ("link", "_devfs_link", "cave_devfs_link"),
+    ):
+        slot = slots.get((syms[f"_vnop_{op}_desc"], syms[orig]))
+        if slot is None:
+            raise LookupError(f"devfs_vnodeop_entries has no {op} entry with {orig}")
+        old = fk.read_u64(slot)
+        fk.patch_bytes(
+            f"bsd.devfs_{op}",
+            slot,
+            struct.pack("<Q", (old & ~0x3FFFFFFF) | (cave[repl] - fk.base_va)),
+            expected=struct.pack("<Q", old),
+            note=f"devfs {op}: {repl} for /dev/fd, then {orig[1:]}",
+        )
+    return cave["cave_fdesc_init"]
+
+
 def patch_rosetta(fk: FilesetKernel, cave_dir: Path) -> None:
     """Install Rosetta 2 (x86_64) kernel exec & runtime support on top of 47-bit user VA.
 
@@ -3275,6 +3735,8 @@ def patch_rosetta(fk: FilesetKernel, cave_dir: Path) -> None:
         raise LookupError(f"Could not locate bl _mach_vm_remap_new in MIG #4821 ({xmvr21_va:#x})")
     mvr21_bl_va, mvr21_fn_va = mvr21_hit
 
+    fdesc_init_va = _install_fdesc_cave(fk, syms, cave_dir, dev_root_ptr_va, devfs_mutex_va, uu_dupfd_off)
+
     ro_code, ro_syms, ro_bss = compile_cave(
         cave_src,
         code_va=code_va,
@@ -3298,6 +3760,10 @@ def patch_rosetta(fk: FilesetKernel, cave_dir: Path) -> None:
             "vnode_ref_ext": syms["_vnode_ref_ext"],
             "vnode_lookup": syms["_vnode_lookup"],
             "vnode_put": syms["_vnode_put"],
+            "vnode_isreg": syms["_vnode_isreg"],
+            "vnode_mount": syms["_vnode_mount"],
+            "vfs_flags": syms["_vfs_flags"],
+            "vfs_context_current": syms["_vfs_context_current"],
             "vn_rdwr_64": syms["_vn_rdwr_64"],
             "kauth_cred_get": syms["_kauth_cred_get"],
             "fp_getfvp": syms["_fp_getfvp"],
@@ -3314,11 +3780,8 @@ def patch_rosetta(fk: FilesetKernel, cave_dir: Path) -> None:
             "mach_vm_remap_new_orig": mvr21_fn_va,
             "vm_map_switch_with_sec_override": syms["_vm_map_switch_with_sec_override"],
             "vm_map_switch_back": syms["_vm_map_switch_back"],
-            "cdevsw_add": syms["_cdevsw_add"],
-            "devfs_make_node": syms["_devfs_make_node"],
             "cave_auditsdev_init": getattr(fk, "_auditsdev_init_va", syms["_nulldev"]),
-            "dev_add_entry": syms["_dev_add_entry"],
-            "devfs_propogate": syms["_devfs_propogate"],
+            "cave_fdesc_init": fdesc_init_va,
             "current_thread": syms["_current_thread"],
             "orig_mmap": syms["_mmap"],
             "orig_mprotect": syms["_mprotect"],
@@ -3353,11 +3816,7 @@ def patch_rosetta(fk: FilesetKernel, cave_dir: Path) -> None:
             "k_sysctl_hw_children": syms["_sysctl__hw_children"],
             "k_sysctl_hw_opt_children": syms["_sysctl__hw_optional_children"],
             "k_max_mem": syms["_max_mem"],
-            "k_random_cdevsw": syms["_random_cdevsw"],
-            "k_dev_root_ptr": dev_root_ptr_va,
-            "k_devfs_mutex": devfs_mutex_va,
-            "k_cave_base_sym": code_va,
-            "k_uu_dupfd_off_sym": code_va + uu_dupfd_off,
+            "ml_grade_binary": ml_grade_va,
             "ml_grade_binary_resume": ml_grade_va + 4,
             "exec_imgact_cputype_resume": em_cpu_va + 4,
             "load_unixthread_arm_resume": lu_cmp1_va + 4,
@@ -3411,6 +3870,19 @@ def patch_rosetta(fk: FilesetKernel, cave_dir: Path) -> None:
         fk.encode_b(ml_grade_va, ro_syms["cave_ml_grade_binary"]),
         expected_insn=0x52800188,
         note="Accept CPU_TYPE_X86_64 in _ml_grade_binary (grade 1 natively, grade 100 when parent is translated)",
+    )
+    grade_calls = [
+        va for va in range(em_va, em_va + 0x400, 4)
+        if fk.read_u32(va) == fk.encode_b(va, ml_grade_va, link=True)
+    ]
+    if len(grade_calls) != 1:
+        raise LookupError(f"Expected 1 call of _ml_grade_binary in _exec_mach_imgact, got {len(grade_calls)}")
+    fk.patch_u32(
+        "rosetta.exec_needs_rosetta",
+        grade_calls[0],
+        fk.encode_b(grade_calls[0], ro_syms["cave_exec_grade_binary"], link=True),
+        expected_insn=fk.encode_b(grade_calls[0], ml_grade_va, link=True),
+        note="_exec_mach_imgact: refuse Intel programs with EBADARCH while Rosetta is not installed",
     )
     fk.patch_u32(
         "rosetta.fatfile_getarch_match",
@@ -5973,8 +6445,8 @@ def patch_audit_and_csrctl_cave(
                     avd_wrap_b_va = wrap_va + 4
                     avd_create_va = (wrap_va + 12) + imm * 4
 
-    # Compile xnu_parity_cave.c first (cave_csrctl, cave_proc_read_task_asid, cave_avd_create_decoder, cave_sendfile) so
-    # macos_compat_cave.c stays comfortably inside the 12 KB gap.
+    # Compile xnu_parity_cave.c first (cave_csrctl, cave_proc_read_task_asid, cave_avd_create_decoder, cave_sendfile,
+    # ...) so macos_compat_cave.c stays comfortably inside the 12 KB gap.
     parity_src = cave_src.parent / "xnu_parity_cave.c"
     # Locate _task_policy_set `cmp w1, #1 ; b.ne epilogue` right after `cmp w1, #9 ; b.gt ; sub w9, w1, #8 ; cmp w9, #2 ; b.hs`
     tps_cat_va = None
@@ -6006,6 +6478,18 @@ def patch_audit_and_csrctl_cave(
     if tps_cat_va is None or tps_epi_va is None:
         raise LookupError("Could not locate _task_policy_set TASK_SUPPRESSION_POLICY hook site")
 
+    # Locate `ldr x0, [x0, #8] ; bl mac_system_check_settime ; cbnz w0, error` in settimeofday (#122)
+    settime_va = next(
+        (
+            va
+            for va in range(sc_map[122], sc_map[122] + 0x100, 4)
+            if fk.read_u32(va - 4) == 0xF9400400
+            and (fk.read_u32(va) & 0xFC000000) == 0x94000000
+            and (fk.read_u32(va + 4) & 0xFF00001F) == 0x35000000
+        ),
+        None,
+    )
+
     parity_budget = 0x700
     parity_va = fk.allocate_exec_cave(parity_budget, align=16, near_va=code_va)
     parity_code, parity_syms, parity_bss = compile_cave(
@@ -6021,6 +6505,9 @@ def patch_audit_and_csrctl_cave(
             "k_avd_create_decoder": avd_create_va,
             "task_policy_set_cat_resume": tps_cat_va + 8,
             "task_policy_set_epilogue": tps_epi_va,
+            "k_mac_system_check_settime": (
+                _extract_bl_target(fk.read_u32(settime_va), settime_va) if settime_va is not None else sc_map[0]
+            ),
         },
     )
     if len(parity_code) > parity_budget or parity_bss != 0:
@@ -6039,6 +6526,14 @@ def patch_audit_and_csrctl_cave(
         expected_insn=0x7100043F,
         note=f"Accept macOS TASK_SUPPRESSION/QOS_POLICY flavors (3,4,5,7) -> {parity_syms['cave_task_policy_set_compat']:#x}",
     )
+    if settime_va is not None:
+        fk.patch_u32(
+            "bsd.settimeofday_root_only",
+            settime_va,
+            fk.encode_b(settime_va, parity_syms["cave_check_settime"], link=True),
+            expected_insn=fk.read_u32(settime_va),
+            note=f"settimeofday() needs root or the entitlement -> {parity_syms['cave_check_settime']:#x}",
+        )
     if avd_sm_va is not None and avd_wrap_b_va is not None:
         fk.patch_bytes(
             "media.avd_create_decoder_sizes",
@@ -6277,11 +6772,8 @@ def patch_audit_and_csrctl_cave(
             note=f"syscall #{sc_num} -> {sym} ({syms[sym]:#x})",
         )
 
-    # 2. Retarget sysent[] for csrctl (#483), SysV semaphores (#254-256), and sendfile (#337)
+    # 2. Retarget sysent[] for csrctl (#483) and sendfile (#337)
     _retarget_sysent(fk, tbl_va, 483, parity_syms["cave_csrctl"], 3, 12, "csrctl")
-    _retarget_sysent(fk, tbl_va, 254, syms["cave_semctl"], 4, 16, "semctl")
-    _retarget_sysent(fk, tbl_va, 255, syms["cave_semget"], 3, 12, "semget")
-    _retarget_sysent(fk, tbl_va, 256, syms["cave_semop"], 3, 12, "semop")
     _retarget_sysent(fk, tbl_va, 337, parity_syms["cave_sendfile"], 6, 28, "sendfile")
     if sc_map.get(293) == sc_map.get(0):
         _retarget_sysent(fk, tbl_va, 293, syms["cave_identitysvc"], 2, 12, "identitysvc")
@@ -6346,6 +6838,7 @@ def patch_audit_and_csrctl_cave(
             break
     if p_pid_off is None:
         raise LookupError(f"Could not locate p_pid load in sys_getpid ({getpid_va:#x})")
+    sem_syms = patch_sysv_sem(fk, tbl_va, sdev_k_syms, cave_src.parent, copyin_va, copyout_va, p_pid_off)
 
     if not port_sandbox:
         fk.patch_u32(
@@ -6455,8 +6948,8 @@ def patch_audit_and_csrctl_cave(
         kalloc_data_va, kfree_data_va = _find_kalloc_kfree_data(fk)
 
         msg_src = cave_src.parent / "sysv_msg_cave.c"
-        msg_budget = 0xa00
-        msg_data_budget = 0xa00
+        msg_budget = 0xb00
+        msg_data_budget = 0xb80
         msg_va = fk.allocate_exec_cave(msg_budget, align=16, near_va=code_va)
         msg_data_va = fk.allocate_data_cave(msg_data_budget, align=16)
         msg_code, msg_syms, msg_bss = compile_cave(
@@ -6466,14 +6959,20 @@ def patch_audit_and_csrctl_cave(
             externals={
                 "copyin": copyin_va,
                 "copyout": copyout_va,
-                "bsd_tsleep": io_syms["tsleep_va"],
                 "bsd_wakeup": io_syms["wakeup_va"],
+                "k_msleep": sdev_k_syms["_msleep"],
+                "k_lck_grp_alloc_init": sdev_k_syms["_lck_grp_alloc_init"],
+                "k_lck_mtx_alloc_init": sdev_k_syms["_lck_mtx_alloc_init"],
+                "k_lck_mtx_free": sdev_k_syms["_lck_mtx_free"],
+                "k_lck_mtx_lock": sdev_k_syms["_lck_mtx_lock"],
+                "k_lck_mtx_unlock": sdev_k_syms["_lck_mtx_unlock"],
+                "k_clock_get_calendar_microtime": sdev_k_syms["_clock_get_calendar_microtime"],
                 "k_kalloc_data": kalloc_data_va,
                 "k_kfree_data": kfree_data_va,
                 "k_proc_ucred": proc_ucred_va,
-                "cave_semctl": syms["cave_semctl"],
-                "cave_semget": syms["cave_semget"],
-                "cave_semop": syms["cave_semop"],
+                "cave_semctl": sem_syms["cave_semctl"],
+                "cave_semget": sem_syms["cave_semget"],
+                "cave_semop": sem_syms["cave_semop"],
             },
             defines={"P_PID_OFF": f"{p_pid_off:#x}u"},
         )
@@ -6687,7 +7186,7 @@ def patch_audit_and_csrctl_cave(
     dbt_budget = 0x2800
     dbt_syms: dict[str, int] = {}
     dbt_req = (
-        "_current_task", "_current_proc", "_proc_pid", "_get_task_map",
+        "_current_task", "_current_proc", "_proc_pid", "_proc_pidversion", "_get_task_map",
         "_mach_vm_allocate", "_mach_vm_deallocate", "_mach_vm_protect",
         "_task_suspend_internal", "_task_resume_internal", "_kalloc_data",
     )
@@ -6718,6 +7217,7 @@ def patch_audit_and_csrctl_cave(
                 "current_task": dbt_sm["_current_task"],
                 "current_proc": dbt_sm["_current_proc"],
                 "proc_pid": dbt_sm["_proc_pid"],
+                "proc_pidversion": dbt_sm["_proc_pidversion"],
                 "get_task_map": dbt_sm["_get_task_map"],
                 "mach_vm_allocate": dbt_sm["_mach_vm_allocate"],
                 "mach_vm_deallocate": dbt_sm["_mach_vm_deallocate"],
@@ -6775,6 +7275,7 @@ def patch_audit_and_csrctl_cave(
             "sleh_undef_prev_trampoline": ext_syms["arm64_emu_ext_trampoline"],
             "sleh_sync_clean_exit": externals["sleh_sync_clean_exit"],
             "arm64_dbt_try_translate": dbt_syms["arm64_dbt_try_translate"],
+            "ptov_table_sym": ptov_table_va,
         },
         extra_cflags=["-O2"],
     )
@@ -7436,6 +7937,75 @@ def patch_iogpu_protected_content(fk: FilesetKernel) -> None:
     raise LookupError(f"IOGPUDevice::initWithTask: could not find mov #2 + csel ne after {xref:#x}")
 
 
+def patch_iogpu_background_priority(fk: FilesetKernel) -> None:
+    """Let programs in the background draw with low priority, as on macOS.
+
+    runningboardd marks most helpers as background for the GPU on both systems: the panes of System
+    Settings, widgets, com.apple.WebKit.GPU for a page that is not visible. macOS runs their work with
+    low priority, iPadOS refuses it ("Insufficient Permission (to submit GPU work from background)"),
+    so charts in Settings > Battery and Storage and WebGL in such a page stayed blank.
+    The drivers differ in two constants only, the background priority of a new command queue and of a
+    query without a queue: 2 (low) on macOS, 3 (not allowed) on iPadOS.
+
+    IOGPUCommandQueue::init:
+        ldr   w8, [args, #0x400]
+        str   w8, [queue, #0x450]     -> str   x8, [queue, #0x450]  ; clears #0x454 as well
+        str   wzr, [queue, #0x454]    -> mov   w8, #2
+        mov   wN, #1
+        str   wN, [queue, #0x444]
+        movi  v0.2s, #3               -> movk  x8, #3, lsl #32
+        str   d0, [queue, #0x448]     -> str   x8, [queue, #0x448]  ; background 2, current 3 (unset)
+    IOGPUDeviceUserClient::t_check_background_app_role:
+        mov   w3, #1
+        mov   w4, #3                  -> mov   w4, #2
+        bl    IOGPUDevice::checkBackgroundAppRoleAllowed
+    """
+    bid = "com.apple.iokit.IOGPUFamily"
+    if bid not in fk.entries:
+        return
+    seg = fk.entries[bid].segments["__TEXT_EXEC"]
+    inits, checks = [], []
+    for va in range(seg.vmaddr + 20, seg.vmaddr + seg.filesize - 8, 4):
+        w = fk.read_u32(va)
+        if w == 0x0F000460:  # movi v0.2s, #3
+            i = [fk.read_u32(va + 4 * k) for k in range(-5, 2)]
+            queue, one = i[1] & 0x3E0, i[3] & 0x1F
+            if (
+                (i[0] & 0xFFFFFC1F) == 0xB9440008
+                and i[1] == 0xB9045008 | queue
+                and i[2] == 0xB904541F | queue
+                and i[3] == 0x52800020 | one
+                and i[4] == 0xB9044400 | queue | one
+                and i[6] == 0xFD022400 | queue
+                and one != 8
+            ):
+                inits.append((va, queue))
+        elif w == 0x52800023 and fk.read_u32(va + 4) == 0x52800064 and fk.read_u32(va + 8) >> 26 == 0x25:
+            checks.append(va + 4)
+    if len(inits) != 1 or len(checks) != 1:
+        raise LookupError(
+            f"IOGPUFamily background priority: expected 1 queue init and 1 query, got {len(inits)} and {len(checks)}"
+        )
+    va, queue = inits[0]
+    note = "IOGPUCommandQueue::init: background priority low (2) like macOS instead of not allowed (3)"
+    for n, (site, old, insn) in enumerate(
+        (
+            (va - 16, 0xB9045008 | queue, 0xF9022808 | queue),  # str x8, [queue, #0x450]
+            (va - 12, 0xB904541F | queue, 0x52800048),  # mov w8, #2
+            (va, 0x0F000460, 0xF2C00068),  # movk x8, #3, lsl #32
+            (va + 4, 0xFD022400 | queue, 0xF9022408 | queue),  # str x8, [queue, #0x448]
+        )
+    ):
+        fk.patch_u32(f"iokit.iogpu_background_priority_{n}", site, insn, expected_insn=old, note=note)
+    fk.patch_u32(
+        "iokit.iogpu_background_query",
+        checks[0],
+        0x52800044,  # mov w4, #2
+        expected_insn=0x52800064,
+        note="IOGPUDeviceUserClient::t_check_background_app_role: allow GPU work in the background like macOS",
+    )
+
+
 def patch_iokit_iosurface_root_name(fk: FilesetKernel) -> None:
     """Expose IOSurfaceRoot under its macOS IORegistry node name ("IOSurfaceRoot").
 
@@ -7495,6 +8065,40 @@ def patch_iokit_disable_dext_crash_panic(fk: FilesetKernel) -> None:
             )
             return
     raise LookupError(f"Could not find `tbnz w8, #0, panic` branch to IOUserServer panic block near {xr:#x}")
+
+
+def patch_dext_virtual_devices(fk: FilesetKernel) -> None:
+    """Let drivers of other developers run without hardware, as on macOS.
+
+    IOService::startCandidate() of iPadOS ends every third-party DriverKit driver that belongs to IOResources or
+    IOUserResources: virtual keyboards and mice, virtual sound and network devices.
+    """
+    kernel = "com.apple.kernel"
+    refusal_va = fk.find_cstring(b"Third party driver may only match real hardware\x00", kernel)
+    refs = fk.find_adrp_add_xrefs(refusal_va, kernel)
+    if len(refs) != 1:
+        raise LookupError(f"Expected 1 refusal of virtual drivers, found {len(refs)}")
+
+    def target(va: int) -> int | None:
+        w = fk.read_u32(va)
+        if w & 0xFF00001F != 0x54000000:  # b.eq
+            return None
+        disp = (w >> 5) & 0x7FFFF
+        return va + 4 * (disp - (1 << 19) if disp & (1 << 18) else disp)
+
+    hits = [
+        (va, t) for va in range(refs[0] - 0x200, refs[0], 4) if (t := target(va)) and refs[0] - 0x40 <= t <= refs[0]
+    ]
+    if len(hits) != 2 or hits[0][1] != hits[1][1]:
+        raise LookupError(f"Expected 2 branches to the refusal of virtual drivers, found {len(hits)}")
+    for name, (va, _) in zip(("resources", "user_resources"), hits):
+        fk.patch_u32(
+            f"iokit.dext_virtual_{name}",
+            va,
+            NOP,
+            expected_insn=fk.read_u32(va),
+            note="Third-party drivers may match IOResources and IOUserResources",
+        )
 
 
 def patch_aks_lock_state_unlocked(fk: FilesetKernel) -> None:
@@ -7684,7 +8288,116 @@ def patch_sep_quiesce_unbooted(fk: FilesetKernel) -> None:
             )
 
 
-def patch_s2idle_sleep(fk: FilesetKernel) -> None:
+def _find_iocpu_sleep_sites(fk: FilesetKernel) -> dict[str, int]:
+    """Find in IOCPUSleepKernel() what kernel_caves/s2idle_cave.c needs.
+
+    The function logs trace point 0x19 as the last step before the boot CPU goes to sleep and 0x23 as the first one
+    after it. The step before 0x19 is console_suspend(), where a second try has to begin.
+    """
+    te = fk.entries["com.apple.kernel"].segments["__TEXT_EXEC"]
+    code = bytes(fk.buf[te.fileoff : te.fileoff + te.filesize])
+
+    def bl_target(va: int) -> int | None:
+        w = fk.read_u32(va)
+        if (w & 0xFC000000) != 0x94000000:
+            return None
+        imm26 = w & 0x03FFFFFF
+        return va + ((imm26 ^ (1 << 25)) - (1 << 25)) * 4
+
+    hits: list[tuple[int, int, int]] = []
+    mov_19 = struct.pack("<I", 0x52800321)  # mov w1, #0x19
+    pos = code.find(mov_19)
+    while pos >= 0:
+        va = te.vmaddr + pos
+        trace_point = bl_target(va + 4) if pos % 4 == 0 else None
+        if trace_point is not None:
+            for d in range(8, 0x200, 4):
+                if fk.read_u32(va + d) == 0x52800461 and bl_target(va + d + 4) == trace_point:  # mov w1, #0x23
+                    hits.append((va, va + d, trace_point))
+                    break
+        pos = code.find(mov_19, pos + 1)
+    if len(hits) != 1:
+        raise LookupError(f"Expected 1 IOCPUSleepKernel with trace points 0x19 and 0x23, got {len(hits)}")
+    before, after, trace_point = hits[0]
+
+    # adrp xN; mov w8, #1; strb w8, [xN, #imm]; mov w0, #0; bl console_suspend; mov x0, x19; mov w1, #0x19
+    lead = [fk.read_u32(before - 0x18 + 4 * i) for i in range(6)]
+    if not (
+        (lead[0] & 0x9F000000) == 0x90000000
+        and lead[1] == 0x52800028
+        and (lead[2] & 0xFFC0001F) == 0x39000008
+        and ((lead[2] >> 5) & 0x1F) == (lead[0] & 0x1F)
+        and lead[3] == 0x52800000
+        and (lead[4] & 0xFC000000) == 0x94000000
+        and lead[5] == 0xAA1303E0
+    ):
+        raise LookupError(f"Unexpected code before trace point 0x19 at {before:#x}")
+
+    # A second try jumps back to this place, so everything it needs must still be in registers that calls preserve.
+    md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+    md.detail = True
+    for va in range(before + 8, after + 8, 4):
+        ins = next(md.disasm(fk.read_bytes(va, 4), va), None)
+        written = {ins.reg_name(r) for r in ins.regs_access()[1]} if ins else {"?"}
+        if ins is None or written & ({f"{c}{n}" for c in "wx" for n in range(19, 30)} | {"fp", "sp"}):
+            raise LookupError(f"IOCPUSleepKernel changes {sorted(written)} at {va:#x} while the boot CPU sleeps")
+
+    # ml_set_is_quiescing(false): adrp xM; str wzr, [xM, #imm]; dmb ish
+    is_quiescing = None
+    for va in range(after - 0x40, after, 4):
+        w0, w1 = fk.read_u32(va), fk.read_u32(va + 4)
+        if (
+            (w0 & 0x9F000000) == 0x90000000
+            and (w1 & 0xFFC0001F) == 0xB900001F
+            and ((w1 >> 5) & 0x1F) == (w0 & 0x1F)
+            and fk.read_u32(va + 8) == 0xD5033BBF
+        ):
+            imm21 = (((w0 >> 5) & 0x7FFFF) << 2) | ((w0 >> 29) & 3)
+            is_quiescing = (va & ~0xFFF) + (((imm21 ^ (1 << 20)) - (1 << 20)) << 12) + ((w1 >> 10) & 0xFFF) * 4
+            break
+    if is_quiescing is None:
+        raise LookupError(f"Could not locate ml_set_is_quiescing(false) before {after:#x}")
+
+    # IOLog and a text with two numbers. log show knows only the texts that the kernel has already.
+    calls = []
+    for text in (b"PMRD: component trace point 0x%02x data 0x%08x\n\x00", b"gIOLastWakeAbsTime: %lld\n\x00"):
+        text_va = fk.find_cstring(text, "com.apple.kernel")
+        xrefs = fk.find_adrp_add_xrefs(text_va, "com.apple.kernel")
+        calls.append((text_va, bl_target(xrefs[0] + 8) if xrefs else None))
+    if calls[0][1] is None or calls[0][1] != calls[1][1]:
+        raise LookupError(f"Could not locate IOLog, got {calls}")
+
+    # In IOLog: os_log_with_args(OS_LOG_DEFAULT, 0, text, values, caller), as
+    # adrp x0; add x0, x0, #imm; mov w1, #0; mov x2, x19; bl os_log_with_args
+    os_logs = []
+    for va in range(calls[0][1], calls[0][1] + 0x100, 4):
+        w = [fk.read_u32(va + 4 * i) for i in range(4)]
+        if (
+            (w[0] & 0x9F00001F) == 0x90000000
+            and (w[1] & 0xFFC003FF) == 0x91000000
+            and w[2] == 0x52800001
+            and w[3] == 0xAA1303E2
+            and bl_target(va + 16) is not None
+        ):
+            imm21 = (((w[0] >> 5) & 0x7FFFF) << 2) | ((w[0] >> 29) & 3)
+            page = (va & ~0xFFF) + (((imm21 ^ (1 << 20)) - (1 << 20)) << 12)
+            os_logs.append((page + ((w[1] >> 10) & 0xFFF), bl_target(va + 16)))
+    if len(os_logs) != 1:
+        raise LookupError(f"Expected 1 call of os_log_with_args in IOLog {calls[0][1]:#x}, got {len(os_logs)}")
+
+    return {
+        "before_sleep_bl": before + 4,
+        "after_sleep_bl": after + 4,
+        "k_trace_point": trace_point,
+        "k_sleep_boot_cpu": before - 0x18,
+        "k_is_quiescing": is_quiescing,
+        "k_os_log_default": os_logs[0][0],
+        "k_os_log_with_args": os_logs[0][1],
+        "k_component_fmt": calls[0][0],
+    }
+
+
+def patch_s2idle_sleep(fk: FilesetKernel, cave_dir: Path) -> None:
     """Replace hardware S2R (SOC_OFF / pmu go hib) with clean ARM64 s2idle WFI sleep.
 
     On tethered AP-only boots without SEPOS/LLB resume tokens, hardware S2R
@@ -7696,12 +8409,16 @@ def patch_s2idle_sleep(fk: FilesetKernel) -> None:
       1. Redirect `bl IOPlatformQuiesceAction` -> an exec cave in `com.apple.kernel`:
          - Releases secondary CPUs from `ml_arm_sleep`'s WFE barrier (`sleep_barrier=0; sev`).
          - Disables ARM Generic Timers (`CNTP_CTL_EL0=0`, `CNTV_CTL_EL0=0`).
+         - Masks the mailbox IRQs of AOP, whose messages must not end the sleep. The IRQ numbers in the code are
+           those of T8027 (A12X, A12Z); for A12 and A13 compare them with the device tree first.
          - Loops in `dsb sy; isb; wfi` until AIC asserts an IRQ/FIQ in `ISR_EL1`
            (Power button / Lid / SMC / Magic Keyboard wake event).
          - Re-arms `sleep_barrier=1`, clears `CPU_SLEEPING` (`0x800`), calls
            `timer_resync_deadlines()`, re-enables `CNTV_CTL_EL0=1`/`CNTP_CTL_EL0=2`,
            and branches to XNU's `Load_context` to resume `cpu_sleep` cleanly.
       2. Symmetrically NOP `bl IOPlatformActiveAction` in `AppleARMCPU::initCPU`.
+      3. Around that, in `IOCPUSleepKernel` (kernel_caves/s2idle_cave.c): wait until late interrupts are handled, and
+         sleep again if one of them ended the sleep at once. The kernel log names the interrupt that ended a sleep.
     """
     ap_id = "com.apple.driver.AppleARMPlatform"
     ap_te = fk.entries[ap_id].segments["__TEXT_EXEC"]
@@ -7887,6 +8604,46 @@ def patch_s2idle_sleep(fk: FilesetKernel) -> None:
     aic_base_slot_va = fk.allocate_data_cave(8, align=8)
     aic_slot_off = (aic_base_slot_va & 0xFFF) // 8
 
+    # Helpers that keep late interrupts from ending the sleep. A kernel that looks different sleeps without them.
+    helpers: dict[str, int] = {}
+    try:
+        sites = _find_iocpu_sleep_sites(fk)
+    except LookupError as e:
+        print(f"  WARNING: s2idle without s2idle_cave.c, late interrupts can end the sleep at once: {e}")
+    else:
+        helper_src = cave_dir / "s2idle_cave.c"
+        helper_budget, helper_bss_budget = 0x400, 0x140
+        helper_va = fk.allocate_exec_cave(helper_budget, align=16, near_va=quiesce_bl_va)
+        helper_code, helpers, helper_bss = compile_cave(
+            helper_src,
+            code_va=helper_va,
+            data_va=fk.allocate_data_cave(helper_bss_budget, align=16),
+            externals={
+                "k_aic_base": aic_base_slot_va,
+                **{k: v for k, v in sites.items() if k.startswith("k_")},
+            },
+        )
+        if len(helper_code) > helper_budget or helper_bss > helper_bss_budget:
+            raise RuntimeError(f"s2idle_cave exceeded budget: code={len(helper_code):#x}, bss={helper_bss:#x}")
+        fk.patch_bytes(
+            "pm.s2idle_helpers",
+            helper_va,
+            helper_code,
+            expected=b"\x00" * len(helper_code),
+            note=f"Compiled {helper_src.name} ({len(helper_code)} B code)",
+        )
+        for name, site, target, note in (
+            ("settle", "before_sleep_bl", "s2idle_settle", "let the drivers take late interrupts before the sleep"),
+            ("woke", "after_sleep_bl", "s2idle_woke", "log what ended the sleep, sleep again if it ended at once"),
+        ):
+            fk.patch_u32(
+                f"pm.s2idle_{name}_hook",
+                sites[site],
+                fk.encode_b(sites[site], helpers[target], link=True),
+                expected_insn=fk.encode_b(sites[site], sites["k_trace_point"], link=True),
+                note=f"IOCPUSleepKernel: {note}",
+            )
+
     cave_va = fk.allocate_exec_cave(320, align=16, near_va=quiesce_bl_va)
     sb_off = (sleep_barrier_va & 0xFFF) // 4
     insns: list[int] = []
@@ -7957,6 +8714,11 @@ def patch_s2idle_sleep(fk: FilesetKernel) -> None:
     emit(0xF27A057F)                     # tst x11, #0xc0 (IRQ | FIQ)
     loop_rel = wfi_loop_idx - len(insns)
     emit(0x54000000 | ((loop_rel & 0x7FFFF) << 5))  # b.eq wfi_loop
+
+    # Note which interrupt it was and how long the sleep lasted, before the masks change
+    if helpers:
+        emit(0xAA0B03E0)                 # mov x0, x11
+        emit(fk.encode_b(cur_pc(), helpers["s2idle_after"], link=True))
 
     # 3a. Restore CYC_OVRD_EL1 and original AIC_TARGET_CPU[260..263]
     emit(0xD51DF51A)                     # msr s3_5_c15_c5_0, x26 (restore CYC_OVRD_EL1)
@@ -8824,6 +9586,31 @@ def patch_hdcp_and_hpm_no_deadlock(fk: FilesetKernel) -> None:
         )
 
 
+def patch_fsevent_unmount_no_wait(fk: FilesetKernel) -> None:
+    """Unmount a volume at once, as the macOS kernel does.
+
+    Before every unmount the iPadOS kernel tells the listeners of /dev/fsevents to let go of the volume and waits until
+    all of them have answered, up to 10 s (fsevent_unmount). The fseventsd of macOS listens to everything, but has no
+    answer to this event, so every eject took 10 s.
+    """
+    kernel = "com.apple.kernel"
+    waits = fk.find_adrp_add_xrefs(fk.find_cstring(b"fsevent_unmount_pending\x00", kernel), kernel)
+    if not waits:
+        raise LookupError("fsevent_unmount does not wait for an answer")
+    start = min(waits)
+    while fk.read_u32(start) != 0xD503237F:  # pacibsp
+        start -= 4
+        if min(waits) - start > 0x800:
+            raise LookupError("Could not find the start of fsevent_unmount")
+    fk.patch_u32(
+        "xnu.fsevent_unmount_no_wait",
+        start,
+        0xD65F03C0,  # ret
+        expected_insn=0xD503237F,
+        note="Do not ask fseventsd before an unmount, it never answers",
+    )
+
+
 def patch_lifs_no_vfs_setowner(fk: FilesetKernel) -> None:
     """NOP iPadOS-only vfs_setowner(mp, lmp->uid, lmp->gid) in lifs_mount.
 
@@ -8890,6 +9677,34 @@ def patch_lifs_no_vfs_setowner(fk: FilesetKernel) -> None:
         call_sites[0],
         NOP,
         note="lifs_mount: skip iPadOS-only vfs_setowner(mp, 0, 0) so MNT_IGNORE_OWNERSHIP keeps KAUTH_UID_NONE (-101 -> 99/caller)",
+    )
+
+
+def patch_lifs_xattr_flag(fk: FilesetKernel) -> None:
+    """Keep the "._" files of exFAT and FAT volumes together with their files, as on macOS.
+
+    These volumes cannot store extended attributes (tags, icons, resource forks), so the kernel puts them into a file
+    "._name" and has to rename and delete it too. It does that only for file systems without VFS_TBLNATIVEXATTR. The
+    lifs driver of iPadOS sets this flag unless vfs.generic.lifs.force_vfs_xattr_emulation is 1, and reads that when it
+    is loaded, long before apfs_boot_util switches it on. The driver of macOS never sets the flag.
+    """
+    seg = fk.entries["com.apple.filesystems.lifs"].segments["__TEXT_EXEC"]
+    old = (
+        0x7100011F,  # cmp  w8, #0
+        0x528C8528,  # mov  w8, #0x6429
+        0x528C8D29,  # mov  w9, #0x6469           | VFS_TBLNATIVEXATTR
+        0x1A880128,  # csel w8, w9, w8, eq
+    )
+    data = struct.pack("<4I", *old)
+    pos = fk.buf.find(data, seg.fileoff, seg.fileoff + seg.filesize)
+    if pos == -1 or fk.buf.find(data, pos + 4, seg.fileoff + seg.filesize) != -1:
+        raise LookupError("Expected 1 choice of the flags of lifs")
+    fk.patch_u32(
+        "lifs.no_native_xattr",
+        fk.off_to_va(pos) + 8,
+        0x528C8529,  # mov w9, #0x6429
+        expected_insn=old[2],
+        note="exFAT and FAT have no extended attributes of their own: rename and delete the ._ files",
     )
 
 
@@ -11031,6 +11846,62 @@ def patch_m68_buttons_consumer(fk: FilesetKernel) -> None:
     )
 
 
+def patch_endless_socket_waits(fk: FilesetKernel) -> None:
+    """Keep a program that is killed at a bad moment from hanging the whole network.
+
+    Some loops of Apple's socket code wait with msleep(PSOCK | PCATCH) for another thread and ignore the result. While a
+    program is being killed, msleep() returns at once and never lets go of the socket's lock: the loop spins forever,
+    the other thread waits for that lock, and behind it the input thread of Wi-Fi and every new UDP socket. Without
+    PCATCH, as in Apple's newest loop of this kind, it sleeps until the other thread is done.
+    """
+    kernel = "com.apple.kernel"
+    seg = fk.entries[kernel].segments["__TEXT"]
+    wait, uninterruptible = 0x52802301, 0x52800301  # mov w1, #(PSOCK | PCATCH); mov w1, #PSOCK
+    hits = {}
+    for text, count in (
+        (b"inp_sndinprog_cnt", 2),
+        (b"inp_enter_bind_in_progress", 1),
+        (b"so_acquire_accept_list", 2),
+        (b"kcb_require_clearing", 8),
+        (b"kcb_usecount", 4),
+        (b"kctl_tbl_growing", 1),
+    ):
+        pos = fk.buf.find(b"\x00" + text + b"\x00", seg.fileoff, seg.fileoff + seg.filesize)
+        refs = fk.find_adrp_add_xrefs(fk.off_to_va(pos + 1), kernel) if pos != -1 else []
+        found = set()
+        for ref in refs:
+            va = next((v for v in range(ref, ref + 0x80, 4) if fk.read_u32(v) in (wait, uninterruptible)), None)
+            if va and fk.read_u32(va) == uninterruptible:
+                continue
+            call = next((v for v in range(va, va + 0x20, 4) if fk.read_u32(v) >> 26 == 0x25), None) if va else None
+            if call is None or not _loops_back(fk, call + 4, va):
+                raise LookupError(f"Unknown code around the wait {text.decode()} at {ref:#x}")
+            found.add(va)
+            hits[va] = text.decode()
+        if len(found) != count:
+            raise LookupError(f"Expected {count} waits {text.decode()}, found {len(found)}")
+    for va, text in sorted(hits.items()):
+        fk.patch_u32(
+            f"bsd.endless_wait_{text}", va, uninterruptible, expected_insn=wait, note="msleep() without PCATCH"
+        )
+
+
+def _loops_back(fk: FilesetKernel, va: int, top: int) -> bool:
+    """True if the code at `va` ignores x0 and a conditional branch near it goes back to `top` or before it."""
+    for pc in range(va, va + 0x20, 4):
+        w = fk.read_u32(pc)
+        if w & 0x7E000000 == 0x34000000 or w & 0xFF000010 == 0x54000000:  # cbz, cbnz, b.cond
+            disp = (w >> 5) & 0x7FFFF
+            disp -= (disp & 0x40000) << 1
+        elif w & 0x7E000000 == 0x36000000:  # tbz, tbnz
+            disp = (w >> 5) & 0x3FFF
+            disp -= (disp & 0x2000) << 1
+        else:
+            continue
+        return w & 0x1F != 0 and pc + 4 * disp <= top
+    return False
+
+
 def patch_main_stack_size(fk: FilesetKernel) -> None:
     """Give main threads the stack of a Mac: 8 MB, up to 64 MB (iPadOS: 1 MB).
 
@@ -12026,6 +12897,36 @@ def patch_bsd_work_interval_allow(fk: FilesetKernel, sc_map: dict[int, int]) -> 
     )
 
 
+def patch_timer_tiers(fk: FilesetKernel) -> None:
+    """Let the timers of the two lowest latency tiers fire on time, as on macOS.
+
+    iPadOS allows a delay of 10 s, so that the apps in the background do not wake the CPU. macOS allows 1 ms.
+    """
+    ms = 1000000
+    # Per tier: shift, longest delay in ns, rate limit
+    data = struct.pack(
+        "<6i6Q6I", 3, 2, 1, -2, -15, -15, ms, 5 * ms, 20 * ms, 75 * ms, 10000 * ms, 10000 * ms, 0, 0, 0, 0, 1, 1
+    )
+    hits = []
+    for name in ("__DATA", "__DATA_CONST"):
+        seg = fk.entries["com.apple.kernel"].segments.get(name)
+        if seg is None:
+            continue
+        pos = fk.buf.find(data, seg.fileoff, seg.fileoff + seg.filesize)
+        while pos != -1:
+            hits.append(fk.off_to_va(pos))
+            pos = fk.buf.find(data, pos + 1, seg.fileoff + seg.filesize)
+    if len(hits) != 1:
+        raise LookupError(f"Expected 1 table of the latency tiers, found {len(hits)}")
+    fk.patch_bytes(
+        "mach.timer_latency_tiers",
+        hits[0],
+        struct.pack("<6i6Q6I", 3, 2, 1, -2, 3, 3, ms, 5 * ms, 20 * ms, 75 * ms, ms, ms, 0, 0, 0, 0, 0, 0),
+        expected=data,
+        note="Latency tiers 4 and 5 of macOS (1 ms instead of 10 s)",
+    )
+
+
 def _find_current_proc_helpers(fk: FilesetKernel) -> dict[str, int]:
     """Locate get_threadtask and get_bsdtask_info from gethostuuid's entitlement preamble."""
     hw_va = fk.find_cstring(b"hw.uuid\x00", "com.apple.kernel")
@@ -12481,7 +13382,7 @@ def patch_vfs_firmlinks(fk: FilesetKernel, cave_dir: Path) -> None:
         )
 
     # 4. Locate `_build_path_with_parent` start (`mov x28, x25; ldrb w8, [x28, #0x54]`)
-    #    and step (`mov x28, x16; tbz w19, #1, ...`)
+    #    and step (`mov x28, x16; tbz w19, #1, ...`; the hook goes to the tbz, which every parent passes)
     bp_va = syms["_build_path_with_parent"]
     bp_start_va = None
     bp_step_va = None
@@ -12491,13 +13392,14 @@ def patch_vfs_firmlinks(fk: FilesetKernel, cave_dir: Path) -> None:
         w1 = fk.read_u32(va + 4)
         if w0 == 0xAA1903FC and w1 == 0x39415388 and bp_start_va is None:  # mov x28, x25; ldrb w8, [x28, #0x54]
             bp_start_va = va
-        if w0 == 0xAA1003FC and bp_step_va is None:  # mov x28, x16; ...; tbz w19, #1
-            if any((fk.read_u32(va + d) & 0xFFF8001F) == 0x36080013 for d in (4, 8, 12)):
-                bp_step_va = va
+        if w0 == 0xAA1003FC and (w1 & 0xFFF8001F) == 0x36080013 and bp_step_va is None:
+            bp_step_va = va + 4
     if bp_start_va is None or bp_step_va is None:
         raise LookupError(
             f"Could not locate _build_path_with_parent hooks (start={bp_start_va}, step={bp_step_va})"
         )
+    bp_step_insn = fk.read_u32(bp_step_va)
+    bp_step_nocheck_va = bp_step_va + ((((bp_step_insn >> 5) & 0x3FFF) ^ 0x2000) - 0x2000) * 4
 
     # 5. Locate `AppleAPFSVolume` in-memory Role & VolGroupUUID publishing hooks in apfs.kext:
     #    - `add x0, x8, #0x3f0` (0x910fc100) immediately before `"VolGroupUUID"` property publish
@@ -12572,6 +13474,22 @@ def patch_vfs_firmlinks(fk: FilesetKernel, cave_dir: Path) -> None:
     if vget_with_fsid_va is None:
         raise LookupError("Could not locate vget_with_fsid via _mount_lookupby_volfsid")
 
+    # The path buffer: _nameidone gives its heap and the places in struct nameidata
+    nd_va = syms["_nameidone"]
+    nd = [fk.read_u32(nd_va + 4 * i) for i in range(11)]
+    if (
+        nd[0] != 0xB9415C08  # ldr w8, [x0, #0x15c]       cn_flags
+        or nd[1] != 0x37500048  # tbnz w8, #10            HASBUF
+        or nd[3] != 0xF940B801  # ldr x1, [x0, #0x170]    cn_pnbuf
+        or nd[7] != 0xB9817802  # ldrsw x2, [x0, #0x178]  cn_pnlen
+        or (nd[8] & 0x9F00001F) != 0x90000000  # adrp x0, _KHEAP_VFS_NAMEI
+        or (nd[9] & 0xFFC003FF) != 0x91000000  # add x0, x0, #...
+        or nd[10] != fk.encode_b(nd_va + 40, syms["_kfree_ext"])
+    ):
+        raise LookupError(f"Unexpected _nameidone at {nd_va:#x}: {[hex(w) for w in nd]}")
+    pages = ((nd[8] >> 5) & 0x7FFFF) << 2 | ((nd[8] >> 29) & 3)
+    namei_heap_va = ((nd_va + 32) & ~0xFFF) + (((pages ^ 0x100000) - 0x100000) << 12) + ((nd[9] >> 10) & 0xFFF)
+
     # Allocate exec + data caves in com.apple.kernel and compile firmlink_cave.c
     fl_src = cave_dir / "firmlink_cave.c"
     code_budget = 0x900
@@ -12601,7 +13519,8 @@ def patch_vfs_firmlinks(fk: FilesetKernel, cave_dir: Path) -> None:
             "k_cache_dotdot_ret": cache_dotdot_va + 4,
             "k_cache_hit_ret": cache_hit_va + 4,
             "k_buildpath_start_ret": bp_start_va + 4,
-            "k_buildpath_step_ret": bp_step_va + 4,
+            "k_buildpath_step_check": bp_step_va + 4,
+            "k_buildpath_step_nocheck": bp_step_nocheck_va,
             "k_apfs_vol_role_ret": role_load_va + 4,
             "k_apfs_vol_group_ret": vg_addr_va + 4,
             "k_apfs_vol_caps_orig": vol_caps_va + 4,
@@ -12645,9 +13564,6 @@ def patch_vfs_firmlinks(fk: FilesetKernel, cave_dir: Path) -> None:
         code_va=volfs_va,
         data_va=data_va,
         externals={
-            "k_vnode_ref": syms["_vnode_ref"],
-            "k_vnode_rele": syms["_vnode_rele"],
-            "k_vnode_get": syms["_vnode_get"],
             "k_vnode_put": syms["_vnode_put"],
             "k_vnode_getparent": syms["_vnode_getparent"],
             "k_vnode_mount": syms["_vnode_mount"],
@@ -12655,6 +13571,10 @@ def patch_vfs_firmlinks(fk: FilesetKernel, cave_dir: Path) -> None:
             "k_vnode_getattr": syms["_vnode_getattr"],
             "k_apfs_vfsop_vget": syms["_apfs_vfsop_vget"],
             "k_vget_with_fsid": vget_with_fsid_va,
+            "k_build_path": bp_va,
+            "k_kheap_namei": namei_heap_va,
+            "k_kalloc_ext": syms["_kalloc_ext"],
+            "k_kfree_ext": syms["_kfree_ext"],
             "k_kalloc_data": volfs_kalloc_data_va,
             "k_kfree_data": volfs_kfree_data_va,
             "k_copyin": syms["_copyin"],
@@ -12737,7 +13657,7 @@ def patch_vfs_firmlinks(fk: FilesetKernel, cave_dir: Path) -> None:
         "vfs.firmlink_buildpath_step_hook",
         bp_step_va,
         fk.encode_b(bp_step_va, fl_syms["tramp_buildpath_step"], link=False),
-        expected_insn=0xAA1003FC,
+        expected_insn=bp_step_insn,
         note="_build_path_with_parent: map firmlink dst_vp -> src_vp on parent climb step",
     )
     fk.patch_u32(
@@ -13094,6 +14014,85 @@ def patch_bsd_use_kernelmanagerd(fk: FilesetKernel) -> None:
     )
 
 
+def patch_exec_argument_size(fk: FilesetKernel) -> None:
+    """Let a program get 1 MB of arguments and environment, as on macOS.
+
+    iPadOS stops at 256 KB ("Argument list too long"). The size is a constant (ARG_MAX) in the start of a program, in
+    the sysctl that `ps` reads the arguments with, and in kern.argmax. The buffers for all programs that start at the
+    same time are taken from a map of a fixed size.
+    """
+    old, new, page = 0x40000, 0x100000, 0x4000
+    ent = fk.entries["com.apple.kernel"]
+
+    def one(segs: tuple[str, ...], data: bytes, what: str) -> int:
+        hits = []
+        for name in segs:
+            seg = ent.segments.get(name)
+            pos = -1 if seg is None else fk.buf.find(data, seg.fileoff, seg.fileoff + seg.filesize)
+            while pos != -1:
+                if pos % 4 == 0:
+                    hits.append(fk.off_to_va(pos))
+                pos = fk.buf.find(data, pos + 1, seg.fileoff + seg.filesize)
+        if len(hits) != 1:
+            raise LookupError(f"ARG_MAX: expected 1 {what}, found {len(hits)}")
+        return hits[0]
+
+    execs = (33, 33, 65, 65, 129, 129, 257, 257, 513)  # programs starting at the same time, by the size of the machine
+    limits = one(("__TEXT", "__DATA_CONST"), struct.pack("<2I", old, old + page), "pair of limits")
+    map_sizes = struct.pack("<8I", *(n * (old + 2 * page) for n in execs[:8]))
+    table = one(("__TEXT", "__DATA_CONST"), map_sizes, "table of the map sizes")
+    code = ("__TEXT_EXEC",)
+    # mov w8, #0x8000; movk w8, #0x904, lsl #16; mov w9, #513
+    scale = one(code, struct.pack("<3I", 0x52900008, 0x72A12088, 0x52804029), "map size of big machines")
+    # mov w2, #0x8000; movk w2, #4, lsl #16; mov w3, #2     mach_vm_allocate_kernel(bsd_pageable_map, .., purgeable)
+    alloc = one(code, struct.pack("<3I", 0x52900002, 0x72A00082, 0x52800043), "size of a buffer")
+    # add x9, x8, #0x44, lsl #12; str x9, [x19, #0x40]; str x8, [x19, #0x78]     ip_vdata, ip_strendp
+    vdata = one(code, struct.pack("<3I", 0x91411109, 0xF9002269, 0xF9003E68), "place of the file header")
+    # sub x8, x26, #0x40, lsl #12; sub x8, x8, #1; cmn x8, #0x40, lsl #12     sysctl_procargsx: 0 < buflen <= ARG_MAX
+    procargs = one(code, struct.pack("<3I", 0xD1410348, 0xD1000508, 0xB141011F), "check in sysctl_procargsx")
+
+    seg = ent.segments["__TEXT"]
+    pos = fk.buf.find(b"\x00argmax\x00", seg.fileoff, seg.fileoff + seg.filesize)
+    if pos == -1:
+        raise LookupError("ARG_MAX: no name argmax")
+    name_ref = fk.off_to_va(pos + 1) - fk.base_va
+    oids = []
+    for name in ("__DATA", "__DATA_CONST"):
+        seg = ent.segments.get(name)
+        if seg is None:
+            continue
+        for off in range(seg.fileoff, seg.fileoff + seg.filesize - 7, 8):
+            val = struct.unpack_from("<Q", fk.buf, off)[0]
+            if val & 0x3FFFFFFF == name_ref and struct.unpack_from("<2Q", fk.buf, off - 16) == (0, old):
+                oids.append(fk.off_to_va(off) - 8)  # oid_arg1 = 0, oid_arg2 = ARG_MAX, oid_name
+    if len(oids) != 1:
+        raise LookupError(f"ARG_MAX: expected 1 sysctl argmax, found {len(oids)}")
+
+    fk.patch_bytes(
+        "bsd.exec_arg_max",
+        limits,
+        struct.pack("<2I", new, new + page),
+        expected=struct.pack("<2I", old, old + page),
+        note="Arguments and environment of a program: 1 MB as on macOS, not 256 KB",
+    )
+    fk.patch_bytes(
+        "bsd.exec_arg_map_sizes",
+        table,
+        struct.pack("<8I", *(n * (new + 2 * page) for n in execs[:8])),
+        expected=map_sizes,
+        note="Room for the arguments of all programs that start at the same time",
+    )
+    for name, va, insn, expected, note in (
+        ("arg_map_size_big", scale + 4, 0x72A42208, 0x72A12088, "The same for big machines"),
+        ("arg_buffer", alloc + 4, 0x72A00202, 0x72A00082, "Size of one buffer: 1 MB and 2 pages"),
+        ("arg_header", vdata, 0x91441109, 0x91411109, "The file header lies behind the arguments"),
+        ("procargs_size", procargs, 0xD1440348, 0xD1410348, "sysctl kern.procargs2 takes 1 MB"),
+        ("procargs_size", procargs + 8, 0xB144011F, 0xB141011F, "sysctl kern.procargs2 takes 1 MB"),
+        ("kern_argmax", oids[0], new, old, "sysctl kern.argmax, getconf ARG_MAX, xargs"),
+    ):
+        fk.patch_u32(f"bsd.exec_{name}", va, insn, expected_insn=expected, note=note)
+
+
 def patch_bsd_desktop_limits(fk: FilesetKernel) -> None:
     """Raise iPadOS-low desktop FD/TCP ceilings and AMFI 3rd-party constraint sysctl to macOS parity.
 
@@ -13259,6 +14258,93 @@ def patch_bsd_desktop_limits(fk: FilesetKernel) -> None:
                 )
 
 
+def patch_sysv_sem(
+    fk: FilesetKernel,
+    tbl_va: int,
+    syms: dict[str, int],
+    cave_dir: Path,
+    copyin_va: int,
+    copyout_va: int,
+    p_pid_off: int,
+) -> dict[str, int]:
+    """Install in-kernel System V semaphores (#254 semctl, #255 semget, #256 semop), see sysv_sem_cave.c.
+
+    proc_exit() is hooked for SEM_UNDO, at its call of workq_exit(p), where bsd/kern/kern_exit.c of macOS calls
+    semexit(p).
+    """
+    names = {
+        "bsd_wakeup": "_wakeup",
+        "k_msleep": "_msleep",
+        "k_lck_grp_alloc_init": "_lck_grp_alloc_init",
+        "k_lck_mtx_alloc_init": "_lck_mtx_alloc_init",
+        "k_lck_mtx_free": "_lck_mtx_free",
+        "k_lck_mtx_lock": "_lck_mtx_lock",
+        "k_lck_mtx_unlock": "_lck_mtx_unlock",
+        "k_kalloc_data": "_kalloc_data",
+        "k_kfree_data": "_kfree_data",
+        "k_clock_get_calendar_microtime": "_clock_get_calendar_microtime",
+        "k_kauth_cred_get": "_kauth_cred_get",
+        "k_kauth_cred_ismember_gid": "_kauth_cred_ismember_gid",
+        "k_exit_resume": "_workq_exit",
+    }
+    missing = [n for n in (*names.values(), "_proc_exit") if n not in syms]
+    if missing:
+        raise LookupError(f"patch_sysv_sem missing symbols in symmap: {missing}")
+    exit_va = syms["_proc_exit"]
+    hooks = [
+        va
+        for va in range(exit_va, exit_va + 0x800, 4)
+        if fk.read_u32(va) == fk.encode_b(va, syms["_workq_exit"], link=True)
+        and (fk.read_u32(va - 4) & 0xFFE0FFFF) == 0xAA0003E0  # mov x0, xN    p
+    ]
+    if len(hooks) != 1:
+        raise LookupError(f"Expected 1 call of workq_exit in proc_exit, found {len(hooks)}")
+
+    sem_src = cave_dir / "sysv_sem_cave.c"
+    code_budget = 0xD00
+    data_budget = 0x20
+    bb = fk.entries.get("com.apple.driver.AppleConvergedIPCBBControl")
+    if bb is not None and "__TEXT_EXEC" in bb.segments:
+        # Place at +0x2000 of zero-rdep AppleConvergedIPCBBControl (between sysv_shm_cave and volfs_cave)
+        # and register in _allocated_caves so kextport skips these pages cleanly.
+        code_va = (bb.segments["__TEXT_EXEC"].vmaddr + 0x2000 + 15) & ~15
+        fk._allocated_caves.append((code_va, code_va + code_budget))
+        expected_zero = False
+    else:
+        code_va = fk.allocate_exec_cave(code_budget, align=16, near_va=exit_va)
+        expected_zero = True
+    data_va = fk.allocate_data_cave(data_budget, align=16)
+    code, sem_syms, bss = compile_cave(
+        sem_src,
+        code_va=code_va,
+        data_va=data_va,
+        externals={"copyin": copyin_va, "copyout": copyout_va, **{k: syms[v] for k, v in names.items()}},
+        defines={"P_PID_OFF": f"{p_pid_off:#x}u"},
+    )
+    if len(code) > code_budget or bss > data_budget:
+        raise RuntimeError(
+            f"sysv_sem_cave exceeded budget: code={len(code):#x}/{code_budget:#x}, bss={bss:#x}/{data_budget:#x}"
+        )
+    fk.patch_bytes(
+        "cave.sysv_sem_code",
+        code_va,
+        code,
+        expected=(b"\x00" * len(code)) if expected_zero else None,
+        note=f"Compiled {sem_src.name} ({len(code)} B code @ {code_va:#x}, {bss} B bss @ {data_va:#x})",
+    )
+    _retarget_sysent(fk, tbl_va, 254, sem_syms["cave_semctl"], 4, 16, "semctl")
+    _retarget_sysent(fk, tbl_va, 255, sem_syms["cave_semget"], 3, 12, "semget")
+    _retarget_sysent(fk, tbl_va, 256, sem_syms["cave_semop"], 3, 12, "semop")
+    fk.patch_u32(
+        "bsd.proc_exit_sysv_sem_undo",
+        hooks[0],
+        fk.encode_b(hooks[0], sem_syms["cave_sem_proc_exit"], link=True),
+        expected_insn=fk.read_u32(hooks[0]),
+        note=f"Take back SEM_UNDO operations when a process ends -> {sem_syms['cave_sem_proc_exit']:#x}",
+    )
+    return sem_syms
+
+
 def patch_sysv_shm(fk: FilesetKernel, tbl_va: int, sc_map: dict[int, int], cave_dir: Path) -> None:
     """Install in-kernel System V Shared Memory (#253 shmsys, #262 shmat, #263 shmctl, #264 shmdt, #265 shmget).
 
@@ -13283,10 +14369,16 @@ def patch_sysv_shm(fk: FilesetKernel, tbl_va: int, sc_map: dict[int, int], cave_
         "_mach_make_memory_entry_64",
         "_mach_vm_map",
         "_mach_vm_deallocate",
+        "_mach_vm_region",
         "_ipc_port_release_send",
-        "_proc_ucred",
-        "_proc_find",
-        "_proc_rele",
+        "_lck_grp_alloc_init",
+        "_lck_mtx_alloc_init",
+        "_lck_mtx_free",
+        "_lck_mtx_lock",
+        "_lck_mtx_unlock",
+        "_clock_get_calendar_microtime",
+        "_kauth_cred_get",
+        "_kauth_cred_ismember_gid",
     )
     missing = [s for s in need if s not in syms]
     if missing:
@@ -13335,10 +14427,16 @@ def patch_sysv_shm(fk: FilesetKernel, tbl_va: int, sc_map: dict[int, int], cave_
             "k_mach_make_memory_entry_64": syms["_mach_make_memory_entry_64"],
             "k_mach_vm_map": syms["_mach_vm_map"],
             "k_mach_vm_deallocate": syms["_mach_vm_deallocate"],
+            "k_mach_vm_region": syms["_mach_vm_region"],
             "k_ipc_port_release_send": syms["_ipc_port_release_send"],
-            "k_proc_ucred": syms["_proc_ucred"],
-            "k_proc_find": syms["_proc_find"],
-            "k_proc_rele": syms["_proc_rele"],
+            "k_lck_grp_alloc_init": syms["_lck_grp_alloc_init"],
+            "k_lck_mtx_alloc_init": syms["_lck_mtx_alloc_init"],
+            "k_lck_mtx_free": syms["_lck_mtx_free"],
+            "k_lck_mtx_lock": syms["_lck_mtx_lock"],
+            "k_lck_mtx_unlock": syms["_lck_mtx_unlock"],
+            "k_clock_get_calendar_microtime": syms["_clock_get_calendar_microtime"],
+            "k_kauth_cred_get": syms["_kauth_cred_get"],
+            "k_kauth_cred_ismember_gid": syms["_kauth_cred_ismember_gid"],
         },
         defines={"P_PID_OFF": "0x60u"},
     )
@@ -13359,6 +14457,37 @@ def patch_sysv_shm(fk: FilesetKernel, tbl_va: int, sc_map: dict[int, int], cave_
     _retarget_sysent(fk, tbl_va, 263, shm_syms["cave_shmctl"], 3, 12, "shmctl", rtype=1)
     _retarget_sysent(fk, tbl_va, 264, shm_syms["cave_shmdt"], 1, 4, "shmdt", rtype=1)
     _retarget_sysent(fk, tbl_va, 265, shm_syms["cave_shmget"], 3, 12, "shmget", rtype=1)
+
+
+def patch_named_semaphores_any_team(fk: FilesetKernel, sc_map: dict[int, int]) -> None:
+    """Let programs of different developers use the same named semaphore, as on macOS.
+
+    The iPadOS kernel keeps the semaphores of every team apart (psem_get_teamid), so sem_open() does not find the one
+    that a program of another team, or one without a team, has created.
+    """
+    calls = []
+    for number in (268, 270):  # sem_open, sem_unlink
+        start = sc_map[number]
+        hits = [
+            va
+            for va in range(start, start + 0x100, 4)
+            if fk.read_u32(va) >> 26 == 0x25  # bl   csproc_get_teamid
+            and fk.read_u32(va + 4) & 0xFF00001F == 0xB4000000  # cbz  x0, no team
+            and fk.read_u32(va + 8) & 0xFFFFFFE0 == 0xAA0003E0  # mov  xN, x0
+            and fk.read_u32(va + 12) >> 26 == 0x25  # bl   strlen
+            and fk.read_u32(va + 16) == 0xF1007C1F  # cmp  x0, #31              PSEMTEAMIDLEN
+        ]
+        if len(hits) != 1:
+            raise LookupError(f"Expected 1 use of the team in syscall {number}, found {len(hits)}")
+        calls += hits
+    for name, va in zip(("open", "unlink"), calls):
+        fk.patch_u32(
+            f"xnu.sem_{name}_any_team",
+            va,
+            0xD2800000,  # mov x0, #0
+            expected_insn=fk.read_u32(va),
+            note="Named semaphores are shared by the programs of all teams",
+        )
 
 
 def patch_cs_validation_category_fallback(fk: FilesetKernel) -> None:
@@ -14158,7 +15287,13 @@ def apply_all_kernel_patches(
     single_volume: bool = True,
     restore_ramdisk: bool = False,
     gpu_core_count: int | None = None,
+    donor_kc: str | Path | None = None,
 ) -> FilesetKernel:
+    """Patch the kernelcache `in_kc` for macOS and write it to `out_kc`.
+
+    `donor_kc` is the kernelcache of the board's own iPadOS release if it is not `in_kc`
+    (`kext_donor` in boards.resolve_paths). Drivers that `in_kc` lacks are taken from it.
+    """
     import os
     from . import kcc as _kcc
 
@@ -14166,7 +15301,7 @@ def apply_all_kernel_patches(
     _kcc._CAVE_RECORDER = cave_records
     try:
         return _apply_all_kernel_patches_inner(
-            in_kc, out_kc, cave_src, single_volume, restore_ramdisk, cave_records, gpu_core_count
+            in_kc, out_kc, cave_src, single_volume, restore_ramdisk, cave_records, gpu_core_count, donor_kc
         )
     finally:
         _kcc._CAVE_RECORDER = None
@@ -14180,6 +15315,7 @@ def _apply_all_kernel_patches_inner(
     restore_ramdisk: bool,
     cave_records: list[dict],
     gpu_core_count: int | None = None,
+    donor_kc: str | Path | None = None,
 ) -> FilesetKernel:
     import os
 
@@ -14201,9 +15337,11 @@ def _apply_all_kernel_patches_inner(
     patch_bsd_allow_dyld_sim(fk)
     patch_image4_macos_cryptex_class(fk)
     patch_ppl_allow_map_jit(fk)
+    patch_ppl_second_program_file(fk)
     patch_vm_map_macos_jit(fk)
     patch_ipc_control_port_options_macos(fk)
     patch_ppl_pmap_cs_allow_untrusted(fk)
+    patch_ppl_fork_split_program(fk)
     patch_amfi_launch_constraints(fk)
     patch_amfi_vnode_check_signature(fk)
     patch_amfi_allow_adhoc(fk)
@@ -14222,6 +15360,7 @@ def _apply_all_kernel_patches_inner(
     patch_bsd_arm64e_preview_abi(fk)
     patch_bsd_iopolicy_darwin_bg(fk, sc_map)
     patch_bsd_work_interval_allow(fk, sc_map)
+    patch_timer_tiers(fk)
     patch_task_role_allow(fk)
     patch_gethostuuid_open(fk)
     patch_disable_child_panic_on_crash(fk)
@@ -14231,7 +15370,9 @@ def _apply_all_kernel_patches_inner(
         patch_iokit_iosurface_root_name(fk)
     patch_iosurface_global_lookup(fk)
     patch_iogpu_protected_content(fk)
+    patch_iogpu_background_priority(fk)
     patch_iokit_disable_dext_crash_panic(fk)
+    patch_dext_virtual_devices(fk)
     patch_multitouch_hid_plugin(fk)
     if os.environ.get("MACOSONIPAD_ENABLE_STYLUS", "1") == "1":
         patch_stylus_hid_plugin(fk)
@@ -14251,7 +15392,12 @@ def _apply_all_kernel_patches_inner(
     patch_agx_opengl_bundle(fk, gpu_core_count=gpu_core_count)
     patch_sep_xart_no_timeout(fk)
     patch_m68_buttons_consumer(fk)
-    for patch in (patch_wakeup_calendar_underflow, patch_main_stack_size, patch_persona_adoption):
+    for patch in (
+        patch_wakeup_calendar_underflow,
+        patch_main_stack_size,
+        patch_persona_adoption,
+        patch_endless_socket_waits,
+    ):
         # None of them is needed to boot, so a kernel with different code is left as it is
         try:
             patch(fk)
@@ -14272,6 +15418,8 @@ def _apply_all_kernel_patches_inner(
     if os.environ.get("MACOSONIPAD_NO_HDCP_WAIT", "1") == "1":
         patch_hdcp_and_hpm_no_deadlock(fk)
     patch_lifs_no_vfs_setowner(fk)
+    patch_lifs_xattr_flag(fk)
+    patch_fsevent_unmount_no_wait(fk)
     kextport_env = os.environ.get("MACOSONIPAD_KEXTPORT", "").strip()
     kp_names: list[str] = []
     if kextport_env and kextport_env != "0":
@@ -14337,6 +15485,7 @@ def _apply_all_kernel_patches_inner(
     patch_vm_global_extended_va(fk, va47=va47_enabled)
     patch_bsd_use_kernelmanagerd(fk)
     patch_bsd_desktop_limits(fk)
+    patch_exec_argument_size(fk)
     patch_vm_enable_swap(fk, use_vm_vol=not single_volume)
     if not restore_ramdisk:
         patch_memorystatus_desktop_swap(fk)
@@ -14362,11 +15511,17 @@ def _apply_all_kernel_patches_inner(
     if va47_enabled and os.environ.get("MACOSONIPAD_ROSETTA", "1") == "1":
         patch_rosetta(fk, Path(cave_src).parent)
     patch_ipc_policy_for_task_simulated(fk)
+    if not restore_ramdisk:
+        try:
+            patch_plugin_hosts(fk, Path(cave_src).parent)
+        except LookupError as e:
+            print(f"  WARNING: patch_plugin_hosts skipped: {e}")
     patch_cs_validation_category_fallback(fk)
     if not restore_ramdisk:
         patch_sysv_shm(fk, tbl_va, sc_map, Path(cave_src).parent)
+        patch_named_semaphores_any_team(fk, sc_map)
     if os.environ.get("MACOSONIPAD_S2IDLE", "1") == "1":
-        patch_s2idle_sleep(fk)
+        patch_s2idle_sleep(fk, Path(cave_src).parent)
     if os.environ.get("MACOSONIPAD_DEBUG_EXC") == "1":
         patch_debug_exception_triage(fk)
     hotreload_meta: dict = {"enabled": False}
@@ -14390,8 +15545,10 @@ def _apply_all_kernel_patches_inner(
         from .config import resolve_symmap_path
 
         sym_p = resolve_symmap_path(fk.source_path)
-        kp_res = port_kexts(fk, kp_names, symmap_path=sym_p, verbose=True)
-        kp_ver = verify_kextport(fk, kp_names)
+        if os.environ.get("MACOSONIPAD_SPEAKER_AMPS", "1") != "1":
+            donor_kc = None
+        kp_res = port_kexts(fk, kp_names, symmap_path=sym_p, verbose=True, donor_kc=donor_kc)
+        kp_ver = verify_kextport(fk, kp_res["ported"])
         print(
             f"  kextport: {kp_res['ported']} "
             f"(text_used={kp_res['text_used']:#x}, exec_used={kp_res['exec_used']:#x}, "

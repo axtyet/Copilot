@@ -121,6 +121,25 @@ describe("background task persistence", () => {
     expect(await prisma.backgroundTaskRun.count({ where: { id: created.id, status: "running" } })).toBe(1);
   });
 
+  it.each([true, false])("resolves overlapping monitor task titles once (details=%s)", async (includeDetails) => {
+    await ensureDefaultIngestionSchedule();
+    const task = await enqueueTaskRun({
+      kind: "item_reanalyze", triggerType: "admin_action", label: "分析", entityId: "shared",
+    });
+    const titles = vi.spyOn(prisma.item, "findMany").mockResolvedValueOnce([
+      { id: "shared", originalTitle: "Title", translatedTitle: "标题" },
+    ] as Awaited<ReturnType<typeof prisma.item.findMany>>);
+    try {
+      const snapshot = await getBackgroundTaskMonitorSnapshot(new Date(), { includeDetails });
+      expect(titles).toHaveBeenCalledTimes(1);
+      for (const list of [snapshot.runningTasks, snapshot.recentTasks]) {
+        expect(list).toMatchObject([{ id: task.id, entityTitle: "标题" }]);
+      }
+    } finally {
+      titles.mockRestore();
+    }
+  });
+
   it("lists the newest tasks first", async () => {
     await enqueueTaskRun({
       kind: "ingestion",
@@ -141,6 +160,7 @@ describe("background task persistence", () => {
   });
 
   it("paginates task monitor runs with a stable order when tasks share a createdAt timestamp", async () => {
+    await ensureDefaultIngestionSchedule();
     const createdAt = new Date("2026-04-12T00:00:00.000Z");
 
     await prisma.backgroundTaskRun.createMany({
@@ -185,6 +205,7 @@ describe("background task persistence", () => {
   });
 
   it("orders task monitor runs by startedAt and falls back to createdAt for queued tasks", async () => {
+    await ensureDefaultIngestionSchedule();
     await prisma.backgroundTaskRun.createMany({
       data: [
         {
@@ -230,6 +251,7 @@ describe("background task persistence", () => {
   });
 
   it("pushes filtering, ordering and physical pagination down to SQLite with bound parameters", async () => {
+    await ensureDefaultIngestionSchedule();
     await prisma.backgroundTaskRun.createMany({
       data: [
         {
@@ -307,6 +329,7 @@ describe("background task persistence", () => {
   });
 
   it("returns an empty page with the total intact when requesting past the last page", async () => {
+    await ensureDefaultIngestionSchedule();
     const createdAt = new Date("2026-04-12T00:00:00.000Z");
     await prisma.backgroundTaskRun.createMany({
       data: Array.from({ length: 3 }, (_, index) => ({
@@ -341,6 +364,7 @@ describe("background task persistence", () => {
   });
 
   it("walks every page without duplicates or gaps across mixed statuses and tied timestamps", async () => {
+    await ensureDefaultIngestionSchedule();
     await prisma.backgroundTaskRun.createMany({
       data: [
         {
@@ -443,6 +467,7 @@ describe("background task persistence", () => {
   });
 
   it("keeps multi-megabyte checkpoint payloads out of the list query and loads them on demand", async () => {
+    await ensureDefaultIngestionSchedule();
     const blob = "x".repeat(1_500_000);
     const taskTimelineJson = JSON.stringify([
       {
@@ -516,6 +541,7 @@ describe("background task persistence", () => {
   });
 
   it("caps the running collection in SQL for every snapshot mode and keeps truncated tasks reachable by id", async () => {
+    await ensureDefaultIngestionSchedule();
     const base = new Date("2026-04-12T00:00:00.000Z");
     // 210 条积压 queued 超过运行集合上限；最新 200 条应返回，最老任务被截断但不丢失。
     await prisma.backgroundTaskRun.createMany({
@@ -1203,6 +1229,7 @@ describe("background task persistence", () => {
   });
 
   it("round-trips a validated daily report pipeline checkpoint", async () => {
+    await ensureDefaultIngestionSchedule();
     const taskRun = await prisma.backgroundTaskRun.create({
       data: {
         kind: "daily_report_generate",

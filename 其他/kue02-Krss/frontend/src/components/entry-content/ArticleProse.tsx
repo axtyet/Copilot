@@ -57,6 +57,8 @@ interface ArticleProseProps {
    * 缺省（undefined）时不包 Provider，继承外层 `EntryVideoContext`；显式传 null 才覆盖为空。
    */
   host?: EntryVideoHost | null;
+  /** issue #31：正文为空时给一个直达「查看原文网站」的入口（原文模式 RSS 没给正文时用） */
+  onOpenOriginalSite?: () => void;
 }
 
 export function ArticleProse({
@@ -68,6 +70,7 @@ export function ArticleProse({
   fitImages = false,
   bodyRef,
   host,
+  onOpenOriginalSite,
 }: ArticleProseProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -159,7 +162,16 @@ export function ArticleProse({
     <ArticleVideo src={entryDirectVideoSrc} />
   ) : (
     <div className="rounded-lg border border-dashed border-border p-8 text-center text-muted-foreground">
-      {t("entry.no_content")}
+      <p>{t("entry.no_content")}</p>
+      {onOpenOriginalSite && (
+        <button
+          type="button"
+          onClick={onOpenOriginalSite}
+          className="mt-3 inline-flex cursor-pointer items-center gap-1 rounded-full border border-border px-3 py-1 text-xs text-foreground transition-colors duration-200 hover:bg-item-hover"
+        >
+          {t("entry.original_site")}
+        </button>
+      )}
     </div>
   );
 

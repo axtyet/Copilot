@@ -7,7 +7,8 @@ import {
   moveFeedToFolder,
   refreshFeeds,
 } from "@/api";
-import { showToast } from "@/stores/toast-store";
+import { showToast, showKeyedToast } from "@/stores/toast-store";
+import { REFRESH_TOAST_KEY } from "@/stores/refresh-report-store";
 import {
   useDeleteFeed,
   useFeeds,
@@ -112,7 +113,7 @@ export function useFeedMenuActions(): Required<FeedMenuActions> & {
         queryClient.invalidateQueries({ queryKey: ["feeds"] });
         // 12-10：立刻拉一次刷新状态，中栏进度条与结果弹框不用等下一轮轮询
         queryClient.invalidateQueries({ queryKey: ["refreshStatus"] });
-        showToast(t("entry.refreshing_n_feeds", { count: 1 }));
+        showKeyedToast(REFRESH_TOAST_KEY, t("entry.refreshing_n_feeds", { count: 1 }));
       } catch (err) {
         if (isRefreshInProgress(err)) {
           showToast(t("feeds.refresh_in_progress"));

@@ -62,8 +62,10 @@ export function PluginPanel({ surface, entry, feed }: PluginPanelProps) {
           data-slot="entry.video.comments"
           className="mt-6 rounded-xl border border-border/60 bg-card/50 p-4"
         >
-          {/* 标题由插件面板自己渲染（如「评论 · 242,569」），宿主不再重复画一层 */}
-          <div className="h-[70vh] max-h-[640px] min-h-[360px] w-full overflow-hidden rounded-lg sm:h-[480px] sm:max-h-none sm:min-h-0">
+          {/* 标题由插件面板自己渲染（如「评论 · 242,569」），宿主不再重复画一层。
+              旧 iframe 兼容通道：不再锁固定高度 / 内部滚动，宿主容器随内容自然撑开；
+              仅给一个最小兜底高度防止沙箱页塌成一条（未升级插件仍在沙箱内自绘滚动）。 */}
+          <div className="min-h-[360px] w-full rounded-lg sm:min-h-[420px]">
             <SandboxFrame
               pluginId={contribution.plugin}
               page={spec.page ?? ""}
@@ -72,7 +74,7 @@ export function PluginPanel({ surface, entry, feed }: PluginPanelProps) {
               entry={entry}
               feed={feed}
               locale={i18n.language}
-              className="h-full w-full"
+              className="h-full w-full min-h-[360px] border-0 sm:min-h-[420px]"
             />
           </div>
         </section>

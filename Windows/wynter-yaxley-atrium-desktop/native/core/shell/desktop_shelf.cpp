@@ -171,8 +171,7 @@ DesktopShelf::DesktopShelf(HWND notify, UINT msg, std::vector<std::wstring> dirs
     : notify_(notify),
       msg_(msg),
       dirs_(std::move(dirs)),
-      wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr)),
-      thread_([this] { Run(); })
+      wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr))
 {
 }
 
@@ -190,17 +189,23 @@ DesktopShelf::~DesktopShelf()
         CloseHandle(wake_);
 }
 
-void DesktopShelf::SetActive(bool on, int px)
+void DesktopShelf::SetActivity(Activity activity, int px)
 {
     {
         std::lock_guard g(mu_);
-        if (active_ == on && px_ == px)
+        if (activity_ == activity && (activity != Activity::Active || px_ == px))
             return;
-        active_ = on;
-        if (px_ != px) {
-            px_ = px;
-            items_.clear(); // the icons again, at the new size
+        activity_ = activity;
+        if (activity == Activity::Unused || (activity == Activity::Active && px_ != px)) {
+            items_.clear();
             read_ = false;
+        }
+        if (activity == Activity::Active)
+            px_ = px;
+        if (!thread_.joinable()) {
+            if (activity == Activity::Active && wake_)
+                thread_ = std::thread([this] { Run(); });
+            return;
         }
     }
     if (wake_)
@@ -241,6 +246,8 @@ void DesktopShelf::ReadIcons(std::vector<ShelfItem>& now, int px, std::map<std::
             it.icon = found->second;
     {
         std::lock_guard g(mu_);
+        if (stop_ || activity_ == Activity::Unused || px_ != px)
+            return;
         items_ = now; // the names first: the widget lays itself out
         read_ = true;
     }
@@ -261,7 +268,7 @@ void DesktopShelf::ReadIcons(std::vector<ShelfItem>& now, int px, std::map<std::
             kept[key(it)] = it.icon;
         {
             std::lock_guard g(mu_);
-            if (stop_ || px_ != px)
+            if (stop_ || activity_ == Activity::Unused || px_ != px)
                 return;
             if (i < items_.size() && items_[i].path == it.path)
                 items_[i].icon = it.icon;
@@ -282,8 +289,6 @@ void DesktopShelf::ReadIcons(std::vector<ShelfItem>& now, int px, std::map<std::
 
 void DesktopShelf::Run()
 {
-    if (!wake_)
-        return;
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     const std::vector<std::wstring> dirs =
         dirs_.empty() ? std::vector<std::wstring>{KnownFolder(FOLDERID_Desktop), KnownFolder(FOLDERID_PublicDesktop)} : dirs_;
@@ -292,18 +297,20 @@ void DesktopShelf::Run()
     constexpr DWORD kFilter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
     for (;;) {
         int px = 0;
-        bool active = false;
+        Activity activity;
         std::vector<ShelfPin> pins;
         {
             std::lock_guard lock(mu_);
             if (stop_)
                 break;
-            active = active_;
+            activity = activity_;
             px = px_;
             pins = pins_;
             pinsChanged_ = false;
         }
-        if (!active) {
+        if (activity == Activity::Unused)
+            icons.clear();
+        if (activity != Activity::Active) {
             std::ranges::for_each(watches, FindCloseChangeNotification);
             watches.clear();
             if (WaitAndPumpSta(1, &wake_, INFINITE) == WAIT_FAILED)
@@ -328,7 +335,7 @@ void DesktopShelf::Run()
             std::lock_guard g(mu_);
             if (stop_)
                 break;
-            if (!active_ || pinsChanged_)
+            if (activity_ != Activity::Active || pinsChanged_)
                 continue;
         }
         std::vector<HANDLE> waits{wake_};

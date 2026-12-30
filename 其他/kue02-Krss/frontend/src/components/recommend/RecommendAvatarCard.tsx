@@ -1,8 +1,7 @@
-import { forwardRef, memo, useState, type ReactNode } from "react";
+import { forwardRef, memo, type ReactNode } from "react";
 import { Ripple } from "m3-ripple";
 import { cn } from "@/lib/utils";
-import { apiUrl } from "@/lib/server-url";
-import { FeedIcon } from "@/components/ui/feed-icon";
+import { FeedIconBadges } from "@/components/feed/FeedIconBadges";
 import { useEntrySourceJump } from "@/components/entry-list/entry-source-jump";
 import {
   UnreadIndicator,
@@ -109,39 +108,24 @@ export const RecommendAvatarCard = memo(
       ref,
     ) {
   const unreadStyle = useUISettingKey("unreadStyle");
-  const [iconError, setIconError] = useState(false);
   const { sourceProps } = useEntrySourceJump(feed, onSelectFeedFromEntry);
-  const iconPath = feed?.iconPath;
-  const showIcon = Boolean(iconPath) && !iconError;
 
   const avatarNode = (
     <UnreadIndicator unread={isUnread} count={feedUnreadCount}>
-      {showIcon ? (
-        <img
-          src={apiUrl(`/icons/${iconPath}`)}
-          alt=""
-          width={RECOMMEND_AVATAR_ICON_SIZE}
-          height={RECOMMEND_AVATAR_ICON_SIZE}
-          loading="lazy"
-          decoding="async"
-          {...sourceProps}
-          className={cn(
-            "size-5 shrink-0 rounded-[var(--ui-icon-radius,3px)] object-contain",
-            sourceProps?.className,
-          )}
-          onError={() => setIconError(true)}
-        />
-      ) : (
-        <span
-          {...sourceProps}
-          className={cn(
-            "flex size-5 shrink-0 items-center justify-center",
-            sourceProps?.className,
-          )}
-        >
-          <FeedIcon className="size-5 text-muted-foreground/50" />
-        </span>
-      )}
+      <FeedIconBadges
+        feed={feed}
+        placement="entry"
+        size={RECOMMEND_AVATAR_ICON_SIZE}
+        contentType={feed?.type ?? "article"}
+        showViewBadge={showContentTypeBadge}
+        avatarTitle={sourceProps?.title}
+        onAvatarClick={
+          feed && onSelectFeedFromEntry
+            ? () => onSelectFeedFromEntry(feed.id)
+            : undefined
+        }
+        className={sourceProps?.className}
+      />
     </UnreadIndicator>
   );
   const { className: rootClassName, ...rootRest } = rootProps ?? {};

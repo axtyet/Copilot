@@ -32,8 +32,16 @@ import { openFilterEditorForFolder } from "@/stores/filter-editor-store";
 import type { FilterRule } from "@/types/filters";
 import { contentTypeMeta } from "@/lib/content-type-meta";
 import { ContentTypeBadge } from "@/components/ui/content-type-badge";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { useFeedBadgeViewInStack } from "@/hooks/useFeedBadgeViewInStack";
 import type { ContentType, Folder } from "@/types/api";
 import { useSidebarDndOptional } from "./sidebar-dnd";
+import { PluginSlot } from "@/plugins/PluginSlot";
 
 /** 12-19：文件夹右键「更改类型」子菜单的图标 —— 与中栏切换器/订阅右键共用同一份 `contentTypeMeta`（11-6 抽的） */
 function ContentTypeIcon({ type }: { type: ContentType }) {
@@ -115,6 +123,12 @@ export function FeedCategory({
   const [open, , toggle] = useCategoryState(stateKey ?? name, defaultOpen);
   const triggerRef = useRef<HTMLDivElement>(null);
   const dnd = useSidebarDndOptional();
+  // 推荐视图文件夹行没有头像：视图角标收进 16px 图标 chip；关闭角标 / 仅条目 / 隐藏视图徽标时保留文字药丸
+  const viewBadgeInStack = useFeedBadgeViewInStack(
+    undefined,
+    "sidebar",
+    showTypeBadge && Boolean(contentType),
+  );
 
   /** 「移动到文件夹」候选：同类型文件夹里，排除自己与自己的所有后代（否则会成环） */
   const moveTargets = (() => {
@@ -220,9 +234,39 @@ export function FeedCategory({
             {(showTypeBadge ||
               (unreadCount !== undefined && unreadCount > 0)) && (
               <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                {showTypeBadge && contentType && (
+                {showTypeBadge && contentType && !viewBadgeInStack && (
                   <ContentTypeBadge type={contentType} />
                 )}
+                {showTypeBadge && contentType && viewBadgeInStack && (() => {
+                  const meta = contentTypeMeta[contentType];
+                  const Icon = meta.icon;
+                  const label = t(meta.labelKey);
+                  const tooltip = t("feeds.feed_badge_view_tooltip", { name: label });
+                  return (
+                    <TooltipProvider key="folder-view-chip" delayDuration={300} disableHoverableContent>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span
+                            data-slot="folder-view-chip"
+                            data-content-type-badge={contentType}
+                            role="img"
+                            aria-label={tooltip}
+                            aria-description={t("feeds.feed_badge_view_hint")}
+                            className="flex size-4 shrink-0 items-center justify-center rounded-full bg-secondary/70 text-muted-foreground"
+                          >
+                            <Icon className="size-2.5" />
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent className="z-[100003] max-w-64 rounded-xl px-3 py-2 text-left">
+                          <div className="text-xs font-medium">{tooltip}</div>
+                          <div className="mt-0.5 text-[11px] text-muted-foreground">
+                            {t("feeds.feed_badge_view_hint")}
+                          </div>
+                        </TooltipContent>
+                      </Tooltip>
+                    </TooltipProvider>
+                  );
+                })()}
                 {unreadCount !== undefined && unreadCount > 0 && (
                   <span className="shrink-0 text-[0.7rem] font-medium tabular-nums text-muted-foreground">
                     {unreadCount}
@@ -317,6 +361,12 @@ export function FeedCategory({
               </ContextMenuSubContent>
             </ContextMenuSub>
           )}
+          {/* 插件贡献项：挂在删除组之上；宿主不再内置分享入口 */}
+          <PluginSlot
+            surface="folder.contextmenu"
+            variant="menu"
+            selection={{ folderId }}
+          />
           {onDelete && (
             <>
               {/* 删除是破坏性操作：单独一组，避免误点 */}

@@ -23,6 +23,8 @@ export '../../../domain/video_continuation.dart';
 import '../../../domain/playback_network.dart';
 import '../../../domain/playback_progress_reporting.dart';
 import 'shortcut_settings.dart';
+import 'home_tab_order.dart';
+export 'home_tab_order.dart';
 import 'app_update.dart' show normalizeUpdateMirror;
 import '../../../domain/content_filter.dart';
 import '../../../domain/recommendation_settings.dart';
@@ -134,7 +136,11 @@ enum SponsorBlockMode { disabled, manual, automatic }
 
 enum PlaybackBackendPreference { mediaKit }
 
-enum AndroidVideoOutputPreference { renderedTexture, directTexture }
+enum AndroidVideoOutputPreference {
+  renderedTexture,
+  directTexture,
+  layeredSurface,
+}
 
 enum WindowsHdrSwitch {
   off,
@@ -161,6 +167,9 @@ final class AppSettings {
   static const defaultPlaybackTabLimit = 16;
   static const maxPlaybackTabLimit = 64;
   static const defaultFeaturedOverlayBackgroundOpacity = 54.0;
+  static const defaultAndroidVideoOutput =
+      AndroidVideoOutputPreference.layeredSurface;
+  static const defaultNativeVideoLayer = true;
 
   static const defaultPlaybackCache = (
     videoForwardMiB: defaultForwardCacheMiB,
@@ -187,7 +196,8 @@ final class AppSettings {
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
     this.navigationBarMode = NavigationBarMode.automatic,
-    this.showFeaturedNavigation = true,
+    Set<HomeTab> hiddenHomeTabs = const {},
+    this.homeTabOrder = const HomeTabOrder(),
     this.showSidebarInPlaybackTabs = false,
     this.fullTextTooltips = true,
     this.sidebarStyle = defaultSidebarStyle,
@@ -261,7 +271,8 @@ final class AppSettings {
     this.videoDecoding = VideoDecodingPreference.automatic,
     this.windowsHdrSwitch = WindowsHdrSwitch.off,
     this.playbackBackend = PlaybackBackendPreference.mediaKit,
-    this.androidVideoOutput = AndroidVideoOutputPreference.renderedTexture,
+    this.androidVideoOutput = defaultAndroidVideoOutput,
+    this.nativeVideoLayer = defaultNativeVideoLayer,
     this.androidAudioOutput = defaultAndroidAudioOutput,
     this.playbackCache = defaultPlaybackCache,
     this.defaultPlaybackRate = 1.0,
@@ -298,7 +309,10 @@ final class AppSettings {
     this.sponsorBlockServerUrl = '',
     this.sponsorBlockBottomPadding = 120.0,
     List<String> sponsorBlockCategories = supportedSponsorCategories,
-  }) : playbackMode =
+  }) : hiddenHomeTabs = Set.unmodifiable(
+         hiddenHomeTabs.where(HomeTab.optional.contains),
+       ),
+       playbackMode =
            playbackMode ??
            (continuousPlayback == true || continuousRelatedPlayback
                ? PlaybackMode.continuous
@@ -334,7 +348,7 @@ final class AppSettings {
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
     this.navigationBarMode = NavigationBarMode.automatic,
-    this.showFeaturedNavigation = true,
+    this.homeTabOrder = const HomeTabOrder(),
     this.showSidebarInPlaybackTabs = false,
     this.fullTextTooltips = true,
     this.sidebarStyle = defaultSidebarStyle,
@@ -409,7 +423,8 @@ final class AppSettings {
        videoDecoding = VideoDecodingPreference.automatic,
        windowsHdrSwitch = WindowsHdrSwitch.off,
        playbackBackend = PlaybackBackendPreference.mediaKit,
-       androidVideoOutput = AndroidVideoOutputPreference.renderedTexture,
+       androidVideoOutput = defaultAndroidVideoOutput,
+       nativeVideoLayer = defaultNativeVideoLayer,
        androidAudioOutput = defaultAndroidAudioOutput,
        playbackCache = defaultPlaybackCache,
        defaultPlaybackRate = 1.0,
@@ -444,6 +459,7 @@ final class AppSettings {
        sponsorBlockServerUrl = '',
        autoSkipPgcIntroOutro = false,
        sponsorBlockBottomPadding = 120.0,
+       hiddenHomeTabs = const {},
        _danmakuBlockedWords = const [],
        _sponsorBlockCategories = supportedSponsorCategories;
 
@@ -464,7 +480,8 @@ final class AppSettings {
   final bool closeTabOnRightClick;
   final bool closeTabOnDoubleClick;
   final NavigationBarMode navigationBarMode;
-  final bool showFeaturedNavigation;
+  final Set<HomeTab> hiddenHomeTabs;
+  final HomeTabOrder homeTabOrder;
   final bool showSidebarInPlaybackTabs;
   final bool fullTextTooltips;
   final SidebarStyle sidebarStyle;
@@ -575,6 +592,7 @@ final class AppSettings {
   final PlaybackBackendPreference playbackBackend;
 
   final AndroidVideoOutputPreference androidVideoOutput;
+  final bool nativeVideoLayer;
   final AndroidAudioOutput androidAudioOutput;
   final PlaybackCacheSettings playbackCache;
 
@@ -639,6 +657,12 @@ final class AppSettings {
   final List<String> _sponsorBlockCategories;
   List<String> get sponsorBlockCategories => _sponsorBlockCategories;
 
+  AppSettings withHomeTabVisible(HomeTab tab, bool visible) => copyWith(
+    hiddenHomeTabs: visible
+        ? hiddenHomeTabs.difference({tab})
+        : {...hiddenHomeTabs, tab},
+  );
+
   AppSettings copyWith({
     RecommendationSettings? recommendations,
     ContentFilter? commentFilter,
@@ -658,7 +682,8 @@ final class AppSettings {
     bool? closeTabOnRightClick,
     bool? closeTabOnDoubleClick,
     NavigationBarMode? navigationBarMode,
-    bool? showFeaturedNavigation,
+    Set<HomeTab>? hiddenHomeTabs,
+    HomeTabOrder? homeTabOrder,
     bool? showSidebarInPlaybackTabs,
     bool? fullTextTooltips,
     SidebarStyle? sidebarStyle,
@@ -730,6 +755,7 @@ final class AppSettings {
     WindowsHdrSwitch? windowsHdrSwitch,
     PlaybackBackendPreference? playbackBackend,
     AndroidVideoOutputPreference? androidVideoOutput,
+    bool? nativeVideoLayer,
     AndroidAudioOutput? androidAudioOutput,
     PlaybackCacheSettings? playbackCache,
     double? defaultPlaybackRate,
@@ -786,8 +812,8 @@ final class AppSettings {
     closeTabOnRightClick: closeTabOnRightClick ?? this.closeTabOnRightClick,
     closeTabOnDoubleClick: closeTabOnDoubleClick ?? this.closeTabOnDoubleClick,
     navigationBarMode: navigationBarMode ?? this.navigationBarMode,
-    showFeaturedNavigation:
-        showFeaturedNavigation ?? this.showFeaturedNavigation,
+    hiddenHomeTabs: hiddenHomeTabs ?? this.hiddenHomeTabs,
+    homeTabOrder: homeTabOrder ?? this.homeTabOrder,
     showSidebarInPlaybackTabs:
         showSidebarInPlaybackTabs ?? this.showSidebarInPlaybackTabs,
     fullTextTooltips: fullTextTooltips ?? this.fullTextTooltips,
@@ -898,6 +924,7 @@ final class AppSettings {
     windowsHdrSwitch: windowsHdrSwitch ?? this.windowsHdrSwitch,
     playbackBackend: playbackBackend ?? this.playbackBackend,
     androidVideoOutput: androidVideoOutput ?? this.androidVideoOutput,
+    nativeVideoLayer: nativeVideoLayer ?? this.nativeVideoLayer,
     androidAudioOutput: androidAudioOutput ?? this.androidAudioOutput,
     playbackCache: playbackCache ?? this.playbackCache,
     defaultPlaybackRate: defaultPlaybackRate ?? this.defaultPlaybackRate,

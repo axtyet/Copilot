@@ -90,10 +90,24 @@ test('platform builds overlap root tests while the required quality gate still w
   const needs = (job) => new RegExp(`^  ${job}:\\r?\\n[\\s\\S]*?^    needs: \\[([^\\]]+)\\]`, 'm')
     .exec(workflow)?.[1].split(',').map((name) => name.trim());
   assert.deepEqual(needs('build'), ['prepare', 'lint', 'package-tests', 'native-mux']);
+  assert.match(workflow, /^  build:\r?\n(?:    .+\r?\n){2}    if: needs\.prepare\.outputs\.run-ci == 'true'\r?$/m);
   assert.ok(needs('check').includes('root-tests'));
   assert.ok(needs('check').includes('native-mux'));
   const mux = readFileSync('.github/actions/restore-mux/action.yml', 'utf8');
   assert.doesNotMatch(mux, /restore-keys:/);
+});
+
+test('only Windows downloads the pinned SDK before packaging, without a shared SDK job', () => {
+  const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
+  assert.doesNotMatch(workflow, /windows-sdk:|windows-layered\.yml/);
+  const step = /- name: Download and verify the pinned Windows video SDK([\s\S]*?)- name: Build and package preview/.exec(workflow)?.[1];
+  assert.ok(step);
+  assert.match(step, /if: startsWith\(matrix.target, 'windows-'\)/);
+  assert.match(step, /BUILD_TARGET: \$\{\{ matrix.target \}\}/);
+  assert.match(step, /prepare-windows-layered-sdk\.ps1 -Target \$env:BUILD_TARGET/);
+  assert.match(step, /BILISAIL_WINDOWS_LAYERED_SDK=\$\(\$sdk.Path\)/);
+  assert.match(step, /BILISAIL_WINDOWS_LAYERED_SHA256=\$\(\$sdk.Sha256\)/);
+  assert.doesNotMatch(step, /continue-on-error/);
 });
 
 test('Windows compiler installation follows validated mux restore and skips warm builds', () => {

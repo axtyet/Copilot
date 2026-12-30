@@ -37,6 +37,30 @@ describe("classifyAreaResult（area 宿主的结果分派）", () => {
     expect(outcome.type === "modal" && outcome.spec.title).toBe("详情");
   });
 
+  it("pageModal：payload 是 PageModalSpec；非法 page 路径 = invalid", () => {
+    const outcome = classifyAreaResult({
+      kind: "pageModal",
+      payload: {
+        title: "分享文件夹",
+        page: "dialog.html",
+        size: "md",
+        context: { targetType: "folder", targetId: 12 },
+      },
+    });
+    expect(outcome).toEqual({
+      type: "pageModal",
+      spec: {
+        title: "分享文件夹",
+        page: "dialog.html",
+        size: "md",
+        context: { targetType: "folder", targetId: 12 },
+      },
+    });
+    expect(
+      classifyAreaResult({ kind: "pageModal", payload: { title: "x", page: "../x.html" } }),
+    ).toEqual({ type: "invalid", kind: "pageModal" });
+  });
+
   it("data：payload 是 DataPayload", () => {
     const outcome = classifyAreaResult({
       kind: "data",

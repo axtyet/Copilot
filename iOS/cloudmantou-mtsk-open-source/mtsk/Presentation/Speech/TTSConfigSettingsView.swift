@@ -481,7 +481,10 @@ struct TTSConfigSettingsView: View {
                         // 选中项打勾，选中后执行对应 action 并落盘 sourceVariables。
                         Picker("音色", selection: Binding(
                             get: {
-                                HTTPTTSProvider(profile: store.activeProfile).selectedLoginUIVoiceID()
+                                HTTPTTSProvider(
+                                    profile: store.activeProfile,
+                                    environment: container.environment
+                                ).selectedLoginUIVoiceID()
                                     ?? options.first?.id ?? ""
                             },
                             set: { selectLoginUIVoice($0) }
@@ -931,9 +934,10 @@ struct TTSConfigSettingsView: View {
     /// loginUi 预设音色（如 MiMo 的 p1()/p2()）选中后执行对应 action 并落盘。
     private func selectLoginUIVoice(_ voiceID: String) {
         let profile = store.activeProfile
+        let environment = container.environment
         Task { @MainActor in
             do {
-                let provider = HTTPTTSProvider(profile: profile)
+                let provider = HTTPTTSProvider(profile: profile, environment: environment)
                 let label = try await provider.selectLoginUIVoiceSerialized(voiceID) ?? voiceID
                 var updated = store.profiles.first(where: { $0.id == profile.id }) ?? profile
                 guard updated.voice != label else { return }

@@ -121,7 +121,6 @@ struct mtskApp: App {
         if let widgets {
             container.localBookLibrary.onReadingChange = { [weak widgets] in widgets?.refresh() }
             widgets.configure(container, fileURL: ReadingWidgetSnapshot.fileURL)
-            if #available(iOS 16.1, *) { ListeningActivityController.shared.start() }
         }
         if !isUITesting {
             WebDAVBackgroundSyncScheduler.shared.register(container: container)

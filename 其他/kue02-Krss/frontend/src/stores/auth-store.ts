@@ -14,7 +14,42 @@ import {
 import { isNetworkError } from "@/lib/errors";
 import { queryClient } from "@/lib/queryClient";
 import { clearSnapshot } from "@/lib/query-persist";
+import {
+  LS_KEYS,
+  readLocalValue,
+  removeLocalValue,
+  writeLocalValue,
+} from "@/lib/settings-storage";
 import i18n from "@/i18n";
+
+// 离线首屏兜底：本地缓存最近一次已登录用户信息（仅用于断网时渲染主界面，
+// 接口仍靠 token；恢复联网后任何 401 照常走 handleUnauthorized）。
+function readCachedUser(): AuthUser | null {
+  const raw = readLocalValue(LS_KEYS.authUser);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AuthUser> | null;
+    if (!parsed || typeof parsed.username !== "string" || !parsed.username) {
+      return null;
+    }
+    return {
+      username: parsed.username,
+      nickname: typeof parsed.nickname === "string" ? parsed.nickname : parsed.username,
+      email: typeof parsed.email === "string" ? parsed.email : "",
+      avatarUrl: typeof parsed.avatarUrl === "string" ? parsed.avatarUrl : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUser(user: AuthUser): void {
+  writeLocalValue(LS_KEYS.authUser, JSON.stringify(user));
+}
+
+function clearCachedUser(): void {
+  removeLocalValue(LS_KEYS.authUser);
+}
 
 export type AuthState =
   | "loading"
@@ -60,12 +95,23 @@ export const useAuthStore = create<AuthStore>((set, get) => {
     shouldRedirectToRoot: false,
 
     initialize: async () => {
+      const cachedUser = readCachedUser();
+      const fallbackOffline = () => {
+        // 断网 + 本地有 token 与上次用户信息：按已登录渲染主界面，
+        // 列表/正文走 Service Worker 缓存（离线阅读）；不缓存任何认证响应。
+        if (getAuthToken() && cachedUser) {
+          set({ state: "authenticated", user: cachedUser });
+          return true;
+        }
+        return false;
+      };
       try {
         // Check if user exists in backend
         const { exists } = await checkAuthStatus();
 
         if (!exists) {
           // No user registered, show register page
+          clearCachedUser();
           set({ state: "no-user", user: null });
           return;
         }
@@ -73,6 +119,7 @@ export const useAuthStore = create<AuthStore>((set, get) => {
         // User exists, check if we have a valid token
         const token = getAuthToken();
         if (!token) {
+          clearCachedUser();
           set({ state: "unauthenticated", user: null });
           return;
         }
@@ -80,17 +127,22 @@ export const useAuthStore = create<AuthStore>((set, get) => {
         // Try to get current user with existing token
         try {
           const user = await getCurrentUser();
+          writeCachedUser(user);
           set({ state: "authenticated", user });
         } catch (innerErr) {
           if (isNetworkError(innerErr)) {
-            set({ state: "network-error", user: null });
+            if (!fallbackOffline()) {
+              set({ state: "network-error", user: null });
+            }
             return;
           }
           get().handleUnauthorized();
         }
       } catch (err) {
         if (isNetworkError(err)) {
-          set({ state: "network-error", user: null });
+          if (!fallbackOffline()) {
+            set({ state: "network-error", user: null });
+          }
           return;
         }
         console.error("Failed to initialize auth:", err);
@@ -103,6 +155,7 @@ export const useAuthStore = create<AuthStore>((set, get) => {
       try {
         const response = await apiLogin(identifier, password);
         setAuthToken(response.token);
+        writeCachedUser(response.user);
         set({ state: "authenticated", user: response.user });
       } catch (err) {
         const message = isNetworkError(err)
@@ -125,6 +178,7 @@ export const useAuthStore = create<AuthStore>((set, get) => {
       try {
         const response = await apiRegister(username, nickname, email, password);
         setAuthToken(response.token);
+        writeCachedUser(response.user);
         set({ state: "authenticated", user: response.user });
       } catch (err) {
         const message = isNetworkError(err)
@@ -148,6 +202,7 @@ export const useAuthStore = create<AuthStore>((set, get) => {
       queryClient.clear();
       await clearSnapshot();
       clearAuthToken();
+      clearCachedUser();
       set({ state: "unauthenticated", user: null, shouldRedirectToRoot: true });
     },
 
@@ -155,6 +210,7 @@ export const useAuthStore = create<AuthStore>((set, get) => {
       queryClient.clear();
       void clearSnapshot();
       clearAuthToken();
+      clearCachedUser();
       set({
         state: "unauthenticated",
         user: null,
@@ -176,6 +232,7 @@ export const useAuthStore = create<AuthStore>((set, get) => {
     },
 
     setUser: (user: AuthUser) => {
+      writeCachedUser(user);
       set({ user });
     },
   };

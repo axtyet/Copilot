@@ -5,12 +5,14 @@
 #include "shell/process_integrity.h"
 #include "shell/task_window.h"
 #include "render/window_capture.h"
+#include "ui/snapshot_rows.h"
 #include "win32_path.h"
 
 #include <dwmapi.h>
 #include <roapi.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -434,12 +436,32 @@ WindowPicture Smaller(const WindowPicture& picture, int largeMax)
         return picture;
     const float g = float(largeMax) / float(std::max(picture.width, picture.height));
     const int w = std::max(1, int(std::lround(picture.width * g))), h = std::max(1, int(std::lround(picture.height * g)));
-    const int stride = picture.image.width * 4;
-    const uint8_t* src = picture.image.Data() + size_t(kPicturePad) * stride + size_t(kPicturePad) * 4;
+    const IconImage image = picture.rows ? picture.rows->Expand() : picture.image;
+    const int stride = image.width * 4;
+    const uint8_t* src = image.Data() + size_t(kPicturePad) * stride + size_t(kPicturePad) * 4;
     WindowPicture out = BuildWindowPictureFromBgra(src, picture.width, picture.height, stride, w, h, picture.corner * g, false);
     out.corner = picture.corner * g;
     return out;
 }
+
+namespace {
+WindowPicture CompactPicture(const WindowPicture& picture, int largeMax)
+{
+    WindowPicture out;
+    try {
+        out = Smaller(picture, largeMax);
+        if (out.ok && !out.rows && out.image.ByteSize() >= 1024 * 1024) {
+            out.rows = SnapshotRows::Pack(out.image);
+            if (out.rows)
+                out.image = {};
+        }
+        return out;
+    } catch (const std::bad_alloc&) {
+        // Keep a completed resize if only the optional packing failed.
+        return out;
+    }
+}
+} // namespace
 
 WindowPicture PlaceholderPicture(const IconImage& icon, int width, int height, bool dark)
 {
@@ -574,7 +596,14 @@ void WindowSnapshots::Worker()
         bool isCapture = false;
         {
             std::unique_lock lk(lock_);
-            cv_.wait(lk, [this] { return stop_ || !queue_.empty() || !shrinkQueue_.empty(); });
+            const auto ready = [this] { return stop_ || !queue_.empty() || !shrinkQueue_.empty(); };
+            if (!capturer.HasStaging()) {
+                cv_.wait(lk, ready);
+            } else if (!cv_.wait_for(lk, std::chrono::seconds(15), ready)) {
+                lk.unlock(); // Trim can take time. Do not block UI submissions.
+                capturer.ReleaseIdleStaging();
+                continue;
+            }
             if (stop_)
                 break;
             if (!queue_.empty()) {
@@ -601,7 +630,7 @@ void WindowSnapshots::Worker()
             done_.push_back(std::move(result));
             PostMessageW(notify_, message_, 0, 0);
         } else {
-            WindowPicture shrunk = Smaller(*sjob.large, sjob.largeMax);
+            WindowPicture shrunk = CompactPicture(*sjob.large, sjob.largeMax);
             std::lock_guard g(lock_);
             if (stop_ || !notify_)
                 break;

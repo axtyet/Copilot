@@ -19,6 +19,7 @@ enum AppRoute: Hashable, Codable, Sendable {
     case about
     case shelfGroups
     case drawerMenuEditor
+    case downloadManagement(book: DownloadManagementBook? = nil)
     case search(query: String? = nil, scopeID: String? = nil)
     case discoverSourcePicker
     case bookDetail(sourceID: String, detailURL: String, bookID: String? = nil)
@@ -46,6 +47,7 @@ enum AppRoute: Hashable, Codable, Sendable {
         case sourceID
         case detailURL
         case bookID
+        case downloadBook
         case locator
         case entry
         case item
@@ -63,6 +65,7 @@ enum AppRoute: Hashable, Codable, Sendable {
         case about
         case shelfGroups
         case drawerMenuEditor
+        case downloadManagement
         case search
         case discoverSourcePicker
         case bookDetail
@@ -112,6 +115,9 @@ enum AppRoute: Hashable, Codable, Sendable {
             self = .shelfGroups
         case .drawerMenuEditor:
             self = .drawerMenuEditor
+        case .downloadManagement:
+            let book = try container.decodeIfPresent(DownloadManagementBook.self, forKey: .downloadBook)
+            self = .downloadManagement(book: book)
         case .search:
             let query = try container.decodeIfPresent(String.self, forKey: .query)
             let scopeID = try container.decodeIfPresent(String.self, forKey: .scopeID)
@@ -187,6 +193,9 @@ enum AppRoute: Hashable, Codable, Sendable {
             try container.encode(Kind.shelfGroups, forKey: .kind)
         case .drawerMenuEditor:
             try container.encode(Kind.drawerMenuEditor, forKey: .kind)
+        case .downloadManagement(let book):
+            try container.encode(Kind.downloadManagement, forKey: .kind)
+            try container.encodeIfPresent(book, forKey: .downloadBook)
         case .search(let query, let scopeID):
             try container.encode(Kind.search, forKey: .kind)
             try container.encodeIfPresent(query, forKey: .query)

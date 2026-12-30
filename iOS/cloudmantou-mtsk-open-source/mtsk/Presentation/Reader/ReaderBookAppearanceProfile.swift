@@ -32,11 +32,21 @@ struct ReaderBookAppearanceProfile: Codable, Equatable, Sendable {
         var themeIndex: Int
         var customThemeID: String?
         var layout: ReaderLayoutPreferences
+        var wallpaperIndex: Int?
+        var wallpaperCustomID: String?
 
-        init(themeIndex: Int, customThemeID: String? = nil, layout: ReaderLayoutPreferences) {
+        init(
+            themeIndex: Int,
+            customThemeID: String? = nil,
+            layout: ReaderLayoutPreferences,
+            wallpaperIndex: Int? = nil,
+            wallpaperCustomID: String? = nil
+        ) {
             self.themeIndex = themeIndex
             self.customThemeID = customThemeID
             self.layout = layout
+            self.wallpaperIndex = wallpaperIndex
+            self.wallpaperCustomID = wallpaperCustomID
         }
     }
 
@@ -50,6 +60,22 @@ struct ReaderBookAppearanceProfile: Codable, Equatable, Sendable {
     var wallpaperCustomID: String?
     /// 非 nil 表示该方案已使用「独立壁纸槽」；旧方案为 nil，解析时按旧变体索引推导。
     var wallpaperVersion: Int?
+    func wallpaperIndex(for isDark: Bool) -> Int? {
+        (wallpaperVersion ?? 0) >= 2 ? self[isDark].wallpaperIndex : wallpaperIndex
+    }
+
+    /// 首次分开选择时，把共用壁纸复制到两个时段，再修改目标时段。
+    mutating func separateWallpapers() {
+        guard (wallpaperVersion ?? 0) < 2 else { return }
+        day.wallpaperIndex = wallpaperIndex
+        night.wallpaperIndex = wallpaperIndex
+        day.wallpaperCustomID = wallpaperCustomID
+        night.wallpaperCustomID = wallpaperCustomID
+        wallpaperIndex = nil
+        wallpaperCustomID = nil
+        wallpaperVersion = 2
+    }
+
 
     private enum CodingKeys: String, CodingKey {
         case enabled, mode, day, night, layout
@@ -60,6 +86,8 @@ struct ReaderBookAppearanceProfile: Codable, Equatable, Sendable {
         var themeIndex: Int
         var customThemeID: String?
         var layout: ReaderLayoutPreferences?
+        var wallpaperIndex: Int?
+        var wallpaperCustomID: String?
     }
 
     init(
@@ -95,8 +123,20 @@ struct ReaderBookAppearanceProfile: Codable, Equatable, Sendable {
                 debugDescription: "Missing day/night layout in ReaderBookAppearanceProfile"
             )
         }
-        day = Variant(themeIndex: rawDay.themeIndex, customThemeID: rawDay.customThemeID, layout: rawDay.layout ?? fallbackLayout)
-        night = Variant(themeIndex: rawNight.themeIndex, customThemeID: rawNight.customThemeID, layout: rawNight.layout ?? fallbackLayout)
+        day = Variant(
+            themeIndex: rawDay.themeIndex,
+            customThemeID: rawDay.customThemeID,
+            layout: rawDay.layout ?? fallbackLayout,
+            wallpaperIndex: rawDay.wallpaperIndex,
+            wallpaperCustomID: rawDay.wallpaperCustomID
+        )
+        night = Variant(
+            themeIndex: rawNight.themeIndex,
+            customThemeID: rawNight.customThemeID,
+            layout: rawNight.layout ?? fallbackLayout,
+            wallpaperIndex: rawNight.wallpaperIndex,
+            wallpaperCustomID: rawNight.wallpaperCustomID
+        )
         wallpaperIndex = try container.decodeIfPresent(Int.self, forKey: .wallpaperIndex)
         wallpaperCustomID = try container.decodeIfPresent(String.self, forKey: .wallpaperCustomID)
         wallpaperVersion = try container.decodeIfPresent(Int.self, forKey: .wallpaperVersion)

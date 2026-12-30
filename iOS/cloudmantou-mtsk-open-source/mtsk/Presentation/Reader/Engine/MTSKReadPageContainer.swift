@@ -86,7 +86,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     public var themeBackgroundColor: UIColor = .systemBackground {
         didSet {
             guard oldValue != themeBackgroundColor else { return }
-            viewIfLoaded?.backgroundColor = themeBackgroundColor
+            syncContainerBackgroundColor()
             forEachKnownPageVC { $0.themeBackgroundColor = themeBackgroundColor }
             viewControllers?.forEach { ($0 as? MTSKReadPageContainerBg)?.applyBackTint(themeBackgroundColor) }
             refreshWipeBackgroundLuminance()
@@ -96,8 +96,17 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     public var themeBackgroundImage: UIImage? {
         didSet {
             guard oldValue !== themeBackgroundImage else { return }
+            syncContainerBackgroundColor()
             forEachKnownPageVC { $0.themeBackgroundImage = themeBackgroundImage }
         }
+    }
+
+    /// 无页待排版或启用纸纹/壁纸时保持容器底透明，透出宿主 `backgroundImageView` 与阅读纸底，
+    /// 避免首开等待分页或边缘回弹时用纯底色盖掉壁纸并闪成平色白屏。
+    private func syncContainerBackgroundColor() {
+        viewIfLoaded?.backgroundColor = (currentChapterPageModels.isEmpty || themeBackgroundImage != nil)
+            ? .clear
+            : themeBackgroundColor
     }
 
     var themeSubTextColor: UIColor? {
@@ -330,7 +339,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     public override func viewDidLoad() {
         super.viewDidLoad()
         if turnPageType == 0 || turnPageType == 2 { view.clipsToBounds = true }
-        view.backgroundColor = themeBackgroundColor
+        syncContainerBackgroundColor()
         refreshWipeBackgroundLuminance()
         setupBoundaryPanGesture()
         NotificationCenter.default.addObserver(
@@ -875,6 +884,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         pendingSpeakingRightRange = nil
         self.currentChapterPageModels = models
         self.currentChapterIndex = chapterIndex
+        syncContainerBackgroundColor()
         let targetIndex = max(0, min(initialPageIndex, max(0, models.count - 1)))
         self.currentPageIndex = targetIndex
         if let window = chapterWindow?(chapterIndex) {
@@ -900,6 +910,27 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
 
         programmaticTransition = true
         show(pageVC: pageVC, direction: .forward, animated: animated, reason: reason)
+    }
+
+    /// 目录补齐只改变同章 `chapterID / chapterIndex / chapterURL` 时原地更新分页模型身份，
+    /// 不重调 `setViewControllers`，避免闪屏或打断用户翻页。
+    func reconcileCurrentChapterIdentity(chapterID: String, chapterIndex: Int, chapterURL: String) {
+        let previousIndex = currentChapterIndex
+        currentChapterIndex = chapterIndex
+        currentChapterPageModels = currentChapterPageModels.map {
+            $0.updatingIdentity(chapterID: chapterID, chapterIndex: chapterIndex, chapterURL: chapterURL)
+        }
+        forEachKnownPageVC { vc in
+            guard vc.pageModel?.chapterIndex == previousIndex else { return }
+            vc.updatePageModelIdentity(chapterID: chapterID, chapterIndex: chapterIndex, chapterURL: chapterURL)
+        }
+        if previousIndex != chapterIndex {
+            adjacentChapterPageModels.removeAll()
+            pendingAdjacentPages = nil
+            publishedPrevious = nil
+            publishedNext = nil
+        }
+        publishBookPageChapterCounts()
     }
 
     // MARK: - 可中断的平移点按
@@ -1537,8 +1568,8 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     var inlineMediaViewFactory: ReaderInlineMediaViewFactory?
     var annotationProvider: ((MTSKPageViewModel) -> (left: [ReaderTextAnnotationItem], right: [ReaderTextAnnotationItem]))?
 
-    var paragraphLayer: ReaderParagraphLayer? {
-        didSet { if oldValue !== paragraphLayer, isViewLoaded { refreshAnnotations() } }
+    var paragraphLayers: [String: ReaderParagraphLayer] = [:] {
+        didSet { if oldValue != paragraphLayers, isViewLoaded { refreshAnnotations() } }
     }
 
     func refreshAnnotations() {
@@ -1547,9 +1578,9 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
 
     private func applyAnnotations(to vc: MTSKReadPageViewController) {
         let page = vc.pageModel
-        vc.textViewL.setParagraphLayer(paragraphLayer, chapterID: page?.chapterID ?? "", sourceID: page?.sourceID ?? "",
+        vc.textViewL.setParagraphLayer(page.flatMap { paragraphLayers[$0.chapterID] }, chapterID: page?.chapterID ?? "", sourceID: page?.sourceID ?? "",
                                        range: page?.sourceUTF16Range ?? NSRange())
-        vc.textViewR.setParagraphLayer(paragraphLayer, chapterID: page?.chapterID ?? "", sourceID: page?.sourceID ?? "",
+        vc.textViewR.setParagraphLayer(page.flatMap { paragraphLayers[$0.chapterID] }, chapterID: page?.chapterID ?? "", sourceID: page?.sourceID ?? "",
                                        range: page?.secondarySourceUTF16Range ?? NSRange())
         guard let model = page, let provider = annotationProvider else {
             vc.applyAnnotations(left: [], right: [])

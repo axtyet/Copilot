@@ -727,13 +727,13 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
             : null);
     final wide = _wide;
     final openPanel = _fullScreen ? null : panel;
-    final windowNavigation = _windowNavigation;
+    final placeholderNavigation = _windowNavigation;
     final needsNavigationFallback =
         current == null ||
         _partFor(
               current,
               detail?.value,
-              seed: windowNavigation && feed.isSeed(current),
+              seed: placeholderNavigation && feed.isSeed(current),
             ) ==
             null;
     return PageBackHandler(
@@ -754,6 +754,7 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
                         message: feed.error ?? '暂无精选视频',
                         actionLabel: '重新加载',
                         onAction: feed.hasMore ? feed.load : feed.refresh,
+                        actionBuilder: PlaybackNavigation.placeholderActions,
                       )
               : _withPanel(
                   video: current.id,
@@ -804,7 +805,7 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
                 ),
               ),
             ),
-          if (windowNavigation && needsNavigationFallback)
+          if (placeholderNavigation && needsNavigationFallback)
             ?PlaybackNavigation.placeholderButtons(context),
           if (restoreBottomNavigation != null && needsNavigationFallback) ...[
             PositionedDirectional(
@@ -1072,6 +1073,7 @@ class _FeaturedVideoViewerState extends ConsumerState<_FeaturedVideoViewer>
       final error = StateView.error(
         message: detail == null ? '视频详情加载失败' : '找不到此视频分 P',
         onAction: () => ref.invalidate(videoDetailProvider(item.id)),
+        actionBuilder: PlaybackNavigation.placeholderActions,
       );
       return overlay == null
           ? error

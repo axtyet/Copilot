@@ -21,10 +21,12 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("@/api", () => ({
   refreshFeeds: vi.fn(async () => undefined),
+  isRefreshInProgress: vi.fn(() => false),
 }));
 
 vi.mock("@/stores/toast-store", () => ({
   showToast: vi.fn(),
+  showKeyedToast: vi.fn(),
   copyToClipboard: vi.fn(async () => true),
 }));
 

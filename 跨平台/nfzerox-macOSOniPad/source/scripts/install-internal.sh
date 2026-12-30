@@ -9,7 +9,7 @@
 #   2. User boots iPad into Linux USB-gadget mass-storage mode (exposing iPad NVMe over USB-C).
 #   3. Identifies the external iPad APFS container, creates `$MACOS_VOLNAME` (reserve 45g / quota 65g).
 #   4. Records the exact internal slice (`disk1s<N>`) in config.env (`ROOT_DEV` & `SYSTEM_SPEC`).
-#   5. Stages macOS + AGXMetalA12 + BCM4378B1 + shims onto `/Volumes/$MACOS_VOLNAME`.
+#   5. Stages macOS + AGXMetalA12 + Wi-Fi/BT firmware + shims onto `/Volumes/$MACOS_VOLNAME`.
 #   6. Unmounts, ejects, stops `da_block_mount`, and rebuilds the bootset with the exact internal slice.
 set -euo pipefail
 
@@ -97,7 +97,7 @@ print(f"  Updated {cfg}: ROOT_DEV=rd={slc}, SYSTEM_SPEC=/dev/{slc}")
 PY
 
 BOOTSET="${BOOTSET_NAME:-${RELEASE_PROFILE}-${BOARD}}"
-echo "[5/6] Staging macOS ${MAC_VERSION:-27.3.1} (${MAC_BUILD:-26C91}) + AGXMetalA12 + BCM4378B1 + shims onto $MNT..."
+echo "[5/6] Staging macOS ${MAC_VERSION:-27.3.1} (${MAC_BUILD:-26C91}) + AGXMetalA12 + Wi-Fi/BT firmware + shims onto $MNT..."
 sudo "$REPO/scripts/stage-rootfs.sh" "$MNT"
 
 echo "[6/6] Syncing, unmounting $MNT, ejecting $CONTAINER, and rebuilding bootset..."

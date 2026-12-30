@@ -135,6 +135,50 @@ enum ComicChapterLoadState: Equatable {
     case notRequested, loading, failed, ready
 }
 
+/// 边读边缓存计划：近景页解码进内存保证翻页零等待，本章剩余页顺序落盘不占解码内存。
+struct ComicReadAheadPlan: Equatable, Sendable {
+    let displayPageIndices: [Int]
+    let diskPageIndices: [Int]
+    let nextChapterDisplayCount: Int
+
+    static let empty = ComicReadAheadPlan(
+        displayPageIndices: [],
+        diskPageIndices: [],
+        nextChapterDisplayCount: 0
+    )
+
+    static func make(
+        currentPageIndex: Int,
+        pageCount: Int,
+        prefetchingEnabled: Bool,
+        allowsAutomaticPrefetch: Bool,
+        allowsExpandedPrefetch: Bool,
+        nearDisplayAhead: Int = 3,
+        reducedDisplayAhead: Int = 1,
+        nextChapterDisplayCount: Int = 3
+    ) -> ComicReadAheadPlan {
+        guard prefetchingEnabled, allowsAutomaticPrefetch, pageCount > 0 else {
+            return .empty
+        }
+        let clampedCurrent = min(max(currentPageIndex, 0), pageCount - 1)
+        let displayAhead = allowsExpandedPrefetch ? max(0, nearDisplayAhead) : max(0, reducedDisplayAhead)
+        let displayStart = clampedCurrent + 1
+        let displayEnd = min(pageCount, displayStart + displayAhead)
+        let displayPages = displayStart < displayEnd ? Array(displayStart..<displayEnd) : []
+
+        let diskStart = displayEnd
+        let diskPages = (allowsExpandedPrefetch && diskStart < pageCount)
+            ? Array(diskStart..<pageCount)
+            : []
+
+        return ComicReadAheadPlan(
+            displayPageIndices: displayPages,
+            diskPageIndices: diskPages,
+            nextChapterDisplayCount: allowsExpandedPrefetch ? max(0, nextChapterDisplayCount) : 1
+        )
+    }
+}
+
 struct ComicChapterInterruption {
     enum Cause: Equatable {
         case connection(URLError.Code)
@@ -169,11 +213,14 @@ final class ComicReaderViewModel: ObservableObject {
 
     private let chapters: [ComicChapterDescriptor]
     private let provider: ChapterProvider
+    private let refreshProvider: ChapterProvider?
     private let imagePipeline: ComicImagePipeline
     private let settings: ComicReaderSettings
     private let logger: AppLogger?
     /// 目录顺序的章节 index（卷已过滤，序号可能不连续；上下章按此顺序走）。
     private let orderedIndices: [Int]
+    private let allowsAutomaticPrefetchProvider: () -> Bool
+    private let allowsExpandedPrefetchProvider: () -> Bool
 
     /// 章节缓冲（key 为 chapterIndex）；滚动窗口最多四章，另保留尚在显示/导航中的章节。
     private var manifests: [Int: ComicChapterManifest] = [:]
@@ -190,9 +237,18 @@ final class ComicReaderViewModel: ObservableObject {
     private var pendingNavigation: (id: UUID, chapterIndex: Int)?
     /// 已测量的页显示尺寸（pageID → size），滚动容器据此定行高。
     private var measuredSizes: [String: CGSize] = [:]
+    /// 显式刷新同章时的代次（即使正文 revision/页数未变，也能强制引擎重建并重拉图片）。
+    private var chapterRefreshGenerations: [Int: Int] = [:]
+    private var displayPreheatTask: (chapter: Int, page: Int, id: UUID, task: Task<Void, Never>)?
+    private var chapterDiskPrefetchTask: (chapter: Int, revision: String, startPage: Int, cursor: Int, id: UUID, task: Task<Void, Never>)?
+    private var completedDiskPrefetch: (chapter: Int, revision: String, startPage: Int)?
     private var nextChapterImageTask: (chapter: Int, id: UUID, task: Task<Void, Never>)?
 
-    deinit { nextChapterImageTask?.task.cancel() }
+    deinit {
+        displayPreheatTask?.task.cancel()
+        chapterDiskPrefetchTask?.task.cancel()
+        nextChapterImageTask?.task.cancel()
+    }
     /// 滚动引擎尚在显示的章节；手势结束裁剪窗口后释放，避免回滑时重请求。
     private var retainedScrollChapters: Set<Int> = []
     /// 目录位置范围（不是章节编号）。保留一次反向跨章所需的邻章，避免交界处反复裁剪。
@@ -238,19 +294,31 @@ final class ComicReaderViewModel: ObservableObject {
         chapters: [ComicChapterDescriptor],
         startIndex: Int,
         provider: @escaping ChapterProvider,
+        refreshProvider: ChapterProvider? = nil,
         imagePipeline: ComicImagePipeline,
         settings: ComicReaderSettings,
         logger: AppLogger? = nil,
+        allowsAutomaticPrefetch: @escaping () -> Bool = { ReaderEnergyPolicy.allowsAutomaticPrefetch() },
+        allowsExpandedPrefetch: @escaping () -> Bool = { ReaderEnergyPolicy.allowsExpandedPrefetch() },
         onProgressUpdate: ((ComicReaderLocator) -> Void)? = nil
     ) {
         self.chapters = chapters
         self.orderedIndices = chapters.map(\.index).sorted()
         self.currentChapterIndex = startIndex
         self.provider = provider
+        self.refreshProvider = refreshProvider
         self.imagePipeline = imagePipeline
         self.settings = settings
         self.logger = logger
+        self.allowsAutomaticPrefetchProvider = allowsAutomaticPrefetch
+        self.allowsExpandedPrefetchProvider = allowsExpandedPrefetch
         self.onProgressUpdate = onProgressUpdate
+    }
+
+    var isPrefetchingEnabled: Bool { settings.prefetchingEnabled }
+
+    func refreshGeneration(for chapterIndex: Int) -> Int {
+        chapterRefreshGenerations[chapterIndex] ?? 0
     }
 
     /// 图片加载失败上报。管线只抛错，失败原因必须在日志里可查 ——
@@ -394,6 +462,55 @@ final class ComicReaderViewModel: ObservableObject {
             progressInPage: clamped
         )
         publishProgress()
+        scheduleReadAhead()
+    }
+
+    /// 强制刷新当前章节清单（忽略正文与清单缓存，对应右上角「刷新当前章」）。
+    @discardableResult
+    func forceRefreshCurrentChapter() async -> Bool {
+        let index = currentChapterIndex
+        guard descriptor(at: index) != nil, !Task.isCancelled else { return false }
+        let fetcher = refreshProvider ?? provider
+        // 取消同章旧在途加载，避免旧请求晚到把刷新后的清单覆盖回去。
+        loadingTasks[index]?.task.cancel()
+        loadingTasks[index] = nil
+        automaticOnlyLoads[index] = nil
+        let requestID = UUID()
+        pendingNavigation = (requestID, index)
+        isLoadingChapter = true
+        chapterErrorMessage = nil
+        accessFailure = nil
+        defer {
+            if pendingNavigation?.id == requestID {
+                pendingNavigation = nil
+                isLoadingChapter = false
+            }
+        }
+        do {
+            let (manifest, source) = try await fetcher(index)
+            guard pendingNavigation?.id == requestID, !Task.isCancelled else { return false }
+            objectWillChange.send()
+            manifests[index] = manifest
+            sources[index] = source
+            chapterLoadStates[index] = .ready
+            interruptedChapters[index] = nil
+            chapterRefreshGenerations[index, default: 0] &+= 1
+            currentPageIndex = min(currentPageIndex, max(manifest.pages.count - 1, 0))
+            bufferRevision &+= 1
+            programmaticNavigationTarget = ComicNavigationTarget(
+                chapterIndex: currentChapterIndex,
+                pageIndex: currentPageIndex,
+                progressInPage: progressInPage
+            )
+            cancelImagePrefetch()
+            scheduleReadAhead()
+            return true
+        } catch {
+            guard pendingNavigation?.id == requestID, !Task.isCancelled else { return false }
+            chapterErrorMessage = error.localizedDescription
+            accessFailure = error is CancellationError ? nil : SourceAccessFailure.from(error)
+            return false
+        }
     }
 
     /// 废止在途跳章请求：它是「最新导航」的唯一凭据，清掉后旧请求回来不再命中校验。
@@ -467,11 +584,13 @@ final class ComicReaderViewModel: ObservableObject {
         return Array(orderedIndices[range])
     }
 
-    /// 桥接层判定「窗口内容是否需要重建」的签名：清单修订 / 页数或加载态变化时改变。
+    /// 桥接层判定「窗口内容是否需要重建」的签名：清单修订 / 页数 / 刷新代次或加载态变化时改变。
     func windowContentSignature(_ indices: [Int], tracksLoadState: Bool) -> String {
         indices.map { index in
             if let manifest = manifests[index] {
-                return "\(index):\(manifest.revision):\(manifest.pages.count)"
+                let refreshGen = refreshGeneration(for: index)
+                let refreshSuffix = refreshGen > 0 ? ":r\(refreshGen)" : ""
+                return "\(index):\(manifest.revision):\(manifest.pages.count)\(refreshSuffix)"
             }
             return tracksLoadState ? "\(index):\(chapterLoadState(at: index))" : "\(index):none"
         }.joined(separator: "|")
@@ -525,16 +644,21 @@ final class ComicReaderViewModel: ObservableObject {
     /// 容器上报可见位置（滚动/翻页回调）。
     func reportVisiblePosition(chapterIndex: Int, pageIndex: Int, progressInPage: Float) {
         guard let manifest = manifests[chapterIndex] else { return }
+        let chapterChanged = chapterIndex != currentChapterIndex
+        let visiblePage = min(max(pageIndex, 0), max(manifest.pages.count - 1, 0))
+        let pageChanged = currentPageIndex != visiblePage
+        // 先同步新页码再调度预读，避免从上一章末页滑入下一章首页时沿用旧页码漏掉整章预读。
+        if pageChanged { currentPageIndex = visiblePage }
+        let visibleProgress = min(max(progressInPage, 0), 1)
+        if self.progressInPage != visibleProgress { self.progressInPage = visibleProgress }
         // 只有真正进入新章节内容区才推进章节（预加载不算进度，见 PR-4 交互）。
-        if chapterIndex != currentChapterIndex {
+        if chapterChanged {
             updateScrollBuffer(around: chapterIndex, reset: mode != .scroll)
             currentChapterIndex = chapterIndex
             prefetchAdjacent()
+        } else if pageChanged {
+            scheduleReadAhead()
         }
-        let visiblePage = min(max(pageIndex, 0), max(manifest.pages.count - 1, 0))
-        if currentPageIndex != visiblePage { currentPageIndex = visiblePage }
-        let visibleProgress = min(max(progressInPage, 0), 1)
-        if self.progressInPage != visibleProgress { self.progressInPage = visibleProgress }
         publishProgress()
     }
 
@@ -560,17 +684,165 @@ final class ComicReaderViewModel: ObservableObject {
         return (image, page.pageID)
     }
 
+    /// 边读边自动缓存调度：
+    /// 1) 近景显示预热（当前页后 1–3 页）：解码入内存，确保翻页/滚动零等待；
+    /// 2) 本章后续页渐进落盘（顺序推至本章末尾）：仅落盘不占解码内存，正常翻页不中断在途下载，跳页越界才重建；
+    /// 3) 本章临近末尾或完成落盘后衔接下一章前几页。
+    func scheduleReadAhead() {
+        guard settings.prefetchingEnabled else {
+            cancelImagePrefetch()
+            return
+        }
+        guard let manifest = currentManifest,
+              let source = sources[currentChapterIndex] else {
+            prefetchNextChapterImages()
+            return
+        }
+        let plan = ComicReadAheadPlan.make(
+            currentPageIndex: currentPageIndex,
+            pageCount: manifest.pages.count,
+            prefetchingEnabled: settings.prefetchingEnabled,
+            allowsAutomaticPrefetch: allowsAutomaticPrefetchProvider(),
+            allowsExpandedPrefetch: allowsExpandedPrefetchProvider()
+        )
+        guard !plan.displayPageIndices.isEmpty || !plan.diskPageIndices.isEmpty || plan.nextChapterDisplayCount > 0 else {
+            cancelImagePrefetch()
+            return
+        }
+
+        let chapterIndex = currentChapterIndex
+        let currentPage = currentPageIndex
+        let pipeline = imagePipeline
+        let maxDimension = max(WindowMetrics.current.width * UIScreen.main.scale, 1024)
+
+        // 1) 近景显示预热：页码或章节变化时刷新，避免停留在旧页窗口。
+        if !plan.displayPageIndices.isEmpty,
+           displayPreheatTask?.chapter != chapterIndex || displayPreheatTask?.page != currentPage {
+            displayPreheatTask?.task.cancel()
+            let preheatID = UUID()
+            let displayPages = plan.displayPageIndices.compactMap { idx in
+                manifest.pages.indices.contains(idx) ? manifest.pages[idx] : nil
+            }
+            let preheatTask = Task { [weak self] in
+                defer {
+                    if self?.displayPreheatTask?.id == preheatID { self?.displayPreheatTask = nil }
+                }
+                for page in displayPages {
+                    guard !Task.isCancelled else { return }
+                    _ = try? await pipeline.load(ComicImageLoadRequest.make(
+                        page: page, manifest: manifest, bundle: source,
+                        maxPixelDimension: maxDimension, priority: .utility
+                    ))
+                }
+            }
+            displayPreheatTask = (chapterIndex, currentPage, preheatID, preheatTask)
+        } else if plan.displayPageIndices.isEmpty {
+            displayPreheatTask?.task.cancel()
+            displayPreheatTask = nil
+        }
+
+        // 2) 本章后续页渐进落盘：已完整覆盖或顺读在途覆盖时复用，跳页越界时从新位置续跑。
+        let diskStartPage = plan.diskPageIndices.first ?? currentPage
+        let alreadyCoveredByCompleted: Bool
+        if let completed = completedDiskPrefetch,
+           completed.chapter == chapterIndex,
+           completed.revision == manifest.revision,
+           diskStartPage >= completed.startPage {
+            alreadyCoveredByCompleted = true
+        } else {
+            alreadyCoveredByCompleted = false
+        }
+
+        if !plan.diskPageIndices.isEmpty, !alreadyCoveredByCompleted {
+            let needsRestart: Bool
+            if let active = chapterDiskPrefetchTask,
+               active.chapter == chapterIndex,
+               active.revision == manifest.revision,
+               diskStartPage >= active.startPage,
+               currentPage <= active.cursor {
+                needsRestart = false
+            } else {
+                needsRestart = true
+            }
+            if needsRestart {
+                chapterDiskPrefetchTask?.task.cancel()
+                let diskID = UUID()
+                let diskPages = plan.diskPageIndices.compactMap { idx in
+                    manifest.pages.indices.contains(idx) ? manifest.pages[idx] : nil
+                }
+                let nextCount = plan.nextChapterDisplayCount
+                let revision = manifest.revision
+                let diskTask = Task(priority: .utility) { [weak self] in
+                    defer {
+                        if self?.chapterDiskPrefetchTask?.id == diskID {
+                            self?.chapterDiskPrefetchTask = nil
+                        }
+                    }
+                    var hadFailure = false
+                    // 并发上限 2：留出按源并发门（默认 3）给前台可见页 .userInitiated 请求；
+                    // 使用 .utility 而非 .background，避免低 QoS 线程饥饿导致预缓存长时间无法完成。
+                    await withTaskGroup(of: (Int, Bool).self) { group in
+                        var iterator = diskPages.makeIterator()
+                        func enqueueNext() {
+                            guard !Task.isCancelled, let page = iterator.next() else { return }
+                            group.addTask(priority: .utility) {
+                                do {
+                                    _ = try await pipeline.prefetchToDisk(ComicImageLoadRequest.make(
+                                        page: page, manifest: manifest, bundle: source,
+                                        maxPixelDimension: maxDimension, priority: .utility
+                                    ))
+                                    return (page.pageIndex, true)
+                                } catch {
+                                    return (page.pageIndex, false)
+                                }
+                            }
+                        }
+                        enqueueNext()
+                        enqueueNext()
+                        for await (completedIndex, succeeded) in group {
+                            guard !Task.isCancelled else { break }
+                            if !succeeded { hadFailure = true }
+                            if let self, self.chapterDiskPrefetchTask?.id == diskID,
+                               completedIndex > self.chapterDiskPrefetchTask?.cursor ?? -1 {
+                                self.chapterDiskPrefetchTask?.cursor = completedIndex
+                            }
+                            enqueueNext()
+                        }
+                    }
+                    guard !Task.isCancelled, let self else { return }
+                    if !hadFailure {
+                        self.completedDiskPrefetch = (chapterIndex, revision, diskStartPage)
+                    }
+                    self.prefetchNextChapterImages(count: nextCount)
+                }
+                chapterDiskPrefetchTask = (chapterIndex, revision, diskStartPage, diskStartPage, diskID, diskTask)
+            }
+        } else if plan.diskPageIndices.isEmpty {
+            chapterDiskPrefetchTask?.task.cancel()
+            chapterDiskPrefetchTask = nil
+        }
+
+        // 3) 若本章页数少、已完成落盘或已读到末尾附近，立刻衔接下一章前几页图片。
+        if plan.diskPageIndices.isEmpty || alreadyCoveredByCompleted || (manifest.pages.count - 1 - currentPage) <= 4 {
+            prefetchNextChapterImages(count: plan.nextChapterDisplayCount)
+        }
+    }
+
     /// 下一章图片预取（可见屏优先由容器 prefetch 行覆盖，此处补下一章前几页）。
     func prefetchNextChapterImages(count: Int = 3) {
-        guard settings.prefetchingEnabled, count > 0,
+        guard settings.prefetchingEnabled,
+              allowsAutomaticPrefetchProvider(),
+              count > 0,
               let position = orderedIndices.firstIndex(of: currentChapterIndex),
               position + 1 < orderedIndices.count else {
-            cancelImagePrefetch()
+            nextChapterImageTask?.task.cancel()
+            nextChapterImageTask = nil
             return
         }
         let next = orderedIndices[position + 1]
         guard nextChapterImageTask?.chapter != next else { return }
-        cancelImagePrefetch()
+        nextChapterImageTask?.task.cancel()
+        nextChapterImageTask = nil
         let id = UUID()
         let pipeline = imagePipeline
         let maxDimension = max(WindowMetrics.current.width * UIScreen.main.scale, 1024)
@@ -593,6 +865,11 @@ final class ComicReaderViewModel: ObservableObject {
     }
 
     func cancelImagePrefetch() {
+        displayPreheatTask?.task.cancel()
+        displayPreheatTask = nil
+        chapterDiskPrefetchTask?.task.cancel()
+        chapterDiskPrefetchTask = nil
+        completedDiskPrefetch = nil
         nextChapterImageTask?.task.cancel()
         nextChapterImageTask = nil
     }
@@ -765,8 +1042,8 @@ final class ComicReaderViewModel: ObservableObject {
                 await self?.ensureChapter(next)
             }
         }
-        // 下一章清单就绪后补前几页图片（可见屏优先由容器行覆盖）。
-        prefetchNextChapterImages()
+        // 启动当前章两级边读边缓存 + 下一章预取。
+        scheduleReadAhead()
     }
 
     /// 引擎上报底栏状态行背后的明暗；值没变就不发布，滚动时不会反复重算视图。

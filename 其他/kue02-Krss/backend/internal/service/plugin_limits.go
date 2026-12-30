@@ -24,7 +24,9 @@ const (
 
 // applyHostProcessLimits 在包装进程里收紧本进程 rlimit，随后由调用方 syscall.Exec 成插件。
 // 单项失败不阻断启动（受限环境下 rlimit 可能被宿主策略覆盖，记日志由宿主排障）。
+// remoteAccess=true（远程访问隧道插件）时跳过 CPU / 地址空间自限（长驻隧道嵌入 cloudflared /
+// tsnet，累计 CPU 300s 会误杀、2 GiB 地址空间也不够用）；NOFILE / FSIZE / NPROC 与内存看门狗保留。
 // 平台实现分发到 limits_linux.go / limits_darwin.go / limits_other.go。
-func applyHostProcessLimits() {
-	applyHostProcessLimitsUnix()
+func applyHostProcessLimits(remoteAccess bool) {
+	applyHostProcessLimitsUnix(remoteAccess)
 }

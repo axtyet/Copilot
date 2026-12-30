@@ -202,6 +202,80 @@ func TestSettingsHandler_UpdateAISettings_FreeTranslateChannelsWithoutModel(t *t
 	require.Equal(t, http.StatusOK, rec.Code)
 }
 
+// 译文展示方式随 AI 设置请求透传到 service（默认由 service 侧归一为 translated）。
+func TestSettingsHandler_UpdateAISettings_TranslationDisplayMode(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockSettingsService(ctrl)
+	h := handler.NewSettingsHandlerHelper(mockService, nil)
+
+	e := newTestEcho()
+	reqBody := map[string]interface{}{
+		"provider":               "openai",
+		"model":                  "",
+		"translateChannels":      []string{"youdao"},
+		"translationDisplayMode": "bilingual",
+		"useProxy":               true,
+	}
+	req := newJSONRequest(http.MethodPut, "/settings/ai", reqBody)
+	c, rec := newTestContext(e, req)
+
+	mockService.EXPECT().
+		SetAISettings(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, settings *service.AISettings) error {
+			require.Equal(t, "bilingual", settings.TranslationDisplayMode)
+			return nil
+		})
+	mockService.EXPECT().
+		GetAISettings(gomock.Any()).
+		Return(&service.AISettings{
+			Provider:               "openai",
+			TranslateChannels:      []string{"youdao"},
+			TranslationDisplayMode: "bilingual",
+		}, nil)
+
+	err := h.UpdateAISettings(c)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"translationDisplayMode":"bilingual"`)
+}
+
+// 插件翻译通道（plugin:<pluginId>.<providerId>）与内置免 key 通道同权：没有模型 / 密钥也存得下来，
+// 并原样透传给 service（宿主侧接线在 handler 层不剥离 plugin: 前缀）。
+func TestSettingsHandler_UpdateAISettings_PluginTranslateChannelWithoutModel(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockService := mock.NewMockSettingsService(ctrl)
+	h := handler.NewSettingsHandlerHelper(mockService, nil)
+
+	e := newTestEcho()
+	reqBody := map[string]interface{}{
+		"provider":          "openai",
+		"model":             "",
+		"translateChannels": []string{"plugin:deepl.deepl"},
+		"useProxy":          true,
+	}
+	req := newJSONRequest(http.MethodPut, "/settings/ai", reqBody)
+	c, rec := newTestContext(e, req)
+
+	mockService.EXPECT().
+		SetAISettings(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, settings *service.AISettings) error {
+			require.Equal(t, []string{"plugin:deepl.deepl"}, settings.TranslateChannels)
+			return nil
+		})
+	mockService.EXPECT().
+		GetAISettings(gomock.Any()).
+		Return(&service.AISettings{Provider: "openai", TranslateChannels: []string{"plugin:deepl.deepl"}}, nil)
+
+	err := h.UpdateAISettings(c)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"plugin:deepl.deepl"`)
+}
+
 // 对照组：translateChannels 里全是非法通道时不能绕过 provider/model 校验。
 func TestSettingsHandler_UpdateAISettings_InvalidTranslateChannelsDoNotBypass(t *testing.T) {
 	ctrl := gomock.NewController(t)

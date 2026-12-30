@@ -207,6 +207,22 @@ func (mr *MockFeedRepositoryMockRecorder) ListWithoutIcon(ctx any) *gomock.Call 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListWithoutIcon", reflect.TypeOf((*MockFeedRepository)(nil).ListWithoutIcon), ctx)
 }
 
+// MergePluginBadgeStates mocks base method.
+func (m *MockFeedRepository) MergePluginBadgeStates(ctx context.Context, id int64, pluginStates map[string]model.FeedBadgeState, now string) (map[string]model.FeedBadgeState, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MergePluginBadgeStates", ctx, id, pluginStates, now)
+	ret0, _ := ret[0].(map[string]model.FeedBadgeState)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// MergePluginBadgeStates indicates an expected call of MergePluginBadgeStates.
+func (mr *MockFeedRepositoryMockRecorder) MergePluginBadgeStates(ctx, id, pluginStates, now any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MergePluginBadgeStates", reflect.TypeOf((*MockFeedRepository)(nil).MergePluginBadgeStates), ctx, id, pluginStates, now)
+}
+
 // RecordFeedFetched mocks base method.
 func (m *MockFeedRepository) RecordFeedFetched(ctx context.Context, id int64, fetchedAt time.Time, success, changed bool) error {
 	m.ctrl.T.Helper()
@@ -264,6 +280,20 @@ func (mr *MockFeedRepositoryMockRecorder) Update(ctx, feed any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockFeedRepository)(nil).Update), ctx, feed)
 }
 
+// UpdateBadgeStates mocks base method.
+func (m *MockFeedRepository) UpdateBadgeStates(ctx context.Context, id int64, states map[string]model.FeedBadgeState) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateBadgeStates", ctx, id, states)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdateBadgeStates indicates an expected call of UpdateBadgeStates.
+func (mr *MockFeedRepositoryMockRecorder) UpdateBadgeStates(ctx, id, states any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateBadgeStates", reflect.TypeOf((*MockFeedRepository)(nil).UpdateBadgeStates), ctx, id, states)
+}
+
 // UpdateErrorMessage mocks base method.
 func (m *MockFeedRepository) UpdateErrorMessage(ctx context.Context, id int64, errorMessage *string) error {
 	m.ctrl.T.Helper()
@@ -278,6 +308,34 @@ func (mr *MockFeedRepositoryMockRecorder) UpdateErrorMessage(ctx, id, errorMessa
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateErrorMessage", reflect.TypeOf((*MockFeedRepository)(nil).UpdateErrorMessage), ctx, id, errorMessage)
 }
 
+// UpdateIconBadgeOverrides mocks base method.
+func (m *MockFeedRepository) UpdateIconBadgeOverrides(ctx context.Context, id int64, overrides *model.FeedIconBadgeOverrides) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateIconBadgeOverrides", ctx, id, overrides)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdateIconBadgeOverrides indicates an expected call of UpdateIconBadgeOverrides.
+func (mr *MockFeedRepositoryMockRecorder) UpdateIconBadgeOverrides(ctx, id, overrides any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateIconBadgeOverrides", reflect.TypeOf((*MockFeedRepository)(nil).UpdateIconBadgeOverrides), ctx, id, overrides)
+}
+
+// UpdateIconBadgePath mocks base method.
+func (m *MockFeedRepository) UpdateIconBadgePath(ctx context.Context, id int64, badgePath string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateIconBadgePath", ctx, id, badgePath)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdateIconBadgePath indicates an expected call of UpdateIconBadgePath.
+func (mr *MockFeedRepositoryMockRecorder) UpdateIconBadgePath(ctx, id, badgePath any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateIconBadgePath", reflect.TypeOf((*MockFeedRepository)(nil).UpdateIconBadgePath), ctx, id, badgePath)
+}
+
 // UpdateIconPath mocks base method.
 func (m *MockFeedRepository) UpdateIconPath(ctx context.Context, id int64, iconPath string) error {
 	m.ctrl.T.Helper()
@@ -290,6 +348,20 @@ func (m *MockFeedRepository) UpdateIconPath(ctx context.Context, id int64, iconP
 func (mr *MockFeedRepositoryMockRecorder) UpdateIconPath(ctx, id, iconPath any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateIconPath", reflect.TypeOf((*MockFeedRepository)(nil).UpdateIconPath), ctx, id, iconPath)
+}
+
+// UpdatePluginBadges mocks base method.
+func (m *MockFeedRepository) UpdatePluginBadges(ctx context.Context, id int64, badgeKeys []string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdatePluginBadges", ctx, id, badgeKeys)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdatePluginBadges indicates an expected call of UpdatePluginBadges.
+func (mr *MockFeedRepositoryMockRecorder) UpdatePluginBadges(ctx, id, badgeKeys any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdatePluginBadges", reflect.TypeOf((*MockFeedRepository)(nil).UpdatePluginBadges), ctx, id, badgeKeys)
 }
 
 // UpdateProxyOverride mocks base method.
@@ -332,6 +404,20 @@ func (m *MockFeedRepository) UpdateSortOrder(ctx context.Context, id, sortOrder 
 func (mr *MockFeedRepositoryMockRecorder) UpdateSortOrder(ctx, id, sortOrder any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateSortOrder", reflect.TypeOf((*MockFeedRepository)(nil).UpdateSortOrder), ctx, id, sortOrder)
+}
+
+// UpdateSyncBadgeChangedAt mocks base method.
+func (m *MockFeedRepository) UpdateSyncBadgeChangedAt(ctx context.Context, id int64, key, changedAt string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateSyncBadgeChangedAt", ctx, id, key, changedAt)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdateSyncBadgeChangedAt indicates an expected call of UpdateSyncBadgeChangedAt.
+func (mr *MockFeedRepositoryMockRecorder) UpdateSyncBadgeChangedAt(ctx, id, key, changedAt any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateSyncBadgeChangedAt", reflect.TypeOf((*MockFeedRepository)(nil).UpdateSyncBadgeChangedAt), ctx, id, key, changedAt)
 }
 
 // UpdateType mocks base method.

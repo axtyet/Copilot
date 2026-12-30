@@ -417,4 +417,82 @@ final class ReaderGestureSettingsTests: XCTestCase {
         XCTAssertEqual(onlineReloaded.left, .openSourceSwitch)
         XCTAssertEqual(onlineReloaded.down, .toggleBookmark)
     }
+
+    @MainActor
+    func testComicSwipeGesturesAreIsolatedFromTextReaderAndSurviveBackupRoundTrip() throws {
+        let name = "comic-swipe-isolation-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        // 小说默认上拉退出、下拉书签不得影响漫画默认行为（避免竖向滚动漫画误退出）。
+        defaults.set(ReaderSwipeGestureAction.exitReader.rawValue, forKey: ReaderSwipeDirection.up.storageKey)
+        defaults.set(ReaderSwipeGestureAction.toggleBookmark.rawValue, forKey: ReaderSwipeDirection.down.storageKey)
+        XCTAssertEqual(ReaderSwipeGestureConfiguration.current(defaults: defaults, scope: .comic), .init())
+
+        // 漫画独立写入四向配置并验证备份往返。
+        defaults.set(ReaderSwipeGestureAction.openCatalog.rawValue, forKey: ReaderSwipeDirection.left.storageKey(for: .comic))
+        defaults.set(ReaderSwipeGestureAction.exitReader.rawValue, forKey: ReaderSwipeDirection.right.storageKey(for: .comic))
+        let comicConfig = ReaderSwipeGestureConfiguration.current(defaults: defaults, scope: .comic)
+        XCTAssertEqual(comicConfig.left, .openCatalog)
+        XCTAssertEqual(comicConfig.right, .exitReader)
+        XCTAssertEqual(comicConfig.up, .none)
+        XCTAssertEqual(ReaderSwipeGestureConfiguration.current(defaults: defaults, scope: .reader).up, .exitReader)
+
+        let records = try MeViewModel.collectBackupSettings(userDefaults: defaults)
+        let encoded = try JSONEncoder().encode(records)
+        defaults.removePersistentDomain(forName: name)
+        let decoded = try JSONDecoder().decode([BackupSettingRecord].self, from: encoded)
+        try MeViewModel.applyBackupSettings(BackupPackage.validatedSettings(decoded), userDefaults: defaults)
+
+        let restored = ReaderSwipeGestureConfiguration.current(defaults: defaults, scope: .comic)
+        XCTAssertEqual(restored.left, .openCatalog)
+        XCTAssertEqual(restored.right, .exitReader)
+        XCTAssertEqual(restored.up, .none)
+    }
+
+    func testComicConflictNoticeMatchesScrollAndPagedAxes() {
+        let config = ReaderSwipeGestureConfiguration(
+            up: .exitReader,
+            down: .toggleBookmark, // 漫画不支持，必须被忽略
+            left: .openCatalog,
+            right: .openSourceSwitch
+        )
+
+        XCTAssertEqual(
+            ReaderSwipeGesturePolicy.comicPagingConflictNotice(
+                configuration: config,
+                supportedActions: ReaderSwipeGestureConfiguration.comicOnlineSupportedActions,
+                isScrollMode: true
+            ),
+            "上滑将退出阅读，会覆盖对应方向的滚动。"
+        )
+
+        XCTAssertEqual(
+            ReaderSwipeGesturePolicy.comicPagingConflictNotice(
+                configuration: config,
+                supportedActions: ReaderSwipeGestureConfiguration.comicOnlineSupportedActions,
+                isScrollMode: false
+            ),
+            "左滑将打开目录、右滑将换源，会覆盖对应方向的滑动翻页。"
+        )
+
+        XCTAssertEqual(
+            ReaderSwipeGesturePolicy.comicPagingConflictNotice(
+                configuration: config,
+                supportedActions: ReaderSwipeGestureConfiguration.comicLocalSupportedActions,
+                isScrollMode: false
+            ),
+            "左滑将打开目录，会覆盖对应方向的滑动翻页。"
+        )
+
+        // 竖向滚动只绑左右方向时不产生冲突提示。
+        let scrollFriendly = ReaderSwipeGestureConfiguration(left: .openCatalog, right: .exitReader)
+        XCTAssertNil(
+            ReaderSwipeGesturePolicy.comicPagingConflictNotice(
+                configuration: scrollFriendly,
+                supportedActions: ReaderSwipeGestureConfiguration.comicOnlineSupportedActions,
+                isScrollMode: true
+            )
+        )
+    }
 }

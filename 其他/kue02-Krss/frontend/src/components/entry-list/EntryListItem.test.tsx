@@ -219,11 +219,29 @@ describe("EntryListItem", () => {
         showContentTypeBadge
       />,
     );
-    const badge = container.querySelector('[data-content-type-badge="article"]');
+    // 默认 both：视图标签收进头像角标摞，名称旁的文字药丸隐藏
+    expect(container.querySelector('[data-content-type-badge="article"]')).toBeNull();
+    const badges = container.querySelector('[data-slot="feed-icon-badges"]');
+    expect(badges).not.toBeNull();
+    expect(Number(badges?.getAttribute("data-badge-count"))).toBeGreaterThanOrEqual(1);
+    expect(badges?.querySelector('[data-badge-key="view"]')).not.toBeNull();
     const chips = screen.getByTestId("entry-reason-chips");
-    expect(badge).not.toBeNull();
-    expect(badge!.parentElement).toBe(chips.parentElement);
-    expect(badge!.parentElement!.className).toContain("flex-wrap");
+    expect(chips.parentElement!.className).toContain("flex-wrap");
+  });
+
+  it("原生文章视图不强制显示视图标记：无同步/图标/插件徽标时角标摞 0 层", () => {
+    const { container } = render(
+      <EntryListItem
+        entry={entry}
+        feed={feed}
+        isSelected={false}
+        onClick={vi.fn()}
+      />,
+    );
+    const badges = container.querySelector('[data-slot="feed-icon-badges"]');
+    expect(badges).not.toBeNull();
+    expect(badges?.getAttribute("data-badge-count")).toBe("0");
+    expect(container.querySelector('[data-badge-key="view"]')).toBeNull();
   });
 
   it("keeps published time outside the truncated feed title", () => {
@@ -661,45 +679,39 @@ describe("EntryListItem", () => {
       // 20px 订阅图标（不再是 32px 圆头像）
       const img = avatarCol!.querySelector("img")!;
       expect(img.getAttribute("width")).toBe("20");
-      expect(img.className).toContain("size-5");
+      expect(avatarCol!.querySelector(".krss-fb-avatar")).not.toBeNull();
       expect(img.className).not.toContain("rounded-full");
       expect(avatarCol!.textContent ?? "").toBe("");
-      // 统一顶行：订阅名 → 类型徽标 → 理由 → 反馈 → 时间（贴右）
+      // 类型徽标收进头像列角标摞，顶行文字药丸隐藏
       const sourceRow = contentCol!.querySelector("[data-entry-source-row]")!;
+      expect(avatarCol!.querySelector('[data-slot="feed-icon-badges"]')).not.toBeNull();
+      expect(sourceRow.querySelector('[data-content-type-badge="social"]')).toBeNull();
+      // 统一顶行：订阅名 → 理由 → 反馈 → 时间（贴右）
       const name = sourceRow.querySelector(".marquee")!;
-      const badge = sourceRow.querySelector('[data-content-type-badge="social"]')!;
       const chips = sourceRow.querySelector('[data-testid="entry-reason-chips"]')!;
       const feedback = sourceRow.querySelector('[data-testid="entry-feedback-actions"]')!;
       const time = sourceRow.querySelector("[data-entry-time]")!;
       expect(name).not.toBeNull();
       expect(time).not.toBeNull();
-      // 顶行两组：左组（订阅名 + 标签图标 + 理由 chips）/ 右组（只有反馈 + 时间，桌面与移动端一致贴右、时间最右）
+      // 顶行两组：左组（订阅名 + 理由 chips）/ 右组（只有反馈 + 时间，桌面与移动端一致贴右、时间最右）
       const main = sourceRow.querySelector("[data-entry-source-main]")!;
       const meta = sourceRow.querySelector("[data-entry-source-meta]")!;
       expect(meta.className).toContain("ml-auto");
       // 桌面端不再用 sm:contents 把右组打散，反馈+时间作为一组始终留在右边
       expect(meta.className).not.toContain("sm:contents");
       expect(main.contains(name)).toBe(true);
-      expect(main.contains(badge)).toBe(true);
       expect(main.contains(chips)).toBe(true);
       expect(main.contains(feedback)).toBe(false);
-      expect(meta.contains(badge)).toBe(false);
       expect(meta.contains(feedback)).toBe(true);
       expect(meta.contains(time)).toBe(true);
-      expect(name.compareDocumentPosition(badge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(badge.compareDocumentPosition(chips) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(feedback.compareDocumentPosition(time) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       // 桌面端与移动端同构：不再用 sm:order-* 拼桌面顺序，反馈在右组、时间左边，时间不再单独 sm:ml-auto
       expect(main.className).not.toContain("sm:contents");
       expect(main.className).toContain("flex-wrap");
       expect(feedback.className).not.toMatch(/sm:order-/);
       expect(time.className).not.toContain("sm:ml-auto");
-      // 移动端标签只留图标：文字 hidden sm:inline，aria-label / title 补文字
-      expect(badge.getAttribute("aria-label")).toBe("content_type.social");
-      expect(badge.getAttribute("title")).toBe("content_type.social");
-      expect(badge.querySelector("span")!.className).toContain("hidden");
-      // 内容区不重复标签 / 理由 / 反馈；正文照常渲染
-      expect(contentCol!.querySelectorAll('[data-content-type-badge="social"]')).toHaveLength(1);
+      // 内容区不重复：理由 / 反馈各只有一份；类型徽标已进头像角标摞
+      expect(contentCol!.querySelectorAll('[data-content-type-badge="social"]')).toHaveLength(0);
       expect(contentCol!.querySelectorAll('[data-testid="entry-reason-chips"]')).toHaveLength(1);
       expect(contentCol!.querySelectorAll('[data-testid="entry-feedback-actions"]')).toHaveLength(1);
       expect(contentCol!.textContent).toContain("推荐流正文");
@@ -726,8 +738,8 @@ describe("EntryListItem", () => {
         "[data-entry-card] img",
       )!;
       expect(nativeImg.getAttribute("width")).toBe("32");
-      expect(nativeImg.className).toContain("size-8");
       expect(nativeImg.className).toContain("rounded-full");
+      expect(native.container.querySelector(".krss-fb-avatar")).not.toBeNull();
       // 原生社媒卡没有统一顶行的 data-entry-source-row
       expect(native.container.querySelector("[data-entry-source-row]")).toBeNull();
       // 原生社媒卡的悬停操作条仍是右上角浮动条
@@ -1271,13 +1283,15 @@ describe("EntryListItem", () => {
       for (const selector of [
         "[data-entry-starred-badge]",
         '[data-entry-rule-badge="muted"]',
-        '[data-content-type-badge="article"]',
         '[data-testid="entry-reason-chips"]',
       ]) {
         const el = contentCol!.querySelector(selector);
         expect(el).not.toBeNull();
         expect(avatarCol!.contains(el)).toBe(false);
       }
+      // 类型徽标收进头像列角标摞，不进内容列
+      expect(avatarCol!.querySelector('[data-slot="feed-icon-badges"]')).not.toBeNull();
+      expect(contentCol!.querySelector('[data-content-type-badge="article"]')).toBeNull();
       // 一句话摘要（若已就绪 / 待生成）同样只在内容列
       const brief = container.querySelector(
         "[data-entry-brief], [data-entry-brief-pending]",
@@ -1305,18 +1319,20 @@ describe("EntryListItem", () => {
         />,
       );
       const contentCol = container.querySelector("[data-entry-content-col]")!;
+      const avatarCol = container.querySelector("[data-entry-avatar-col]")!;
       const sourceRow = contentCol.querySelector("[data-entry-source-row]")!;
       const name = sourceRow.querySelector(".marquee");
-      const badge = sourceRow.querySelector('[data-content-type-badge="article"]');
       const chips = sourceRow.querySelector('[data-testid="entry-reason-chips"]');
       const feedback = sourceRow.querySelector('[data-testid="entry-feedback-actions"]');
       const time = sourceRow.querySelector("[data-entry-time]");
       expect(name).not.toBeNull();
-      expect(badge).not.toBeNull();
       expect(chips).not.toBeNull();
       expect(feedback).not.toBeNull();
       expect(time).not.toBeNull();
-      // 顶行两组：左组（订阅名 + 标签图标 + 理由 chips，放不下在左侧区域内折行）/ 右组（只有反馈 + 时间，桌面与移动端一致贴右）
+      // 类型徽标收进头像列角标摞，顶行文字药丸隐藏
+      expect(avatarCol.querySelector('[data-slot="feed-icon-badges"]')).not.toBeNull();
+      expect(sourceRow.querySelector('[data-content-type-badge="article"]')).toBeNull();
+      // 顶行两组：左组（订阅名 + 理由 chips，放不下在左侧区域内折行）/ 右组（只有反馈 + 时间，桌面与移动端一致贴右）
       const main = sourceRow.querySelector("[data-entry-source-main]")!;
       const meta = sourceRow.querySelector("[data-entry-source-meta]")!;
       expect(main.className).toContain("flex-wrap");
@@ -1324,31 +1340,23 @@ describe("EntryListItem", () => {
       expect(meta.className).toContain("ml-auto");
       expect(meta.className).not.toContain("sm:contents");
       expect(main.contains(name!)).toBe(true);
-      expect(main.contains(badge!)).toBe(true);
       expect(main.contains(chips!)).toBe(true);
       expect(main.contains(feedback!)).toBe(false);
-      expect(meta.contains(badge!)).toBe(false);
       expect(meta.contains(feedback!)).toBe(true);
       expect(meta.contains(time!)).toBe(true);
-      expect(name!.compareDocumentPosition(badge!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(badge!.compareDocumentPosition(chips!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(feedback!.compareDocumentPosition(time!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       // 桌面端同构：不再用 sm:order-* 把反馈排回左侧，反馈在右组、时间左边，时间不再单独 sm:ml-auto
       expect(feedback!.className).not.toMatch(/sm:order-/);
       expect(time!.className).not.toContain("sm:ml-auto");
       expect(time!.className).toContain("shrink-0");
-      // 移动端标签只留图标：文字 hidden sm:inline，aria-label / title 补文字
-      expect(badge!.getAttribute("aria-label")).toBe("content_type.article");
-      expect(badge!.getAttribute("title")).toBe("content_type.article");
-      expect(badge!.querySelector("span")!.className).toContain("hidden");
       // 顶行反馈用紧凑档（size-5，20px 行高不撑开）
       expect(
         sourceRow.querySelector<HTMLButtonElement>(
           '[data-testid="entry-interested-button"]',
         )!.className,
       ).toContain("size-5");
-      // 内容区不重复：整张卡里徽标 / 理由 / 反馈各只有顶行那一份
-      expect(contentCol.querySelectorAll('[data-content-type-badge="article"]')).toHaveLength(1);
+      // 内容区不重复：整张卡里理由 / 反馈各只有顶行那一份；类型徽标已进头像角标摞
+      expect(contentCol.querySelectorAll('[data-content-type-badge="article"]')).toHaveLength(0);
       expect(contentCol.querySelectorAll('[data-testid="entry-reason-chips"]')).toHaveLength(1);
       expect(contentCol.querySelectorAll('[data-testid="entry-feedback-actions"]')).toHaveLength(1);
     });

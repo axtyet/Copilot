@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Windows, enhanced mode:** the proxy core's log lines now show up in Linker's log; before, they were missing while enhanced mode was on. (#627)
+- **Direct connections:** when the system routes an address to a network interface that cannot be found, Linker no longer reads the list of interfaces again for every connection. (#627)
+- **Automatic groups no longer stay on a line that does not work:** when every line failed a group's test (the network was down for a moment, or the test URL from your subscription no longer answers), an automatic group used its first line until its next test, up to an hour later with some subscriptions, even if that line was dead. Now it tests again within about 30 seconds while you use it, and when no line passes the group's own test URL it tests with Linker's instead. This applies to **Automatic** and **Smart** groups. In **Enhanced mode**, this needs the updated **Linker Helper**.
+- **Router mode beside a main router (Linux):** when the main router forwards a port to a LAN server whose gateway is Linker, connections from the internet to that port work now; before, they were reset. (#635)
+
 ## v0.8.1
 
 **Downloads.**

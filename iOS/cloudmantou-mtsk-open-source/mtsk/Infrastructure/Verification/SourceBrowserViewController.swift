@@ -516,9 +516,18 @@ final class SourceBrowserViewController: UIViewController {
         saveVerificationResult()
     }
 
+    /// 宿主任务取消或超时时由协调器调用，安全收起未完成的验证弹窗并同步已产生的 Cookie。
+    func dismissForHostCancellation() {
+        cancelTapped()
+    }
+
     @objc private func cancelTapped() {
         guard !isFinishing, !hasCompleted else { return }
         isFinishing = true
+        guard isViewLoaded, let webView else {
+            finish(result: nil, action: .cancel)
+            return
+        }
         syncCookiesToSourceStore(for: webView.url ?? URL(string: url)) { [weak self] in
             self?.finish(result: nil, action: .cancel)
         }
@@ -670,7 +679,7 @@ extension SourceBrowserViewController: WKNavigationDelegate {
     /// 写回 CookieStore。startBrowser（非 await 验证）没有确认回调，必须
     /// 在这里同步，否则用户完成登录后返回阅读器仍然没有登录态。
     private func syncCookiesToSourceStore(for pageURL: URL?, completion: @escaping () -> Void = {}) {
-        guard let sourceKey, let pageURL, let host = pageURL.host else {
+        guard let sourceKey, let pageURL, let host = pageURL.host, isViewLoaded, let webView else {
             completion()
             return
         }

@@ -84,6 +84,11 @@ describe("PodcastEpisodeRow · 透明悬浮与推荐视图标签/摘要", () => 
     const { container } = render(
       <PodcastEpisodeRow entry={makeEntry()} feed={feed} onOpen={() => undefined} />,
     );
+    // 原生播客视图不强制显示视图标记：无同步/图标/插件徽标时角标摞为 0 层
+    const nativeBadges = container.querySelector('[data-slot="feed-icon-badges"]');
+    expect(nativeBadges).not.toBeNull();
+    expect(nativeBadges?.getAttribute("data-badge-count")).toBe("0");
+    expect(container.querySelector('[data-badge-key="view"]')).toBeNull();
     const root =
       container.querySelector<HTMLElement>('[data-testid="podcast-episode-row"]')!;
     expect(root.className).toContain("border-transparent");
@@ -113,12 +118,15 @@ describe("PodcastEpisodeRow · 透明悬浮与推荐视图标签/摘要", () => 
         showContentTypeBadge
       />,
     );
-    const badge = container.querySelector('[data-content-type-badge="podcast"]');
+    // 默认 both：视图标签收进头像角标摞，名称旁的文字药丸隐藏
+    expect(container.querySelector('[data-content-type-badge="podcast"]')).toBeNull();
+    const badges = container.querySelector('[data-slot="feed-icon-badges"]');
+    expect(badges).not.toBeNull();
+    expect(Number(badges?.getAttribute("data-badge-count"))).toBeGreaterThanOrEqual(1);
+    expect(badges?.querySelector('[data-badge-key="view"]')).not.toBeNull();
     const chips = container.querySelector('[data-testid="entry-reason-chips"]');
-    expect(badge).not.toBeNull();
     expect(chips).not.toBeNull();
-    expect(badge!.parentElement).toBe(chips!.parentElement);
-    expect(badge!.parentElement!.className).toContain("flex-wrap");
+    expect(chips!.parentElement!.className).toContain("flex-wrap");
     expect(container.querySelector("[data-entry-brief]")?.textContent).toContain(
       "这期播客的核心一句话",
     );
@@ -162,20 +170,18 @@ describe("PodcastEpisodeRow · 透明悬浮与推荐视图标签/摘要", () => 
     expect(contentCol.querySelector("h3")?.textContent).toBe("一期播客");
     expect(contentCol.textContent).toContain("30:00");
     expect(contentCol.querySelector('[data-testid="podcast-transcript-badge"]')).not.toBeNull();
-    // 类型徽标 / 理由 / 反馈已统一收到顶行（位于时间之前），内容区不再重复
-    const badge = sourceRow.querySelector('[data-content-type-badge="podcast"]');
+    // 类型徽标收进头像角标摞（默认 both 下文字药丸隐藏），理由 / 反馈统一在顶行
+    expect(avatarCol.querySelector('[data-slot="feed-icon-badges"]')).not.toBeNull();
+    expect(sourceRow.querySelector('[data-content-type-badge="podcast"]')).toBeNull();
     const feedback = sourceRow.querySelector('[data-testid="entry-feedback-actions"]');
     const time = sourceRow.querySelector("[data-entry-time]");
-    expect(badge).not.toBeNull();
     expect(feedback).not.toBeNull();
-    // 移动端分组：左组 = 订阅名 + 标签图标（+ 理由 chips），右组 = 只有反馈 + 时间（桌面与移动端一致贴右、时间最右）
+    // 移动端分组：左组 = 订阅名（+ 理由 chips），右组 = 只有反馈 + 时间（桌面与移动端一致贴右、时间最右）
     const main = sourceRow.querySelector("[data-entry-source-main]")!;
     const meta = sourceRow.querySelector("[data-entry-source-meta]")!;
     expect(meta.className).toContain("ml-auto");
     expect(meta.className).not.toContain("sm:contents");
-    expect(main.contains(badge!)).toBe(true);
     expect(main.contains(feedback!)).toBe(false);
-    expect(meta.contains(badge!)).toBe(false);
     expect(meta.contains(feedback!)).toBe(true);
     expect(meta.contains(time!)).toBe(true);
     expect(
@@ -211,9 +217,7 @@ describe("PodcastEpisodeRow · 透明悬浮与推荐视图标签/摘要", () => 
       brief.compareDocumentPosition(titleEl) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(contentCol.querySelectorAll("[data-entry-brief]")).toHaveLength(1);
-    expect(badge!.getAttribute("aria-label")).not.toBeNull();
-    expect(badge!.querySelector("span")!.className).toContain("hidden");
-    expect(contentCol.querySelectorAll('[data-content-type-badge="podcast"]')).toHaveLength(1);
+    expect(contentCol.querySelectorAll('[data-content-type-badge="podcast"]')).toHaveLength(0);
     expect(contentCol.querySelectorAll('[data-testid="entry-feedback-actions"]')).toHaveLength(1);
     // 队列 + 播放钮（onPlay 传入时）落在内容列最右的按钮列里
     const buttons = contentCol.querySelectorAll("button");

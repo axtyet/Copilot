@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"github.com/kue02/krss/sdk/plugin"
 )
@@ -62,11 +63,76 @@ func (s *pluginService) CancelTask(ctx context.Context, pluginID, taskID string)
 // ---- Provider 注册表（P4-4）----
 
 // Providers 列出当前可用 Provider（可按 kind 过滤）。
+//
+// 外部插件声明的 Provider 还过一道通用授权门（不针对具体插件写特判）：
+//   - Provider.Caps 里的能力词（以及 kind=translate 隐含的 translate.text）必须已授权；
+//   - manifest 声明了 network.hosts 时，声明域名必须全部已授权（没接授权仓储的老部署沿用声明即放行）。
+//
+// 未过门的 Provider 不下发给前端：AI 设置等消费方只会看到「已安装且已授权」的插件通道。
 func (s *pluginService) Providers(ctx context.Context, kind string) ([]ProviderInfo, error) {
 	if s.providers == nil {
 		return []ProviderInfo{}, nil
 	}
-	return s.providers.Providers(ctx, kind)
+	list, err := s.providers.Providers(ctx, kind)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ProviderInfo, 0, len(list))
+	for _, info := range list {
+		if s.providerAuthorized(ctx, info) {
+			out = append(out, info)
+		}
+	}
+	return out, nil
+}
+
+// providerKindPermission 各类 Provider 必须持有的权限词（描述符 Caps 漏写时补齐检查；
+// 与 sdk/plugin providers_extra.go / translate.go 同源）。
+var providerKindRequiredPermission = map[string]string{
+	plugin.ProviderKindTranslate: plugin.PermissionTranslateText,
+	plugin.ProviderKindSummary:   plugin.PermissionSummaryGenerate,
+	plugin.ProviderKindQuality:   plugin.PermissionQualityJudge,
+	plugin.ProviderKindClassify:  plugin.PermissionClassifyTag,
+	plugin.ProviderKindASR:       plugin.PermissionASRTranscribe,
+	plugin.ProviderKindTheme:     plugin.PermissionThemeWrite,
+	plugin.ProviderKindNotify:    plugin.PermissionNotifySend,
+}
+
+// providerAuthorized 判断一个 Provider 当前是否满足授权前提（通用规则，不给任何插件开特例）。
+func (s *pluginService) providerAuthorized(ctx context.Context, info ProviderInfo) bool {
+	required := info.Caps
+	if perm, ok := providerKindRequiredPermission[info.Kind]; ok && !slices.Contains(required, perm) {
+		required = append(append([]string(nil), required...), perm)
+	}
+	for _, capWord := range required {
+		if !plugin.IsValidPermission(capWord) {
+			continue
+		}
+		if !s.PermissionGranted(ctx, info.PluginID, capWord) {
+			return false
+		}
+	}
+	if s.grants == nil {
+		return true
+	}
+	_, _, declaredHosts, _, _, builtin, ok := s.declaredPluginGrants(ctx, info.PluginID)
+	if !ok {
+		// 注册表里找不到声明（已卸载 / 停用的残留）→ 不下发，避免展示点不通的通道。
+		return false
+	}
+	if builtin || len(declaredHosts) == 0 {
+		return true
+	}
+	_, grantedHosts, _, _, err := s.grantRows(ctx, info.PluginID)
+	if err != nil {
+		return false
+	}
+	for _, host := range declaredHosts {
+		if !slices.Contains(grantedHosts, host) {
+			return false
+		}
+	}
+	return true
 }
 
 // SelectProvider 选择某类生效的 Provider。

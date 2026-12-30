@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""patch_media_configs.py - Generate and stage J417 audio DSP, camera, and
+"""patch_media_configs.py - Generate and stage the board's audio DSP, camera, and
 magnetic connector configs onto a staged macOS rootfs from an iPadOS
 System volume (zero Apple binaries stored in repo).
 
@@ -7,7 +7,12 @@ Usage:
     python3 tools/patch_media_configs.py \\
         --target <macos_rootfs> \\
         --ipad-root <ipados_system_mount> \\
+        [--board j320 --board-root <files_of_the_board's_own_ipados>] \\
         [--transplanted-dir <scratch_transplanted_dir>]
+
+--ipad-root is the A12Z system volume the rootfs transplants come from. It holds
+the tuning of the A12Z boards only, so for every other board --board-root names
+the files scripts/fetch-firmware.sh took from the iPadOS release of that board.
 """
 
 from __future__ import annotations
@@ -15,6 +20,7 @@ from __future__ import annotations
 import argparse
 import os
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
@@ -28,8 +34,27 @@ def _replace_exact(text: str, old: str, new: str, label: str) -> str:
     return text.replace(old, new, 1)
 
 
+def _sub_exact(text: str, pattern: str, repl: str, label: str) -> str:
+    """Like _replace_exact for an anchor whose box or format name depends on the board."""
+    out, n = re.subn(pattern, repl, text, flags=re.M)
+    if n != 1:
+        raise RuntimeError(f"[{label}] expected one match, found {n}:\n{pattern!r}")
+    return out
+
+
+def _board_dir(board: str) -> str:
+    """Name of a board's directory on iPadOS: j417 -> J417, j320x -> J320x (small x)."""
+    return board[:1].upper() + board[1:].lower()
+
+
 def _generate_speaker_dspg(src_text: str) -> str:
-    """Adapt iPadOS J417 speaker DSPGraph for macOS MacAudio.driver."""
+    """Adapt an iPadOS quad-speaker DSPGraph for macOS MacAudio.driver.
+
+    A12Z (J417/J420) protects tweeters and woofers in one AUSpeakerProtectionV3
+    with 16 telemetry channels. A12X (J317/J320 and siblings) has one box each,
+    feeds the 8 telemetry channels to the woofer box only, and joins both at the
+    output.
+    """
     out = src_text
     out = _replace_exact(out, "in inTelemetry\nout out\n", "in telemetry\nout out\nout ref\n", "speaker:io")
     out = _replace_exact(
@@ -66,14 +91,18 @@ def _generate_speaker_dspg(src_text: str) -> str:
         "wire ( AURotationShading 0 ) ( AUToneMeisterLF 0 ) outputFormatFixedChannelCount4\n",
         "speaker:wire_rosh",
     )
-    out = _replace_exact(
+    out = _sub_exact(
         out,
-        "wire ( inTelemetry 0 ) ( AUSpeakerProtectionV3 1 ) inputTelemetryFormatFixedChannelCount16Interleaved\n"
-        "wire ( AUSpeakerProtectionV3 0 ) ( out 0 ) outputFormatFixedChannelCount8\n",
-        "wire ( telemetry 0 ) ( AUSpeakerProtectionV3 1 ) inputTelemetryFormatFixedChannelCount16Interleaved\n"
-        "wire ( AUSpeakerProtectionV3 0 ) ( Ramp 0 ) outputFormatFixedChannelCount8\n"
-        "wire ( Ramp 0 ) ( out 0 ) outputFormatFixedChannelCount8\n",
+        r"^wire \( inTelemetry 0 \) (\( \w+ 1 \) inputTelemetryFormatFixedChannelCount\d+Interleaved)$",
+        r"wire ( telemetry 0 ) \1",
         "speaker:telemetry",
+    )
+    out = _sub_exact(
+        out,
+        r"^wire (\( \w+ 0 \)) \( out 0 \) outputFormatFixedChannelCount8$",
+        r"wire \1 ( Ramp 0 ) outputFormatFixedChannelCount8\n"
+        r"wire ( Ramp 0 ) ( out 0 ) outputFormatFixedChannelCount8",
+        "speaker:ramp",
     )
     out = _replace_exact(
         out,
@@ -83,10 +112,9 @@ def _generate_speaker_dspg(src_text: str) -> str:
     )
     # Note: intentionally do NOT wire mvsc -> AUVariableEQV2 5 (causes double
     # attenuation alongside mvol -> Gain so 90% sounds far too quiet).
-    out = _replace_exact(
-        out,
-        "wireGraphProperty byvl (AULoudnessNormalizer 21 0 0)\n",
-        "wireGraphProperty byvl (AULoudnessNormalizer 21 0 0)\n\n"
+    # The A12X graphs do not end in a newline, so make sure there is one.
+    out = (
+        out.rstrip("\n") + "\n\n"
         "; MacAudio standard graph-level volume/mute/balance/ramp parameters\n"
         "param mvol 0\n"
         "wireGraphParam mvol (Gain 0 0 0)\n"
@@ -98,14 +126,17 @@ def _generate_speaker_dspg(src_text: str) -> str:
         "param rbal 0\n"
         "wireGraphParam rbal (RightBalance 0 0 0)\n"
         "param rpss 0\n"
-        "wireGraphParam rpss (Ramp 1 0 0)\n",
-        "speaker:params",
+        "wireGraphParam rpss (Ramp 1 0 0)\n"
     )
     return out
 
 
 def _generate_mic_dspg(src_text: str) -> str:
-    """Adapt iPadOS J417 beam-mic DSPGraph for macOS MacAudio.driver (channels [3, 4])."""
+    """Adapt an iPadOS beam-mic DSPGraph for macOS MacAudio.driver (channels [3, 4]).
+
+    The pair [3, 4] of the 5 channels, beam index 1, is what iPadOS selects on
+    A12Z and A12X alike (Tunings/<board>/VAD/graph_configurations.plist).
+    """
     out = src_text
     out = _replace_exact(
         out,
@@ -154,11 +185,11 @@ def _generate_mic_dspg(src_text: str) -> str:
         "wire (micJoin 0) (AUMicSense 0) outputFormatFixedChannelCount2\n",
         "mic:wires",
     )
-    out = _replace_exact(
+    out = _sub_exact(
         out,
-        "wire (AUVariableEQV2 0) (AUAGCV2 0) outputFormatFixedChannelCount1\n"
-        "wire (AUAGCV2 0) (AUToneMeister 0) outputFormatFixedChannelCount1\n",
-        "wire (AUVariableEQV2 0) (AUToneMeister 0) outputFormatFixedChannelCount1\n",
+        r"^wire \(AUVariableEQV2 0\) \(AUAGCV2 0\) outputFormatFixedChannelCount1\n"
+        r"wire \(AUAGCV2 0\) (\(\w+ 0\) outputFormatFixedChannelCount1)$",
+        r"wire (AUVariableEQV2 0) \1",
         "mic:drop_agc2_wire",
     )
     out = _replace_exact(
@@ -320,13 +351,14 @@ def stage_audio(
     transplanted_dir: Path | None = None,
     board: str = "j417",
 ) -> None:
+    """Stage the speaker/mic tuning found under `ipad_root`, the board's own iPadOS files."""
     # Resolve exact board tuning first, then Wi-Fi sibling (e.g. J421 -> J420 for 12.9", J418 -> J417 for 11")
     sibling_map = {
         "J418": "J417", "J421": "J420",
-        "J318": "J317", "J318X": "J317X", "J321": "J320", "J321X": "J320X",
-        "J211": "J210", "J218": "J217", "J172A": "J171A", "J182": "J181",
+        "J318": "J317", "J318x": "J317x", "J321": "J320", "J321x": "J320x",
+        "J211": "J210", "J218": "J217", "J172a": "J171a", "J182": "J181",
     }
-    raw_up = board.upper()
+    raw_up = _board_dir(board)
     bd_up = raw_up
     for cand in (raw_up, sibling_map.get(raw_up, ""), "J417"):
         if cand and (ipad_root / f"Library/Audio/Tunings/{cand}/VAD").is_dir():
@@ -427,6 +459,7 @@ def stage_camera(
     ipad_root: Path,
     transplanted_dir: Path | None,
     board: str = "j417",
+    board_root: Path | None = None,
 ) -> None:
     res_dir = target / "System/Library/PrivateFrameworks/CMCapture.framework/Versions/A/Resources"
     # 4:3-only formats (1920x1440 default) so apps like Photo Booth do not
@@ -461,9 +494,11 @@ def stage_camera(
     }
 
     staged_cam_boards: list[str] = []
-    cam_candidates = list(dict.fromkeys([board.upper(), "J417", "J418", "J420", "J421"]))
+    cam_board = _board_dir(board)
+    cam_candidates = list(dict.fromkeys([cam_board, "J417", "J418", "J420", "J421"]))
     for bd_up in cam_candidates:
-        ipad_bd = ipad_root / f"System/Library/PrivateFrameworks/CMCapture.framework/{bd_up}"
+        cam_root = board_root if board_root is not None and bd_up == cam_board else ipad_root
+        ipad_bd = cam_root / f"System/Library/PrivateFrameworks/CMCapture.framework/{bd_up}"
         if not ipad_bd.is_dir():
             continue
         dst_bd = res_dir / bd_up
@@ -479,7 +514,7 @@ def stage_camera(
         with (dst_bd / "CMIOCaptureSession.plist").open("wb") as f:
             plistlib.dump(cmio_plist, f, fmt=plistlib.FMT_XML)
         staged_cam_boards.append(bd_up)
-        afpp_src = ipad_root / f"System/Library/Isp/afpp/{bd_up.lower()}/ispane.afpp"
+        afpp_src = cam_root / f"System/Library/Isp/afpp/{bd_up.lower()}/ispane.afpp"
         if afpp_src.is_file():
             afpp_dst = target / f"System/Library/Isp/afpp/{bd_up.lower()}/ispane.afpp"
             afpp_dst.parent.mkdir(parents=True, exist_ok=True)
@@ -611,12 +646,19 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Stage board audio/camera/mconnector configs onto macOS rootfs")
     ap.add_argument("--target", required=True, type=Path, help="Staged macOS rootfs mountpoint/directory")
     ap.add_argument("--ipad-root", required=True, type=Path, help="iPadOS System volume mountpoint/directory")
+    ap.add_argument(
+        "--board-root",
+        type=Path,
+        default=None,
+        help="Files of the board's own iPadOS release (default: --ipad-root, right for the A12Z boards)",
+    )
     ap.add_argument("--transplanted-dir", type=Path, default=None, help="Optional dir for TrustCache binaries")
-    ap.add_argument("--board", default="j417", help="Target board identifier (e.g. j417, j418, j420, j421)")
+    ap.add_argument("--board", default="j417", help="Target board identifier (e.g. j417, j420, j320)")
     args = ap.parse_args()
+    board_root = args.board_root or args.ipad_root
 
-    stage_audio(args.target, args.ipad_root, args.transplanted_dir, board=args.board)
-    stage_camera(args.target, args.ipad_root, args.transplanted_dir, board=args.board)
+    stage_audio(args.target, board_root, args.transplanted_dir, board=args.board)
+    stage_camera(args.target, args.ipad_root, args.transplanted_dir, board=args.board, board_root=board_root)
     stage_mconnector(args.target, args.ipad_root)
 
 

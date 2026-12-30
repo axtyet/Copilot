@@ -6,6 +6,7 @@ BIN := $(APP)/Contents/MacOS/Keyboard
 RES := $(APP)/Contents/Resources
 ICON := $(RES)/Assets.car
 ICON_SRC := AppIcon.icon/icon.json AppIcon.icon/Assets/keyboard.svg
+ICON_COPY := ../out/keyboard/AppIcon.icon
 PARTIAL_PLIST := ../out/keyboard/.icon_partial.plist
 
 SRCS := TKInjector.m TKInputSources.m TKCandidateEngine.m TKFocusMonitor.m TKFloatingButton.m TKTopBar.m TKKeyboardView.m TKEmojiView.m TKMain.m
@@ -32,7 +33,8 @@ all: $(BIN) $(ICON) Keyboard.entitlements
 
 $(ICON): $(ICON_SRC)
 	mkdir -p "$(RES)"
-	xcrun actool "$(CURDIR)/AppIcon.icon" \
+	python3 ../tools/icon_compat.py AppIcon.icon "$(ICON_COPY)"
+	xcrun actool "$(abspath $(ICON_COPY))" \
 		--compile "$(abspath $(RES))" \
 		--output-format human-readable-text --warnings --errors \
 		--output-partial-info-plist "$(abspath $(PARTIAL_PLIST))" \
@@ -42,7 +44,7 @@ $(ICON): $(ICON_SRC)
 		--target-device mac \
 		--minimum-deployment-target 26.0 \
 		--platform macosx
-	rm -f "$(PARTIAL_PLIST)"
+	rm -rf "$(PARTIAL_PLIST)" "$(ICON_COPY)"
 
 $(BIN): $(SRCS) $(HDRS) Info.plist
 	mkdir -p "$(APP)/Contents/MacOS" "$(RES)"

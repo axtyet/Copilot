@@ -344,6 +344,14 @@ TEST(UsnJournalTest, HandlesMultiLinkHardLinksRenameDeleteAndLargeSizes)
     EXPECT_NE(store.FindLinkIndex(kSharedFrn, 10, L"acpi.sys"), kInvalidRecordIndex);
     EXPECT_NE(store.FindLinkIndex(kSharedFrn, 12, L"acpi_moved.sys"), kInvalidRecordIndex);
 
+    // Write back metadata after a deletion left a tombstone in the shared FRN's probe chain.
+    ASSERT_TRUE(store.UpdateCompactMetadata(kSharedFrn, kLargeBytes + 1, kUsnTs));
+    for (const uint32_t link : {store.FindLinkIndex(kSharedFrn, 10, L"acpi.sys"), store.FindLinkIndex(kSharedFrn, 12, L"acpi_moved.sys")}) {
+        ASSERT_TRUE(store.GetMetadataAt(link, meta));
+        EXPECT_EQ(meta.size, kLargeBytes + 1);
+        EXPECT_EQ(meta.lastWrite, MinutesToFileTime(FileTimeToMinutes(kUsnTs)));
+    }
+
     // 5. Deleting remaining links removes FRN completely.
     rec.parentFrn = 12;
     rec.fileName = L"acpi_moved.sys";

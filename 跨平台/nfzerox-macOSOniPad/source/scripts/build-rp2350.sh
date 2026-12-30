@@ -73,7 +73,8 @@ echo "[*] usbliter8-t8027 commit: $RESOLVED_COMMIT ($SRC)"
 
 # 1b. Patch CMakeLists.txt, main.c, passthrough.c, & led.c for board portability & fast auto-rearm.
 #     Touches ONLY CMake link libs, post-exploit idle/passthrough, and LED transitions (zero impact on PIO USB timing).
-git -C "$SRC" checkout -- CMakeLists.txt main.c passthrough.c led.c pio_usb >/dev/null 2>&1 || true
+git -C "$SRC" checkout -- CMakeLists.txt main.c passthrough.c led.c exploit.c resources/shellcode_t8027.h pio_usb \
+    >/dev/null 2>&1 || true
 rp2350_add_boards "$SRC"
 python3 - "$SRC/CMakeLists.txt" "$SRC/main.c" "$SRC/passthrough.c" "$SRC/led.c" <<'PY'
 import sys
@@ -281,6 +282,10 @@ lsrc = lsrc.replace(old_none, new_none, 1)
 led_p.write_text(lsrc)
 print("[*] Patched main.c, passthrough.c, & led.c for fast auto-rearm (unplug <0.5s, error 1.5s, stuck blue 7.5s HW watchdog)")
 PY
+
+# 1c. A12X: wake the USB-C controller while the ROM starts again, otherwise it hangs and the iPad cannot charge
+BOARD="$BOARD" MACOSONIPAD_ACE_WAKE="${MACOSONIPAD_ACE_WAKE:-auto}" \
+    "$PYTHON" "$REPO/tools/usbliter8_ace_wake.py" "$SRC"
 
 # 2. Fetch & pin Pico SDK 2.2.0 (+ tinyusb)
 PICO_SDK_PATH="${PICO_SDK_PATH:-}"

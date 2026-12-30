@@ -18,11 +18,8 @@ enum InkReader {
     static var fill: Color { ReadingChromeStyle.onChrome(0.06) }
     static var fillStrong: Color { ReadingChromeStyle.onChrome(0.11) }
     static var hairline: Color { ReadingChromeStyle.onChrome(0.08) }
-    static var accent: Color { InkPaper.accent }
-    static let accentSoft = Color(uiColor: UIColor { traits in
-        UIColor(red: 219.0 / 255.0, green: 89.0 / 255.0, blue: 60.0 / 255.0,
-                alpha: traits.userInterfaceStyle == .dark ? 0.24 : 0.13)
-    })
+    static var accent: Color { ReaderChromeAppearanceKind.active.usesInkLayout ? InkPaper.accent : ReadingChromeStyle.accent }
+    static var accentSoft: Color { ReaderChromeAppearanceKind.active.usesInkLayout ? InkPaper.accentSoft : accent.opacity(0.16) }
 
     // MARK: - 尺寸
 
@@ -82,19 +79,27 @@ struct InkReaderPressStyle: ButtonStyle {
     }
 }
 
-/// 阅读器二级面板外壳：经典铺实色底；新版和底栏连成一整张纸（微信读书式），
-/// 只有上沿是圆角，向上投一点柔影。
+/// 阅读器二级面板外壳：经典铺实色底；新版贴边零缝大圆角抽屉，
+/// 顶部 0.5pt 暖墨发丝描边，向上投柔影。
 struct InkPanelCardShell: ViewModifier {
     func body(content: Content) -> some View {
         if ReaderChromeAppearanceKind.active.usesInkLayout {
+            let radius = ReaderChromeAppearanceKind.active.panelCornerRadius
+            let shape = InkTopRoundedShape(radius: radius)
             content
                 .background(InkChrome.paperBar)
-                .clipShape(InkTopRoundedShape(radius: ReaderChromeAppearanceKind.active.panelCornerRadius))
+                .clipShape(shape)
+                .overlay(
+                    shape
+                        .stroke(InkReader.hairline, lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                )
                 .shadow(color: .black.opacity(ReaderChromeAppearanceKind.active.panelShadowOpacity),
-                        radius: 16, x: 0, y: -4)
+                        radius: 10, x: 0, y: -3)
         } else {
             content
                 .background(ReaderSettingsStyle.panelBackground)
+                .clipShape(InkTopRoundedShape(radius: ReaderChromeAppearanceKind.active.panelCornerRadius))
         }
     }
 }

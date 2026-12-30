@@ -182,7 +182,7 @@ struct VideoDetailNativeActionsLayout {
         let usesWideOwnerStrip = VideoDetailActionStripLayoutPolicy.usesWideOwnerCapsuleStrip(
             contentWidth: contentWidth, isDuoUnfoldedInnerDisplay: isDuoUnfoldedInnerDisplay)
         let rowHeight = VideoDetailActionStrip.Metrics.rowHeight
-        let hasSubtitle = model.isCoAuthored || model.displayOwnerFanSubtitle != nil
+        let hasSubtitle = model.reservesOwnerFanSubtitleSpace
         let ownerTextBlockHeight =
             ceil(subheadlineSemiboldFont.lineHeight) + (hasSubtitle ? (2 + ceil(captionFont.lineHeight)) : 0)
         let wideOwnerRowHeight = max(rowHeight, ownerTextBlockHeight + 8)
@@ -985,6 +985,7 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
     private let wideOwnerAvatarView = VideoDetailNativeOwnerAvatarView()
     private let wideOwnerNameLabel = UILabel()
     private let wideOwnerSubtitleLabel = UILabel()
+    private let wideOwnerSubtitlePlaceholderView = UIView()
     private let wideFollowButton = UIButton(type: .custom)
     private let wideFollowPillView = UIView()
     private let wideFollowSpinner = UIActivityIndicatorView(style: .medium)
@@ -1084,6 +1085,14 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
         wideOwnerSubtitleLabel.isUserInteractionEnabled = false
         wideOwnerSubtitleLabel.isHidden = true
         wideOwnerProfileControl.addSubview(wideOwnerSubtitleLabel)
+
+        wideOwnerSubtitlePlaceholderView.backgroundColor = .tertiarySystemFill
+        wideOwnerSubtitlePlaceholderView.layer.cornerRadius = 4
+        wideOwnerSubtitlePlaceholderView.layer.cornerCurve = .continuous
+        wideOwnerSubtitlePlaceholderView.isUserInteractionEnabled = false
+        wideOwnerSubtitlePlaceholderView.isAccessibilityElement = false
+        wideOwnerSubtitlePlaceholderView.isHidden = true
+        wideOwnerProfileControl.addSubview(wideOwnerSubtitlePlaceholderView)
 
         wideFollowButton.backgroundColor = .clear
         wideFollowButton.addTarget(self, action: #selector(handleFollowTap), for: .touchUpInside)
@@ -1525,6 +1534,7 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
 
             if let fanSubtitle = model.displayOwnerFanSubtitle {
                 wideOwnerSubtitleLabel.isHidden = false
+                wideOwnerSubtitlePlaceholderView.isHidden = true
                 if wideOwnerSubtitleLabel.font != layout.captionFont {
                     wideOwnerSubtitleLabel.font = layout.captionFont
                 }
@@ -1532,6 +1542,7 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
             } else {
                 wideOwnerSubtitleLabel.isHidden = true
                 wideOwnerSubtitleLabel.text = nil
+                wideOwnerSubtitlePlaceholderView.isHidden = false
             }
 
             wideFollowButton.isHidden = false
@@ -1571,6 +1582,7 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
             wideOwnerAvatarView.configure(urlString: nil, showsSubtleBorder: false, displayScale: displayScale)
             wideOwnerNameLabel.isHidden = true
             wideOwnerSubtitleLabel.isHidden = true
+            wideOwnerSubtitlePlaceholderView.isHidden = true
             wideFollowButton.isHidden = true
         }
     }
@@ -1602,21 +1614,36 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
 
         let usesGlass = shouldUseLiquidGlass(usesPlain: usesPlain)
         if #available(iOS 26.0, *), usesGlass {
+            button.configurationUpdateHandler = nil
             var config = UIButton.Configuration.glass()
             config.image = image
             config.baseForegroundColor = isSelected ? appTintColor : .label
             config.cornerStyle = .capsule
             config.contentInsets = .zero
             button.configuration = config
-        } else {
+        } else if isSelected {
+            button.configurationUpdateHandler = nil
             var config = UIButton.Configuration.tinted()
-            let tint: UIColor = isSelected ? appTintColor : (usesPlain ? .secondaryLabel : .label)
             config.image = image
-            config.baseForegroundColor = tint
-            config.baseBackgroundColor = tint
+            config.baseForegroundColor = appTintColor
+            config.baseBackgroundColor = appTintColor
             config.cornerStyle = .capsule
             config.contentInsets = .zero
             button.configuration = config
+        } else {
+            var config = UIButton.Configuration.plain()
+            config.image = image
+            config.baseForegroundColor = usesPlain ? .secondaryLabel : .label
+            config.cornerStyle = .capsule
+            config.contentInsets = .zero
+            config.background.backgroundColor = .tertiarySystemFill
+            button.configuration = config
+            button.configurationUpdateHandler = { btn in
+                guard var updated = btn.configuration else { return }
+                updated.background.backgroundColor =
+                    btn.isHighlighted ? .secondarySystemFill : .tertiarySystemFill
+                btn.configuration = updated
+            }
         }
     }
 
@@ -1799,18 +1826,6 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
         }
         copyLinkAction.accessibilityIdentifier = "video.detail.more.copyLink"
         shareActions.append(copyLinkAction)
-
-        if let copyableBVID = VideoDetailOverviewMetadataPolicy.copyableBVIDText(from: model.bvid ?? "") {
-            let copyBVIDAction = UIAction(
-                title: "复制 BV 号", image: UIImage(systemName: "number")
-            ) { [weak self] _ in
-                UIPasteboard.general.string = copyableBVID
-                Haptics.success()
-                self?.currentStateController?.showMoreCompletedMessage("已复制 \(copyableBVID)")
-            }
-            copyBVIDAction.accessibilityIdentifier = "video.detail.more.copyBVID"
-            shareActions.append(copyBVIDAction)
-        }
 
         let shareAction = UIAction(
             title: "分享", image: UIImage(systemName: "square.and.arrow.up"),
@@ -2045,14 +2060,19 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
             let followPillH: CGFloat = 34
             let nameNaturalW = ceil(
                 (owner.name as NSString).size(withAttributes: [.font: layout.subheadlineSemiboldFont]).width)
+            let subtitlePlaceholderWidth: CGFloat = 54
+            let subtitlePlaceholderHeight: CGFloat = 10
+            let hasReservedSubtitle = !wideOwnerSubtitleLabel.isHidden || !wideOwnerSubtitlePlaceholderView.isHidden
             let subtitleNaturalW: CGFloat = {
-                guard !wideOwnerSubtitleLabel.isHidden, let text = wideOwnerSubtitleLabel.text else { return 0 }
-                return ceil((text as NSString).size(withAttributes: [.font: layout.captionFont]).width)
+                if !wideOwnerSubtitleLabel.isHidden, let text = wideOwnerSubtitleLabel.text {
+                    return ceil((text as NSString).size(withAttributes: [.font: layout.captionFont]).width)
+                }
+                return wideOwnerSubtitlePlaceholderView.isHidden ? 0 : subtitlePlaceholderWidth
             }()
             let textNaturalW = max(nameNaturalW, subtitleNaturalW)
             let nameH = ceil(layout.subheadlineSemiboldFont.lineHeight)
-            let subH = wideOwnerSubtitleLabel.isHidden ? 0 : ceil(layout.captionFont.lineHeight)
-            let textStackH = wideOwnerSubtitleLabel.isHidden ? nameH : (nameH + 2 + subH)
+            let subH = hasReservedSubtitle ? ceil(layout.captionFont.lineHeight) : 0
+            let textStackH = hasReservedSubtitle ? (nameH + 2 + subH) : nameH
 
             if stacksFollowForAccessibility {
                 let profileH = max(VideoDetailActionStrip.Metrics.rowHeight, textStackH + 6)
@@ -2064,9 +2084,15 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
                 let textW = max(profileW - textX, 0)
                 let textTop = (profileH - textStackH) * 0.5
                 wideOwnerNameLabel.frame = CGRect(x: textX, y: textTop, width: textW, height: nameH)
+                let subY = wideOwnerNameLabel.frame.maxY + 2
                 if !wideOwnerSubtitleLabel.isHidden {
-                    wideOwnerSubtitleLabel.frame = CGRect(
-                        x: textX, y: wideOwnerNameLabel.frame.maxY + 2, width: textW, height: subH)
+                    wideOwnerSubtitleLabel.frame = CGRect(x: textX, y: subY, width: textW, height: subH)
+                } else if !wideOwnerSubtitlePlaceholderView.isHidden {
+                    wideOwnerSubtitlePlaceholderView.frame = CGRect(
+                        x: textX,
+                        y: subY + floor((subH - subtitlePlaceholderHeight) * 0.5),
+                        width: min(subtitlePlaceholderWidth, textW),
+                        height: subtitlePlaceholderHeight)
                 }
 
                 let followTouchH = VideoDetailActionStrip.Metrics.rowHeight
@@ -2085,9 +2111,15 @@ private final class VideoDetailNativeNoticeBannerControl: UIControl {
                 let textW = max(profileW - textX, 0)
                 let textTop = (ownerRowH - textStackH) * 0.5
                 wideOwnerNameLabel.frame = CGRect(x: textX, y: textTop, width: textW, height: nameH)
+                let subY = wideOwnerNameLabel.frame.maxY + 2
                 if !wideOwnerSubtitleLabel.isHidden {
-                    wideOwnerSubtitleLabel.frame = CGRect(
-                        x: textX, y: wideOwnerNameLabel.frame.maxY + 2, width: textW, height: subH)
+                    wideOwnerSubtitleLabel.frame = CGRect(x: textX, y: subY, width: textW, height: subH)
+                } else if !wideOwnerSubtitlePlaceholderView.isHidden {
+                    wideOwnerSubtitlePlaceholderView.frame = CGRect(
+                        x: textX,
+                        y: subY + floor((subH - subtitlePlaceholderHeight) * 0.5),
+                        width: min(subtitlePlaceholderWidth, textW),
+                        height: subtitlePlaceholderHeight)
                 }
 
                 let followX = pinsFollowToTrailingEdge

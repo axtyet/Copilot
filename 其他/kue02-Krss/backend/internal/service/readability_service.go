@@ -16,6 +16,7 @@ import (
 	"github.com/Noooste/azuretls-client"
 	"golang.org/x/net/html"
 
+	"github.com/kue02/krss/sdk/model"
 	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/config"
 	"krss/backend/internal/repository"
@@ -44,6 +45,8 @@ type ReadabilityService interface {
 	// WithReplaceGate 接上 Replaces 授权门禁：未授权接管核心设施的插件不被调用。
 	// 不接线 = 旧行为（声明即放行）。
 	WithReplaceGate(gate ReplaceGate) ReadabilityService
+	// WithPipeline 接上流水线编排器：extract 阶段插件清洗 / 改写阅读模式正文。
+	WithPipeline(p *PipelineRunner) ReadabilityService
 	Close()
 }
 
@@ -63,6 +66,7 @@ type readabilityService struct {
 	anubis        AnubisSolver
 	plugins       *plugin.Registry
 	replaceGate   ReplaceGate
+	pipeline      *PipelineRunner
 }
 
 // WithPlugins 装上插件注册表：正文抽取前先问插件（特化站点优化），未命中再回退 go-readability。
@@ -75,6 +79,13 @@ func (s *readabilityService) WithPlugins(registry *plugin.Registry) ReadabilityS
 // WithReplaceGate 接上 Replaces 授权门禁（builder；不接线保持旧行为）。
 func (s *readabilityService) WithReplaceGate(gate ReplaceGate) ReadabilityService {
 	s.replaceGate = gate
+	return s
+}
+
+// WithPipeline 接上流水线编排器：阅读模式抽出正文后，extract 阶段插件可清洗 / 改写正文 HTML。
+// builder；不接线保持旧行为（零回归）。
+func (s *readabilityService) WithPipeline(p *PipelineRunner) ReadabilityService {
+	s.pipeline = p
 	return s
 }
 
@@ -133,7 +144,21 @@ func (s *readabilityService) fetchReadable(ctx context.Context, entryID int64, f
 	if err != nil {
 		return "", err
 	}
+	content = s.applyExtractPipeline(ctx, entry, content)
 	return s.cacheReadable(ctx, entryID, content)
+}
+
+// applyExtractPipeline 跑 extract 阶段：插件清洗 / 改写正文 HTML。无编排器或插件未改写时原样返回。
+func (s *readabilityService) applyExtractPipeline(ctx context.Context, entry model.Entry, content string) string {
+	if s.pipeline == nil {
+		return content
+	}
+	entry.Content = &content
+	out := s.pipeline.RunExtract(ctx, model.Feed{ID: entry.FeedID}, entry)
+	if out.Content != nil && strings.TrimSpace(*out.Content) != "" {
+		return *out.Content
+	}
+	return content
 }
 
 // FetchReadableFromURL 按给定 URL 与 Cookie 抓页面并抽正文（不读写条目缓存）。

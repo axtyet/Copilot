@@ -28,10 +28,12 @@ import (
 // member that scores best on recent real connections and health checks
 // (see smartscore.go).
 type smartOptions struct {
-	Outbounds []string           `json:"outbounds"`
-	URL       string             `json:"url,omitempty"`
-	Interval  badoption.Duration `json:"interval,omitempty"`
-	Timeout   badoption.Duration `json:"timeout,omitempty"`
+	Outbounds []string `json:"outbounds"`
+	URL       string   `json:"url,omitempty"`
+	// FallbackURL is tested when every member fails URL; empty: none.
+	FallbackURL string             `json:"fallback_url,omitempty"`
+	Interval    badoption.Duration `json:"interval,omitempty"`
+	Timeout     badoption.Duration `json:"timeout,omitempty"`
 }
 
 // smart is a plain outbound (not an adapter.OutboundGroup), like fallback,
@@ -58,6 +60,9 @@ type smart struct {
 	last     *core.GroupSwitch
 	lastUsed time.Time
 	checking bool
+	other    string    // the URL to test when every member fails link; they trade places when one passes
+	checked  time.Time // when the last round of checks ended
+	checkAll bool      // the next woken check tests every member
 	wake     chan struct{}
 
 	dests     *smartDests    // per-destination results (smartdest.go)
@@ -93,6 +98,7 @@ func newSmart(ctx context.Context, _ adapter.Router, logger log.ContextLogger, t
 		logger:   logger,
 		tags:     opt.Outbounds,
 		link:     opt.URL,
+		other:    opt.FallbackURL,
 		interval: time.Duration(opt.Interval),
 		timeout:  time.Duration(opt.Timeout),
 		now:      time.Now,
@@ -130,6 +136,7 @@ func (s *smart) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		ctx, cancel := context.WithCancel(s.ctx)
 		s.mu.Lock()
 		s.lastUsed = s.now() // test once at start
+		s.checked = s.lastUsed
 		s.runCtx = ctx
 		s.mu.Unlock()
 		go s.loop(ctx)
@@ -168,7 +175,11 @@ func (s *smart) loop(ctx context.Context) {
 				s.check(ctx, false)
 			}
 		case <-s.wake:
-			s.check(ctx, false)
+			s.mu.Lock()
+			all := s.checkAll
+			s.checkAll = false
+			s.mu.Unlock()
+			s.check(ctx, all)
 		}
 	}
 }
@@ -178,6 +189,22 @@ func (s *smart) poke() {
 	case s.wake <- struct{}{}:
 	default:
 	}
+}
+
+// noneGoodLocked: no member works, as far as the group knows.
+func (s *smart) noneGoodLocked(scores []smartScore) bool {
+	return !slices.ContainsFunc(scores, func(sc smartScore) bool { return sc.Known && !sc.Down })
+}
+
+// retestLocked checks every member again when a connection finds none that
+// works, at most every retestEvery, rather than at the next interval: they
+// may all have failed because the network was down.
+func (s *smart) retestLocked(now time.Time, scores []smartScore) {
+	if s.checking || s.checkAll || now.Sub(s.checked) < retestEvery || !s.noneGoodLocked(scores) {
+		return
+	}
+	s.checkAll = true
+	s.poke()
 }
 
 // A health check round in a group of more than smartCheckBest +
@@ -267,13 +294,46 @@ func (s *smart) check(ctx context.Context, all bool) {
 		return
 	}
 	s.checking = true
-	set := s.checkSetLocked(s.now(), all)
+	set, link := s.checkSetLocked(s.now(), all), s.link
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		s.checking = false
+		s.checking, s.checked = false, s.now()
 		s.mu.Unlock()
 	}()
+	passed, done := s.checkRound(ctx, set, link)
+	if !done {
+		return
+	}
+	s.mu.Lock()
+	other := s.other
+	// By the checks alone when they covered every member: a connection that
+	// got through meanwhile says nothing about the URL.
+	allFailed := !passed && (len(set) == len(s.members) || s.noneGoodLocked(s.scoresLocked(s.now())))
+	if other == "" || other == link || !allFailed {
+		s.decideLocked(s.now())
+		s.mu.Unlock()
+		return
+	}
+	set = s.checkSetLocked(s.now(), true)
+	s.mu.Unlock()
+	// Every member fails link. The URL may be what does not answer: try the
+	// other one, and keep to it when a member passes.
+	if passed, done = s.checkRound(ctx, set, other); !done {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if passed {
+		s.link, s.other = other, link
+		s.logger.Warn("every member fails the test URL in use; testing with the other one (the group's own or Linker's)")
+	}
+	s.decideLocked(s.now())
+}
+
+// checkRound tests the members in set against link and records each result
+// as it comes. passed: a member passed; done: ctx did not end first.
+func (s *smart) checkRound(ctx context.Context, set []int, link string) (passed, done bool) {
 	type result struct {
 		i   int
 		ms  uint16
@@ -296,7 +356,7 @@ func (s *smart) check(ctx context.Context, all bool) {
 				defer func() { <-slots }()
 				tctx, cancel := context.WithTimeout(ctx, s.timeout)
 				defer cancel()
-				ms, err := s.urlTest(tctx, s.link, ob)
+				ms, err := s.urlTest(tctx, link, ob)
 				results <- result{i, ms, err}
 			}(i, s.members[i])
 		}
@@ -308,7 +368,7 @@ func (s *smart) check(ctx context.Context, all bool) {
 	for range set {
 		r := <-results
 		if ctx.Err() != nil {
-			return
+			return passed, false
 		}
 		s.mu.Lock()
 		now := s.now()
@@ -319,6 +379,7 @@ func (s *smart) check(ctx context.Context, all bool) {
 				s.history.DeleteURLTestHistory(tag)
 			}
 		} else {
+			passed = true
 			s.hist[r.i].add(smartResult{at: now, ok: true, ms: int(r.ms), test: true})
 			if s.history != nil {
 				s.history.StoreURLTestHistory(tag, &adapter.URLTestHistory{Time: now, Delay: r.ms})
@@ -327,9 +388,7 @@ func (s *smart) check(ctx context.Context, all bool) {
 		s.decideUrgentLocked(now)
 		s.mu.Unlock()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.decideLocked(s.now())
+	return passed, true
 }
 
 // scoresLocked scores every member now.
@@ -515,6 +574,7 @@ func (s *smart) planFor(ctx context.Context, key, network string) smartPlan {
 	}
 	s.lastUsed = now
 	group := s.scoresLocked(now)
+	s.retestLocked(now, group)
 	if key == "" {
 		cands, cold := s.candidatesLocked(group, s.cur, network)
 		return planOf(cands, group, nil, cold)

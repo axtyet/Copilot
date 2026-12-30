@@ -6,6 +6,7 @@
 
 #include <windows.h>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -38,6 +39,10 @@ struct LyricsQuery {
     std::wstring title, artist, neteaseId;
     int lengthMs = 0; // 0: not known
     bool operator==(const LyricsQuery&) const = default;
+
+    // Keep the last submitted query stable while a player refines its timeline.
+    enum class Change { None, Refine, Track };
+    Change Update(LyricsQuery next);
 };
 
 // The formats' own timed lines, credits included; empty when `text` holds none.
@@ -49,7 +54,7 @@ bool InflateZlib(const uint8_t* data, size_t size, std::string& out);
 // The lines to show: without the credits at the top, with the title before them and the interludes between.
 std::vector<LyricLine> ArrangeLyrics(std::vector<LyricLine> lines, const LyricsQuery& query);
 
-// What the worker posts (TakePosted): the lyrics of `query`, null when no source has them.
+// Only successful lookups are posted. A by-line result can be followed by a by-word upgrade.
 struct LyricsResult {
     LyricsQuery query;
     std::shared_ptr<const Lyrics> lyrics;
@@ -57,7 +62,8 @@ struct LyricsResult {
 
 class LyricsSource {
 public:
-    LyricsSource(HWND notify, UINT message); // lParam: LyricsResult*
+    using Fetch = std::function<std::wstring(const std::wstring& url)>;
+    LyricsSource(HWND notify, UINT message, Fetch fetch = {}); // lParam: LyricsResult*
     ~LyricsSource();
     LyricsSource(const LyricsSource&) = delete;
     LyricsSource& operator=(const LyricsSource&) = delete;

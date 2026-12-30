@@ -16,6 +16,12 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
+// Ripple 用真实 setTimeout 在卸载后触发 setState，整套测试并发跑时环境先销毁会抛
+// 「window is not defined」未处理异常；这里只测通知时间线结构，水波纹用空组件替代。
+vi.mock("m3-ripple", () => ({
+  Ripple: () => null,
+}));
+
 // 卡片里的右键菜单是条目那条共用菜单（含 react-query 依赖），这里不测它
 vi.mock("./EntryListItem", () => ({
   EntryContextMenuContent: () => null,

@@ -99,7 +99,7 @@ struct ShelfFieldStyleEditor: View {
             }
         }
         .navigationViewStyle(.stack)
-        .tint(ShelfCustomizationTheme.accent)
+        .appThemeTint()
         .modifier(ShelfStyleSheetHeight())
         .sheet(isPresented: $showsFontPicker) { ShelfFieldFontPicker(selectedFontName: $style.fontName) }
     }

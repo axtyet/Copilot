@@ -441,10 +441,12 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
             modelObjects: searchModelObjects
         )
         let params = context.runtimeParams
-        let request = try tools.requestBuilder.build(
-            ruleURL: legado.searchUrl,
-            context: context
-        )
+        let request = try await ScriptWorkerPool.shared.run {
+            try tools.requestBuilder.build(
+                ruleURL: legado.searchUrl,
+                context: context
+            )
+        }
         var response = try await loadPreparedResponse(request, stage: "search")
         response = try await applyLoginCheckIfNeeded(
             response,
@@ -468,20 +470,22 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         )
         if BookUrlPatternMatcher.matches(response.finalURL, pattern: legado.bookUrlPattern) {
             let book = legadoBookContext(url: response.finalURL)
-            let detail = try parseBookDetail(
-                source: source,
-                legado: legado,
-                response: response,
-                inputURL: response.finalURL,
-                params: context.transitioning(
-                    to: "detail",
-                    page: searchPage,
-                    baseURL: response.finalURL,
-                    resultURL: response.finalURL,
-                    book: book
-                ).runtimeParams,
-                analyzer: tools.ruleAnalyzer
-            )
+            let detail = try await ScriptWorkerPool.shared.run {
+                try self.parseBookDetail(
+                    source: source,
+                    legado: legado,
+                    response: response,
+                    inputURL: response.finalURL,
+                    params: context.transitioning(
+                        to: "detail",
+                        page: searchPage,
+                        baseURL: response.finalURL,
+                        resultURL: response.finalURL,
+                        book: book
+                    ).runtimeParams,
+                    analyzer: tools.ruleAnalyzer
+                )
+            }
             let item = SearchBookItem(
                 sourceID: source.alias,
                 sourceName: source.sourceName,
@@ -517,98 +521,87 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         let shushanV6 = ShushanLoginProfile.isV6(legado)
         let qingtian = QingtianLoginProfile.matches(source: legado)
         let listRuleOrdering = listRuleOrdering(from: rule.bookList)
-        let nodes = try tools.ruleAnalyzer.nodes(
-            rule: listRuleOrdering.rule,
-            content: response.text ?? "",
-            baseURL: response.finalURL,
-            params: params
-        )
-        var parsedNameCount = 0
-        var parsedDetailURLCount = 0
-        var droppedNodeCount = 0
-        var items: [SearchBookItem] = []
-        for (nodeIndex, node) in nodes.enumerated() {
-            let itemSession = bookRuleSession(
-                node: node,
-                nodeIndex: nodeIndex,
-                responseURL: response.finalURL,
-                params: params,
-                analyzer: tools.ruleAnalyzer
+        let parsedSearch = try await ScriptWorkerPool.shared.run { () -> ParsedBookListBatch in
+            let nodes = try tools.ruleAnalyzer.nodes(
+                rule: listRuleOrdering.rule,
+                content: response.text ?? "",
+                baseURL: response.finalURL,
+                params: params
             )
-            let itemParams = itemSession.params
-            let itemState = itemSession.state
-            let rawName = try tools.ruleAnalyzer.string(rule: rule.name, node: node, params: itemParams, state: itemState)
-            let name = LegadoBookHelpFormatter.name(rawName)
-            if !name.isEmpty {
-                parsedNameCount += 1
-            }
-            let detailRequestURL = try firstURLValue(
-                rule: rule.bookUrl,
-                node: node,
-                params: itemParams,
-                analyzer: tools.ruleAnalyzer,
-                state: itemState
-            )
-            if !detailRequestURL.isEmpty {
-                parsedDetailURLCount += 1
-            }
-            guard !name.isEmpty else {
-                droppedNodeCount += 1
-                continue
-            }
-            let resolvedDetailRequestURL = detailRequestURL.isEmpty ? response.finalURL : detailRequestURL
-            let detailResolution = detailURLResolution(from: resolvedDetailRequestURL, baseURL: response.finalURL)
-            // 搜索结果的请求选项要留存：书架/历史只用去掉选项的展示地址重新拉详情。
-            await DetailRequestURLStore.shared.record(
-                sourceID: source.alias,
-                detailURL: detailResolution.displayURL,
-                requestURL: detailResolution.requestURL
-            )
-            let cover = searchBookCover(rule.coverUrl, baseURL: response.finalURL, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState)
-            let infoHtml = normalizedChapterURLMatchText(response.finalURL) == normalizedChapterURLMatchText(detailResolution.displayURL)
-                ? response.text
-                : nil
-            let rawAuthor = try tools.ruleAnalyzer.string(rule: rule.author, node: node, params: itemParams, state: itemState)
-            let itemKind = BookRuntimeKindStore.searchResultType(
-                bookType: itemParams.modelObjects.book.value(forKey: "type"),
-                shushanV6: shushanV6,
-                qingtian: qingtian,
-                node: node.value
-            )
-            if let itemKind {
-                await BookRuntimeKindStore.shared.record(
-                    sourceType: itemKind,
-                    sourceID: source.alias,
-                    urls: [detailResolution.displayURL, detailResolution.requestURL],
-                    sourceDefaultType: source.sourceType
+            var batch = ParsedBookListBatch(nodesCount: nodes.count)
+            for (nodeIndex, node) in nodes.enumerated() {
+                try ScriptWorkerPool.checkCurrentCancellation()
+                let itemSession = self.bookRuleSession(
+                    node: node,
+                    nodeIndex: nodeIndex,
+                    responseURL: response.finalURL,
+                    params: params,
+                    analyzer: tools.ruleAnalyzer
                 )
+                let itemParams = itemSession.params
+                let itemState = itemSession.state
+                let rawName = try tools.ruleAnalyzer.string(rule: rule.name, node: node, params: itemParams, state: itemState)
+                let name = LegadoBookHelpFormatter.name(rawName)
+                if !name.isEmpty { batch.parsedNameCount += 1 }
+                let detailRequestURL = try self.firstURLValue(
+                    rule: rule.bookUrl,
+                    node: node,
+                    params: itemParams,
+                    analyzer: tools.ruleAnalyzer,
+                    state: itemState
+                )
+                if !detailRequestURL.isEmpty { batch.parsedDetailURLCount += 1 }
+                guard !name.isEmpty else {
+                    batch.droppedNodeCount += 1
+                    continue
+                }
+                let resolvedDetailRequestURL = detailRequestURL.isEmpty ? response.finalURL : detailRequestURL
+                let detailResolution = self.detailURLResolution(from: resolvedDetailRequestURL, baseURL: response.finalURL)
+                batch.pendingDetailRequestURLs.append((detailResolution.displayURL, detailResolution.requestURL))
+                let cover = self.searchBookCover(rule.coverUrl, baseURL: response.finalURL, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState)
+                let infoHtml = normalizedChapterURLMatchText(response.finalURL) == normalizedChapterURLMatchText(detailResolution.displayURL)
+                    ? response.text
+                    : nil
+                let rawAuthor = try tools.ruleAnalyzer.string(rule: rule.author, node: node, params: itemParams, state: itemState)
+                let itemKind = BookRuntimeKindStore.searchResultType(
+                    bookType: itemParams.modelObjects.book.value(forKey: "type"),
+                    shushanV6: shushanV6,
+                    qingtian: qingtian,
+                    node: node.value
+                )
+                if let itemKind {
+                    batch.pendingRuntimeKinds.append((itemKind, [detailResolution.displayURL, detailResolution.requestURL]))
+                }
+                batch.items.append(SearchBookItem(
+                    sourceID: source.alias,
+                    sourceName: source.sourceName,
+                    sourceType: itemKind ?? source.sourceType,
+                    weight: source.weight,
+                    bookName: name,
+                    author: LegadoBookHelpFormatter.author(rawAuthor),
+                    detailUrl: detailResolution.displayURL,
+                    detailRequestUrl: detailResolution.requestURL,
+                    url: detailResolution.displayURL,
+                    cover: cover,
+                    desc: self.optionalSearchField(rule.intro, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState, transform: { LegadoBookHelpFormatter.intro($0) }),
+                    category: self.optionalSearchListField(rule.kind, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState),
+                    status: nil,
+                    lastChapterTitle: self.optionalSearchField(rule.lastChapter, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState),
+                    wordCount: self.optionalSearchField(rule.wordCount, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState, transform: LegadoSearchBookFieldMaterializer.wordCount),
+                    infoHtml: infoHtml
+                ))
             }
-            items.append(SearchBookItem(
-                sourceID: source.alias,
-                sourceName: source.sourceName,
-                sourceType: itemKind ?? source.sourceType,
-                weight: source.weight,
-                bookName: name,
-                author: LegadoBookHelpFormatter.author(rawAuthor),
-                detailUrl: detailResolution.displayURL,
-                detailRequestUrl: detailResolution.requestURL,
-                url: detailResolution.displayURL,
-                cover: cover,
-                desc: optionalSearchField(rule.intro, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState, transform: { LegadoBookHelpFormatter.intro($0) }),
-                category: optionalSearchListField(rule.kind, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState),
-                status: nil,
-                lastChapterTitle: optionalSearchField(rule.lastChapter, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState),
-                wordCount: optionalSearchField(rule.wordCount, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState, transform: LegadoSearchBookFieldMaterializer.wordCount),
-                infoHtml: infoHtml
-            ))
+            return batch
         }
+        await recordParsedBookMetadata(from: parsedSearch, source: source)
+        var items = parsedSearch.items
         let rawItemCount = items.count
         items = deduplicatedSearchItems(items)
         if listRuleOrdering.reverseOutput {
             items.reverse()
         }
         logger.logRuntime(
-            "[legado.search] parse page=\(searchPage), nodes=\(nodes.count), name=\(parsedNameCount), detailURL=\(parsedDetailURLCount), dropped=\(droppedNodeCount), rawItems=\(rawItemCount), items=\(items.count)",
+            "[legado.search] parse page=\(searchPage), nodes=\(parsedSearch.nodesCount), name=\(parsedSearch.parsedNameCount), detailURL=\(parsedSearch.parsedDetailURLCount), dropped=\(parsedSearch.droppedNodeCount), rawItems=\(rawItemCount), items=\(items.count)",
             category: "engine"
         )
         guard !items.isEmpty else {
@@ -690,10 +683,12 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         let keyword = usesKeywordSearch ? (extraFilters["keyword"] ?? filterValue ?? category) : nil
         let context = actionContext(actionID: "bookWorld", source: legado, key: keyword, page: pageIndex, filters: extraFilters)
         let params = context.runtimeParams
-        let request = try tools.requestBuilder.build(
-            ruleURL: ruleURL,
-            context: context
-        )
+        let request = try await ScriptWorkerPool.shared.run {
+            try tools.requestBuilder.build(
+                ruleURL: ruleURL,
+                context: context
+            )
+        }
         var response = try await loadPreparedResponse(request, stage: "bookWorld")
         response = try await applyLoginCheckIfNeeded(
             response,
@@ -722,131 +717,117 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         let rule = usesRuleExplore
             ? (legado.ruleExplore ?? fallbackRule)
             : fallbackRule
-        let nodes = try tools.ruleAnalyzer.nodes(rule: rule.bookList, content: response.text ?? "", baseURL: response.finalURL, params: params)
-        var parsedNameCount = 0
-        var parsedDetailURLCount = 0
-        var fallbackDetailURLCount = 0
-        var droppedNodeCount = 0
         let shushanV6 = ShushanLoginProfile.isV6(legado)
         let qingtian = QingtianLoginProfile.matches(source: legado)
-        var pendingRuntimeKinds: [(kind: String, urls: [String])] = []
-        var pendingDetailRequestURLs: [(displayURL: String, requestURL: String)] = []
-        let items = try nodes.enumerated().compactMap { nodeIndex, node -> SearchBookItem? in
-            let itemSession = bookRuleSession(
-                node: node,
-                nodeIndex: nodeIndex,
-                responseURL: response.finalURL,
-                params: params,
-                analyzer: tools.ruleAnalyzer
-            )
-            let itemParams = itemSession.params
-            let itemState = itemSession.state
-            let rawName = try tools.ruleAnalyzer.string(rule: rule.name, node: node, params: itemParams, state: itemState)
-            let name = LegadoBookHelpFormatter.name(rawName)
-            guard !name.isEmpty else {
-                droppedNodeCount += 1
-                return nil
-            }
-            parsedNameCount += 1
-            let parsedDetailRequestURL = try firstURLValue(
-                rule: rule.bookUrl,
-                node: node,
-                params: itemParams,
-                analyzer: tools.ruleAnalyzer,
-                state: itemState
-            )
-            let rawAuthor = try tools.ruleAnalyzer.string(rule: rule.author, node: node, params: itemParams, state: itemState)
-            let detailRequestURL: String
-            if parsedDetailRequestURL.isEmpty {
-                fallbackDetailURLCount += 1
-                detailRequestURL = fallbackBookWorldDetailURL(
+        let parsedExplore = try await ScriptWorkerPool.shared.run { () -> ParsedBookListBatch in
+            let nodes = try tools.ruleAnalyzer.nodes(rule: rule.bookList, content: response.text ?? "", baseURL: response.finalURL, params: params)
+            var batch = ParsedBookListBatch(nodesCount: nodes.count)
+            batch.items = try nodes.enumerated().compactMap { nodeIndex, node -> SearchBookItem? in
+                try ScriptWorkerPool.checkCurrentCancellation()
+                let itemSession = self.bookRuleSession(
                     node: node,
-                    name: rawName,
-                    author: emptyToNil(rawAuthor),
-                    category: category,
-                    responseURL: response.finalURL
+                    nodeIndex: nodeIndex,
+                    responseURL: response.finalURL,
+                    params: params,
+                    analyzer: tools.ruleAnalyzer
                 )
-            } else {
-                parsedDetailURLCount += 1
-                detailRequestURL = parsedDetailRequestURL
-            }
-            let detailResolution = detailURLResolution(from: detailRequestURL, baseURL: response.finalURL)
-            if let requestURL = detailResolution.requestURL {
-                pendingDetailRequestURLs.append((detailResolution.displayURL, requestURL))
-            }
-            let itemKind = BookRuntimeKindStore.searchResultType(
-                bookType: itemParams.modelObjects.book.value(forKey: "type"),
-                shushanV6: shushanV6,
-                qingtian: qingtian,
-                node: node.value
-            )
-            if let itemKind {
-                pendingRuntimeKinds.append((itemKind, [detailResolution.displayURL, detailResolution.requestURL].compactMap { $0 }))
-            }
-            return SearchBookItem(
-                sourceID: source.alias,
-                sourceName: source.sourceName,
-                sourceType: itemKind ?? source.sourceType,
-                weight: source.weight,
-                bookName: name,
-                author: LegadoBookHelpFormatter.author(rawAuthor),
-                detailUrl: detailResolution.displayURL,
-                detailRequestUrl: detailResolution.requestURL,
-                url: detailResolution.displayURL,
-                cover: searchBookCover(
-                    rule.coverUrl,
-                    baseURL: response.finalURL,
+                let itemParams = itemSession.params
+                let itemState = itemSession.state
+                let rawName = try tools.ruleAnalyzer.string(rule: rule.name, node: node, params: itemParams, state: itemState)
+                let name = LegadoBookHelpFormatter.name(rawName)
+                guard !name.isEmpty else {
+                    batch.droppedNodeCount += 1
+                    return nil
+                }
+                batch.parsedNameCount += 1
+                let parsedDetailRequestURL = try self.firstURLValue(
+                    rule: rule.bookUrl,
                     node: node,
                     params: itemParams,
                     analyzer: tools.ruleAnalyzer,
                     state: itemState
-                ),
-                desc: optionalSearchField(rule.intro, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState, transform: { LegadoBookHelpFormatter.intro($0) }),
-                category: optionalSearchListField(rule.kind, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState),
-                status: nil,
-                lastChapterTitle: optionalSearchField(rule.lastChapter, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState),
-                wordCount: optionalSearchField(rule.wordCount, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState, transform: LegadoSearchBookFieldMaterializer.wordCount),
-                infoHtml: normalizedChapterURLMatchText(response.finalURL) == normalizedChapterURLMatchText(detailResolution.displayURL)
-                    ? response.text
-                    : nil
-            )
+                )
+                let rawAuthor = try tools.ruleAnalyzer.string(rule: rule.author, node: node, params: itemParams, state: itemState)
+                let detailRequestURL: String
+                if parsedDetailRequestURL.isEmpty {
+                    batch.fallbackDetailURLCount += 1
+                    detailRequestURL = self.fallbackBookWorldDetailURL(
+                        node: node,
+                        name: rawName,
+                        author: self.emptyToNil(rawAuthor),
+                        category: category,
+                        responseURL: response.finalURL
+                    )
+                } else {
+                    batch.parsedDetailURLCount += 1
+                    detailRequestURL = parsedDetailRequestURL
+                }
+                let detailResolution = self.detailURLResolution(from: detailRequestURL, baseURL: response.finalURL)
+                if let requestURL = detailResolution.requestURL {
+                    batch.pendingDetailRequestURLs.append((detailResolution.displayURL, requestURL))
+                }
+                let itemKind = BookRuntimeKindStore.searchResultType(
+                    bookType: itemParams.modelObjects.book.value(forKey: "type"),
+                    shushanV6: shushanV6,
+                    qingtian: qingtian,
+                    node: node.value
+                )
+                if let itemKind {
+                    batch.pendingRuntimeKinds.append((itemKind, [detailResolution.displayURL, detailResolution.requestURL]))
+                }
+                return SearchBookItem(
+                    sourceID: source.alias,
+                    sourceName: source.sourceName,
+                    sourceType: itemKind ?? source.sourceType,
+                    weight: source.weight,
+                    bookName: name,
+                    author: LegadoBookHelpFormatter.author(rawAuthor),
+                    detailUrl: detailResolution.displayURL,
+                    detailRequestUrl: detailResolution.requestURL,
+                    url: detailResolution.displayURL,
+                    cover: self.searchBookCover(
+                        rule.coverUrl,
+                        baseURL: response.finalURL,
+                        node: node,
+                        params: itemParams,
+                        analyzer: tools.ruleAnalyzer,
+                        state: itemState
+                    ),
+                    desc: self.optionalSearchField(rule.intro, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState, transform: { LegadoBookHelpFormatter.intro($0) }),
+                    category: self.optionalSearchListField(rule.kind, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState),
+                    status: nil,
+                    lastChapterTitle: self.optionalSearchField(rule.lastChapter, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState),
+                    wordCount: self.optionalSearchField(rule.wordCount, node: node, params: itemParams, analyzer: tools.ruleAnalyzer, state: itemState, transform: LegadoSearchBookFieldMaterializer.wordCount),
+                    infoHtml: normalizedChapterURLMatchText(response.finalURL) == normalizedChapterURLMatchText(detailResolution.displayURL)
+                        ? response.text
+                        : nil
+                )
+            }
+            return batch
         }
-        for entry in pendingRuntimeKinds {
-            await BookRuntimeKindStore.shared.record(
-                sourceType: entry.kind,
-                sourceID: source.alias,
-                urls: entry.urls,
-                sourceDefaultType: source.sourceType
-            )
-        }
-        for entry in pendingDetailRequestURLs {
-            await DetailRequestURLStore.shared.record(
-                sourceID: source.alias,
-                detailURL: entry.displayURL,
-                requestURL: entry.requestURL
-            )
-        }
+        let items = parsedExplore.items
+        await recordParsedBookMetadata(from: parsedExplore, source: source)
         let ruleSource = usesRuleExplore ? "ruleExplore" : "bookWorldAction"
         let parseFailureKind = Self.bookWorldParseFailureKind(
             responseText: response.text,
             listRule: rule.bookList,
-            nodesCount: nodes.count,
-            parsedNameCount: parsedNameCount,
-            droppedNodeCount: droppedNodeCount,
+            nodesCount: parsedExplore.nodesCount,
+            parsedNameCount: parsedExplore.parsedNameCount,
+            droppedNodeCount: parsedExplore.droppedNodeCount,
             itemsCount: items.count,
-            fallbackDetailURLCount: fallbackDetailURLCount
+            fallbackDetailURLCount: parsedExplore.fallbackDetailURLCount
         )
         let diagnostics = BookWorldParseDiagnostics(
             parseFailureKind: parseFailureKind,
-            nodes: nodes.count,
-            parsedNameCount: parsedNameCount,
-            parsedDetailURLCount: parsedDetailURLCount,
-            fallbackDetailURLCount: fallbackDetailURLCount,
-            droppedNodeCount: droppedNodeCount,
+            nodes: parsedExplore.nodesCount,
+            parsedNameCount: parsedExplore.parsedNameCount,
+            parsedDetailURLCount: parsedExplore.parsedDetailURLCount,
+            fallbackDetailURLCount: parsedExplore.fallbackDetailURLCount,
+            droppedNodeCount: parsedExplore.droppedNodeCount,
             items: items.count,
             ruleSource: ruleSource
         )
-        let diagnosticMessage = "legado.bookWorld category=\(category), nodes=\(nodes.count), name=\(parsedNameCount), detailURL=\(parsedDetailURLCount), fallbackDetailURL=\(fallbackDetailURLCount), dropped=\(droppedNodeCount), items=\(items.count), parseFailureKind=\(parseFailureKind?.rawValue ?? "none"), weakFallbackOnly=\(diagnostics.isWeakFallbackOnly), rule=\(ruleSource)"
+        let diagnosticMessage = "legado.bookWorld category=\(category), nodes=\(parsedExplore.nodesCount), name=\(parsedExplore.parsedNameCount), detailURL=\(parsedExplore.parsedDetailURLCount), fallbackDetailURL=\(parsedExplore.fallbackDetailURLCount), dropped=\(parsedExplore.droppedNodeCount), items=\(items.count), parseFailureKind=\(parseFailureKind?.rawValue ?? "none"), weakFallbackOnly=\(diagnostics.isWeakFallbackOnly), rule=\(ruleSource)"
         logger.logRuntime("[legado.bookWorld] parse \(diagnosticMessage)", category: "engine")
         return (
             items,
@@ -863,6 +844,39 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                 started: started
             )
         )
+    }
+
+    private struct ParsedBookListBatch {
+        let nodesCount: Int
+        var items: [SearchBookItem] = []
+        var parsedNameCount = 0
+        var parsedDetailURLCount = 0
+        var fallbackDetailURLCount = 0
+        var droppedNodeCount = 0
+        var pendingDetailRequestURLs: [(displayURL: String, requestURL: String?)] = []
+        var pendingRuntimeKinds: [(kind: String, urls: [String?])] = []
+    }
+
+    private func recordParsedBookMetadata(
+        from batch: ParsedBookListBatch,
+        source: NormalizedBookSource
+    ) async {
+        // 搜索与发现结果的请求选项与媒体类型统一在此回写，避免在工作线程循环中反复跨 actor。
+        for entry in batch.pendingDetailRequestURLs {
+            await DetailRequestURLStore.shared.record(
+                sourceID: source.alias,
+                detailURL: entry.displayURL,
+                requestURL: entry.requestURL
+            )
+        }
+        for entry in batch.pendingRuntimeKinds {
+            await BookRuntimeKindStore.shared.record(
+                sourceType: entry.kind,
+                sourceID: source.alias,
+                urls: entry.urls,
+                sourceDefaultType: source.sourceType
+            )
+        }
     }
 
     func runBookDetail(
@@ -894,15 +908,17 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                 text: infoHtml,
                 runtimeEngine: .http
             )
-            let detail = try parseBookDetail(
-                source: source,
-                legado: legado,
-                response: response,
-                inputURL: inputURL,
-                params: params,
-                analyzer: tools.ruleAnalyzer,
-                initialBook: book
-            )
+            let detail = try await ScriptWorkerPool.shared.run {
+                try self.parseBookDetail(
+                    source: source,
+                    legado: legado,
+                    response: response,
+                    inputURL: inputURL,
+                    params: params,
+                    analyzer: tools.ruleAnalyzer,
+                    initialBook: book
+                )
+            }
             return (
                 detail,
                 report(
@@ -919,10 +935,12 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
             )
         }
         let requestRuleURL = detailRequestURL(from: bookContext, fallback: inputURL)
-        let request = try tools.requestBuilder.build(
-            ruleURL: requestRuleURL,
-            context: context
-        )
+        let request = try await ScriptWorkerPool.shared.run {
+            try tools.requestBuilder.build(
+                ruleURL: requestRuleURL,
+                context: context
+            )
+        }
         var response = try await loadPreparedResponse(request, stage: "detail")
         response = try await applyLoginCheckIfNeeded(
             response,
@@ -937,15 +955,17 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
             resultURL: response.finalURL,
             book: bookContext
         ).runtimeParams
-        let detail = try parseBookDetail(
-            source: source,
-            legado: legado,
-            response: response,
-            inputURL: inputURL,
-            params: detailParams,
-            analyzer: tools.ruleAnalyzer,
-            initialBook: book
-        )
+        let detail = try await ScriptWorkerPool.shared.run {
+            try self.parseBookDetail(
+                source: source,
+                legado: legado,
+                response: response,
+                inputURL: inputURL,
+                params: detailParams,
+                analyzer: tools.ruleAnalyzer,
+                initialBook: book
+            )
+        }
         if !Self.skipsDetailRuntimeCaching,
            let kind = BookRuntimeKindStore.sourceType(
             fromBookType: detailParams.modelObjects.book.value(forKey: "type"),
@@ -1073,12 +1093,14 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
                     responseURL: inputURL,
                     book: rootBookContext
                 ))
-                _ = try tools.ruleAnalyzer.evaluateLegadoJS(
-                    script: preUpdateJs,
-                    result: "",
-                    params: context.runtimeParams,
-                    refreshTocURL: cachedRefreshTocURL
-                )
+                _ = try await ScriptWorkerPool.shared.run {
+                    try tools.ruleAnalyzer.evaluateLegadoJS(
+                        script: preUpdateJs,
+                        result: "",
+                        params: context.runtimeParams,
+                        refreshTocURL: cachedRefreshTocURL
+                    )
+                }
             } catch {
                 await logger.log("[legado.chapterList] preUpdateJs failed: \(error.localizedDescription)", category: "engine")
             }
@@ -4068,8 +4090,14 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         }
         let output: Any
         do {
-            output = try analyzer.evaluateLegadoJS(script: script,
-                result: legadoResponsePayload(response), params: context.runtimeParams)
+            let payload = legadoResponsePayload(response)
+            output = try await ScriptWorkerPool.shared.run {
+                try analyzer.evaluateLegadoJS(
+                    script: script,
+                    result: payload,
+                    params: context.runtimeParams
+                )
+            }
         } catch {
             if stage == "chapterContent", let failure = SourceAccessFailure.contentFailure(response: response) {
                 throw ReaderError.sourceAccessDenied(failure)
@@ -4415,7 +4443,10 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         if !request.useWebView && !request.binaryResponseMode,
            let bodyJs = request.bodyJs?.trimmingCharacters(in: .whitespacesAndNewlines),
            !bodyJs.isEmpty {
-            prepared = try applyBodyJs(bodyJs, response: prepared, request: request, source: source, params: params)
+            let inputResponse = prepared
+            prepared = try await ScriptWorkerPool.shared.run {
+                try self.applyBodyJs(bodyJs, response: inputResponse, request: request, source: source, params: params)
+            }
         }
         let responseContext = LegacySourcePipelineAdapter.responseContext(
             request: request,

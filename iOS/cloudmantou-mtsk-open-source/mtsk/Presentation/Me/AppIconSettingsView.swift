@@ -91,7 +91,7 @@ struct AppIconSettingsView: View {
             .frame(maxWidth: 520)
             .frame(maxWidth: .infinity)
         }
-        .background(InkPaper.groupedCanvas.ignoresSafeArea())
+        .appCanvasBackgroundCompat(InkPaper.groupedCanvas)
         .navigationTitle("应用图标")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { switcher.refresh() }

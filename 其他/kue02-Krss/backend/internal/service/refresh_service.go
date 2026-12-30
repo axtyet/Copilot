@@ -4,11 +4,13 @@ package service
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -415,11 +417,56 @@ func (s *refreshService) saveEntries(ctx context.Context, feedID int64, items []
 		if old == nil {
 			newCount++
 			newEntries = append(newEntries, entry)
+			s.publishEntryCreated(ctx, feedID, entry)
 		} else if !entryContentEqual(*old, entry) {
 			updatedCount++
+			// 内容真变化：投递 entry.updated（与 entry.created 同构载荷）。
+			s.publishEntryEvent(ctx, plugin.EventEntryUpdated, feedID, entry)
 		}
 	}
 	return
+}
+
+// publishEntryCreated 投递 entry.created 事件（新条目入库后；异步、不阻塞入库）。
+// 总线未装配时不额外取订阅（零回归）。
+func (s *refreshService) publishEntryCreated(ctx context.Context, feedID int64, entry model.Entry) {
+	s.publishEntryEvent(ctx, plugin.EventEntryCreated, feedID, entry)
+}
+
+// publishEntryEvent 投递 entry.created / entry.updated 事件（载荷同构：{feed, entry}）。
+func (s *refreshService) publishEntryEvent(ctx context.Context, eventName string, feedID int64, entry model.Entry) {
+	bus := PluginEventBusFn()
+	if !bus.Active() {
+		return
+	}
+	var feed model.Feed
+	if f, err := s.feeds.GetByID(ctx, feedID); err == nil {
+		feed = f
+	}
+	feed = sanitizeFeedForEvent(feed)
+	if eventName == plugin.EventEntryUpdated {
+		bus.Publish(plugin.EventEntryUpdated, plugin.EventEntryUpdatedPayload{Feed: sanitizeFeedForEvent(feed), Entry: entry})
+		return
+	}
+	bus.Publish(plugin.EventEntryCreated, plugin.EventEntryCreatedPayload{Feed: sanitizeFeedForEvent(feed), Entry: entry})
+}
+
+// fetchRequestPipeline 咨询 fetch.request 阶段插件：改写 URL / 请求头，或跳过本次抓取。
+// 无流水线编排器时返回零值、不跳过（沿用既有抓取行为，零回归）。
+func (s *refreshService) fetchRequestPipeline(ctx context.Context, feed model.Feed) (plugin.FetchRequestOverride, bool) {
+	if s.pipeline == nil {
+		return plugin.FetchRequestOverride{}, false
+	}
+	return s.pipeline.RunFetchRequest(ctx, feed)
+}
+
+// fetchResponsePipeline 咨询 fetch.response 阶段插件：接受 / 拒绝这次抓取。
+// 返回 accept=nil 表示插件未表态（沿用宿主默认判定）。
+func (s *refreshService) fetchResponsePipeline(ctx context.Context, feed model.Feed, statusCode int, bodyHead string) (*bool, string) {
+	if s.pipeline == nil {
+		return nil, ""
+	}
+	return s.pipeline.RunFetchResponse(ctx, feed, model.Entry{}, statusCode, bodyHead)
 }
 
 // runIngestPipeline 入库前跑 enrich / classify 流水线阶段（P4-5）。
@@ -433,7 +480,22 @@ func (s *refreshService) runIngestPipeline(ctx context.Context, feedID int64, en
 		feed = f
 	}
 	entry = s.pipeline.RunEntry(ctx, plugin.StageEntryEnrich, feed, entry)
-	entry = s.pipeline.RunEntry(ctx, plugin.StageEntryClassify, feed, entry)
+	req := s.pipeline.RunContext(ctx, plugin.StageEntryClassify, feed, entry)
+	entry = req.Entry
+
+	// 选中 classify Provider：补充标签 / 保留建议，写入流水线载荷供下游阶段与事件读取；
+	// 不落新库字段（宿主暂无条目标签列），失败 / 未选回落内置 classify 阶段结果。
+	if res, ok := classifyEntryWithProvider(ctx, feed, entry); ok {
+		if req.Payload == nil {
+			req.Payload = map[string]json.RawMessage{}
+		}
+		if tags, err := json.Marshal(res.Tags); err == nil {
+			req.Payload[classifyTagsPayloadKey] = tags
+		}
+		if keep, err := json.Marshal(res.Keep); err == nil {
+			req.Payload[classifyKeepPayloadKey] = keep
+		}
+	}
 	return entry
 }
 
@@ -716,7 +778,24 @@ func (s *refreshService) refreshAll(ctx context.Context, force bool, auto bool) 
 	s.lastRefreshedAt = &now
 	s.mu.Unlock()
 
+	s.publishRefreshDone()
 	return nil
+}
+
+// publishRefreshDone 投递 refresh.done 事件（一轮刷新结束；带统计摘要，失败也明确记账）。
+func (s *refreshService) publishRefreshDone() {
+	results := s.LastRefreshResults()
+	var summary plugin.EventRefreshDonePayload
+	summary.Total = len(results)
+	for _, r := range results {
+		summary.New += r.New
+		summary.Updated += r.Updated
+		if r.Error != "" {
+			summary.Failed++
+		}
+	}
+	summary.OK = summary.Failed == 0
+	PluginEventBusFn().Publish(plugin.EventRefreshDone, summary)
 }
 
 func (s *refreshService) IsRefreshing() bool {
@@ -1167,6 +1246,38 @@ func (s *refreshService) refreshFeedWithCookie(ctx context.Context, feed model.F
 		req.Header.Set("If-Modified-Since", *feed.LastModified)
 	}
 
+	// fetch.request 阶段：插件可改写 URL / 请求头，或要求跳过本次抓取（P4-5 流水线）。
+	if override, skip := s.fetchRequestPipeline(ctx, feed); skip {
+		logger.Debug("fetch skipped by plugin",
+			"module", "service", "action", "pipeline", "stage", plugin.StageFetchRequest,
+			"feed_id", feed.ID, "feed_title", feed.Title)
+		_ = s.feeds.UpdateErrorMessage(ctx, feed.ID, nil)
+		s.recordFeedSuccess(ctx, feed.ID)
+		s.recordFeedResult(RefreshFeedResult{FeedID: feed.ID, Title: feed.Title, IconPath: iconPathOf(feed)})
+		return nil
+	} else if override.URL != "" || len(override.Headers) > 0 {
+		if override.URL != "" {
+			// 只接受 http/https 且带主机名的改写地址（真正拨号还有出网客户端的 SSRF 守卫兜底）。
+			if u, err := url.Parse(strings.TrimSpace(override.URL)); err == nil &&
+				(u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+				req.URL = u
+				// 改写目标后不能继续带原订阅主机的 Host 头。
+				req.Host = ""
+			}
+		}
+		for name, value := range override.Headers {
+			name = strings.TrimSpace(name)
+			if name == "" || strings.ContainsAny(name, "\r\n") || strings.ContainsAny(value, "\r\n") {
+				continue
+			}
+			// Host 由 URL 决定，插件不能借请求头改 Host（避免绕过同源/虚拟主机边界）。
+			if strings.EqualFold(name, "Host") {
+				continue
+			}
+			req.Header.Set(name, value)
+		}
+	}
+
 	// 22-4：同一轮里最多试 fetchMaxAttempts 次 —— 瞬断（transport error）与
 	// 对端过载（429 / 5xx）值得等一会儿再试一次；两次之间按 fetchRetryBackoffs 退避。
 	// GET 没有 body，重试直接复用同一个 req 就行。
@@ -1271,6 +1382,21 @@ func (s *refreshService) refreshFeedWithCookie(ctx context.Context, feed model.F
 		_ = s.feeds.UpdateErrorMessage(ctx, feed.ID, &errMsg)
 		s.recordFeedFailure(ctx, feed.ID)
 		return err
+	}
+
+	// fetch.response 阶段：插件可凭状态码 / 响应体摘要判定接受或拒绝这次抓取（P4-5 流水线）。
+	bodyHead := string(body)
+	if len(bodyHead) > 256*1024 {
+		bodyHead = bodyHead[:256*1024]
+	}
+	if accept, reason := s.fetchResponsePipeline(ctx, feed, resp.StatusCode, bodyHead); accept != nil && !*accept {
+		errMsg := strings.TrimSpace(reason)
+		if errMsg == "" {
+			errMsg = fmt.Sprintf("rejected by plugin (HTTP %d)", resp.StatusCode)
+		}
+		_ = s.feeds.UpdateErrorMessage(ctx, feed.ID, &errMsg)
+		s.recordFeedFailure(ctx, feed.ID)
+		return nil
 	}
 
 	parser := gofeed.NewParser()

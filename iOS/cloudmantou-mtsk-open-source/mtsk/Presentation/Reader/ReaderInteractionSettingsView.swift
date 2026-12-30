@@ -92,42 +92,122 @@ struct ReaderInteractionHelpMenu: View {
     }
 }
 
-/// 统一的阅读交互面板内容：在线阅读器底部面板、本地阅读器底部面板与「我的 → 阅读设置 → 阅读交互」共用同一组控件。
-struct ReaderInteractionPanelView: View {
+private struct ReaderInteractionPalette {
+    let accent: Color
+    let toggleTint: Color?
+    let primary: Color
+    let secondary: Color
+    let tertiary: Color
+    let tileFill: Color
+    let tileAccentFill: Color
+    let cardSurface: Color
+    let hairline: Color
+
+    static func resolve(_ style: ReaderSwipeGestureSettingsSection.PresentationStyle) -> Self {
+        switch style {
+        case .readerChrome:
+            let isInk = AppSkinLayout.active.readerSettings.isInk
+            let accent = isInk ? InkReader.accent : ReaderSettingsStyle.accent
+            return Self(
+                accent: accent,
+                toggleTint: accent,
+                primary: isInk ? InkReader.text : ReadingChromeStyle.onChrome(0.92),
+                secondary: isInk ? InkReader.secondary : ReadingChromeStyle.onChrome(0.56),
+                tertiary: isInk ? InkReader.tertiary : ReadingChromeStyle.onChrome(0.40),
+                tileFill: isInk ? InkReader.fill : ReadingChromeStyle.wellFill,
+                tileAccentFill: isInk ? InkReader.accentSoft.opacity(0.62) : ReaderSettingsStyle.accent.opacity(0.14),
+                cardSurface: .clear,
+                hairline: isInk ? InkReader.hairline : ReadingChromeStyle.hairline
+            )
+        case .formPage:
+            let accent = AppPalette.interactiveAccent
+            return Self(
+                accent: accent,
+                toggleTint: AppPalette.controlTint,
+                primary: InkPaper.primaryText,
+                secondary: InkPaper.secondaryText,
+                tertiary: InkPaper.tertiaryText,
+                tileFill: InkPaper.fieldFill,
+                tileAccentFill: accent.opacity(0.14),
+                cardSurface: InkPaper.cardSurface,
+                hairline: InkPaper.separator
+            )
+        }
+    }
+}
+
+private struct ReaderSwipeHintToggle: View {
+    @Binding var isOn: Bool
+    let palette: ReaderInteractionPalette
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            Text("滑动时显示提示")
+                .appChromeFont(size: 15, weight: .regular)
+                .foregroundStyle(palette.primary)
+        }
+        .toggleStyle(.switch)
+        .tint(palette.toggleTint)
+        .accessibilityIdentifier("reader.swipeGesture.showHint")
+    }
+}
+
+/// 四向滑动手势配置区块：文本阅读器交互面板、漫画设置面板与设置页共用同一套四格直选控件与提示开关。
+struct ReaderSwipeGestureSettingsSection: View {
     enum PresentationStyle {
         case readerChrome
         case formPage
     }
 
+    let scope: ReaderSwipeGestureStorageScope
     var style: PresentationStyle = .readerChrome
-    var allowsSourceSwitch: Bool = true
-    var allowsBookmark: Bool = true
-    var supportedSelectionItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases)
-    var isOriginalEPUB: Bool = false
-    let onOpenTapZoneEditor: () -> Void
-    let onOpenSelectionMenuEditor: () -> Void
-    var onShowTutorial: (() -> Void)? = nil
+    var title: String = "滑动"
+    let availableActions: [ReaderSwipeGestureAction]
+    var conflictNotice: (ReaderSwipeGestureConfiguration) -> String? = { _ in nil }
+    var showsChromeDefaultExitNotice: Bool = true
+    var showsHintToggle: Bool = true
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.windowMetrics) private var windowMetrics
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @AppStorage(ReaderSwipeDirection.up.storageKey) private var upActionRaw = ReaderSwipeGestureAction.none.rawValue
-    @AppStorage(ReaderSwipeDirection.down.storageKey) private var downActionRaw = ReaderSwipeGestureAction.none.rawValue
-    @AppStorage(ReaderSwipeDirection.left.storageKey) private var leftActionRaw = ReaderSwipeGestureAction.none.rawValue
-    @AppStorage(ReaderSwipeDirection.right.storageKey) private var rightActionRaw = ReaderSwipeGestureAction.none.rawValue
+    @AppStorage private var upActionRaw: String
+    @AppStorage private var downActionRaw: String
+    @AppStorage private var leftActionRaw: String
+    @AppStorage private var rightActionRaw: String
     @AppStorage(ReaderSwipeGestureConfiguration.hintEnabledStorageKey) private var showSwipeHint = true
-    @AppStorage("tr_turnPageType") private var turnPageType = 0
-    @AppStorage(ReaderTapZoneConfiguration.key) private var storedTapZones = ReaderTapZoneConfiguration.standard
-    @AppStorage(ReaderLongPressSelectionPreference.storageKey) private var longPressSelectText = true
-    @AppStorage(ReaderSelectionMenuConfiguration.storageKey) private var storedSelectionMenuJSON = ""
 
-    private var availableActions: [ReaderSwipeGestureAction] {
-        ReaderSwipeGestureAction.allCases.filter { action in
-            if !allowsSourceSwitch && action == .openSourceSwitch { return false }
-            if !allowsBookmark && action == .toggleBookmark { return false }
-            return true
-        }
+    init(
+        scope: ReaderSwipeGestureStorageScope = .reader,
+        style: PresentationStyle = .readerChrome,
+        title: String = "滑动",
+        availableActions: [ReaderSwipeGestureAction],
+        conflictNotice: @escaping (ReaderSwipeGestureConfiguration) -> String? = { _ in nil },
+        showsChromeDefaultExitNotice: Bool = true,
+        showsHintToggle: Bool = true
+    ) {
+        self.scope = scope
+        self.style = style
+        self.title = title
+        self.availableActions = availableActions
+        self.conflictNotice = conflictNotice
+        self.showsChromeDefaultExitNotice = showsChromeDefaultExitNotice
+        self.showsHintToggle = showsHintToggle
+        _upActionRaw = AppStorage(
+            wrappedValue: ReaderSwipeGestureAction.none.rawValue,
+            ReaderSwipeDirection.up.storageKey(for: scope)
+        )
+        _downActionRaw = AppStorage(
+            wrappedValue: ReaderSwipeGestureAction.none.rawValue,
+            ReaderSwipeDirection.down.storageKey(for: scope)
+        )
+        _leftActionRaw = AppStorage(
+            wrappedValue: ReaderSwipeGestureAction.none.rawValue,
+            ReaderSwipeDirection.left.storageKey(for: scope)
+        )
+        _rightActionRaw = AppStorage(
+            wrappedValue: ReaderSwipeGestureAction.none.rawValue,
+            ReaderSwipeDirection.right.storageKey(for: scope)
+        )
     }
 
     private var supportedActionSet: Set<ReaderSwipeGestureAction> {
@@ -147,140 +227,23 @@ struct ReaderInteractionPanelView: View {
         currentConfiguration.hasAnyAction
     }
 
-    private var conflictNotice: String? {
-        ReaderSwipeGesturePolicy.pagingConflictNotice(
-            configuration: currentConfiguration,
-            supportedActions: supportedActionSet,
-            turnPageType: turnPageType
-        )
-    }
-
-    private var showsChromeDefaultExitNotice: Bool {
-        supportedActionSet.contains(.exitReader)
-    }
-
-    private var tapZoneStatusText: String {
-        let normalized = ReaderTapZoneConfiguration(rawValue: storedTapZones).rawValue
-        return normalized == ReaderTapZoneConfiguration.standard ? "默认" : "自定义"
-    }
-
-    private var isTapZoneCustomized: Bool {
-        ReaderTapZoneConfiguration(rawValue: storedTapZones).rawValue != ReaderTapZoneConfiguration.standard
-    }
-
-    private var enabledSelectionMenuCount: Int {
-        let config = ReaderSelectionMenuConfiguration.decoded(from: storedSelectionMenuJSON)
-        return config.resolvedItems(for: .newSelection, supportedItems: supportedSelectionItems).count
+    private var resolvedConflictNotice: String? {
+        conflictNotice(currentConfiguration)
     }
 
     private var usesSingleColumnGrid: Bool {
         dynamicTypeSize.isAccessibilitySize || windowMetrics.width < 340
     }
 
-    // MARK: - Style Tokens
-
-    private var accentColor: Color {
-        switch style {
-        case .readerChrome:
-            return AppSkinLayout.active.readerSettings.isInk ? InkReader.accent : ReaderSettingsStyle.accent
-        case .formPage:
-            return InkPaper.accent
-        }
-    }
-
-    private var primaryText: Color {
-        switch style {
-        case .readerChrome:
-            return AppSkinLayout.active.readerSettings.isInk ? InkReader.text : ReadingChromeStyle.onChrome(0.92)
-        case .formPage:
-            return InkPaper.ink
-        }
-    }
-
-    private var secondaryText: Color {
-        switch style {
-        case .readerChrome:
-            return AppSkinLayout.active.readerSettings.isInk ? InkReader.secondary : ReadingChromeStyle.onChrome(0.56)
-        case .formPage:
-            return InkPaper.inkSecondary
-        }
-    }
-
-    private var tertiaryText: Color {
-        switch style {
-        case .readerChrome:
-            return AppSkinLayout.active.readerSettings.isInk ? InkReader.tertiary : ReadingChromeStyle.onChrome(0.40)
-        case .formPage:
-            return InkPaper.inkTertiary
-        }
-    }
-
-    private var tileFill: Color {
-        switch style {
-        case .readerChrome:
-            return AppSkinLayout.active.readerSettings.isInk ? InkReader.fill : ReadingChromeStyle.wellFill
-        case .formPage:
-            return InkPaper.fill
-        }
-    }
-
-    private var tileAccentFill: Color {
-        switch style {
-        case .readerChrome:
-            return AppSkinLayout.active.readerSettings.isInk
-                ? InkReader.accentSoft.opacity(0.62)
-                : ReaderSettingsStyle.accent.opacity(0.14)
-        case .formPage:
-            return InkPaper.accentSoft
-        }
-    }
-
-    private var cardSurface: Color {
-        switch style {
-        case .readerChrome:
-            return .clear
-        case .formPage:
-            return InkPaper.surface
-        }
-    }
-
-    private var hairlineColor: Color {
-        switch style {
-        case .readerChrome:
-            return AppSkinLayout.active.readerSettings.isInk ? InkReader.hairline : ReadingChromeStyle.hairline
-        case .formPage:
-            return InkPaper.hairline
-        }
-    }
+    private var idPrefix: String { scope.rawValue }
+    private var palette: ReaderInteractionPalette { .resolve(style) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: style == .formPage ? 16 : 0) {
-            if isOriginalEPUB {
-                originalEPUBContent
-            } else {
-                swipeSection
-                if style == .readerChrome {
-                    Rectangle()
-                        .fill(hairlineColor)
-                        .frame(height: 0.5)
-                        .padding(.horizontal, AppSpacing.large)
-                }
-                tapAndLongPressSection
-            }
-        }
-        .onAppear {
-            normalizeLegacyStoredValues()
-        }
-    }
-
-    // MARK: - Section 1: 滑动（四格直选 + 悬浮提示开关）
-
-    private var swipeSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("滑动")
+                Text(title)
                     .appChromeFont(size: 13, weight: .semibold)
-                    .foregroundStyle(secondaryText)
+                    .foregroundStyle(palette.secondary)
 
                 Spacer(minLength: 8)
 
@@ -294,13 +257,13 @@ struct ReaderInteractionPanelView: View {
                 } label: {
                     Text("恢复默认")
                         .appChromeFont(size: 13, weight: .medium)
-                        .foregroundStyle(hasAnySwipeBinding ? accentColor : tertiaryText)
+                        .foregroundStyle(hasAnySwipeBinding ? palette.accent : palette.tertiary)
                         .frame(minHeight: 28)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!hasAnySwipeBinding)
-                .accessibilityIdentifier("reader.swipeGesture.reset")
+                .accessibilityIdentifier("\(idPrefix).reset")
             }
 
             let columns = usesSingleColumnGrid
@@ -314,31 +277,26 @@ struct ReaderInteractionPanelView: View {
                 swipeDirectionTile(direction: .right, binding: $rightActionRaw)
             }
 
-            if let conflictNotice {
-                Text(conflictNotice)
+            if let resolvedConflictNotice {
+                Text(resolvedConflictNotice)
                     .appChromeFont(size: 12)
-                    .foregroundStyle(secondaryText)
+                    .foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("reader.swipeGesture.conflictNotice")
+                    .accessibilityIdentifier("\(idPrefix).conflictNotice")
             }
 
-            if showsChromeDefaultExitNotice {
+            if showsChromeDefaultExitNotice, supportedActionSet.contains(.exitReader) {
                 Text("工具栏收起时生效；工具栏展开时右滑默认退出阅读。")
                     .appChromeFont(size: 12)
-                    .foregroundStyle(secondaryText)
+                    .foregroundStyle(palette.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("reader.swipeGesture.chromeDefaultExitNotice")
+                    .accessibilityIdentifier("\(idPrefix).chromeDefaultExitNotice")
             }
 
-            Toggle(isOn: $showSwipeHint) {
-                Text("滑动时显示提示")
-                    .appChromeFont(size: 15, weight: .regular)
-                    .foregroundStyle(primaryText)
+            if showsHintToggle {
+                ReaderSwipeHintToggle(isOn: $showSwipeHint, palette: palette)
+                    .padding(.top, 2)
             }
-            .toggleStyle(.switch)
-            .tint(accentColor)
-            .padding(.top, 2)
-            .accessibilityIdentifier("reader.swipeGesture.showHint")
         }
         .padding(.horizontal, style == .formPage ? 16 : AppSpacing.large)
         .padding(.vertical, style == .formPage ? 14 : 12)
@@ -346,10 +304,13 @@ struct ReaderInteractionPanelView: View {
             Group {
                 if style == .formPage {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(cardSurface)
+                        .fill(palette.cardSurface)
                 }
             }
         )
+        .onAppear {
+            normalizeLegacyStoredValues()
+        }
     }
 
     @ViewBuilder
@@ -381,7 +342,7 @@ struct ReaderInteractionPanelView: View {
                         .appChromeFont(size: 13.5, weight: .medium)
                         .lineLimit(1)
                 }
-                .foregroundStyle(isCustomActive ? primaryText : secondaryText)
+                .foregroundStyle(isCustomActive ? palette.primary : palette.secondary)
                 .fixedSize(horizontal: true, vertical: false)
 
                 Spacer(minLength: 4)
@@ -389,29 +350,137 @@ struct ReaderInteractionPanelView: View {
                 HStack(spacing: 3) {
                     Text(displayActionText)
                         .appChromeFont(size: 13.5, weight: isCustomActive ? .semibold : .regular)
-                        .foregroundStyle(isCustomActive ? accentColor : secondaryText)
+                        .foregroundStyle(isCustomActive ? palette.accent : palette.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(isCustomActive ? accentColor.opacity(0.8) : tertiaryText)
+                        .foregroundStyle(isCustomActive ? palette.accent.opacity(0.8) : palette.tertiary)
                 }
             }
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(isCustomActive ? tileAccentFill : tileFill)
+                    .fill(isCustomActive ? palette.tileAccentFill : palette.tileFill)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(isCustomActive ? accentColor.opacity(0.32) : Color.clear, lineWidth: 0.8)
+                    .strokeBorder(isCustomActive ? palette.accent.opacity(0.32) : Color.clear, lineWidth: 0.8)
             )
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(direction.dragVerb)，\(displayActionText)")
-        .accessibilityIdentifier("reader.swipeGesture.\(direction.rawValue)")
+        .accessibilityIdentifier("\(idPrefix).\(direction.rawValue)")
+    }
+
+    private func normalizeLegacyStoredValues() {
+        let bindings: [Binding<String>] = [$upActionRaw, $downActionRaw, $leftActionRaw, $rightActionRaw]
+        for binding in bindings {
+            let resolved = ReaderSwipeGestureConfiguration.resolvedAction(from: binding.wrappedValue).rawValue
+            if binding.wrappedValue != resolved {
+                binding.wrappedValue = resolved
+            }
+        }
+    }
+}
+
+/// 统一的阅读交互面板内容：在线阅读器底部面板、本地阅读器底部面板与「我的 → 阅读设置 → 阅读交互」共用同一组控件。
+struct ReaderInteractionPanelView: View {
+    enum PresentationStyle {
+        case readerChrome
+        case formPage
+    }
+
+    var style: PresentationStyle = .readerChrome
+    var allowsSourceSwitch: Bool = true
+    var allowsBookmark: Bool = true
+    var supportedSelectionItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases)
+    var isOriginalEPUB: Bool = false
+    let onOpenTapZoneEditor: () -> Void
+    let onOpenSelectionMenuEditor: () -> Void
+    var onShowTutorial: (() -> Void)? = nil
+    var swipeSectionTitle: String = "滑动"
+    var showsSwipeHintToggle: Bool = true
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @AppStorage("tr_turnPageType") private var turnPageType = 0
+    @AppStorage(ReaderTapZoneConfiguration.key) private var storedTapZones = ReaderTapZoneConfiguration.standard
+    @AppStorage(ReaderLongPressSelectionPreference.storageKey) private var longPressSelectText = true
+    @AppStorage(ReaderSelectionMenuConfiguration.storageKey) private var storedSelectionMenuJSON = ""
+
+    private var availableActions: [ReaderSwipeGestureAction] {
+        ReaderSwipeGestureAction.allCases.filter { action in
+            if !allowsSourceSwitch && action == .openSourceSwitch { return false }
+            if !allowsBookmark && action == .toggleBookmark { return false }
+            return true
+        }
+    }
+
+    private var supportedActionSet: Set<ReaderSwipeGestureAction> {
+        Set(availableActions)
+    }
+
+    private var tapZoneStatusText: String {
+        let normalized = ReaderTapZoneConfiguration(rawValue: storedTapZones).rawValue
+        return normalized == ReaderTapZoneConfiguration.standard ? "默认" : "自定义"
+    }
+
+    private var isTapZoneCustomized: Bool {
+        ReaderTapZoneConfiguration(rawValue: storedTapZones).rawValue != ReaderTapZoneConfiguration.standard
+    }
+
+    private var enabledSelectionMenuCount: Int {
+        let config = ReaderSelectionMenuConfiguration.decoded(from: storedSelectionMenuJSON)
+        return config.resolvedItems(for: .newSelection, supportedItems: supportedSelectionItems).count
+    }
+
+    // MARK: - Style Tokens
+
+    private var palette: ReaderInteractionPalette {
+        .resolve(style == .formPage ? .formPage : .readerChrome)
+    }
+
+    private var accentColor: Color { palette.accent }
+    private var primaryText: Color { palette.primary }
+    private var secondaryText: Color { palette.secondary }
+    private var tertiaryText: Color { palette.tertiary }
+    private var cardSurface: Color { palette.cardSurface }
+    private var hairlineColor: Color { palette.hairline }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: style == .formPage ? 16 : 0) {
+            if isOriginalEPUB {
+                originalEPUBContent
+            } else {
+                tapAndLongPressSection
+                if style == .readerChrome {
+                    Rectangle()
+                        .fill(hairlineColor)
+                        .frame(height: 0.5)
+                        .padding(.horizontal, AppSpacing.large)
+                }
+                ReaderSwipeGestureSettingsSection(
+                    scope: .reader,
+                    style: style == .formPage ? .formPage : .readerChrome,
+                    title: swipeSectionTitle,
+                    availableActions: availableActions,
+                    conflictNotice: { config in
+                        ReaderSwipeGesturePolicy.pagingConflictNotice(
+                            configuration: config,
+                            supportedActions: supportedActionSet,
+                            turnPageType: turnPageType
+                        )
+                    },
+                    showsHintToggle: showsSwipeHintToggle
+                )
+            }
+        }
+        .onAppear {
+            normalizeLegacyStoredValues()
+        }
     }
 
     // MARK: - Section 2: 点击与长按
@@ -462,7 +531,7 @@ struct ReaderInteractionPanelView: View {
                     .foregroundStyle(primaryText)
             }
             .toggleStyle(.switch)
-            .tint(accentColor)
+            .tint(palette.toggleTint)
             .frame(minHeight: 46)
             .accessibilityIdentifier(ReaderLongPressSelectionPreference.toggleAccessibilityIdentifier)
 
@@ -546,17 +615,10 @@ struct ReaderInteractionPanelView: View {
                 longPressSelectText = migrated
             }
         }
-        let bindings: [Binding<String>] = [$upActionRaw, $downActionRaw, $leftActionRaw, $rightActionRaw]
-        for binding in bindings {
-            let resolved = ReaderSwipeGestureConfiguration.resolvedAction(from: binding.wrappedValue).rawValue
-            if binding.wrappedValue != resolved {
-                binding.wrappedValue = resolved
-            }
-        }
     }
 }
 
-/// 「我的 → 阅读设置 → 阅读交互」独立设置页，与阅读器内底部面板共用同一套交互控件。
+/// 「设置 → 阅读交互」独立设置页：统一归组管理文本阅读交互（点击、长按、四向滑动）与漫画阅读四向滑动。
 struct ReaderInteractionSettingsPage: View {
     @State private var showsTapZoneEditor = false
     @State private var showsSelectionMenuEditor = false
@@ -564,26 +626,66 @@ struct ReaderInteractionSettingsPage: View {
     @State private var tutorialStep = 0
 
     @AppStorage(ReaderPreferencesStore.readerTutorialNeverShowKey) private var hidesReaderTutorial = false
+    @AppStorage(ComicReaderSettings.Key.pageTurn) private var storedComicPageTurn = ComicPageTurnMode.scroll.rawValue
+    @AppStorage(ReaderSwipeGestureConfiguration.hintEnabledStorageKey) private var showSwipeHint = true
 
     private static let tutorialSteps: [(title: String, message: String)] = [
         ("轻点左右翻页，中间呼出菜单", "默认轻点屏幕左侧翻上一页、右侧翻下一页，点击中间区域可展开或收起工具栏；工具栏展开时右滑默认退出阅读。"),
-        ("四向滑动可自定义动作", "在「滑动」四格中点选即可绑定退出阅读、切换书签、打开目录等动作，立即生效。"),
+        ("四向滑动可自定义动作", "可在文本阅读与漫画阅读各自的「四向滑动」四格中点选绑定退出阅读、切换书签、打开目录等动作，立即生效。"),
         ("长按正文选字与划线", "开启「长按选字」后，长按正文可划线、写笔记、净化或搜索，工具栏项支持自定义开关与排序。")
     ]
 
+    private var isComicScrollMode: Bool {
+        ComicPageTurnPreference(storedMode: storedComicPageTurn, storedReversed: nil).mode.isScroll
+    }
+
+    private var formPalette: ReaderInteractionPalette {
+        .resolve(.formPage)
+    }
+
     var body: some View {
         ScrollView {
-            ReaderInteractionPanelView(
-                style: .formPage,
-                allowsSourceSwitch: true,
-                allowsBookmark: true,
-                onOpenTapZoneEditor: { showsTapZoneEditor = true },
-                onOpenSelectionMenuEditor: { showsSelectionMenuEditor = true },
-                onShowTutorial: {
-                    tutorialStep = 0
-                    showsTutorialSheet = true
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionGroupHeader(title: "文本阅读", systemImage: "book")
+                    ReaderInteractionPanelView(
+                        style: .formPage,
+                        allowsSourceSwitch: true,
+                        allowsBookmark: true,
+                        onOpenTapZoneEditor: { showsTapZoneEditor = true },
+                        onOpenSelectionMenuEditor: { showsSelectionMenuEditor = true },
+                        onShowTutorial: {
+                            tutorialStep = 0
+                            showsTutorialSheet = true
+                        },
+                        swipeSectionTitle: "四向滑动",
+                        showsSwipeHintToggle: false
+                    )
                 }
-            )
+
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionGroupHeader(title: "漫画阅读", systemImage: "rectangle.split.2x1")
+                    ReaderSwipeGestureSettingsSection(
+                        scope: .comic,
+                        style: .formPage,
+                        title: "四向滑动",
+                        availableActions: ComicReaderSettings.onlineSwipeActions,
+                        conflictNotice: { config in
+                            ReaderSwipeGesturePolicy.comicPagingConflictNotice(
+                                configuration: config,
+                                supportedActions: ReaderSwipeGestureConfiguration.comicOnlineSupportedActions,
+                                isScrollMode: isComicScrollMode
+                            )
+                        },
+                        showsHintToggle: false
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionGroupHeader(title: "通用", systemImage: nil)
+                    sharedSwipeHintCard
+                }
+            }
             .padding(.horizontal, 16)
             .padding(.top, 14)
             .padding(.bottom, 28)
@@ -615,6 +717,7 @@ struct ReaderInteractionSettingsPage: View {
                         totalSteps: Self.tutorialSteps.count,
                         title: Self.tutorialSteps[tutorialStep].title,
                         message: Self.tutorialSteps[tutorialStep].message,
+                        illustrationKinds: [.tapZones, .swipeGestures, .longPressSelection],
                         onPrevious: tutorialStep > 0 ? { tutorialStep -= 1 } : nil,
                         onNext: tutorialStep + 1 < Self.tutorialSteps.count ? { tutorialStep += 1 } : nil,
                         onDismiss: { showsTutorialSheet = false },
@@ -635,5 +738,38 @@ struct ReaderInteractionSettingsPage: View {
                 }
             }
         }
+    }
+
+    private func sectionGroupHeader(title: String, systemImage: String?) -> some View {
+        HStack(spacing: 6) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(formPalette.secondary)
+                    .accessibilityHidden(true)
+            }
+            Text(title)
+                .appChromeFont(size: 13.5, weight: .semibold)
+                .foregroundStyle(formPalette.secondary)
+        }
+        .padding(.horizontal, 6)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var sharedSwipeHintCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ReaderSwipeHintToggle(isOn: $showSwipeHint, palette: formPalette)
+
+            Text("文本阅读与漫画阅读触发自定义四向滑动时共用此提示开关。")
+                .appChromeFont(size: 12)
+                .foregroundStyle(formPalette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(formPalette.cardSurface)
+        )
     }
 }

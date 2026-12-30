@@ -198,6 +198,45 @@ try {
     Write-RepoFile $r 'tools/lint-baseline.json' '{"core/a.cpp|try":1}'
     Invoke-LintCase $r @() 0 @('lint: clean')
 
+    # Split UI files must keep the checks even outside ui/. Inspect all paths in
+    # one invocation and require the specific diagnostic on each file.
+    $r = New-FixtureRepo 'native-roles'
+    $roles = @(
+        @('bar_input.cpp', "WaitForSingleObject(h,`n INFINITE);", 'ui-infinite-wait'),
+        @('extras_host.cpp', "GetAsync(value)`n.get();", 'ui-winrt-blocking-get'),
+        @('app_runtime.cpp', 'MsgWaitForMultipleObjectsEx(1, handles, INFINITE, mask, flags);', 'ui-infinite-wait'),
+        @('feature_ui.cpp', 'WaitForMultipleObjectsEx(2, handles, FALSE, INFINITE, TRUE);', 'ui-infinite-wait'),
+        @('bar.cpp', 'WaitForSingleObject(h, INFINITE);', 'ui-infinite-wait'),
+        @('ui/panel_paint.cpp', 'ReadFile(h, buf, size, &n, nullptr);', 'frame-io'),
+        @('ui/image_paint.cpp', 'LoadShellImage(path, 32, image);', 'frame-io'),
+        @('ui/cloud_paint.cpp', 'WinHttpSendRequest(req, headers, n, body, size, size, 0);', 'frame-io'),
+        @('ui/wave_paint.cpp', 'WaitForSingleObject(h, 16);', 'frame-wait'),
+        @('render/io_hot.cpp', 'CreateFileW(path, mode, access, nullptr, flags, 0, nullptr);', 'frame-io'),
+        @('render/frame_hot.cpp', 'auto p = std::make_shared<Image>();', 'hot-allocation'),
+        @('render/curve_hot.cpp', 'std::this_thread::sleep_for(delay);', 'frame-wait'),
+        @('ui/icons_worker.cpp', 'surface_.Invalidate();', 'window-mutation'),
+        @('shell/icons_worker.cpp', 'SetWindowTextW(hwnd, text);', 'window-mutation'),
+        @('ui/entry_model.cpp', 'ShowWindow(hwnd, SW_SHOW);', 'window-mutation')
+    )
+    $diagnostics = foreach ($case in $roles) {
+        $file = 'native/core/' + $case[0]
+        $method = if ($case[0] -eq 'bar.cpp') { 'Bar::RenderSession' } else { 'F' }
+        Write-RepoFile $r $file ("void $method()`n{`n    " + $case[1] + "`n}")
+        [regex]::Escape($file) + ':3: ' + $case[2] + ':'
+    }
+    Invoke-LintCase $r @() 1 $diagnostics
+
+    $r = New-FixtureRepo 'native-roles-pass'
+    Write-RepoFile $r 'native/core/extras_host.cpp' 'void F() { StartAsync(GetCached().get()); }'
+    Write-RepoFile $r 'native/core/bar_render.cpp' 'void F() { WaitForMultipleObjects(2, events, FALSE, INFINITE); }'
+    Write-RepoFile $r 'native/core/ui/icons_worker.cpp' "void F()`n{`n    WaitForSingleObject(h, INFINITE);`n    PostMessageW(hwnd, ready, 0, 0);`n}"
+    Write-RepoFile $r 'native/core/ui/entry_paint.cpp' ("void F()`n{`n    WaitForSingleObject(h, 0);`n" +
+        "    MsgWaitForMultipleObjectsEx(1, handles, 0, mask, 1);`n    auto row = std::make_unique<Row>();`n}")
+    Write-RepoFile $r 'native/core/render/curve_hot.cpp' ('// std::make_shared<X>();' + "`n" + 'const auto kExample = R"(ReadFile(h); Sleep(1);)";')
+    Write-RepoFile $r 'settings/Atrium.Settings/Logic/Labels.cs' 'const string Label = "Microsoft.UI.Xaml"; // Windows.UI'
+    Write-RepoFile $r 'settings/Atrium.Settings/Window.xaml.cs' 'using Microsoft.UI.Xaml;'
+    Invoke-LintCase $r @() 0 @('lint: clean')
+
     # 5. Layers, header-cycle, csharp-layer
     $hdr = "// H.`n#pragma once"
     $structCases = @(
@@ -207,6 +246,9 @@ try {
         @('layer-found-winrt', @{ 'native/core/settings.h' = "$hdr`n#include <winrt/base.h>" }, ': layer:'),
         @('header-cycle', @{ 'native/core/ui/a.h' = "$hdr`n#include `"b.h`""; 'native/core/ui/b.h' = "$hdr`n#include `"a.h`"" }, ': header-cycle:'),
         @('csharp-layer', @{ 'settings/Atrium.Settings/BarSettings.cs' = "using Microsoft.UI.Xaml;`npublic class BarSettings {}" }, ': csharp-layer:'),
+        @('csharp-layer-split', @{ 'settings/Atrium.Settings/BarSettings.Json.cs' = 'using Microsoft.UI.Xaml;' }, ': csharp-layer:'),
+        @('csharp-layer-logic', @{ 'settings/Atrium.Settings/Logic/NewItem.cs' = 'using Windows.UI;' }, ': csharp-layer:'),
+        @('csharp-layer-model', @{ 'settings/Atrium.Settings/Item.Model.cs' = 'using Microsoft.Graphics;' }, ': csharp-layer:'),
         @('csharp-layer-gamefinder-parsers',
             @{ 'settings/Atrium.Settings/GameFinder.Parsers.cs' = "using Microsoft.UI.Xaml;`npublic static class GameFinderParsers {}" },
             ': csharp-layer:'),
@@ -216,6 +258,15 @@ try {
     )
     foreach ($sc in $structCases) {
         $r = New-FixtureRepo $sc[0]
+        if ($sc[0] -like 'csharp-layer*') {
+            Write-RepoFile $r 'tests/SettingsChecks/SettingsChecks.csproj' @'
+<Project><ItemGroup>
+  <Compile Include="../../settings/Atrium.Settings/BarSettings.cs" />
+  <Compile Include="../../settings/Atrium.Settings/GameFinder.Parsers.cs" />
+  <Compile Include="../../settings/Atrium.Settings/ReleaseValidation.cs" />
+</ItemGroup></Project>
+'@
+        }
         foreach ($kv in $sc[1].GetEnumerator()) { Write-RepoFile $r $kv.Key $kv.Value }
         Invoke-LintCase $r @() 1 @($sc[2])
     }

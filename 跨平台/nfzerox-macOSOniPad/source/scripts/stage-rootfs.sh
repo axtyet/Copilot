@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # stage-rootfs.sh - End-to-end offline stager for macOS on iPadOS hardware
-# with transplanted iPadOS AGXMetalA12/G9G12 GPU stack, BCM4378B1 Wi-Fi/BT
-# firmware, patched arm64e dyld_shared_cache, and native bring-up shims.
+# with transplanted iPadOS AGXMetalA12/G9G12 GPU stack, Wi-Fi/BT firmware
+# (A12Z: BCM4378B1, A12X: BCM4377B2), patched arm64e dyld_shared_cache, and
+# native bring-up shims.
 #
 #   sudo scripts/stage-rootfs.sh /Volumes/macOS-iPad [--skip-base-copy] [--no-sudo-check]
 #
@@ -183,6 +184,31 @@ cleanup() {
     rmdir "$MAC_MNT" "$IPAD_MNT" "$APP_MNT" "$SYSOS_MNT" "$ROSETTA_MNT" 2>/dev/null || true
 }
 trap cleanup EXIT
+
+# BOARD_FW: firmware directory of the board's own iPadOS release (from scripts/fetch-firmware.sh).
+# BOARD_FS: root of the files that iPadOS ships per board (Wi-Fi/Bluetooth firmware, audio tuning, camera
+# setup). For the A12Z boards that is the iPadOS file system mounted below. It has nothing for A12X, so
+# fetch-firmware.sh puts the files of an A12X board into BOARD_FW (BOARD_FS_OWN=1).
+eval "$("$PYTHON" - "$REPO" "${BOARD:-j417}" "$SCRATCH_DIR" <<'PY'
+import shlex, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from patcher.boards import get_board, resolve_paths
+spec = get_board(sys.argv[2])
+paths = resolve_paths(spec, Path(sys.argv[3]))
+print(f"BOARD_FW={shlex.quote(str(paths['manifest_dir']))}")
+print(f"BOARD_DIR=J{spec.board[1:]}")  # j320x -> J320x, as iPadOS spells it
+print(f"BOARD_FS_OWN={int(paths['manifest_dir'] != paths['kernel_manifest_dir'])}")
+PY
+)"
+BOARD_FS="$IPAD_MNT"
+if [ "$BOARD_FS_OWN" -eq 1 ]; then
+    BOARD_FS="$BOARD_FW"
+    if [ ! -e "$BOARD_FS/.board-files-${BOARD}" ]; then
+        echo "Error: the iPadOS files of ${BOARD} are missing in $BOARD_FS (run scripts/fetch-firmware.sh)" >&2
+        exit 1
+    fi
+fi
 
 echo "[2/9] Mounting decrypted ${MB}, ${MB} AppOS+SystemOS+RosettaOS Cryptexes, and ${IB} FS DMGs read-only..."
 mkdir -p "$MAC_MNT" "$IPAD_MNT" "$APP_MNT" "$SYSOS_MNT" "$ROSETTA_MNT"
@@ -506,6 +532,12 @@ if [ -f "$TARGET/System/Library/LaunchDaemons/com.apple.mobileactivationd.plist"
     mv "$TARGET/System/Library/LaunchDaemons/com.apple.mobileactivationd.plist" \
        "$TARGET/System/Library/LaunchDaemons/com.apple.mobileactivationd.plist.disabled"
 fi
+# launchd ignores disabled.plist for this one ("service label is in force-enabled list"). Its cleanup service would
+# mount the Update volume of iPadOS read-write, rewrite the update records there, and may even erase it.
+if [ -f "$TARGET/System/Library/LaunchDaemons/com.apple.mobile.softwareupdated.plist" ]; then
+    mv "$TARGET/System/Library/LaunchDaemons/com.apple.mobile.softwareupdated.plist" \
+       "$TARGET/System/Library/LaunchDaemons/com.apple.mobile.softwareupdated.plist.disabled"
+fi
 ABSENT_DAEMONS=()
 if [ "$CRYPTEX_MODE" != "native" ]; then
     ABSENT_DAEMONS+=("$TARGET/usr/libexec/cryptexd")
@@ -671,8 +703,8 @@ extract_and_retag "/System/Library/Extensions/AGXGPURawCounterBundleG9G12.bundle
 cp "$TARGET/System/Library/Extensions/AGXGPURawCounterBundleG9G12.bundle/AGXGPURawCounterBundleG9G12" "$RETAG_CACHE/AGXGPURawCounterBundleG9G12"
 
 # 6d. H10ISP camera stack (H10ISP.mediacapture, H10ISPServices.framework, applecamerad.ipad)
-#     and retagged BuiltinAudioPlugin.driver + J417 media configs
-echo "[6d] Staging H10ISP camera stack, BuiltinAudioPlugin.driver, and J417 media configs..."
+#     and retagged BuiltinAudioPlugin.driver + the media configs of the board
+echo "[6d] Staging H10ISP camera stack, BuiltinAudioPlugin.driver, and ${BOARD:-j417} media configs..."
 extract_and_retag "/System/Library/MediaCapture/H10ISP.mediacapture" \
                   "H10ISP.mediacapture" \
                   "$TARGET/System/Library/MediaCapture/H10ISP.mediacapture" \
@@ -730,6 +762,7 @@ fi
 "$PYTHON" "$REPO/tools/patch_media_configs.py" \
     --target "$TARGET" \
     --ipad-root "$IPAD_MNT" \
+    --board-root "$BOARD_FS" \
     --transplanted-dir "$TRANSPLANTED_DIR" \
     --board "${BOARD:-j417}"
 
@@ -1015,8 +1048,8 @@ if [ -f "$TARGET/usr/libexec/hidd" ]; then
     rm -f "$HIDD_ENT"
 fi
 
-# --- Transplant iPadOS BCM4378B1 DriverKit-AppleBCMWLAN.dext, Wi-Fi & Bluetooth firmware ---
-echo "[7/9] Transplanting ${IB} BCM4378B1 DriverKit-AppleBCMWLAN.dext, Wi-Fi & Bluetooth firmware..."
+# --- Transplant iPadOS DriverKit-AppleBCMWLAN.dext, Wi-Fi & Bluetooth firmware ---
+echo "[7/9] Transplanting ${IB} DriverKit-AppleBCMWLAN.dext, Wi-Fi & Bluetooth firmware..."
 IPAD_WLAN_DEXT="$IPAD_MNT/System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext"
 MAC_WLAN_DEXT="$TARGET/System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext"
 
@@ -1121,6 +1154,23 @@ if [ -d "$IPAD_MNT/System/Library/Audio/Tunings" ]; then
         fi
     done
 fi
+# A12X: the transplanted dext drives the BCM4377B2 of these boards too, but the A12Z file system has
+# neither the firmware for it nor the tuning of the board. The dext only accepts files whose relative
+# path and checksum it knows, so the directory names must stay as they are.
+if [ "$BOARD_FS_OWN" -eq 1 ]; then
+    echo "  [*] Adding the ${BOARD} Wi-Fi/Bluetooth firmware and audio tuning from $BOARD_FS..."
+    BOARD_WLAN_DEXT="$BOARD_FS/System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext"
+    rsync -aH "$BOARD_WLAN_DEXT/Firmware" "$BOARD_WLAN_DEXT/PlatformConfig" "$MAC_WLAN_DEXT/"
+    rsync -aH "$BOARD_WLAN_DEXT/Firmware/" "$BOARD_WLAN_DEXT/PlatformConfig/iOS/" "$TARGET/usr/share/firmware/wifi/"
+    rsync -aH "$BOARD_FS/usr/share/firmware/bluetooth/" "$TARGET/usr/share/firmware/bluetooth/"
+    for _tun in Library/Audio/Tunings System/Library/Audio/Tunings; do
+        mkdir -p "$TARGET/$_tun"
+        rsync -aH "$BOARD_FS/$_tun/$BOARD_DIR" "$TARGET/$_tun/"
+        maybe_chown -R root:wheel "$TARGET/$_tun/$BOARD_DIR"
+    done
+    # They belong to the user who ran fetch-firmware.sh
+    maybe_chown -R root:wheel "$MAC_WLAN_DEXT" "$TARGET/usr/share/firmware/wifi" "$TARGET/usr/share/firmware/bluetooth"
+fi
 # Native macOS Sandbox.kext blocks coreaudiod from reading /Library/Audio/Tunings (referenced by
 # iPadOS J417 VAD propstrips); permit it in com.apple.audio.coreaudiod.sb so MacAudio speakers/mic work.
 COREAUDIOD_SB="$TARGET/System/Library/Sandbox/Profiles/com.apple.audio.coreaudiod.sb"
@@ -1152,6 +1202,16 @@ fi
 if [ -f "$WINDOWSERVER_SB" ] && ! grep -q 'com.apple.accessories.transport-server' "$WINDOWSERVER_SB"; then
     sed -i '' 's|(global-name "com.apple.GameController.gamecontrollerd.driver")|(global-name "com.apple.GameController.gamecontrollerd.driver")\
     (global-name "com.apple.accessories.transport-server")|' "$WINDOWSERVER_SB"
+fi
+
+# Apple's own rule file for the HTML -> attributed string helper (stock 27.3.1 and 26.5.2) forgets the
+# icon service, which the helper reaches through WebKit's list of sharing services; 27 writes a report
+# (ExcUserFault_nsattributedstringagent-*.ips) for every such fault. Allow it as application.sb does.
+NSASA_SB="$TARGET/System/Library/Sandbox/Profiles/nsattributedstringagent.sb"
+if [ -f "$NSASA_SB" ] && ! grep -q '"com.apple.iconservices"' "$NSASA_SB"; then
+    sed -i '' 's|(global-name "com.apple.dock.server")|(global-name "com.apple.dock.server")\
+    (global-name "com.apple.iconservices")\
+    (global-name "com.apple.iconservices.store")|' "$NSASA_SB"
 fi
 
 # Note: AppleKeyStoreUserClient denials in linkd/mlhostd/contextstored/deleted are
@@ -1326,6 +1386,24 @@ j417 | j418 | j317 | j317x | j318 | j318x)
     "$PYTHON" - "$DISP_OVR/DisplayProductID-756e6b6e" <<'PY'
 import plistlib, struct, sys
 sizes = [(1280, 894), (1344, 938), (1389, 970), (1492, 1042), (1600, 1118), (1792, 1252)]
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump({
+        "DisplayVendorID": 0x610, "DisplayProductID": 0x756E6B6E, "DisplayProductName": "iPad",
+        "scale-resolutions": [struct.pack(">III", w * 2, h * 2, 1) for w, h in sizes],
+    }, f)
+PY
+    ;;
+esac
+
+# The 12.9" panel (2732x2048, i.e. 1366x1024 in HiDPI) has the same problem: every larger size
+# System Settings offers is 1x and blurry. Add HiDPI sizes around 1366x1024.
+case "${BOARD:-j417}" in
+j420 | j421)
+    DISP_OVR="$TARGET/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-610"
+    mkdir -p "$DISP_OVR"
+    "$PYTHON" - "$DISP_OVR/DisplayProductID-756e6b6e" <<'PY'
+import plistlib, struct, sys
+sizes = [(1440, 1080), (1536, 1152), (1600, 1200), (1728, 1296)]
 with open(sys.argv[1], "wb") as f:
     plistlib.dump({
         "DisplayVendorID": 0x610, "DisplayProductID": 0x756E6B6E, "DisplayProductName": "iPad",
@@ -1615,6 +1693,30 @@ PLIST
 maybe_chown root:wheel "$BTM_LD_DIR/com.macosonipad.uartsh.plist"
 chmod 644 "$BTM_LD_DIR/com.macosonipad.uartsh.plist"
 
+# Turn off page donation, or the kernel stops compacting its compressed memory and the system hangs after
+# an hour or so: with kern.swap_all_apps=1 VM_swapout only empties the queue of donated segments once it
+# is larger than kern.memorystatus_swap_trigger_pages (over 1 GB), but with kern.vm_compressor=4 the
+# compactor waits as soon as four segments are queued. Only apps donate, so this has to run before login.
+cat > "$BTM_LD_DIR/com.macosonipad.vm-donate.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.macosonipad.vm-donate</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/sbin/sysctl</string>
+        <string>vm.vm_page_donate_mode=0</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+maybe_chown root:wheel "$BTM_LD_DIR/com.macosonipad.vm-donate.plist"
+chmod 644 "$BTM_LD_DIR/com.macosonipad.vm-donate.plist"
+
 # Stage Day-1 audio default switcher (polls CoreAudio up to 45 s until real speakers & mic appear)
 cat > "$BTM_LD_DIR/com.macosonipad.audio.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -1639,6 +1741,49 @@ chmod 644 "$BTM_LD_DIR/com.macosonipad.audio.plist"
 
 # Stage H10ISP camera daemons (retagged iPadOS applecamerad + multi-camera CMIO extension shim)
 if [ -f "$TARGET/usr/local/bin/applecamerad.ipad" ]; then
+    # The TrueDepth sensors only start with patches signed for this very iPad. macOS has no copy of them, iPadOS
+    # keeps them on its Preboot volume. applecamerad reads them once, when it first runs after a boot.
+    cat > "$TARGET/usr/local/libexec/macosonipad-applecamerad.sh" <<'APPLECAMERAD_SH'
+#!/bin/sh
+# Copy the TrueDepth sensor patches from the iPadOS Preboot volume, then become applecamerad.
+# Without them the front camera has no picture; everything else still works, so no step here may be fatal.
+OUT=/private/var/tmp/usr   # applecamerad looks here first
+FW=standalone/firmware
+
+copy_patches() {   # copy_patches <mounted Preboot volume>
+    src="$1/$(/bin/cat "$1/active" 2>/dev/null)/usr/$FW"
+    [ -s "$src/Yonkers/YonkersPatch.DAT" ] || [ -s "$src/Savage/SavagePatch.DAT" ] || return 1
+    /bin/rm -rf "$OUT"
+    /bin/mkdir "$OUT" || return 1
+    for sensor in Yonkers Savage; do
+        /bin/mkdir -p "$OUT/$FW/$sensor"
+        /bin/cp "$src/$sensor/${sensor}Patch.DAT" "$OUT/$FW/$sensor/" &&
+            /usr/bin/logger "macosonipad-applecamerad: copied ${sensor}Patch.DAT from $2"
+    done
+}
+
+# Our own Preboot volume has the same role. Never touch it, and do nothing before the system has mounted it.
+ours=$(/sbin/mount | /usr/bin/awk '$3 == "/System/Volumes/Preboot" { sub("/dev/", "", $1); print $1 }')
+if [ -n "$ours" ]; then
+    for disk in $(/usr/sbin/ioreg -r -d 1 -c AppleAPFSVolume -l -w0 | /usr/bin/awk '
+            /\+-o /                 { if (preboot && bsd) print bsd; preboot = 0; bsd = "" }
+            /"BSD Name" = /         { split($0, part, "\""); bsd = part[4] }
+            /"Role" = .*"Preboot"/  { preboot = 1 }
+            END                     { if (preboot && bsd) print bsd }'); do
+        [ "$disk" = "$ours" ] && continue
+        mnt=$(/usr/bin/mktemp -d /private/var/run/ipados-preboot.XXXXXX) || break
+        if /sbin/mount_apfs -o rdonly,nobrowse,nosuid,nodev,noexec "/dev/$disk" "$mnt"; then
+            copy_patches "$mnt" "$disk"
+            /sbin/umount -f "$mnt"   # read-only and only used here; without -f it takes 10 s
+        fi
+        /bin/rmdir "$mnt"
+    done
+fi
+
+exec /usr/local/bin/applecamerad.ipad
+APPLECAMERAD_SH
+    maybe_chown root:wheel "$TARGET/usr/local/libexec/macosonipad-applecamerad.sh"
+    chmod 755 "$TARGET/usr/local/libexec/macosonipad-applecamerad.sh"
     cat > "$BTM_LD_DIR/com.macosonipad.applecamerad.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -1648,7 +1793,7 @@ if [ -f "$TARGET/usr/local/bin/applecamerad.ipad" ]; then
     <string>com.macosonipad.applecamerad</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/applecamerad.ipad</string>
+        <string>/usr/local/libexec/macosonipad-applecamerad.sh</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -1757,6 +1902,62 @@ cat > "$BTM_LD_DIR/com.macosonipad.ipad-rotated.plist" <<'PLIST'
 PLIST
 maybe_chown root:wheel "$BTM_LD_DIR/com.macosonipad.ipad-rotated.plist"
 chmod 644 "$BTM_LD_DIR/com.macosonipad.ipad-rotated.plist"
+
+# Two things the login account needs and that do not survive staging (a tar carries no ACLs):
+# 1. With automatic login, loginwindow creates its Metal device while it is still root (the snapshot for the login
+#    transition), and libsystem keeps root's cache folder for the life of the process. Once it runs as the user it may
+#    not enter that folder ("Failed to get cache main folder ... errno = 13"), so the lock screen compiled ~45 GPU
+#    programs again for every minute of its clock (1.5 s each time). Give the user this one subfolder.
+# 2. The "deny delete" entries that createhomedir sets on a home folder; without them Documents, Downloads, Library...
+#    can be deleted or renamed by accident.
+cat > "$TARGET/usr/local/libexec/macosonipad-login-user.sh" <<'LOGIN_USER_SH'
+#!/bin/sh
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+u=$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null) || exit 0
+id "$u" >/dev/null 2>&1 || exit 0
+
+c=$(getconf DARWIN_USER_CACHE_DIR)
+d="${c%/}/com.apple.loginwindow"
+if [ -d "$c" ] && [ ! -L "$d" ]; then
+    # A group entry: this kernel ignores ACL entries for an account with a random UUID (see stage_account.py).
+    chmod +a "group:staff allow search" "$c"
+    # What loginwindow stored as root (login window after a logout) would lock the user out again; it is only a cache.
+    [ -z "$(find "$d" ! -user "$u" 2>/dev/null | head -n 1)" ] || rm -rf "$d"
+    install -d -o "$u" -g staff -m 755 "$d" "$d/com.apple.metal" "$d/com.apple.metalfe"
+fi
+
+h=$(dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p')
+if [ -d "$h" ] && [ -z "$(ls -led "$h" | sed 1d)" ]; then
+    for f in . Desktop Documents Downloads Library Library/Compositions Library/Favorites Library/FontCollections \
+             "Library/Input Methods" Library/Preferences Music Pictures Public "Public/Drop Box"; do
+        [ ! -d "$h/$f" ] || [ -L "$h/$f" ] || chmod +a "group:everyone deny delete" "$h/$f"
+    done
+    rights=list,add_file,search,delete,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr
+    rights=$rights,readsecurity,writesecurity,chown,file_inherit,directory_inherit
+    [ ! -d "$h/Public/Drop Box" ] || chmod +a# 1 "user:$u allow $rights" "$h/Public/Drop Box"
+fi
+exit 0
+LOGIN_USER_SH
+chmod 755 "$TARGET/usr/local/libexec/macosonipad-login-user.sh"
+maybe_chown root:wheel "$TARGET/usr/local/libexec/macosonipad-login-user.sh"
+cat > "$BTM_LD_DIR/com.macosonipad.login-user.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.macosonipad.login-user</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/libexec/macosonipad-login-user.sh</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+maybe_chown root:wheel "$BTM_LD_DIR/com.macosonipad.login-user.plist"
+chmod 644 "$BTM_LD_DIR/com.macosonipad.login-user.plist"
 
 # Stage event-driven user HID preferences & keyboard modifier-mapping restorer in BTM LaunchAgents
 # (suppresses spurious "Background Items Added" notifications while launchd auto-bootstraps it).
@@ -2001,7 +2202,7 @@ if [ -f "${APTICKET:-}" ]; then
     ln -sfn /usr/standalone/firmware "$ISCPREBOOT_BOOT/firmware"
     MT_IM4P=""
     for _mt_tag in "${BOARD:-j417}" "${IBOOT_TAG:-j417}"; do
-        MT_IM4P="$(find "$SCRATCH_DIR/fw/ipad_${IB}" \
+        MT_IM4P="$(find "$BOARD_FW" \
             -iname "${_mt_tag}_Multitouch.im4p" ! -name '._*' -size +100k 2>/dev/null | head -n 1 || true)"
         [ -n "$MT_IM4P" ] && break
     done
@@ -2152,6 +2353,23 @@ for _hp in \
 done
 
 echo "[9/9] Verifying staged artifacts on $TARGET (zero DYLD_INSERT_LIBRARIES)..."
+if [ "$BOARD_FS_OWN" -eq 1 ]; then
+    for check in "$BOARD_WLAN_DEXT/Firmware"/C-*; do
+        _rev="$(basename "$check")"
+        for _fw in "$MAC_WLAN_DEXT/Firmware" "$TARGET/usr/share/firmware/wifi"; do
+            diff -rq "$check" "$_fw/$_rev" >&2 || {
+                echo "Verification failed: Wi-Fi firmware $_rev of ${BOARD} is missing in $_fw" >&2
+                exit 1
+            }
+        done
+    done
+    for check in "$TARGET/usr/share/firmware/bluetooth"/BCM4377* \
+        "$TARGET/Library/Audio/Tunings/$BOARD_DIR/AU" \
+        "$TARGET/System/Library/Audio/Tunings/$BOARD_DIR/VAD"/*_speaker_general_mac.dspg \
+        "$TARGET/System/Library/PrivateFrameworks/CMCapture.framework/Versions/A/Resources/$BOARD_DIR/CameraSetup.plist"; do
+        [ -e "$check" ] || { echo "Verification failed: missing $check" >&2; exit 1; }
+    done
+fi
 for check in \
     "$TARGET/sbin/launchd" \
     "$TARGET/usr/local/libexec/absentd" \
@@ -2201,6 +2419,18 @@ if ! grep -q 'AppleMultitouchTimestampSyncUC' "$TARGET/System/Library/Sandbox/Pr
 fi
 if ! grep -q 'com.apple.accessories.transport-server' "$TARGET/System/Library/Sandbox/Profiles/com.apple.WindowServer.sb"; then
     echo "Verification failed: com.apple.WindowServer.sb missing com.apple.accessories.transport-server sandbox rule." >&2
+    exit 1
+fi
+if ! grep -q '"com.apple.iconservices.store"' "$TARGET/System/Library/Sandbox/Profiles/nsattributedstringagent.sb"; then
+    echo "Verification failed: nsattributedstringagent.sb missing com.apple.iconservices sandbox rule." >&2
+    exit 1
+fi
+# 6,400+ stock bundles share one hard-linked CodeResources. If a codesign call above wrote through it,
+# every one of them fails Apple's signature check, so test a bundle that nothing here touches.
+_stock="$TARGET/System/Library/PrivateFrameworks/AppleAccountUI.framework/PlugIns/AAUIFollowUpExtension_macOS.appex"
+if ! codesign -v --no-strict "$_stock" 2>/dev/null; then
+    echo "Verification failed: the CodeResources file shared by the stock bundles was overwritten" \
+        "(unlink _CodeSignature before codesign)." >&2
     exit 1
 fi
 if [ -f "$TARGET/System/Library/Video/Plug-Ins/AppleVideoDecoder.bundle/Contents/MacOS/AppleVideoDecoder" ] && \

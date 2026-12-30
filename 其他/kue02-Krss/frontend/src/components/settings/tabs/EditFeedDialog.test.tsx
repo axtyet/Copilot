@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   moveFeed: vi.fn(),
   updateFeedAI: vi.fn(),
   updateFeedProxy: vi.fn(),
+  updateFeedBadges: vi.fn().mockResolvedValue({}),
   updateFeedUrl: vi.fn(),
   getFeedMergePreview: vi.fn(),
   mergeFeed: vi.fn(),
@@ -85,6 +86,10 @@ vi.mock("@/hooks/useFeeds", () => ({
   }),
   useUpdateFeedAI: () => ({
     mutateAsync: mocks.updateFeedAI,
+    isPending: false,
+  }),
+  useUpdateFeedIconBadgeOverrides: () => ({
+    mutateAsync: mocks.updateFeedBadges ?? vi.fn().mockResolvedValue({}),
     isPending: false,
   }),
   useMoveFeedToFolder: () => ({
@@ -697,7 +702,7 @@ describe("EditFeedDialog（三期：即时保存 / 层级文件夹 / 来自插�
     });
   });
 
-  it("文件夹下拉列出同 type 完整层级并缩进；选中/清空立即 PATCH 且乐观更新", async () => {
+  it("文件夹下拉是侧边栏同款可折叠树：有三角与垂直引导线，选中/清空立即 PATCH 且乐观更新", async () => {
     mocks.folders.current = [
       buildFolder({ id: "root", name: "技术", sortOrder: 0 }),
       buildFolder({ id: "child", name: "前端", parentId: "root", sortOrder: 0 }),
@@ -712,12 +717,33 @@ describe("EditFeedDialog（三期：即时保存 / 层级文件夹 / 来自插�
     expect(screen.getByRole("option", { name: "前端" })).toBeTruthy();
     const grandOption = screen.getByRole("option", { name: "框架" });
     expect(screen.queryByRole("option", { name: "视频" })).toBeNull();
-    const indented = grandOption.querySelector<HTMLElement>(
-      'span[style*="padding-left"]',
-    );
-    expect(indented?.style.paddingLeft).toBe("28px");
 
-    fireEvent.click(grandOption);
+    const rootBranch = screen
+      .getByRole("option", { name: "技术" })
+      .closest('[data-folder-tree-depth="0"]') as HTMLElement;
+    const childBranch = screen
+      .getByRole("option", { name: "前端" })
+      .closest('[data-folder-tree-depth="1"]') as HTMLElement;
+    const grandBranch = grandOption.closest(
+      '[data-folder-tree-depth="2"]',
+    ) as HTMLElement;
+    expect(rootBranch.className).not.toContain("border-l");
+    expect(childBranch.className).toContain("border-l");
+    expect(grandBranch.className).toContain("border-l");
+
+    // 三角只负责展开/收起：收起父级后子文件夹隐藏，再展开恢复
+    const collapseButton = within(rootBranch).getByRole("button", {
+      name: /common\.collapse 技术/,
+    });
+    fireEvent.click(collapseButton);
+    expect(screen.queryByRole("option", { name: "前端" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "框架" })).toBeNull();
+    fireEvent.click(
+      within(rootBranch).getByRole("button", { name: /common\.expand 技术/ }),
+    );
+    expect(screen.getByRole("option", { name: "前端" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("option", { name: "框架" }));
     await waitFor(() => {
       expect(mocks.moveFeed).toHaveBeenCalledWith({
         id: "feed-1",
@@ -739,7 +765,7 @@ describe("EditFeedDialog（三期：即时保存 / 层级文件夹 / 来自插�
     });
   });
 
-  it("文件夹同名不同层级在真实 Select 中按 value 区分，选子级 PATCH 到子级", async () => {
+  it("文件夹同名不同层级按 value 区分，选子级 PATCH 到子级", async () => {
     mocks.folders.current = [
       buildFolder({ id: "parent", name: "专题", sortOrder: 0 }),
       buildFolder({ id: "child", name: "专题", parentId: "parent", sortOrder: 0 }),
@@ -749,9 +775,8 @@ describe("EditFeedDialog（三期：即时保存 / 层级文件夹 / 来自插�
     const options = await screen.findAllByRole("option", { name: "专题" });
     expect(options).toHaveLength(2);
     expect(
-      options[1]!.querySelector<HTMLElement>('span[style*="padding-left"]')?.style
-        .paddingLeft,
-    ).toBe("14px");
+      options[1]!.closest('[data-folder-tree-depth="1"]')?.className,
+    ).toContain("border-l");
     fireEvent.click(options[1]!);
     await waitFor(() => {
       expect(mocks.moveFeed).toHaveBeenCalledWith({
@@ -799,12 +824,78 @@ describe("EditFeedDialog（三期：即时保存 / 层级文件夹 / 来自插�
     });
   });
 
+  it("图标角标覆盖即时保存：范围 / 逐徽标显隐 / 开关；失败回滚并显示错误条", async () => {
+    mocks.updateFeedBadges.mockResolvedValue({});
+    renderDialog(buildFeed({ iconBadgeOverrides: null }));
+    goToSection("feeds.edit_section_reading");
+    const card = screen.getByTestId("feed-badge-overrides");
+
+    fireEvent.click(
+      within(card).getByRole("button", { name: "feeds.feed_badge_scope_entries" }),
+    );
+    await waitFor(() =>
+      expect(mocks.updateFeedBadges).toHaveBeenCalledWith({
+        id: "feed-1",
+        overrides: { scope: "entries" },
+      }),
+    );
+
+    const viewRow = card.querySelector('[data-badge-key="view"]') as HTMLElement;
+    fireEvent.click(
+      within(viewRow).getByRole("button", { name: "feeds.feed_badge_hide" }),
+    );
+    await waitFor(() =>
+      expect(mocks.updateFeedBadges).toHaveBeenLastCalledWith({
+        id: "feed-1",
+        overrides: { scope: "entries", visibility: { view: "hide" } },
+      }),
+    );
+
+    mocks.updateFeedBadges.mockRejectedValueOnce(new Error("boom"));
+    fireEvent.click(within(card).getByRole("button", { name: "feeds.on" }));
+    await waitFor(() =>
+      expect(mocks.updateFeedBadges).toHaveBeenLastCalledWith({
+        id: "feed-1",
+        overrides: { scope: "entries", visibility: { view: "hide" }, enabled: true },
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("feeds.update_failed")).toBeTruthy(),
+    );
+    // 失败回滚到最近一次确认值：开关回到跟随全局，范围与逐徽标保留
+    expect(
+      within(card)
+        .getByRole("button", { name: "feeds.follow_global", pressed: true })
+        .textContent,
+    ).toBeTruthy();
+  });
+
+  it("正文打开方式：显示RSS原文排第一，标签旁带问号说明", () => {
+    renderDialog();
+    goToSection("feeds.edit_section_reading");
+
+    const label = screen.getByText("feeds.reader_mode");
+    const row = label.parentElement!.parentElement!;
+    expect(within(row).getByLabelText("common.more_info")).toBeTruthy();
+    const optionNames = within(row)
+      .getAllByRole("button")
+      .map((button) => button.getAttribute("aria-label") || button.textContent?.trim())
+      .filter((name): name is string => Boolean(name?.startsWith("feeds.")));
+    expect(optionNames).toEqual([
+      "feeds.reader_mode_off",
+      "feeds.follow_global",
+      "feeds.reader_mode_on",
+      "feeds.reader_mode_site",
+    ]);
+  });
+
   it("AI / 阅读开关即时 PATCH 只发变更字段；失败回滚 + 错误条", async () => {
     renderDialog(
       buildFeed({
         autoTranslate: null,
         autoSummary: null,
         qualityAutoScore: null,
+        articleMode: null,
         readerMode: null,
         isR18: false,
       }),
@@ -849,15 +940,14 @@ describe("EditFeedDialog（三期：即时保存 / 层级文件夹 / 来自插�
 
     goToSection("feeds.edit_section_reading");
     fireEvent.click(
-      within(screen.getByText("feeds.reader_mode").parentElement!).getByRole(
-        "button",
-        { name: "feeds.reader_mode_on" },
-      ),
+      within(
+        screen.getByText("feeds.reader_mode").parentElement!.parentElement!,
+      ).getByRole("button", { name: "feeds.reader_mode_on" }),
     );
     await waitFor(() =>
       expect(mocks.updateFeedAI).toHaveBeenCalledWith({
         id: "feed-1",
-        readerMode: true,
+        articleMode: "reader",
       }),
     );
     fireEvent.click(screen.getByRole("switch", { name: "feeds.r18_content" }));

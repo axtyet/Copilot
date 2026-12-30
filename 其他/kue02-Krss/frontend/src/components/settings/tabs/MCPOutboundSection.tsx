@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertDialog, Button, Tabs } from "@heroui/react";
-import { ChevronRight, Copy, RefreshCw, Server } from "lucide-react";
+import { ChevronRight, Copy, Server, TriangleAlert } from "lucide-react";
 import { HeroSwitch } from "@/components/ui/hero-switch";
 import { SectionCard } from "@/components/settings/settings-primitives";
 import { cn } from "@/lib/utils";
@@ -17,10 +17,13 @@ import { copyToClipboard } from "@/stores/toast-store";
 import { MCPJsonView } from "./MCPJsonView";
 
 /**
- * 设置 → 数据控制里的出向段：「Krss 作为 MCP 服务器」（方案 §五 / B4 拍板放这个页）。
+ * 设置 → 关于与数据里的出向段：「Krss 作为 MCP 服务器」。
  *
- * 三块：启用开关（含「允许写操作」）、长期 Token（17-2：明文存库、可重复查看复制）、
- * 一段可直接复制的 MCP 客户端配置示例（复制即用，Token 已填好）。
+ * 三层信息，全部平铺在 SectionCard 里（不再套多层边框/卡片）：
+ *   1. 状态与开关：端点 / 协议 / 暴露计数 + 启用、允许写操作；
+ *   2. 接入与令牌：对外访问地址 + 长期 Token（未生成 / 明文 / 旧哈希 + 生成、复制、重新生成、撤销）；
+ *   3. 客户端配置：复制即用的 HTTP / SSE 示例。
+ * 卡片默认收起为一行摘要，展开后控件保持原行为；收起再展开不丢草稿与状态。
  */
 export function MCPOutboundSection() {
   const { t } = useTranslation();
@@ -33,13 +36,13 @@ export function MCPOutboundSection() {
   const [isRevoking, setIsRevoking] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
-  /** 客户端配置示例的写法：HTTP 与 SSE 两种都给（17-x 微调），可复制 */
+  /** 客户端配置示例的写法：HTTP 与 SSE 两种都给，可复制 */
   const [exampleTransport, setExampleTransport] = useState<"http" | "sse">(
     "http",
   );
   /** 对外访问地址的本地草稿（文本框要显式保存，不跟开关一样即时落） */
   const [baseUrlDraft, setBaseUrlDraft] = useState<string | null>(null);
-  /** 摘要行默认收起；展开后才渲染原有完整表单（状态都在组件层，收起再展开不丢草稿/Token/开关/错误） */
+  /** 摘要行默认收起；展开后才渲染完整表单（状态都在组件层，收起再展开不丢草稿/Token/开关/错误） */
   const [expanded, setExpanded] = useState(false);
 
   const load = useCallback(async () => {
@@ -65,7 +68,7 @@ export function MCPOutboundSection() {
     const origin =
       status?.baseUrl?.trim() ||
       (typeof window === "undefined" ? undefined : window.location.origin);
-    // 17-5：复制即用 —— 有真 Token 直接填进去
+    // 复制即用 —— 有真 Token 直接填进去
     return buildMCPClientConfigExample(origin, exampleTransport, status?.token);
   }, [exampleTransport, status?.baseUrl, status?.token]);
 
@@ -74,8 +77,9 @@ export function MCPOutboundSection() {
       changes: Partial<
         Pick<MCPOutboundStatus, "enabled" | "writeEnabled" | "baseUrl">
       >,
-    ) => {
-      if (!status) return;
+    ): Promise<boolean> => {
+      if (!status) return false;
+      const previous = status;
       const next = { ...status, ...changes };
       // 开关是即时型（本项目设置页的惯例）：先落本地让开关跟手，失败再退回来并报错
       setStatus(next);
@@ -89,11 +93,13 @@ export function MCPOutboundSection() {
             baseUrl: next.baseUrl ?? "",
           }),
         );
+        return true;
       } catch (err) {
-        setStatus(status);
+        setStatus(previous);
         setActionError(
           err instanceof Error ? err.message : t("data_control.mcp_save_failed"),
         );
+        return false;
       } finally {
         setIsSaving(false);
       }
@@ -105,7 +111,7 @@ export function MCPOutboundSection() {
     setIsGenerating(true);
     setActionError(null);
     try {
-      // 17-2：明文存库 —— 返回的状态里直接带明文，常驻显示
+      // 明文存库 —— 返回的状态里直接带明文，常驻显示
       setStatus(await createMCPOutboundToken());
     } catch (err) {
       setActionError(
@@ -136,11 +142,7 @@ export function MCPOutboundSection() {
     }
   }, [load, t]);
 
-  const fieldValueClass = cn(
-    "min-w-0 flex-1 truncate font-mono text-xs text-foreground",
-  );
-
-  /** 生成时间 raw UTC → 本地化显示（17-5）；坏值回落原文 */
+  /** 生成时间 raw UTC → 本地化显示；坏值回落原文 */
   const createdAtLabel = useMemo(() => {
     const raw = status?.tokenCreatedAt;
     if (!raw) return "—";
@@ -164,290 +166,379 @@ export function MCPOutboundSection() {
     return "";
   }, [isLoading, loadError, status, t]);
 
+  const summaryDotClass = isLoading
+    ? "bg-muted-foreground/50 animate-pulse"
+    : loadError !== null
+      ? "bg-destructive"
+      : status?.enabled
+        ? "bg-emerald-500"
+        : "bg-muted-foreground/40";
+
+  const baseUrlValue = baseUrlDraft ?? status?.baseUrl ?? "";
+
   return (
     <SectionCard
-      icon={<Server className="size-4" />}
+      icon={<Server className="size-4" strokeWidth={1.75} />}
       title={t("data_control.mcp_outbound_title")}
       description={t("data_control.mcp_outbound_hint")}
     >
+      {/* 折叠摘要：与卡片一体，不另套边框 */}
       <button
         type="button"
         aria-expanded={expanded}
         aria-controls="mcp-outbound-body"
         onClick={() => setExpanded((v) => !v)}
-        className="group flex w-full items-center justify-between gap-2 rounded-[var(--radius)] border border-border px-3 py-2 text-left transition-colors duration-200 hover:bg-item-hover"
+        className={cn(
+          "flex w-full items-center justify-between gap-3 rounded-lg px-2 py-2.5 text-left transition-colors duration-200",
+          "hover:bg-item-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30",
+        )}
       >
-        <span className="flex min-w-0 items-center gap-2">
+        <span className="flex min-w-0 items-center gap-2.5">
+          <span
+            className={cn("size-1.5 shrink-0 rounded-full", summaryDotClass)}
+            aria-hidden="true"
+          />
+          <span className="min-w-0 truncate text-sm text-foreground/80">
+            {summary}
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground">
+          {expanded ? t("actions.collapse") : t("actions.expand")}
           <ChevronRight
             className={cn(
-              "size-3.5 shrink-0 text-muted-foreground transition-transform duration-200",
+              "size-3.5 shrink-0 transition-transform duration-200",
               expanded && "rotate-90",
             )}
             aria-hidden="true"
           />
-          <span className="min-w-0 truncate text-sm text-muted-foreground">
-            {summary}
-          </span>
-        </span>
-        <span className="shrink-0 text-xs text-muted-foreground">
-          {expanded ? t("actions.collapse") : t("actions.expand")}
         </span>
       </button>
 
       {expanded && (
-        <div id="mcp-outbound-body" className="space-y-3 py-1">
+        <div
+          id="mcp-outbound-body"
+          className="space-y-5 border-t border-border/50 px-2 pb-3 pt-4"
+        >
           {isLoading && (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <RefreshCw className="size-3.5 animate-spin" />
-              {t("data_control.mcp_loading")}
+            <div role="status" className="space-y-3">
+              <span className="text-xs text-muted-foreground">
+                {t("data_control.mcp_loading")}
+              </span>
+              <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
+                {[0, 1, 2].map((index) => (
+                  <div key={index} className="space-y-1.5">
+                    <div className="h-3 w-14 animate-pulse rounded bg-secondary" />
+                    <div className="h-4 w-24 max-w-full animate-pulse rounded bg-secondary" />
+                  </div>
+                ))}
+              </div>
+              <div className="h-9 w-full animate-pulse rounded-lg bg-secondary" />
             </div>
           )}
 
           {loadError !== null && (
-            <div className="break-all rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {loadError || t("data_control.mcp_load_failed")}
+            <div
+              role="alert"
+              className="flex flex-col gap-2.5 rounded-lg bg-destructive/10 px-3 py-2.5 text-xs text-destructive sm:flex-row sm:items-center sm:justify-between"
+            >
+              <span className="min-w-0 break-all">
+                {loadError || t("data_control.mcp_load_failed")}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-9 shrink-0 self-start px-3.5 sm:self-auto"
+                onPress={() => void load()}
+              >
+                {t("actions.retry")}
+              </Button>
             </div>
           )}
 
           {status && (
             <>
-              {/* 端点与协议版本：只读展示 */}
-              <div className="space-y-1.5 rounded-lg border border-border px-3 py-2">
-                <div className="flex items-center gap-2">
-                  <span className="w-28 shrink-0 text-xs text-muted-foreground">
-                    {t("data_control.mcp_endpoint")}
-                  </span>
-                  <span className={fieldValueClass}>{status.endpoint}</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="w-28 shrink-0 text-xs text-muted-foreground">
-                    {t("data_control.mcp_protocol")}
-                  </span>
-                  <span className={fieldValueClass}>{status.protocolVersion}</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="w-28 shrink-0 text-xs text-muted-foreground">
-                    {t("data_control.mcp_exposed")}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-xs text-foreground">
-                    {t("data_control.mcp_exposed_count", {
-                      tools: status.toolCount,
-                      resources: status.resourceCount,
-                    })}
-                  </span>
-                </div>
-              </div>
+              {/* 1. 状态与开关 */}
+              <section className="space-y-3">
+                <h3 className="text-xs font-medium text-muted-foreground">
+                  {t("data_control.mcp_group_service")}
+                </h3>
 
-              {/* 启用出向服务 */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-sm font-medium">
-                    {t("data_control.mcp_enable")}
+                <dl className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
+                  <div className="min-w-0">
+                    <dt className="text-[11px] leading-4 text-muted-foreground">
+                      {t("data_control.mcp_endpoint")}
+                    </dt>
+                    <dd className="mt-0.5 break-all font-mono text-xs text-foreground">
+                      {status.endpoint}
+                    </dd>
                   </div>
-                  <div className="text-xs text-muted-foreground">
-                    {t("data_control.mcp_enable_hint")}
+                  <div className="min-w-0">
+                    <dt className="text-[11px] leading-4 text-muted-foreground">
+                      {t("data_control.mcp_protocol")}
+                    </dt>
+                    <dd className="mt-0.5 break-all font-mono text-xs text-foreground">
+                      {status.protocolVersion}
+                    </dd>
                   </div>
-                </div>
-                <HeroSwitch
-                  aria-label={t("data_control.mcp_enable")}
-                  isSelected={status.enabled}
-                  isDisabled={isSaving}
-                  onChange={(checked: boolean) =>
-                    void saveConfig({ enabled: checked })
-                  }
-                />
-              </div>
-
-              {/* 允许写操作（默认关） */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-sm font-medium">
-                    {t("data_control.mcp_allow_write")}
+                  <div className="min-w-0">
+                    <dt className="text-[11px] leading-4 text-muted-foreground">
+                      {t("data_control.mcp_exposed")}
+                    </dt>
+                    <dd className="mt-0.5 text-xs text-foreground">
+                      {t("data_control.mcp_exposed_count", {
+                        tools: status.toolCount,
+                        resources: status.resourceCount,
+                      })}
+                    </dd>
                   </div>
-                  <div className="text-xs text-muted-foreground">
-                    {t("data_control.mcp_allow_write_hint")}
-                  </div>
-                </div>
-                <HeroSwitch
-                  aria-label={t("data_control.mcp_allow_write")}
-                  isSelected={status.writeEnabled}
-                  isDisabled={isSaving || !status.enabled}
-                  onChange={(checked: boolean) =>
-                    void saveConfig({ writeEnabled: checked })
-                  }
-                />
-              </div>
+                </dl>
 
-              {/* 对外访问地址：客户端配置示例用它拼 /mcp（不拿浏览器 origin 凑） */}
-              <div className="space-y-1.5">
-                <div className="text-sm font-medium">
-                  {t("data_control.mcp_base_url")}
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  {t("data_control.mcp_base_url_hint")}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="url"
-                    aria-label={t("data_control.mcp_base_url")}
-                    value={baseUrlDraft ?? status.baseUrl ?? ""}
-                    onChange={(event) => setBaseUrlDraft(event.target.value)}
-                    placeholder="http://192.0.2.1:8082"
-                    className={cn(
-                      "h-9 min-w-[12rem] flex-1 rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground",
-                      "placeholder:text-muted-foreground/60",
-                      "focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary",
-                    )}
-                  />
-                  <Button
-                    size="sm"
-                    isDisabled={
-                      isSaving ||
-                      (baseUrlDraft ?? status.baseUrl ?? "") ===
-                        (status.baseUrl ?? "")
-                    }
-                    onPress={() =>
-                      void (async () => {
-                        await saveConfig({
-                          baseUrl: (baseUrlDraft ?? "").trim(),
-                        });
-                        setBaseUrlDraft(null);
-                      })()
-                    }
-                  >
-                    {t("actions.save")}
-                  </Button>
-                </div>
-              </div>
-
-              {/* 长期 Token（17-2：明文存库，常驻显示 + 随时复制） */}
-              <div className="space-y-2 rounded-lg border border-border px-3 py-3">
-                <div className="text-sm font-medium">
-                  {t("data_control.mcp_token_title")}
-                </div>
-
-                {!status.tokenSet && (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0 text-xs text-muted-foreground">
-                      {t("data_control.mcp_token_not_set")}
+                <div className="divide-y divide-border/40">
+                  <div className="flex items-center justify-between gap-4 py-2.5 first:pt-0">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-foreground">
+                        {t("data_control.mcp_enable")}
+                      </div>
+                      <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                        {t("data_control.mcp_enable_hint")}
+                      </div>
                     </div>
+                    <HeroSwitch
+                      aria-label={t("data_control.mcp_enable")}
+                      isSelected={status.enabled}
+                      isDisabled={isSaving}
+                      onChange={(checked: boolean) =>
+                        void saveConfig({ enabled: checked })
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 py-2.5 last:pb-0">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-foreground">
+                        {t("data_control.mcp_allow_write")}
+                      </div>
+                      <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                        {t("data_control.mcp_allow_write_hint")}
+                      </div>
+                    </div>
+                    <HeroSwitch
+                      aria-label={t("data_control.mcp_allow_write")}
+                      isSelected={status.writeEnabled}
+                      isDisabled={isSaving || !status.enabled}
+                      onChange={(checked: boolean) =>
+                        void saveConfig({ writeEnabled: checked })
+                      }
+                    />
+                  </div>
+                </div>
+              </section>
+
+              {/* 2. 接入地址与 Token */}
+              <section className="space-y-4 border-t border-border/40 pt-4">
+                <h3 className="text-xs font-medium text-muted-foreground">
+                  {t("data_control.mcp_group_access")}
+                </h3>
+
+                <div className="space-y-2">
+                  <label
+                    htmlFor="mcp-outbound-base-url"
+                    className="text-sm font-medium text-foreground"
+                  >
+                    {t("data_control.mcp_base_url")}
+                  </label>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {t("data_control.mcp_base_url_hint")}
+                  </p>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <input
+                      id="mcp-outbound-base-url"
+                      type="url"
+                      aria-label={t("data_control.mcp_base_url")}
+                      value={baseUrlValue}
+                      onChange={(event) => setBaseUrlDraft(event.target.value)}
+                      placeholder="http://192.0.2.1:8082"
+                      className={cn(
+                        // flex-1 只在桌面横排生效；移动端竖排时 flex-1 会把输入框高度压成内容高度
+                        "h-9 w-full min-w-0 sm:flex-1 rounded-field border border-border bg-background px-3 font-mono text-xs text-foreground",
+                        "placeholder:text-muted-foreground/60",
+                        "focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30",
+                      )}
+                    />
                     <Button
                       size="sm"
-                      isDisabled={isGenerating}
-                      onPress={() => void handleGenerateToken()}
+                      className="h-9 w-full shrink-0 px-4 sm:w-auto"
+                      isDisabled={isSaving || baseUrlValue === (status.baseUrl ?? "")}
+                      onPress={() =>
+                        void (async () => {
+                          const saved = await saveConfig({
+                            baseUrl: baseUrlValue.trim(),
+                          });
+                          if (saved) setBaseUrlDraft(null);
+                        })()
+                      }
                     >
-                      {isGenerating
-                        ? t("data_control.mcp_token_generating")
-                        : t("data_control.mcp_token_generate")}
+                      {t("actions.save")}
                     </Button>
                   </div>
-                )}
+                </div>
 
-                {/* 明文常驻：显示 + 复制 + 重新生成 + 撤销 */}
-                {status.tokenSet && status.token && (
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <code className="min-w-[12rem] flex-1 break-all rounded-md bg-secondary px-2 py-1.5 font-mono text-xs text-foreground">
-                        {status.token}
-                      </code>
+                <div className="space-y-2.5">
+                  <h4 className="text-sm font-medium text-foreground">
+                    {t("data_control.mcp_token_title")}
+                  </h4>
+
+                  {!status.tokenSet && (
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <p className="min-w-0 text-xs leading-relaxed text-muted-foreground">
+                        {t("data_control.mcp_token_not_set")}
+                      </p>
                       <Button
                         size="sm"
-                        variant="outline"
-                        onPress={() =>
-                          void copyToClipboard(
-                            status.token ?? "",
-                            t("data_control.mcp_token_copied"),
-                            t("actions.copy_failed"),
-                          )
-                        }
-                      >
-                        <Copy className="size-3.5" />
-                        {t("data_control.mcp_token_copy")}
-                      </Button>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs text-muted-foreground">
-                        {t("data_control.mcp_token_prefix")}
-                      </span>
-                      <span className={fieldValueClass}>
-                        {status.tokenPrefix ?? "—"}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs text-muted-foreground">
-                        {t("data_control.mcp_token_created_at")}
-                      </span>
-                      <span className={fieldValueClass}>{createdAtLabel}</span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
+                        className="h-9 w-full shrink-0 px-4 sm:w-auto"
                         isDisabled={isGenerating}
                         onPress={() => void handleGenerateToken()}
                       >
-                        {t("data_control.mcp_token_regenerate")}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        isDisabled={isRevoking}
-                        onPress={() => setConfirmRevoke(true)}
-                      >
-                        {t("data_control.mcp_token_revoke")}
+                        {isGenerating
+                          ? t("data_control.mcp_token_generating")
+                          : t("data_control.mcp_token_generate")}
                       </Button>
                     </div>
-                  </div>
-                )}
+                  )}
 
-                {/* 存量哈希：明文不可回显，点一次重新生成即可 */}
-                {status.tokenSet && !status.token && (
-                  <div className="space-y-2">
-                    <div className="rounded-md border-l-2 border-amber-500 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
-                      {t("data_control.mcp_token_legacy_hint")}
+                  {/* 明文常驻：显示 + 复制 + 重新生成 + 撤销 */}
+                  {status.tokenSet && status.token && (
+                    <div className="space-y-3">
+                      <div className="flex min-w-0 items-center gap-2 rounded-lg border border-border/70 bg-background py-1 pl-3 pr-1.5">
+                        <code className="min-w-0 flex-1 break-all py-1 font-mono text-xs leading-relaxed text-foreground">
+                          {status.token}
+                        </code>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 shrink-0 px-2.5"
+                          onPress={() =>
+                            void copyToClipboard(
+                              status.token ?? "",
+                              t("data_control.mcp_token_copied"),
+                              t("actions.copy_failed"),
+                            )
+                          }
+                        >
+                          <Copy className="size-3.5" aria-hidden="true" />
+                          {t("data_control.mcp_token_copy")}
+                        </Button>
+                      </div>
+
+                      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+                        <dt className="text-muted-foreground">
+                          {t("data_control.mcp_token_prefix")}
+                        </dt>
+                        <dd className="min-w-0 break-all font-mono text-foreground">
+                          {status.tokenPrefix ?? "—"}
+                        </dd>
+                        <dt className="text-muted-foreground">
+                          {t("data_control.mcp_token_created_at")}
+                        </dt>
+                        <dd className="min-w-0 break-all text-foreground">
+                          {createdAtLabel}
+                        </dd>
+                      </dl>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-9 px-3.5"
+                          isDisabled={isGenerating}
+                          onPress={() => void handleGenerateToken()}
+                        >
+                          {t("data_control.mcp_token_regenerate")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          className="h-9 px-3.5"
+                          isDisabled={isRevoking}
+                          onPress={() => setConfirmRevoke(true)}
+                        >
+                          {t("data_control.mcp_token_revoke")}
+                        </Button>
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        isDisabled={isGenerating}
-                        onPress={() => void handleGenerateToken()}
+                  )}
+
+                  {/* 存量哈希：明文不可回显，点一次重新生成即可 */}
+                  {status.tokenSet && !status.token && (
+                    <div className="space-y-3">
+                      <div
+                        role="status"
+                        className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:text-amber-300"
                       >
-                        {t("data_control.mcp_token_regenerate")}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        isDisabled={isRevoking}
-                        onPress={() => setConfirmRevoke(true)}
-                      >
-                        {t("data_control.mcp_token_revoke")}
-                      </Button>
+                        <TriangleAlert
+                          className="mt-0.5 size-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 break-words">
+                          {t("data_control.mcp_token_legacy_hint")}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-9 px-3.5"
+                          isDisabled={isGenerating}
+                          onPress={() => void handleGenerateToken()}
+                        >
+                          {t("data_control.mcp_token_regenerate")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          className="h-9 px-3.5"
+                          isDisabled={isRevoking}
+                          onPress={() => setConfirmRevoke(true)}
+                        >
+                          {t("data_control.mcp_token_revoke")}
+                        </Button>
+                      </div>
                     </div>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              </section>
 
               {actionError && (
-                <div className="break-all rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                  {actionError}
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 break-all rounded-lg bg-destructive/10 px-3 py-2.5 text-xs text-destructive"
+                >
+                  <TriangleAlert
+                    className="mt-0.5 size-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0">{actionError}</span>
                 </div>
               )}
 
-              {/* 客户端配置示例（token 用占位符；HTTP 与 SSE 两种写法都给，可复制） */}
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+              {/* 3. 客户端配置示例 */}
+              <section className="space-y-2.5 border-t border-border/40 pt-4">
+                <h3 className="text-xs font-medium text-muted-foreground">
+                  {t("data_control.mcp_group_client")}
+                </h3>
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0">
-                    <div className="text-sm font-medium">
+                    <div className="text-sm font-medium text-foreground">
                       {t("data_control.mcp_client_config")}
                     </div>
-                    <div className="text-xs text-muted-foreground">
+                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                       {t("data_control.mcp_client_config_hint")}
-                    </div>
+                    </p>
                   </div>
                   <Button
                     size="sm"
                     variant="secondary"
+                    className="h-9 w-full shrink-0 px-3.5 sm:w-auto"
                     onPress={() =>
                       void copyToClipboard(
                         clientConfig,
@@ -456,32 +547,41 @@ export function MCPOutboundSection() {
                       )
                     }
                   >
-                    <Copy className="size-3.5" />
-                    {t("data_control.mcp_token_copy")}
+                    <Copy className="size-3.5" aria-hidden="true" />
+                    {t("data_control.mcp_client_config_copy")}
                   </Button>
                 </div>
+
                 <Tabs.Root
                   selectedKey={exampleTransport}
                   onSelectionChange={(key) =>
                     setExampleTransport(key as "http" | "sse")
                   }
                 >
-                  <Tabs.List>
-                    <Tabs.Tab id="http">
-                      {t("data_control.mcp_client_config_http")}
-                    </Tabs.Tab>
-                    <Tabs.Tab id="sse">
-                      {t("data_control.mcp_client_config_sse")}
-                    </Tabs.Tab>
-                  </Tabs.List>
-                  <Tabs.Panel id="http" className="pt-2">
+                  <Tabs.ListContainer className="w-full">
+                    <Tabs.List className="w-full">
+                      <Tabs.Tab
+                        id="http"
+                        className="h-9 flex-1 text-xs data-[selected=true]:bg-card data-[selected=true]:font-medium data-[selected=true]:text-foreground data-[selected=true]:shadow-sm"
+                      >
+                        {t("data_control.mcp_client_config_http")}
+                      </Tabs.Tab>
+                      <Tabs.Tab
+                        id="sse"
+                        className="h-9 flex-1 text-xs data-[selected=true]:bg-card data-[selected=true]:font-medium data-[selected=true]:text-foreground data-[selected=true]:shadow-sm"
+                      >
+                        {t("data_control.mcp_client_config_sse")}
+                      </Tabs.Tab>
+                    </Tabs.List>
+                  </Tabs.ListContainer>
+                  <Tabs.Panel id="http" className="pt-2.5">
                     <MCPJsonView code={clientConfig} maxHeight="220px" />
                   </Tabs.Panel>
-                  <Tabs.Panel id="sse" className="pt-2">
+                  <Tabs.Panel id="sse" className="pt-2.5">
                     <MCPJsonView code={clientConfig} maxHeight="220px" />
                   </Tabs.Panel>
                 </Tabs.Root>
-              </div>
+              </section>
             </>
           )}
         </div>

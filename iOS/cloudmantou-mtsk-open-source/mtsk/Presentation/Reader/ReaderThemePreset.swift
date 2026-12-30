@@ -108,7 +108,7 @@ struct ReaderThemeOption: Identifiable, Equatable {
         ),
         ReaderThemeOption(
             id: "theme_bg8",
-            title: "纹理",
+            title: "浅灰纹理",
             textColor: lightText,
             subTextColor: lightSubText,
             fallbackBackgroundColor: Color(red: 0.93, green: 0.93, blue: 0.91),

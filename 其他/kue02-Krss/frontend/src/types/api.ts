@@ -60,8 +60,35 @@ export interface FeedSyncSource {
   pluginId: string;
   /** 同步源显示名（优先于 pluginId 展示） */
   label?: string;
-  /** 插件图标名（走宿主 PLUGIN_ICONS 映射；缺失/未知回落占位图标） */
+  /** 同步源插件图标地址（/api/plugin-icons/<id>；缺失或加载失败回落统一默认图标） */
   icon?: string;
+}
+
+/** 订阅级正文打开方式（三态枚举，null 表示跟随全局） */
+export type FeedArticleMode = "reader" | "rss" | "site";
+
+/** 订阅图标角标的作用范围：仅订阅栏 / 仅条目 / 都显示 */
+export type FeedIconBadgeScope = "sidebar" | "entries" | "both";
+
+/** 单枚徽标的显示可见性覆盖 */
+export type FeedIconBadgeVisibility = "show" | "hide";
+
+/** 订阅级图标角标覆盖（缺省字段 = 跟随全局） */
+export interface FeedIconBadgeOverrides {
+  enabled?: boolean | null;
+  scope?: FeedIconBadgeScope | null;
+  /** 徽标键 → show / hide；未出现的键跟随全局 */
+  visibility?: Record<string, FeedIconBadgeVisibility>;
+}
+
+/** 一枚动态徽标的宿主侧状态（与插件返回值 / 同步源变化时间同步） */
+export interface FeedBadgeState {
+  label?: string;
+  description?: string;
+  /** 插件给的内容版本；变化即视为有新动态 */
+  revision?: string;
+  /** 最近一次变化时间（UTC ISO）；前端按它把最新变化的徽标排到最前 */
+  changedAt?: string;
 }
 
 export interface Feed {
@@ -79,7 +106,9 @@ export interface Feed {
   autoSummary?: boolean | null;
   /** 订阅级质量打分覆盖（issue #12）：null/undefined = 跟随全局类型范围 */
   qualityAutoScore?: boolean | null;
-  /** 正文打开方式：true=阅读模式 false=原文 空=跟随全局（订阅级覆盖） */
+  /** 正文打开方式：reader=阅读模式 rss=显示RSS原文 site=原文网站 空=跟随全局（订阅级覆盖） */
+  articleMode?: FeedArticleMode | null;
+  /** 旧布尔字段（兼容旧备份/旧客户端）：readerMode=true 等价 articleMode=reader；读新字段优先 */
   readerMode?: boolean | null;
   /** R18 内容标记：该订阅的条目在列表/预览里会被整卡模糊（详情仍清晰） */
   isR18?: boolean;
@@ -88,6 +117,14 @@ export interface Feed {
   /** 订阅单独指定的一套代理（密码是掩码）；缺省 = 用全局那套 */
   proxyConfig?: ProxyOverrideConfig | null;
   iconPath?: string;
+  /** 订阅图标右下角小徽标（FeedIconWithBadgeProvider 插件提供，如 GitHub 头像的作者/项目头像徽标） */
+  iconBadgePath?: string;
+  /** 订阅级图标角标覆盖：开关 / 范围 / 逐个徽标显隐；缺省 = 跟随全局 */
+  iconBadgeOverrides?: FeedIconBadgeOverrides | null;
+  /** 插件通用徽标键（`<pluginId>:<badgeId>`，由宿主按插件声明解析后缓存） */
+  pluginBadges?: string[];
+  /** 动态徽标状态（徽标键 → 动态文案 / 内容版本 / 最近变化时间）；前端按 changedAt 排最前并判断一次性徽标消费 */
+  badgeStates?: Record<string, FeedBadgeState>;
   type: ContentType;
   etag?: string;
   lastModified?: string;

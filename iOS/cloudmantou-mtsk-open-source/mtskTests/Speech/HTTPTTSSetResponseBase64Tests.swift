@@ -81,7 +81,8 @@ struct HTTPTTSSetResponseBase64Tests {
         return HTTPTTSProvider(
             profile: profile,
             secureStore: InMemoryCredentialStore(),
-            urlSession: URLSession(configuration: config)
+            urlSession: URLSession(configuration: config),
+            environment: .current
         )
     }
 

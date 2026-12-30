@@ -42,9 +42,11 @@ struct VideoDetailDetailPageContext {
     let openVideo: ((VideoItem) -> Void)?
     let prewarmVideoRoute: ((VideoItem) -> Void)?
     let openAppURL: ((URL) -> Void)?
+    let openSearchKeyword: ((String) -> Void)?
     let openVideoOwnerRoute: ((VideoOwner) -> Void)?
     let shouldAllowVideoRouteTap: (() -> Bool)?
     let commentContentOwnerMID: Int?
+    let onToast: ((String) -> Void)?
 
     init(
         dependencies: AppDependencies, libraryStore: LibraryStore, sessionStore: SessionStore,
@@ -54,8 +56,10 @@ struct VideoDetailDetailPageContext {
         videoCoverAspectRatio: VideoCoverAspectRatio, standardHorizontalInset: CGFloat,
         isDuoUnfoldedInnerDisplay: Bool, markRelatedVideoNavigation: ((VideoItem) -> Void)?,
         openVideo: ((VideoItem) -> Void)?, prewarmVideoRoute: ((VideoItem) -> Void)?,
-        openAppURL: ((URL) -> Void)?, openVideoOwnerRoute: ((VideoOwner) -> Void)?,
-        shouldAllowVideoRouteTap: (() -> Bool)?, commentContentOwnerMID: Int?
+        openAppURL: ((URL) -> Void)?, openSearchKeyword: ((String) -> Void)? = nil,
+        openVideoOwnerRoute: ((VideoOwner) -> Void)?,
+        shouldAllowVideoRouteTap: (() -> Bool)?, commentContentOwnerMID: Int?,
+        onToast: ((String) -> Void)? = nil
     ) {
         self.dependencies = dependencies
         self.libraryStore = libraryStore
@@ -74,9 +78,11 @@ struct VideoDetailDetailPageContext {
         self.openVideo = openVideo
         self.prewarmVideoRoute = prewarmVideoRoute
         self.openAppURL = openAppURL
+        self.openSearchKeyword = openSearchKeyword
         self.openVideoOwnerRoute = openVideoOwnerRoute
         self.shouldAllowVideoRouteTap = shouldAllowVideoRouteTap
         self.commentContentOwnerMID = commentContentOwnerMID
+        self.onToast = onToast
     }
 }
 
@@ -104,6 +110,7 @@ extension View {
             .environment(\.openVideoAction, EnvironmentHandler.wrapping(env.openVideo))
             .environment(\.prewarmVideoRouteAction, EnvironmentHandler.wrapping(env.prewarmVideoRoute))
             .environment(\.openAppURLAction, EnvironmentHandler.wrapping(env.openAppURL))
+            .environment(\.openSearchKeywordAction, EnvironmentHandler.wrapping(env.openSearchKeyword))
             .environment(\.openVideoOwnerRouteAction, EnvironmentHandler.wrapping(env.openVideoOwnerRoute))
             .environment(\.shouldAllowVideoRouteTap, EnvironmentHandler.wrapping(env.shouldAllowVideoRouteTap))
             .environment(\.commentContentOwnerMID, env.commentContentOwnerMID)
@@ -186,8 +193,13 @@ struct VideoDetailSummaryBlock {
                 VideoDetailPgcEpisodeSection(
                     detail: detail, api: viewModel.api,
                     defaultExpandDescription: runtimeSettings.defaultExpandDescriptionEnabled,
+                    tagsStore: viewModel.descriptionRenderStore,
+                    showsTags: runtimeSettings.showsVideoDetailTags,
                     watchedProgressLookup: { [weak viewModel] bvid, duration in
                         viewModel?.api.libraryStore.localCompletionRatio(for: bvid, fallbackDuration: duration)
+                    },
+                    onResolvedSeason: { [weak viewModel] season in
+                        viewModel?.scheduleTagsLoadIfNeeded(fromPgcSeason: season)
                     },
                     selectEpisode: { [weak viewModel] in viewModel?.selectPgcEpisode($0) }
                 ) {
@@ -196,6 +208,7 @@ struct VideoDetailSummaryBlock {
                         showsNetworkDiagnosticsButton: runtimeSettings.showsNetworkDiagnosticsButton,
                         showsVideoInfo: false,
                         defaultExpandDescription: runtimeSettings.defaultExpandDescriptionEnabled,
+                        showsTags: runtimeSettings.showsVideoDetailTags,
                         onShowNetworkDiagnostics: onShowNetworkDiagnostics,
                         onShowFavoriteFolders: onShowFavoriteFolders, onShowCoinPicker: onShowCoinPicker,
                         onOpenDanmakuComposer: onOpenDanmakuComposer)
@@ -209,6 +222,7 @@ struct VideoDetailSummaryBlock {
         let nativeInfoSpec = VideoDetailNativeInfoSpec(
             descriptionStore: viewModel.descriptionRenderStore,
             defaultExpanded: runtimeSettings.defaultExpandDescriptionEnabled,
+            showsTags: runtimeSettings.showsVideoDetailTags,
             commentTimestampJumpContext: viewModel.commentTimestampJumpContext)
         let actionHandlers = VideoDetailActionStripHandlers.make(
             viewModel: viewModel,
@@ -318,6 +332,7 @@ struct VideoDetailSummaryBlock {
     @Environment(\.openVideoAction) private var openVideo
     @Environment(\.prewarmVideoRouteAction) private var prewarmVideoRoute
     @Environment(\.openAppURLAction) private var openAppURL
+    @Environment(\.openSearchKeywordAction) private var openSearchKeyword
     @Environment(\.openVideoOwnerRouteAction) private var openVideoOwnerRoute
     @Environment(\.shouldAllowVideoRouteTap) private var shouldAllowVideoRouteTap
     @Environment(\.videoDetailSplitColumnOverlay) private var splitOverlay
@@ -338,9 +353,13 @@ struct VideoDetailSummaryBlock {
             isDuoUnfoldedInnerDisplay: isDuoUnfoldedInnerDisplay,
             markRelatedVideoNavigation: markRelatedVideoNavigation, openVideo: openVideo?.closure,
             prewarmVideoRoute: prewarmVideoRoute?.closure, openAppURL: openAppURL?.closure,
+            openSearchKeyword: openSearchKeyword?.closure,
             openVideoOwnerRoute: openVideoOwnerRoute?.closure,
             shouldAllowVideoRouteTap: shouldAllowVideoRouteTap?.action,
-            commentContentOwnerMID: viewModel.detail.owner?.mid)
+            commentContentOwnerMID: viewModel.detail.owner?.mid,
+            onToast: { [weak viewModel] message in
+                viewModel?.transientFeedbackToast = VideoDetailTransientToast(message: message)
+            })
         let sheetContext = splitOverlay?.videoSheetContext ?? videoSheetContext
         VideoDetailDetailCollectionViewHost(
             store: viewModel.relatedRenderStore, detailBVID: viewModel.detail.bvid,

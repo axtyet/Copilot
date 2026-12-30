@@ -28,6 +28,18 @@ void DriveWallpaperBlackout(CapturePolicy& policy, uint64_t& t)
     t += 33000;
 }
 
+TEST(CapturePolicyTest, OnlyCompleteDamageOutsideGlassCanSkipSampling)
+{
+    // A padded bar ROI in the monitor's local coordinates, extending below its edge.
+    const RECT glass{100, 800, 1500, 1064};
+    const RECT outside[] = {{0, 0, 1600, 800}, {1500, 840, 1600, 1000}};
+    EXPECT_FALSE(atrium::FrameMayAffect(glass, sizeof(outside), outside));
+    const RECT fringe[] = {{0, 0, 1600, 800}, {1499, 800, 1500, 801}};
+    EXPECT_TRUE(atrium::FrameMayAffect(glass, sizeof(fringe), fringe));
+    EXPECT_TRUE(atrium::FrameMayAffect(glass, sizeof(outside) + sizeof(DXGI_OUTDUPL_MOVE_RECT), outside));
+    EXPECT_TRUE(atrium::FrameMayAffect(glass, 0, {}));
+}
+
 TEST(CapturePolicyTest, InitialSelectionAndDuplicationBackoff)
 {
     CapturePolicy policy;

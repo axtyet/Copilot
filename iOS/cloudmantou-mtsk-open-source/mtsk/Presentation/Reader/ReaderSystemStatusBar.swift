@@ -43,37 +43,68 @@ struct ReaderStatusBarSettings: View {
     @AppStorage("r_statusBarStatus") private var storedMode = 0
     @AppStorage(ReaderStatusBarVisibility.defaultsKey) private var storedVisibility = -1
 
+    private var currentVisibility: ReaderStatusBarVisibility {
+        ReaderStatusBarVisibility.stored(storedVisibility, legacyMode: .stored(storedMode))
+    }
+
     var body: some View {
-        AppSegmentedControl(
+        labeledSegmentedRow(
+            title: String(localized: "顶部系统状态栏"),
+            caption: String(localized: "控制阅读时顶部时间、信号与电量的显示方式。"),
             options: ReaderStatusBarVisibility.allCases.map { ($0, $0.title) },
             selection: Binding(
-                get: { ReaderStatusBarVisibility.stored(storedVisibility, legacyMode: .stored(storedMode)) },
+                get: { currentVisibility },
                 set: { storedVisibility = $0.rawValue }
             ),
-            style: segmentedStyle,
-            height: 32,
             accessibilityIdentifier: "reader.systemStatusBar.visibility"
         )
-        AppSegmentedControl(
-            options: [
-                (ReaderStatusBarMode.automatic.rawValue, String(localized: "随背景")),
-                (ReaderStatusBarMode.light.rawValue, String(localized: "白色")),
-                (ReaderStatusBarMode.dark.rawValue, String(localized: "黑色"))
-            ],
-            selection: Binding(
-                get: { storedMode == 1 || storedMode == 3 ? storedMode : ReaderStatusBarMode.automatic.rawValue },
-                set: { value in
-                    // Materialize legacy visibility before changing the old color/visibility value.
-                    if ReaderStatusBarVisibility(rawValue: storedVisibility) == nil {
-                        storedVisibility = ReaderStatusBarVisibility.stored(storedVisibility, legacyMode: .stored(storedMode)).rawValue
+
+        if currentVisibility != .hidden {
+            labeledSegmentedRow(
+                title: String(localized: "状态栏文字颜色"),
+                caption: String(localized: "随背景会自动适配黑字或白字；使用自定义背景图时可手动固定颜色。"),
+                options: [
+                    (ReaderStatusBarMode.automatic.rawValue, String(localized: "随背景")),
+                    (ReaderStatusBarMode.light.rawValue, String(localized: "白色")),
+                    (ReaderStatusBarMode.dark.rawValue, String(localized: "黑色"))
+                ],
+                selection: Binding(
+                    get: { storedMode == 1 || storedMode == 3 ? storedMode : ReaderStatusBarMode.automatic.rawValue },
+                    set: { value in
+                        // Materialize legacy visibility before changing the old color/visibility value.
+                        if ReaderStatusBarVisibility(rawValue: storedVisibility) == nil {
+                            storedVisibility = currentVisibility.rawValue
+                        }
+                        storedMode = value
                     }
-                    storedMode = value
-                }
-            ),
-            style: segmentedStyle,
-            height: 32,
-            accessibilityIdentifier: "reader.systemStatusBar.mode"
-        )
+                ),
+                accessibilityIdentifier: "reader.systemStatusBar.mode"
+            )
+        }
+    }
+
+    private func labeledSegmentedRow<Value: Hashable>(
+        title: String,
+        caption: String,
+        options: [(value: Value, title: String)],
+        selection: Binding<Value>,
+        accessibilityIdentifier: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .foregroundStyle(.primary)
+            AppSegmentedControl(
+                options: options,
+                selection: selection,
+                style: segmentedStyle,
+                height: 32,
+                accessibilityIdentifier: accessibilityIdentifier
+            )
+            Text(caption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -304,15 +335,41 @@ private struct ReaderSystemColorSchemeProbe: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 refreshPending = false
-                guard let scene = window?.windowScene else { return }
-                let display = scene.screen.traitCollection.userInterfaceStyle
-                switch display == .unspecified ? scene.traitCollection.userInterfaceStyle : display {
-                case .dark: onChange?(.dark)
-                case .light: onChange?(.light)
-                default: break
-                }
+                guard let scene = window?.windowScene,
+                      let resolved = ReaderSystemAppearanceResolver.displayColorScheme(for: scene) else { return }
+                onChange?(resolved)
             }
         }
+    }
+}
+
+/// 读取当前物理屏幕的真实系统深浅色（穿透应用固定主题与状态栏强制反色），
+/// 供首帧阅读外观绑定、开书动画纸页与状态栏探测共用，避免首帧错读明暗导致闪白。
+@MainActor
+enum ReaderSystemAppearanceResolver {
+    static func displayColorScheme(for scene: UIWindowScene) -> ColorScheme? {
+        let display = scene.screen.traitCollection.userInterfaceStyle
+        let resolved = display == .unspecified ? scene.traitCollection.userInterfaceStyle : display
+        switch resolved {
+        case .dark: return .dark
+        case .light: return .light
+        default: return nil
+        }
+    }
+
+    static func currentDisplayColorScheme(in window: UIWindow? = nil) -> ColorScheme {
+        if let scene = window?.windowScene, let scheme = displayColorScheme(for: scene) {
+            return scheme
+        }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first { $0.activationState == .foregroundActive }
+            ?? scenes.first { $0.activationState == .foregroundInactive }
+            ?? scenes.first
+        if let activeScene, let scheme = displayColorScheme(for: activeScene) {
+            return scheme
+        }
+        let fallback = window?.traitCollection.userInterfaceStyle ?? UITraitCollection.current.userInterfaceStyle
+        return fallback == .dark ? .dark : .light
     }
 }
 

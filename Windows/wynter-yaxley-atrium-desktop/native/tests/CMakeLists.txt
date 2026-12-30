@@ -102,6 +102,9 @@ gtest_discover_tests(atrium_unit_tests
 if(NOT ATRIUM_ASAN AND CMAKE_BUILD_TYPE STREQUAL "Release")
     add_executable(atrium_search_benchmark search_benchmark.cpp)
     target_link_libraries(atrium_search_benchmark PRIVATE atrium_core_lib)
+    # Keep the allocation counter out of the application and other timed workloads.
+    add_executable(atrium_hover_benchmark hover_benchmark.cpp)
+    target_link_libraries(atrium_hover_benchmark PRIVATE atrium_core_lib)
 endif()
 
 add_executable(atrium_render_tests

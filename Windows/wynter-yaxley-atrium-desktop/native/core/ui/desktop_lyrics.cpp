@@ -157,11 +157,57 @@ void DesktopLyrics::Update()
 
 void DesktopLyrics::Hide(bool animate)
 {
+    lastCover_ = nullptr;
     surface_.Hide(animate);
     // The closing animation uses the last presented frame, not the staging bitmaps.
     KillTimer(surface_.Hwnd(), kWakeTimer);
     stage_.ReleaseDevice();
     light_ = {};
+}
+
+void DesktopLyrics::GuardStacking()
+{
+    if (dragging_ || !active_ || !surface_.Visible() || (options_.immersive && !band_))
+        return;
+    const HWND hwnd = surface_.Hwnd(), foreground = GetForegroundWindow();
+    const bool lost = !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST);
+    RECT area = surface_.Rect();
+    if (band_) {
+        // Only the words need to stay clear. The lamp spans the display and
+        // can touch the tucked taskbar even when the words are unobstructed.
+        const float scale = surface_.Scale();
+        const LONG width = area.right - area.left;
+        const LONG side = (width - std::lround(Width(float(width) / scale) * scale)) / 2;
+        area.left += side;
+        area.right -= side;
+        area.bottom -= std::lround(Size() * kLamp * scale);
+    }
+    HWND cover = nullptr;
+    // Only inspect the topmost band above us. Never climb over an open menu,
+    // a shell surface or another Atrium panel to recover from an app window.
+    for (HWND w = GetTopWindow(nullptr); w && w != hwnd; w = GetWindow(w, GW_HWNDNEXT)) {
+        const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        if (!(ex & WS_EX_TOPMOST))
+            break;
+        if (!IsWindowVisible(w) || IsIconic(w) || IsClickThroughLayered(ex))
+            continue;
+        RECT r{}, overlap{};
+        if (!GetWindowRect(w, &r) || !IntersectRect(&overlap, &r, &area) || IsCloakedWindow(w))
+            continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        wchar_t cls[96]{};
+        GetClassNameW(w, cls, 96);
+        if (pid == GetCurrentProcessId() || std::wstring_view(cls) == L"Shell_TrayWnd" || IsRemoteDesktopConnectionBarClass(cls) ||
+            ShouldIgnoreTopmostOverlayWindow(cls, GetWindowLongPtrW(w, GWL_STYLE), ex, w == foreground, foreground && GetWindow(w, GW_OWNER) == foreground))
+            return;
+        if (!cover)
+            cover = w;
+    }
+    // If the same app immediately puts itself back, don't fight it every tick.
+    if (lost || (cover && cover != lastCover_))
+        surface_.RaiseTopmost();
+    lastCover_ = cover;
 }
 
 void DesktopLyrics::Paint(Canvas& c)
@@ -231,6 +277,7 @@ bool DesktopLyrics::Message(UINT m, WPARAM w, LPARAM, LRESULT& result)
             surface_.Invalidate();
         } else if (w == kWatchTimer) {
             Update();
+            GuardStacking();
         } else if (w == kGoneTimer) {
             KillTimer(hwnd, kGoneTimer);
             if (options_.immersive && !band_)

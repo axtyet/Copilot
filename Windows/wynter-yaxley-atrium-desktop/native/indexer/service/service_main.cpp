@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -178,17 +179,17 @@ QueryReplyMsg BuildQueryReply(const VolumeManager& mgr, const QueryRequestMsg& r
     QueryContext reqCtx = ctx;
     if ((req.flags & kQueryFlagSortNewest) != 0)
         reqCtx.sortMode = QuerySortMode::NewestFirst;
-    const SearchResult sr = mgr.Query(req.text, req.maxResults, reqCtx);
+    SearchResult sr = mgr.Query(req.text, req.maxResults, reqCtx);
     QueryReplyMsg reply;
     reply.requestId = req.requestId;
     reply.totalMatches = sr.totalMatches;
     reply.items.reserve(sr.items.size());
-    for (const SearchHit& h : sr.items) {
+    for (SearchHit& h : sr.items) {
         QueryReplyItem item;
         item.flags = h.folder ? kItemFlagFolder : 0u;
         item.size = h.size;
         item.lastWrite = h.lastWrite;
-        item.fullPath = h.path;
+        item.fullPath = std::move(h.path);
         reply.items.push_back(std::move(item));
     }
     return reply;

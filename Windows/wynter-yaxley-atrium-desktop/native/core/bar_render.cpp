@@ -649,7 +649,7 @@ struct BarRender {
     }
 
     bool RenderPanelsAndCheckLost(const Gpu& gpu, BackdropSource& capture, PanelGlassHost& panelHost, ID3D11Texture2D* frame,
-                                  winrt::com_ptr<ID3D11Texture2D>& source, bool needPrimaryScreen, bool hadBackdrop, LARGE_INTEGER t0, Bar::SessionEnd& stop)
+                                  winrt::com_ptr<ID3D11Texture2D>& source, bool needPrimaryScreen, bool updatedBar, LARGE_INTEGER t0, Bar::SessionEnd& stop)
     {
         ID3D11Texture2D* panelSource = source.get();
         if (!panelSource && panelHost.HasAnyVisibleScreenPanel(snap.panels) && !panelHost.BackupFrame())
@@ -664,7 +664,7 @@ struct BarRender {
         if (!snap.panels.empty())
             stats.panelsMs.push_back(ElapsedMs(t0) - p0);
         source = nullptr;
-        if (frame != nullptr || hadBackdrop || copiedBackup || pr.gpuSubmitted) {
+        if (updatedBar || copiedBackup || pr.gpuSubmitted) {
             gpu.context->Flush(); // the panels' copies and comparisons start now, in one submission
             ++stats.flushes;
         }
@@ -789,13 +789,23 @@ struct BarRender {
         }
         const bool hadBackdrop = source != nullptr;
         const bool forceGlass = !renderer.HasPresented() || drawnGeneration == 0 || missedFrame || !EqualRect(&backdropAt, &snap.window);
-        if (source) {
+        bool updateBar = hadBackdrop;
+        if (frame && liveBackdrop && !forceGlass && !freeze) {
+            // DXGI damage is relative to the previous live frame. A backup
+            // used while moving or revealing the bar can be older than that.
+            RECT sample = snap.window;
+            OffsetRect(&sample, -snap.monitor.left, -snap.monitor.top);
+            InflateRect(&sample, GlassRenderer::kPad, GlassRenderer::kPad);
+            updateBar = capture->MayAffect(sample);
+        }
+        if (updateBar) {
             const float barSdrWhiteScale = (source.get() == panelHost.BackupFrame()) ? panelHost.BackupSdrWhiteScale() : capture->SdrWhiteScale();
             renderer.UpdateBackdrop(source.get(), snap.window.left - snap.monitor.left, snap.window.top - snap.monitor.top, barSdrWhiteScale);
             backdropAt = snap.window;
+            liveBackdrop = frame != nullptr;
             missedFrame = false;
         }
-        if (!RenderPanelsAndCheckLost(gpu, *capture, panelHost, frame, source, needPrimaryScreen, hadBackdrop, t0, stop))
+        if (!RenderPanelsAndCheckLost(gpu, *capture, panelHost, frame, source, needPrimaryScreen, updateBar, t0, stop))
             return false;
         CopyLatestGenieScene();
         const double frameNowMs = ClockMs();
@@ -944,6 +954,7 @@ struct BarRender {
     const double sessionStartMs = ClockMs();
     RECT backdropAt{};
     bool missedFrame = false;
+    bool liveBackdrop = false;
     bool panelsMoving = false, barOwed = false, paused = false, anyScreenPaused = false, wasHidden = false;
     ULONGLONG duplicationRetryAtMs = 0;
     bool genieActive = false;

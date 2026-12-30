@@ -635,3 +635,19 @@ describe("FavoritesList 移动端下拉刷新", () => {
     expect(screen.queryByTestId("pull-refresh-progress")).toBeNull();
   });
 });
+
+describe("收藏视图不挂订阅图标角标", () => {
+  it("收藏列表里不渲染 FeedIconBadges", async () => {
+    setQuery(undefined, makeItems(6));
+    render(
+      <FavoritesList
+        selectedFavoriteId={null}
+        onSelectFavorite={vi.fn()}
+        onOpenSources={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(document.querySelector('[data-slot="feed-icon-badges"]')).toBeNull();
+    });
+  });
+});

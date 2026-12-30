@@ -426,7 +426,7 @@ export function EntryContentHeader({
               icon={<Globe2 className="size-5" />}
               label={
                 isOriginalSiteActive
-                  ? t("entry.show_readable")
+                  ? t("entry.back_to_article")
                   : t("entry.original_site")
               }
               selected={isOriginalSiteActive}
@@ -575,7 +575,7 @@ export function EntryContentHeader({
         ? (describeUsage(translationUsage ?? {}) ?? translationTitle)
         : getTranslationButtonTitle(translationButtonState, t);
   const originalsiteTitle = isOriginalSiteActive
-    ? t("entry.show_readable")
+    ? t("entry.back_to_article")
     : t("entry.original_site");
   const readableTitle =
     error ||
@@ -929,7 +929,7 @@ export function EntryContentHeader({
             onClick={onToggleOriginalSite}
             title={
               isOriginalSiteActive
-                ? t("entry.show_readable")
+                ? t("entry.back_to_article")
                 : t("entry.original_site")
             }
             className={cn(

@@ -5,8 +5,7 @@ import { ChevronDown, ChevronUp, Star } from "lucide-react";
 import { Ripple } from "m3-ripple";
 import { Chip } from "@heroui/react";
 import { cn } from "@/lib/utils";
-import { apiUrl } from "@/lib/server-url";
-import { FeedIcon } from "@/components/ui/feed-icon";
+import { FeedIconBadges } from "@/components/feed/FeedIconBadges";
 import { useEntrySourceJump } from "./entry-source-jump";
 import { NotificationBodyPreview } from "./NotificationBodyPreview";
 import { SelectableEntryRow } from "./SelectableEntryRow";
@@ -211,7 +210,6 @@ const TimelineCard = memo(function TimelineCard({
   targetLanguage,
 }: TimelineCardProps) {
   const { t } = useTranslation();
-  const [iconError, setIconError] = useState(false);
   /**
    * 卡 B：订阅组行为 —— 唯一一份实现（`useFeedMenuActions`），与第一栏/条目列表同一份。
    * folders 按这条订阅的类型过滤（与条目列表同口径）。
@@ -226,7 +224,6 @@ const TimelineCard = memo(function TimelineCard({
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const unreadStyle = useUISettingKey("unreadStyle");
   const r18 = useIsR18(entry.feedId);
-  const showIcon = feed?.iconPath && !iconError;
   const isUnread = !entry.read;
 
   const translation = useTranslationStore((state) =>
@@ -292,32 +289,20 @@ const TimelineCard = memo(function TimelineCard({
           {/* 来源行：favicon + 源名 + 计数（同桶多条时）+ 静音/星标 */}
           <div className="relative flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
             <UnreadIndicator unread={isUnread} count={feedUnreadCount}>
-              {showIcon ? (
-                <img
-                  src={apiUrl(`/icons/${feed?.iconPath}`)}
-                  alt=""
-                  width={18}
-                  height={18}
-                  loading="lazy"
-                  decoding="async"
-                  {...sourceProps}
-                  className={cn(
-                    "size-[18px] shrink-0 rounded-[var(--ui-icon-radius,3px)] object-contain",
-                    sourceProps?.className,
-                  )}
-                  onError={() => setIconError(true)}
-                />
-              ) : (
-                <span
-                  {...sourceProps}
-                  className={cn(
-                    "flex size-[18px] shrink-0 items-center justify-center",
-                    sourceProps?.className,
-                  )}
-                >
-                  <FeedIcon className="size-[18px] text-muted-foreground/50" />
-                </span>
-              )}
+              <FeedIconBadges
+                feed={feed}
+                placement="entry"
+                size={18}
+                contentType={feed?.type ?? "notification"}
+                showViewBadge={false}
+                avatarTitle={sourceProps?.title}
+                onAvatarClick={
+                  feed && onSelectFeedFromEntry
+                    ? () => onSelectFeedFromEntry(feed.id)
+                    : undefined
+                }
+                className={sourceProps?.className}
+              />
             </UnreadIndicator>
             <span
               {...sourceProps}

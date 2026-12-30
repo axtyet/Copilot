@@ -24,6 +24,7 @@ enum DrawerMenuItem: Identifiable, Hashable {
     case settings
     case readingStats
     case cacheManagement
+    case downloadManagement
     case themeManager
     case lanReading
     case wifiTransfer
@@ -43,6 +44,7 @@ enum DrawerMenuItem: Identifiable, Hashable {
         case .settings: return DrawerMenuEntryID.settings
         case .readingStats: return DrawerMenuEntryID.readingStats
         case .cacheManagement: return DrawerMenuEntryID.cacheManagement
+        case .downloadManagement: return DrawerMenuEntryID.downloadManagement
         case .themeManager: return DrawerMenuEntryID.themeManager
         case .lanReading: return DrawerMenuEntryID.lanReading
         case .wifiTransfer: return DrawerMenuEntryID.wifiTransfer
@@ -65,6 +67,7 @@ enum DrawerMenuItem: Identifiable, Hashable {
         case .settings: return String(localized: "设置")
         case .readingStats: return String(localized: "阅读统计")
         case .cacheManagement: return String(localized: "存储与缓存")
+        case .downloadManagement: return String(localized: "下载管理")
         case .themeManager: return String(localized: "主题广场")
         case .lanReading: return String(localized: "局域网阅读")
         case .wifiTransfer: return String(localized: "WiFi 传书与字体")
@@ -86,6 +89,7 @@ enum DrawerMenuItem: Identifiable, Hashable {
         case .settings: return "slider.horizontal.3"
         case .readingStats: return "chart.bar"
         case .cacheManagement: return "externaldrive.badge.timemachine"
+        case .downloadManagement: return "arrow.down.circle"
         case .themeManager: return "paintpalette"
         case .lanReading: return "antenna.radiowaves.left.and.right"
         case .wifiTransfer: return "wifi"
@@ -106,6 +110,7 @@ enum DrawerMenuItem: Identifiable, Hashable {
         case DrawerMenuEntryID.settings: self = .settings
         case DrawerMenuEntryID.readingStats: self = .readingStats
         case DrawerMenuEntryID.cacheManagement: self = .cacheManagement
+        case DrawerMenuEntryID.downloadManagement: self = .downloadManagement
         case DrawerMenuEntryID.themeManager: self = .themeManager
         case DrawerMenuEntryID.lanReading: self = .lanReading
         case DrawerMenuEntryID.wifiTransfer: self = .wifiTransfer

@@ -40,7 +40,7 @@ function loadSchemaSql() {
   return readFileSync(prebuiltSchemaSqlPath, "utf8");
 }
 
-const pipelineIndexes = /^CREATE INDEX "(?:items_(?:moderationStatus|aggregationParseStatus)_updatedAt|background_task_runs_startedAt|cluster_decisions_kind_createdAt)_idx".*;$/gm;
+const pipelineIndexes = /^CREATE INDEX "(?:items_(?:sourceId_)?createdAt|items_(?:moderationStatus|aggregationParseStatus)_updatedAt|background_task_runs_startedAt|cluster_decisions_kind_createdAt)_idx".*;$/gm;
 
 function makeSqliteSchemaIdempotent(sql) {
   return sql
@@ -60,7 +60,7 @@ function makeSqliteSchemaIdempotent(sql) {
     // its index after applyAdditiveSchemaUpgrades() so legacy volumes do not
     // fail before the column can be added.
     .replace(/^CREATE INDEX "daily_reports_currentRevisionId_idx".*;\n?/gm, "")
-    .replace(/^CREATE INDEX "ai_request_receipts_taskRunId_stepId_logicalCallSlot_status_idx".*;\n?/gm, "")
+    .replace(/^CREATE INDEX "ai_request_receipts_(?:taskRunId_stepId_logicalCallSlot_status|responseExpiresAt)_idx".*;\n?/gm, "")
     .replace(/^CREATE TABLE /gm, "CREATE TABLE IF NOT EXISTS ")
     .replace(/^CREATE UNIQUE INDEX /gm, "CREATE UNIQUE INDEX IF NOT EXISTS ")
     .replace(/^CREATE INDEX /gm, "CREATE INDEX IF NOT EXISTS ");
@@ -139,66 +139,35 @@ function applyRuntimeSqliteObjects() {
     }
   }
 
-  if (!tableExists("items_fts")) {
-    runSqlite([dbPath], {
+  const columns = ["originalTitle", "translatedTitle", "author", "rssExcerpt", "rssContent", "fullText", "summaryText"];
+  const fields = ["rowid", ...columns].join(", ");
+  const insert = `INSERT INTO items_fts(${fields}) VALUES (new.rowid, ${columns.map(c => "new." + c).join(", ")});`;
+  const remove = `INSERT INTO items_fts(items_fts, ${fields}) VALUES ('delete', old.rowid, ${columns.map(c => "old." + c).join(", ")});`;
+  const definitions = [
+    `CREATE VIRTUAL TABLE items_fts USING fts5(${columns.join(", ")}, content='items', content_rowid='rowid', tokenize='trigram')`,
+    `CREATE TRIGGER items_fts_ai AFTER INSERT ON items BEGIN ${insert} END`,
+    `CREATE TRIGGER items_fts_ad AFTER DELETE ON items BEGIN ${remove} END`,
+    `CREATE TRIGGER items_fts_au AFTER UPDATE ON items
+      WHEN ${["rowid", ...columns].map(c => `old.${c} IS NOT new.${c}`).join(" OR ")}
+      BEGIN ${remove} ${insert} END`,
+  ];
+  // sqlite_master retains the original SQL without the final semicolon.
+  const expected = definitions.map(sql => "'" + sql.replaceAll("'", "''") + "'").join(",");
+  if (querySqliteNumber(`SELECT count(*) FROM sqlite_master WHERE sql IN (${expected})`) !== definitions.length) {
+    // A stale trigger may have lost updates/deletes. Rebuild from items under
+    // the same write lock. -bail closes the transaction on any failed check.
+    runSqlite(["-bail", dbPath], {
       input: `
-        CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
-          originalTitle,
-          translatedTitle,
-          author,
-          rssExcerpt,
-          rssContent,
-          fullText,
-          summaryText,
-          tokenize='trigram'
-        );
-        INSERT INTO items_fts(rowid, originalTitle, translatedTitle, author, rssExcerpt, rssContent, fullText, summaryText)
-        SELECT rowid, originalTitle, COALESCE(translatedTitle, ''), COALESCE(author, ''), COALESCE(rssExcerpt, ''),
-               COALESCE(rssContent, ''), COALESCE(fullText, ''), COALESCE(summaryText, '')
-        FROM items;
+        BEGIN IMMEDIATE;
+        DROP TRIGGER IF EXISTS items_fts_ai;
+        DROP TRIGGER IF EXISTS items_fts_ad;
+        DROP TRIGGER IF EXISTS items_fts_au;
+        DROP TABLE IF EXISTS items_fts;
+        ${definitions.join(";\n")};
+        INSERT INTO items_fts(items_fts) VALUES ('rebuild');
+        INSERT INTO items_fts(items_fts, rank) VALUES ('integrity-check', 1);
+        COMMIT;
       `,
-    });
-  }
-
-  // 触发器与 FTS 表存在性解耦：存量卷可能只剩表而丢了触发器（历史重建遗留），
-  // 缺失会让新条目静默脱离标题搜索索引，且只有首次建表路径能重建。
-  // 补齐仅在触发器缺失时执行（O(N) 全扫）：触发器齐全时索引由触发器保证同步，
-  // 避免每次容器启动都对全量 items 做失步扫描。
-  const ftsTriggerCountBefore = querySqliteNumber(
-    `SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('items_fts_ai','items_fts_au','items_fts_ad');`,
-  );
-  runSqlite([dbPath], {
-    input: [
-      `CREATE TRIGGER IF NOT EXISTS items_fts_ai AFTER INSERT ON items BEGIN
-        INSERT INTO items_fts(rowid, originalTitle, translatedTitle, author, rssExcerpt, rssContent, fullText, summaryText)
-        VALUES (new.rowid, COALESCE(new.originalTitle, ''), COALESCE(new.translatedTitle, ''), COALESCE(new.author, ''),
-                COALESCE(new.rssExcerpt, ''), COALESCE(new.rssContent, ''), COALESCE(new.fullText, ''), COALESCE(new.summaryText, ''));
-      END;`,
-      `CREATE TRIGGER IF NOT EXISTS items_fts_au AFTER UPDATE ON items BEGIN
-        UPDATE items_fts SET
-          originalTitle = COALESCE(new.originalTitle, ''),
-          translatedTitle = COALESCE(new.translatedTitle, ''),
-          author = COALESCE(new.author, ''),
-          rssExcerpt = COALESCE(new.rssExcerpt, ''),
-          rssContent = COALESCE(new.rssContent, ''),
-          fullText = COALESCE(new.fullText, ''),
-          summaryText = COALESCE(new.summaryText, '')
-        WHERE rowid = old.rowid;
-      END;`,
-      `CREATE TRIGGER IF NOT EXISTS items_fts_ad AFTER DELETE ON items BEGIN
-        DELETE FROM items_fts WHERE rowid = old.rowid;
-      END;`,
-    ].join("\n"),
-  });
-
-  if (ftsTriggerCountBefore < 3) {
-    // 幂等补齐失步窗口内漏索引的条目（已有行不重写）
-    runSqlite([dbPath], {
-      input: `INSERT INTO items_fts(rowid, originalTitle, translatedTitle, author, rssExcerpt, rssContent, fullText, summaryText)
-       SELECT rowid, originalTitle, COALESCE(translatedTitle, ''), COALESCE(author, ''), COALESCE(rssExcerpt, ''),
-              COALESCE(rssContent, ''), COALESCE(fullText, ''), COALESCE(summaryText, '')
-       FROM items
-       WHERE rowid NOT IN (SELECT rowid FROM items_fts);`,
     });
   }
 }
@@ -748,7 +717,8 @@ function applyAdditiveSchemaUpgrades() {
     addColumnIfMissing("ai_request_receipts", "responseDigest", "TEXT");
     addColumnIfMissing("ai_request_receipts", "parseSucceeded", "BOOLEAN");
     runSqlite([dbPath], {
-      input: 'CREATE INDEX IF NOT EXISTS "ai_request_receipts_taskRunId_stepId_logicalCallSlot_status_idx" ON "ai_request_receipts"("taskRunId", "stepId", "logicalCallSlot", "status");\n',
+      input: 'CREATE INDEX IF NOT EXISTS "ai_request_receipts_taskRunId_stepId_logicalCallSlot_status_idx" ON "ai_request_receipts"("taskRunId", "stepId", "logicalCallSlot", "status");\n' +
+        'CREATE INDEX IF NOT EXISTS "ai_request_receipts_responseExpiresAt_idx" ON "ai_request_receipts"("responseExpiresAt");\n',
     });
   }
   addColumnIfMissing("prompt_configs", "templateMigrationAuditJson", "TEXT");
@@ -955,6 +925,7 @@ function applyAdditiveSchemaUpgrades() {
   });
   runSqlite([dbPath], {
     input: `
+      CREATE INDEX IF NOT EXISTS "background_task_runs_monitor_idx" ON "background_task_runs"(COALESCE("startedAt", "createdAt") DESC, "id" DESC);
       CREATE INDEX IF NOT EXISTS "items_nextProcessingRetryAt_status_moderationStatus_idx" ON "items"("nextProcessingRetryAt", "status", "moderationStatus");
       CREATE INDEX IF NOT EXISTS "items_aggregationParseStatus_nextProcessingRetryAt_idx" ON "items"("aggregationParseStatus", "nextProcessingRetryAt");
       CREATE INDEX IF NOT EXISTS "items_publishedAtKnown_publishedAt_idx" ON "items"("publishedAtKnown", "publishedAt");

@@ -16,10 +16,11 @@ import { FeedsFoldersSettings } from "./tabs/FeedsFoldersSettings";
 import { AISettings } from "./tabs/AISettings";
 import { PluginsSettings } from "./tabs/PluginsSettings";
 import { AutomationSettings } from "./tabs/AutomationSettings";
+import { CredentialsSettings } from "./tabs/CredentialsSettings";
 import { NetworkSettings } from "./tabs/NetworkSettings";
 import { AdvancedSettings } from "./tabs/AdvancedSettings";
 import { cn } from "@/lib/utils";
-import { Select } from "@/components/ui/select";
+import { HostSelect } from "@/plugins/HostSelect";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useDraggableDialog } from "@/hooks/useDraggableDialog";
 import { useTabEscapeFromDialog } from "@/hooks/useTabEscapeFromDialog";
@@ -37,6 +38,7 @@ export type SettingsTab =
   | "about-data"
   | "feeds-folders"
   | "automation"
+  | "credentials"
   | "advanced";
 
 /** 「订阅与文件夹」合并页的两个分段 */
@@ -80,7 +82,7 @@ export const SETTINGS_TAB_GROUPS: SettingsTabGroup[] = [
   {
     id: "content",
     labelKey: "settings.nav_group_content",
-    tabs: ["feeds-folders", "automation", "plugins"],
+    tabs: ["feeds-folders", "automation", "plugins", "credentials"],
   },
   {
     id: "system",
@@ -104,6 +106,7 @@ export const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTab, string> = {
   appearance: "settings.appearance",
   ai: "settings.ai",
   plugins: "plugins.title",
+  credentials: "settings.credentials",
   "about-data": "settings.about_data",
   "feeds-folders": "settings.subscriptions_and_folders",
   automation: "automation.title",
@@ -148,7 +151,12 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
       const hasAlertDialog =
         typeof document !== "undefined" &&
         document.querySelector('[role="alertdialog"]') !== null;
-      if (childOverlayOpen || hasAlertDialog) event.preventDefault();
+      // 声明式插件表单等宿主 react-aria 弹层（HeroUI Popover 组合下拉）也 portal 到 body；
+      // 它开着时 Esc 只关这一层，不能连带把设置窗一起关掉。
+      const hasAriaDialog =
+        typeof document !== "undefined" &&
+        document.querySelector('[role="dialog"][data-rac]') !== null;
+      if (childOverlayOpen || hasAlertDialog || hasAriaDialog) event.preventDefault();
     },
     [childOverlayOpen],
   );
@@ -279,6 +287,8 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
         return <AISettings />;
       case "plugins":
         return <PluginsSettings />;
+      case "credentials":
+        return <CredentialsSettings />;
       case "automation":
         return <AutomationSettings />;
       case "about-data":
@@ -309,6 +319,8 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
         return t("settings.ai");
       case "plugins":
         return t("plugins.title");
+      case "credentials":
+        return t("settings.credentials");
       case "automation":
         return t("automation.title");
       case "about-data":
@@ -360,7 +372,7 @@ export function SettingsModal({ open, onOpenChange }: SettingsModalProps) {
           <div className="flex h-full min-h-0 flex-col bg-background safe-area-inset">
             {/* Header */}
             <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border shrink-0">
-              <Select
+              <HostSelect
                 ariaLabel={t("settings.title")}
                 value={activeTab}
                 onChange={(value) => tryLeave(() => setActiveTab(value as SettingsTab))}

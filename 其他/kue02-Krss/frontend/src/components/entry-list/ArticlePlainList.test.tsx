@@ -145,7 +145,11 @@ describe("ArticlePlainListRow（文章「Inoreader列表」= inoreader）", () =
     // 唯一的 <img> 是 16px 的来源小图标，不是 64×64 缩略图
     const images = container.querySelectorAll("img");
     expect(images).toHaveLength(1);
-    expect(images[0]?.getAttribute("data-slot")).toBe("feed-avatar");
+    expect(images[0]?.getAttribute("width")).toBe("16");
+    const badges = container.querySelector('[data-slot="feed-icon-badges"]');
+    expect(badges).not.toBeNull();
+    expect(badges?.getAttribute("data-badge-count")).toBe("0");
+    expect(container.querySelector('[data-badge-key="view"]')).toBeNull();
     expect(container.querySelector(".size-16")).toBeNull();
     expect(container.querySelector(".hover-img-thumbnail-wrapper")).toBeNull();
     expect(container.querySelector(".krss-hover-img")).toBeNull();

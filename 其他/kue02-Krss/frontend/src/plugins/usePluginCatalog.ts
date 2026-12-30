@@ -1,5 +1,10 @@
+import { useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { fetchPlugins } from "./api";
+import {
+  getPluginCatalogSnapshot,
+  subscribePluginCatalog,
+} from "./plugin-catalog-store";
 import type { PluginMeta } from "./types";
 
 /** 插件目录查询键（与地址改写 hook 各自的子键分开，目录本体共享一份缓存） */
@@ -28,4 +33,16 @@ export function findPluginById(
 ): PluginMeta | undefined {
   if (!pluginId) return undefined;
   return plugins?.find((item) => item.id === pluginId);
+}
+
+/**
+ * 脱离 react-query Provider 的轻量目录读取（图标角标等普遍挂在侧栏/条目里的小组件用）：
+ * 订阅同一份目录快照，按需拉取一次并在各组件间共享；无 Provider 的单测直接拿到 undefined 回退。
+ */
+export function usePluginCatalogLite(): PluginMeta[] | undefined {
+  return useSyncExternalStore(
+    subscribePluginCatalog,
+    getPluginCatalogSnapshot,
+    getPluginCatalogSnapshot,
+  );
 }

@@ -4,8 +4,10 @@ export async function register() {
     assertDeployableAdminCredentials();
 
     const { configureFetchProxyFromEnv } = await import("@/lib/http/proxy");
-    const { ensureRuntimeConfigSeeded } = await import("@/lib/settings/core");
+    const { initializeRuntime } = await import("@/lib/settings/runtime-service");
     configureFetchProxyFromEnv();
-    await ensureRuntimeConfigSeeded();
+    const { initializeSqliteRuntimePragmas } = await import("@/lib/db");
+    await initializeSqliteRuntimePragmas();
+    await initializeRuntime();
   }
 }

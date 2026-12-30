@@ -2,6 +2,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -132,6 +133,8 @@ type MCPOutboundService interface {
 	Resources(ctx context.Context) ([]MCPResourceDescriptor, error)
 	CallTool(ctx context.Context, name string, args map[string]any) (mcp.CallToolResult, error)
 	ReadResource(ctx context.Context, uri string) (string, string, error)
+	// WithWriteDependencies 接上写工具所需服务依赖（issue #20）；builder 形状，main.go 一行接上。
+	WithWriteDependencies(feeds FeedService, refresh RefreshService, filters FilterService, ai AIService) MCPOutboundService
 }
 
 type mcpOutboundService struct {
@@ -139,10 +142,26 @@ type mcpOutboundService struct {
 	entries  EntryService
 	feeds    repository.FeedRepository
 	folders  repository.FolderRepository
+
+	// 写工具依赖（issue #20）：可选注入；nil 时对应工具返回「未配置」明确错误，不 panic。
+	writeFeeds FeedService
+	refresh    RefreshService
+	filter     FilterService
+	ai         AIService
 }
 
 func NewMCPOutboundService(settings repository.SettingsRepository, entries EntryService, feeds repository.FeedRepository, folders repository.FolderRepository) MCPOutboundService {
 	return &mcpOutboundService{settings: settings, entries: entries, feeds: feeds, folders: folders}
+}
+
+// WithWriteDependencies 接上写工具所需的服务依赖（issue #20）。
+// 选 builder 形状是为了不动既有构造签名与既有调用点；main.go 一行接上。
+func (s *mcpOutboundService) WithWriteDependencies(feeds FeedService, refresh RefreshService, filters FilterService, ai AIService) MCPOutboundService {
+	s.writeFeeds = feeds
+	s.refresh = refresh
+	s.filter = filters
+	s.ai = ai
+	return s
 }
 
 // ---------------------------------------------------------------------------
@@ -324,7 +343,7 @@ func (s *mcpOutboundService) Dispatch(ctx context.Context, req MCPRPCRequest) (M
 				"title":   "Krss Reader",
 				"version": "1.0",
 			},
-			"instructions": "Krss 阅读器。tools 取订阅与条目、可按关键词搜；resources 用 krss://unread、krss://feed/<id>、krss://entry/<id>。第一版默认只读。",
+			"instructions": "Krss 阅读器。tools 取订阅与条目、可按关键词搜；resources 用 krss://unread、krss://feed/<id>、krss://entry/<id>。写工具（新增订阅、触发刷新、批量标已读、条目摘要/翻译、规则查看与新建）仅在设置中开启「MCP 写操作」后可用；批量类工具先返回预览，确认后再执行。",
 		})
 
 	case "notifications/initialized", "notifications/cancelled":
@@ -341,7 +360,10 @@ func (s *mcpOutboundService) Dispatch(ctx context.Context, req MCPRPCRequest) (M
 			Name      string         `json:"name"`
 			Arguments map[string]any `json:"arguments"`
 		}
-		if err := json.Unmarshal(req.Params, &params); err != nil {
+		// UseNumber：arguments 里的数字保留为 json.Number，避免大整数经 float64 截断。
+		decoder := json.NewDecoder(bytes.NewReader(req.Params))
+		decoder.UseNumber()
+		if err := decoder.Decode(&params); err != nil {
 			return fail(MCPErrInvalidParams, "tools/call 参数不合法: "+err.Error())
 		}
 		result, err := s.CallTool(ctx, params.Name, params.Arguments)
@@ -445,7 +467,7 @@ func (s *mcpOutboundService) Tools(ctx context.Context) []MCPToolDescriptor {
 		},
 	}
 
-	// 写操作（17-3）：默认关，逐连接（这里只有一条自用连接）开关 —— 第一版只读。
+	// 写操作（17-3 / issue #20）：默认关，逐连接（这里只有一条自用连接）开关。
 	if s.getBool(ctx, keyMCPOutboundWriteEnabled, false) {
 		tools = append(tools,
 			MCPToolDescriptor{
@@ -462,14 +484,67 @@ func (s *mcpOutboundService) Tools(ctx context.Context) []MCPToolDescriptor {
 				InputSchema: toolSchema(`{"type":"object","properties":{"id":{"type":"string"},"starred":{"type":"boolean","description":"true=加星，false=取消星标"}},"required":["id"],"additionalProperties":false}`),
 				Annotations: writeHint,
 			},
+			MCPToolDescriptor{
+				Name:        "add_feed",
+				Title:       "新增订阅",
+				Description: "按 URL 新增一个订阅（复用阅读器的发现/抓取入库管道）。写操作，需要在设置里显式开启。",
+				InputSchema: toolSchema(`{"type":"object","properties":{"url":{"type":"string","description":"订阅地址 URL"},"folderId":{"type":"string","description":"归入的文件夹 id（可省略）"},"title":{"type":"string","description":"覆盖标题（可省略）"},"feedType":{"type":"string","description":"内容类型：article/picture/video/notification/social/podcast，默认 article"},"isR18":{"type":"boolean","description":"是否标记 R18，默认 false"}},"required":["url"],"additionalProperties":false}`),
+				Annotations: writeHint,
+			},
+			MCPToolDescriptor{
+				Name:        "refresh_feed",
+				Title:       "触发刷新",
+				Description: "立即触发一轮刷新；不传 feedId 刷新全部，传 feedId 只刷该订阅。后台执行、立即返回，不阻塞等待。写操作，需要在设置里显式开启。",
+				InputSchema: toolSchema(`{"type":"object","properties":{"feedId":{"type":"string","description":"订阅 id（可省略；省略=全部）"},"force":{"type":"boolean","description":"强制拉取（忽略 etag/冷却），默认 false"}},"additionalProperties":false}`),
+				Annotations: writeHint,
+			},
+			MCPToolDescriptor{
+				Name:        "mark_all_read",
+				Title:       "批量标已读",
+				Description: "按订阅/文件夹/视图/时间范围把未读条目标已读。默认先预览命中条数（confirm=false）；confirm=true 才真正执行。写操作，需要在设置里显式开启。",
+				InputSchema: toolSchema(`{"type":"object","properties":{"feedId":{"type":"string"},"folderId":{"type":"string"},"viewId":{"type":"string"},"olderThanDays":{"type":"integer","description":"只标 N 天前发布的条目（<=0 报参数错）"},"before":{"type":"string","description":"RFC3339 时间，只标早于该时刻的条目；与 olderThanDays 取更早者"},"confirm":{"type":"boolean","description":"false=只预览条数，true=执行标已读，默认 false"}},"additionalProperties":false}`),
+				Annotations: writeHint,
+			},
+			MCPToolDescriptor{
+				Name:        "summarize_entry",
+				Title:       "条目摘要",
+				Description: "生成一条条目的摘要；命中缓存直接返回，未命中走模型生成、失败时本地兜底。写操作，需要在设置里显式开启。",
+				InputSchema: toolSchema(`{"type":"object","properties":{"entryId":{"type":"string","description":"条目 id"},"readability":{"type":"boolean","description":"是否取阅读模式正文（省略时按条目是否有阅读模式正文判断）"}},"required":["entryId"],"additionalProperties":false}`),
+				Annotations: writeHint,
+			},
+			MCPToolDescriptor{
+				Name:        "translate_entry",
+				Title:       "条目翻译",
+				Description: "生成一条条目的译文 HTML；命中缓存直接返回，未命中走翻译通道。写操作，需要在设置里显式开启。",
+				InputSchema: toolSchema(`{"type":"object","properties":{"entryId":{"type":"string","description":"条目 id"},"readability":{"type":"boolean","description":"是否取阅读模式正文（省略时按条目是否有阅读模式正文判断）"}},"required":["entryId"],"additionalProperties":false}`),
+				Annotations: writeHint,
+			},
+			MCPToolDescriptor{
+				Name:        "list_rules",
+				Title:       "列出规则 / 视图",
+				Description: "列出筛选规则与保存视图（精炼结构：条件、动作、命中数、上次错误）。读操作，但在写开关下开放。",
+				InputSchema: toolSchema(`{"type":"object","properties":{"kind":{"type":"string","description":"rule / view / all，默认 rule"}},"additionalProperties":false}`),
+				Annotations: writeHint,
+			},
+			MCPToolDescriptor{
+				Name:        "create_rule",
+				Title:       "新建规则",
+				Description: "新建一条筛选规则（条件与动作与界面同一套校验）。写操作，需要在设置里显式开启。",
+				InputSchema: toolSchema(`{"type":"object","properties":{"name":{"type":"string"},"enabled":{"type":"boolean"},"scopeType":{"type":"string","description":"all/feed/folder/view，默认 all"},"scopeId":{"type":["integer","string"],"description":"单选订阅/文件夹 id（推荐传字符串以保精度；数字也兼容），与 scopeType 配合"},"scopeIds":{"type":"array","description":"多选订阅/文件夹 id 数组（数字元素优先；为兼容大整数精度也接受数字字符串元素）","items":{"type":["integer","string"]}},"conditions":{"type":"array"},"actions":{"type":"object"}},"required":["name"],"additionalProperties":false}`),
+				Annotations: writeHint,
+			},
 		)
 	}
-	return tools
+	return s.appendPluginTools(ctx, tools)
 }
 
 func (s *mcpOutboundService) CallTool(ctx context.Context, name string, args map[string]any) (mcp.CallToolResult, error) {
 	if args == nil {
 		args = map[string]any{}
+	}
+	// 插件工具（`<pluginId>.<toolId>`）优先路由；未注册则回内置工具链路兜底。
+	if result, routed, err := s.callPluginTool(ctx, name, args); routed {
+		return result, err
 	}
 	switch name {
 	case "list_feeds":
@@ -533,6 +608,20 @@ func (s *mcpOutboundService) CallTool(ctx context.Context, name string, args map
 			return mcp.CallToolResult{}, err
 		}
 		return structuredResult(map[string]any{"id": strconv.FormatInt(id, 10), "starred": starred}, "已更新星标")
+	case "add_feed":
+		return s.callAddFeed(ctx, args)
+	case "refresh_feed":
+		return s.callRefreshFeed(ctx, args)
+	case "mark_all_read":
+		return s.callMarkAllRead(ctx, args)
+	case "summarize_entry":
+		return s.callSummarizeEntry(ctx, args)
+	case "translate_entry":
+		return s.callTranslateEntry(ctx, args)
+	case "list_rules":
+		return s.callListRules(ctx, args)
+	case "create_rule":
+		return s.callCreateRule(ctx, args)
 	}
 	return mcp.CallToolResult{}, fmt.Errorf("未知工具: %s", name)
 }
@@ -866,6 +955,8 @@ func boolArg(args map[string]any, key string, fallback bool) bool {
 		return v == "1" || strings.EqualFold(v, "true")
 	case float64:
 		return v != 0
+	case json.Number:
+		return v.String() != "0"
 	default:
 		return fallback
 	}
@@ -881,6 +972,10 @@ func intArg(args map[string]any, key string, fallback int) int {
 		return int(v)
 	case int:
 		return v
+	case json.Number:
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(v.String()), 10, 64); err == nil {
+			return int(parsed)
+		}
 	case string:
 		if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
 			return parsed

@@ -18,8 +18,8 @@ enum LANWebPage {
           <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
           <meta name="referrer" content="no-referrer">
           <title>红笺墨语 · 局域网阅读</title>
-          <link rel="stylesheet" href="/reader.css?v=7">
-          <script src="/reader.js?v=7" defer></script>
+          <link rel="stylesheet" href="/reader.css?v=12">
+          <script src="/reader.js?v=12" defer></script>
         </head>
         <body>
           <a class="skip" href="#content">跳到正文</a>
@@ -51,6 +51,7 @@ enum LANWebPage {
     .cover-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:28px;row-gap:34px;margin:12px 0 20px}.cover-card{display:grid;grid-template-columns:88px minmax(0,1fr);gap:15px;align-items:start;text-align:left;border:0;background:transparent;padding:0;min-width:0}.cover-box{position:relative;width:88px;aspect-ratio:.72;border-radius:3px;overflow:hidden;background:var(--accent-soft);box-shadow:0 5px 14px rgba(0,0,0,.16);display:grid;place-items:center}.cover-box img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}.cover-fallback{font:600 28px/1 var(--reader-family);color:var(--accent)}.cover-info{min-width:0;padding-top:2px}.cover-title{display:-webkit-box;font:600 18px/1.35 var(--reader-family);color:var(--ink);overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical;transition:color .15s}.cover-card:hover .cover-title{color:var(--accent)}.cover-meta{display:block;font-size:12px;color:var(--muted);margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cover-line{display:block;font-size:12px;color:var(--muted);margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cover-line+.cover-line{margin-top:5px}
     .continue{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:20px;padding:22px 0 26px;border-top:2px solid var(--ink);border-bottom:1px solid var(--line);margin-bottom:10px}.continue .label{font-size:12px;letter-spacing:.12em;color:var(--accent);margin-bottom:8px}.continue h2{font:600 25px/1.35 var(--reader-family);margin:0}.continue p{margin:6px 0 0;font-size:14px;color:var(--muted)}
     .book{display:grid;grid-template-columns:52px minmax(0,1fr) minmax(80px,150px);gap:18px;align-items:center;width:100%;padding:20px 0;border:0;border-bottom:1px solid var(--line);background:transparent;text-align:left}.book:hover .book-title{color:var(--accent)}.book:focus-visible{border-radius:2px}
+    .book-thumb{position:relative;width:52px;height:72px;display:grid;place-items:center}.book-thumb .spine{width:100%;height:100%}.book-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;border-radius:2px;box-shadow:0 2px 7px rgba(0,0,0,.14)}
     .spine{width:52px;height:72px;display:grid;place-items:center;border-left:4px solid var(--accent);background:var(--accent-soft);color:var(--accent);font:700 23px/1 var(--reader-family);box-shadow:inset -3px 0 0 rgba(0,0,0,.05)}.book-title{display:block;font:600 20px/1.4 var(--reader-family);transition:color .15s}.book-by{display:block;font-size:13px;color:var(--muted);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.book-last{display:block;font-size:13px;color:var(--muted);margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.book-side{text-align:right}.pct{font:600 19px/1.2 var(--reader-family);font-variant-numeric:tabular-nums}.bar{height:3px;background:var(--line);margin-top:10px;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent);width:var(--p,0%)}.tag{font-size:11px;color:var(--muted);display:block;margin-top:7px}
     .empty{padding:54px 0;border-top:2px solid var(--ink);border-bottom:1px solid var(--line);color:var(--muted)}.empty strong{display:block;color:var(--ink);font:600 23px/1.5 var(--reader-family);margin-bottom:6px}
     .reader-page{background:var(--desk);min-height:100vh;padding-bottom:78px}
@@ -95,7 +96,29 @@ enum LANWebPage {
     .toast{position:fixed;left:50%;bottom:58px;transform:translateX(-50%);z-index:40;background:color-mix(in srgb,var(--ink) 78%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);color:var(--paper);padding:10px 18px;border-radius:12px;font-size:13px;max-width:min(480px,90vw);box-shadow:0 8px 24px rgba(0,0,0,.2);border:1px solid color-mix(in srgb,var(--paper) 18%,transparent)}
     @media(max-width:560px){.top{gap:6px;padding-left:14px;padding-right:12px}.top small{display:none}.library-theme-btn,.top-icon-btn{width:38px;height:38px}}
     @media(min-width:761px) and (max-width:1040px){.cover-grid{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:32px}}
-    @media(max-width:760px){.landing{grid-template-columns:1fr;padding-top:40px}.shelf-tabs{flex-wrap:nowrap;overflow-x:auto;padding-bottom:3px;scrollbar-width:none}.cover-grid{grid-template-columns:1fr;row-gap:28px}.cover-card{grid-template-columns:84px minmax(0,1fr);gap:14px}.cover-box{width:84px}.cover-title{font-size:18px}.shelf-art{display:none}.shelf-intro{display:block}.book{grid-template-columns:44px minmax(0,1fr) 66px;gap:13px}.spine{width:44px;height:64px}.book-last{display:none}.reader-paper{padding:24px 19px 32px}.chapter h1{font-size:26px}.chapter-meta{font-size:12px;margin-bottom:26px;gap:4px 10px}.chapter-meta span+span::before{margin-right:10px}.reader-foot .btn{padding-left:8px;padding-right:8px}}
+    @media(max-width:760px){.landing{grid-template-columns:1fr;padding-top:40px}.shelf-tabs{flex-wrap:nowrap;overflow-x:auto;padding-bottom:3px;scrollbar-width:none}.cover-grid{grid-template-columns:1fr;row-gap:28px}.cover-card{grid-template-columns:84px minmax(0,1fr);gap:14px}.cover-box{width:84px}.cover-title{font-size:18px}.shelf-art{display:none}.shelf-intro{display:block}.book{grid-template-columns:44px minmax(0,1fr) 66px;gap:13px}.book-thumb,.spine{width:44px;height:64px}.book-last{display:none}.reader-paper{padding:24px 19px 32px}.chapter h1{font-size:26px}.chapter-meta{font-size:12px;margin-bottom:26px;gap:4px 10px}.chapter-meta span+span::before{margin-right:10px}.reader-foot .btn{padding-left:8px;padding-right:8px}}
+    .comic-strip{display:flex;flex-direction:column;gap:0;align-items:center;width:100%;line-height:0}
+    .comic-page{position:relative;margin:0;width:100%;display:block;line-height:0;background:color-mix(in srgb,var(--ink) 6%,var(--paper));overflow:hidden;min-height:40vh}
+    .comic-page.has-ratio{min-height:0}
+    /* 条漫连续拼接：页间不留空隙、不做圆角；图片底边轻微重叠以消除小数像素造成的发丝接缝。 */
+    .comic-page img{display:block;width:100%;height:auto;vertical-align:top;background:var(--paper);margin-bottom:-0.5px}
+    .comic-page:not(.is-loaded)::after{content:attr(data-hint);position:absolute;left:0;right:0;top:44%;text-align:center;color:var(--muted);font-size:13px;line-height:1.7;padding:0 16px}
+    .comic-page.is-loaded{background:transparent;min-height:0}
+    /* 翻页键放在画面之外：宽屏落在正文页边留白里，窄屏由 pager 预留窄槽，任一宽度都不压住漫画。 */
+    .comic-pager{position:relative;margin:4px 0 0}
+    .comic-turn{position:absolute;top:50%;transform:translateY(-50%);z-index:3;width:38px;height:38px;display:grid;place-items:center;padding:0;border:1px solid color-mix(in srgb,var(--line) 70%,transparent);border-radius:50%;background:color-mix(in srgb,var(--paper) 80%,transparent);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);color:var(--muted);font:400 22px/1 system-ui;box-shadow:0 2px 10px rgba(0,0,0,.10);transition:color .14s,border-color .14s,background .14s}
+    .comic-turn:first-child{left:-46px}
+    .comic-turn:last-child{right:-46px}
+    .comic-turn:hover:not(:disabled){color:var(--accent);border-color:var(--accent);background:color-mix(in srgb,var(--paper) 94%,transparent)}
+    .comic-turn:disabled{opacity:.28}
+    .comic-stage{max-height:calc(100vh - 230px);min-height:32vh;overflow-y:auto;overflow-x:hidden;background:color-mix(in srgb,var(--ink) 6%,var(--paper));overscroll-behavior:contain;scrollbar-width:thin}
+    .comic-single{position:relative;margin:0;line-height:0;min-height:32vh}
+    .comic-single:not(.is-loaded)::after{content:attr(data-hint);position:absolute;left:0;right:0;top:44%;text-align:center;color:var(--muted);font-size:13px;line-height:1.7;padding:0 16px}
+    .comic-single img{display:block;width:100%;height:auto;margin:0 auto}
+    .comic-page-indicator{margin-top:10px;text-align:center;font-size:12px;line-height:1.6;color:var(--muted);font-variant-numeric:tabular-nums}
+    @media(max-width:1080px){.comic-pager{padding:0 46px}.comic-turn{width:34px;height:34px;font-size:20px}.comic-turn:first-child{left:4px}.comic-turn:last-child{right:4px}}
+    @media(max-width:560px){.comic-pager{padding:0 38px}.comic-turn{width:30px;height:30px;font-size:18px}.comic-turn:first-child{left:3px}.comic-turn:last-child{right:3px}}
+    @media(max-width:760px){.comic-stage{max-height:calc(100dvh - 210px)}}
     @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{animation-duration:.01ms!important;transition:none!important}}
     """#
 
@@ -105,7 +128,7 @@ enum LANWebPage {
     const $app = document.getElementById('app');
     const live = document.getElementById('live');
     const settingsKey = 'lan-reader.settings.v1';
-    const defaults = { size: 19, line: 1.95, weight: 400, width: 0, family: 'serif', theme: 'paper', prefetch: true, showProgress: true };
+    const defaults = { size: 19, line: 1.95, weight: 400, width: 0, family: 'serif', theme: 'paper', prefetch: true, showProgress: true, comicMode: 'scroll' };
     const themes = [
       { id: 'stone', title: '素灰' }, { id: 'paper', title: '宣纸' }, { id: 'warm', title: '米黄' },
       { id: 'green', title: '护眼绿' }, { id: 'blue', title: '雾蓝' }, { id: 'night', title: '夜读' }
@@ -164,7 +187,8 @@ enum LANWebPage {
           family: families.some(f => f.id === raw.family) ? raw.family : defaults.family,
           theme: themes.some(t => t.id === raw.theme) ? raw.theme : defaults.theme,
           prefetch: typeof raw.prefetch === 'boolean' ? raw.prefetch : defaults.prefetch,
-          showProgress: typeof raw.showProgress === 'boolean' ? raw.showProgress : defaults.showProgress
+          showProgress: typeof raw.showProgress === 'boolean' ? raw.showProgress : defaults.showProgress,
+          comicMode: raw.comicMode === 'page' ? 'page' : 'scroll'
         };
       } catch (_) { return { ...defaults }; }
     }
@@ -283,9 +307,7 @@ enum LANWebPage {
           prev, next,
           el('button', { class: 'nav-btn', text: '设置', onClick: () => showSettings(false) })));
     }
-    function renderReader(restoreOffset) {
-      const current = S.current, c = S.chapter; if (!current || !c) return;
-      document.title = c.title + ' · ' + current.book.title;
+    function textArticle(c, current) {
       const paras = el('div', { id: 'paragraphs' });
       const re = /[^\r\n]+/g; let m;
       while ((m = re.exec(c.text)) !== null) {
@@ -294,7 +316,152 @@ enum LANWebPage {
       const title = el('h1', { text: c.title });
       const words = c.text.replace(/\s+/g, '').length;
       const meta = el('div', { class: 'chapter-meta' }, el('span', { text: current.book.title }), el('span', { text: current.book.author || '佚名' }), el('span', { text: '本章 ' + words + ' 字' }), el('span', { text: '第 ' + (c.index + 1) + ' / ' + c.total + ' 章' }));
-      const article = el('article', { class: 'chapter', id: 'content' }, title, meta, paras, el('p', { text: '已到本章末尾。', style: 'margin:40px 0 0;text-align:center;color:var(--muted);font-size:12px;border:0;padding:0' }));
+      return el('article', { class: 'chapter', id: 'content' }, title, meta, paras, el('p', { text: '已到本章末尾。', style: 'margin:40px 0 0;text-align:center;color:var(--muted);font-size:12px;border:0;padding:0' }));
+    }
+    function comicPageNode(bookId, chapterIndex, pageInfo) {
+      const i = pageInfo.i;
+      const wrap = el('figure', { class: 'comic-page' + (pageInfo.ratio > 0 ? ' has-ratio' : ''), dataset: { page: String(i), hint: '正在加载第 ' + (i + 1) + ' 页…' } });
+      if (pageInfo.ratio > 0) wrap.style.aspectRatio = String(Math.max(0.25, Math.min(8, pageInfo.ratio)));
+      const img = el('img', { src: '/api/v1/comic/page/' + encodeURIComponent(bookId) + '/' + chapterIndex + '/' + i, alt: '第 ' + (i + 1) + ' 页', loading: 'lazy', decoding: 'async' });
+      img.addEventListener('load', () => { wrap.classList.add('is-loaded'); positionSideRail(); });
+      img.addEventListener('error', () => { wrap.dataset.hint = '这一页没有加载出来，重新连接手机后刷新重试。'; img.remove(); });
+      wrap.append(img);
+      return wrap;
+    }
+    function comicArticle(c, current) {
+      const strip = el('div', { id: 'comic-strip', class: 'comic-strip' });
+      (c.pages || []).forEach(p => strip.append(comicPageNode(current.book.id, c.index, p)));
+      const title = el('h1', { text: c.title });
+      const meta = el('div', { class: 'chapter-meta' }, el('span', { text: current.book.title }), el('span', { text: current.book.author || '佚名' }), el('span', { text: '本章 ' + (c.pages || []).length + ' 页' }), el('span', { text: '第 ' + (c.index + 1) + ' / ' + c.total + ' 章' }));
+      return el('article', { class: 'chapter', id: 'content' }, title, meta, strip);
+    }
+    function isComicPaged() { return !!(S.current && S.current.comic && S.settings.comicMode === 'page'); }
+    function updateComicProgressUI() {
+      const c = S.chapter; if (!c) return;
+      const bar = document.getElementById('reading-progress'), label = document.getElementById('chapter-pct');
+      const count = (c.pages || []).length;
+      const pct = count ? Math.min(100, Math.round(((c.page + (c.fraction || 0)) / count) * 100)) : 100;
+      if (bar) bar.style.width = pct + '%'; if (label) label.textContent = pct + '%';
+    }
+    function comicPagedArticle(c, current) {
+      const prev = el('button', { class: 'comic-turn', type: 'button', 'aria-label': '上一页', text: '‹', onClick: () => turnComicPage(-1) });
+      const next = el('button', { class: 'comic-turn', type: 'button', 'aria-label': '下一页', text: '›', onClick: () => turnComicPage(1) });
+      const stage = el('div', { class: 'comic-stage', id: 'comic-stage', tabindex: '0', 'aria-label': '漫画页面：方向键左右翻页，上下滚动本页' });
+      const pager = el('div', { class: 'comic-pager', id: 'comic-pager' }, prev, stage, next);
+      const title = el('h1', { text: c.title });
+      const meta = el('div', { class: 'chapter-meta' }, el('span', { text: current.book.title }), el('span', { text: current.book.author || '佚名' }), el('span', { text: '本章 ' + (c.pages || []).length + ' 页' }), el('span', { text: '第 ' + (c.index + 1) + ' / ' + c.total + ' 章' }));
+      const indicator = el('div', { class: 'comic-page-indicator', id: 'comic-page-indicator' });
+      return el('article', { class: 'chapter comic-paged', id: 'content' }, title, meta, pager, indicator);
+    }
+    function mountComicPage(c, current) {
+      const stage = document.getElementById('comic-stage'); if (!stage) return;
+      const pages = c.pages || []; if (!pages.length) return;
+      const page = Math.min(Math.max(c.page || 0, 0), pages.length - 1);
+      stage.replaceChildren();
+      stage.dataset.touched = '0';
+      const wrap = el('figure', { class: 'comic-single', dataset: { page: String(page), hint: '正在加载第 ' + (page + 1) + ' 页…' } });
+      const img = el('img', { src: '/api/v1/comic/page/' + encodeURIComponent(current.book.id) + '/' + c.index + '/' + page, alt: '第 ' + (page + 1) + ' 页', decoding: 'async' });
+      img.addEventListener('load', () => {
+        wrap.classList.add('is-loaded');
+        // 图片懒加载，回调常晚于首次按键：用户已经滚过这一页时不要再把位置拉回顶部。
+        if (stage.dataset.touched !== '1') scrollComicStage(c.fraction || 0);
+        positionSideRail();
+      });
+      img.addEventListener('error', () => { wrap.dataset.hint = '这一页没有加载出来，重新连接手机后刷新重试。'; img.remove(); });
+      wrap.append(img);
+      stage.append(wrap);
+      const indicator = document.getElementById('comic-page-indicator');
+      if (indicator) indicator.textContent = '第 ' + (page + 1) + ' / ' + pages.length + ' 页 · ← → 翻页，↑ ↓ 滚动';
+      [-1, 1].forEach(delta => {
+        const p = page + delta;
+        if (p >= 0 && p < pages.length) { const pre = new Image(); pre.src = '/api/v1/comic/page/' + encodeURIComponent(current.book.id) + '/' + c.index + '/' + p; }
+      });
+      updateComicPageControls(c);
+    }
+    function updateComicPageControls(c) {
+      const pager = document.getElementById('comic-pager'); if (!pager || !c) return;
+      const [prev, next] = pager.querySelectorAll('.comic-turn');
+      const pages = (c.pages || []).length;
+      if (prev) prev.disabled = c.index <= 0 && (c.page || 0) <= 0;
+      if (next) next.disabled = c.index >= c.total - 1 && (c.page || 0) >= pages - 1;
+    }
+    function scrollComicStage(fraction) {
+      const stage = document.getElementById('comic-stage'); if (!stage) return;
+      const max = Math.max(0, stage.scrollHeight - stage.clientHeight);
+      stage.scrollTop = max * Math.min(Math.max(fraction, 0), 1);
+    }
+    function showComicPage(page, fraction) {
+      const c = S.chapter, current = S.current; if (!c || !current || !current.comic) return;
+      const pages = c.pages || []; if (!pages.length) return;
+      c.page = Math.min(Math.max(page, 0), pages.length - 1);
+      c.fraction = Math.min(Math.max(fraction || 0, 0), 1);
+      markDirtyPosition();
+      mountComicPage(c, current);
+      scrollComicStage(c.fraction);
+      updateComicProgressUI();
+    }
+    async function turnComicPage(delta) {
+      if (!S.current || !S.current.comic || !S.chapter || S.chapterLoading) return;
+      const c = S.chapter, pages = c.pages || []; if (!pages.length) return;
+      const target = (c.page || 0) + delta;
+      if (target >= 0 && target < pages.length) {
+        if (isComicPaged()) showComicPage(target, 0);
+        else { c.page = target; c.fraction = 0; markDirtyPosition(); scrollComicTo(target, 0); updateComicProgressUI(); }
+        return;
+      }
+      const nextIndex = c.index + (delta > 0 ? 1 : -1);
+      if (nextIndex < 0 || nextIndex >= c.total) { toast(delta > 0 ? '已经是最后一页。' : '已经是第一页。'); return; }
+      await flushBeforeLeave();
+      await loadComicChapter(nextIndex, delta > 0 ? 0 : -1, 0);
+    }
+    /// 上下键只在本页内滚动，到页顶/页底就停在原地，不跨页（跨页交给左右键）。
+    function comicVerticalStep(direction) {
+      if (!isComicPaged()) return false;
+      const stage = document.getElementById('comic-stage'); if (!stage) return true;
+      const max = Math.max(0, stage.scrollHeight - stage.clientHeight);
+      if (max <= 0) return true;
+      const distance = Math.max(160, stage.clientHeight * 0.85);
+      const target = Math.min(max, Math.max(0, stage.scrollTop + direction * distance));
+      if (target !== stage.scrollTop) {
+        stage.dataset.touched = '1';
+        // 即时滚动：按键节奏可预期，也避免平滑动画在后台标签页被节流成「按了没反应」。
+        stage.scrollTop = target;
+      }
+      return true;
+    }
+    function wireComicStage() {
+      const stage = document.getElementById('comic-stage'); if (!stage) return;
+      for (const evt of ['wheel', 'touchmove']) {
+        stage.addEventListener(evt, () => { stage.dataset.touched = '1'; }, { passive: true });
+      }
+      stage.addEventListener('scroll', () => {
+        if (!S.chapter || S.suppressScroll) return;
+        const max = Math.max(1, stage.scrollHeight - stage.clientHeight);
+        S.chapter.fraction = Math.max(0, Math.min(1, stage.scrollTop / max));
+        updateComicProgressUI();
+        clearTimeout(S.scrollTimer);
+        S.scrollTimer = setTimeout(() => { if (S.chapter && isComicPaged()) markDirtyPosition(); }, 140);
+      }, { passive: true });
+    }
+    function scrollComicTo(page, fraction) {
+      const nodes = [...document.querySelectorAll('.comic-page')];
+      if (!nodes.length) return;
+      const target = nodes[Math.min(Math.max(page, 0), nodes.length - 1)];
+      const apply = () => {
+        const top = target.getBoundingClientRect().top + window.scrollY;
+        jumpTo(Math.max(0, top + target.offsetHeight * Math.min(Math.max(fraction, 0), 1) - readerLine()));
+      };
+      const img = target.querySelector('img');
+      if (img && !img.complete) {
+        img.addEventListener('load', apply, { once: true });
+        img.addEventListener('error', apply, { once: true });
+      } else apply();
+    }
+    function renderReader(restoreOffset) {
+      const current = S.current, c = S.chapter; if (!current || !c) return;
+      document.title = c.title + ' · ' + current.book.title;
+      const pagedComic = isComicPaged();
+      const article = current.comic ? (pagedComic ? comicPagedArticle(c, current) : comicArticle(c, current)) : textArticle(c, current);
       const foot = el('div', { class: 'reader-foot' }, el('button', { class: 'btn quiet', text: '返回书架', onClick: () => { returnToLibrary(); } }), el('button', { class: 'btn', text: '上一章', disabled: c.index <= 0, onClick: () => goChapter(-1) }), el('button', { class: 'btn', text: '下一章', disabled: c.index >= c.total - 1, onClick: () => goChapter(1) }));
       const paper = el('section', { class: 'reader-paper', 'aria-label': '正文' }, article, foot);
       const progress = el('div', { class: 'progress-track', id: 'reading-progress', style: 'width:0%' });
@@ -319,11 +486,12 @@ enum LANWebPage {
         headManualY = window.scrollY;
       });
       $app.replaceChildren(page);
+      if (current.comic && pagedComic) { mountComicPage(c, current); wireComicStage(); }
       positionSideRail();
       syncLibraryThemeButton();
       updateSyncUI(); updateOfflineInfo();
       S.suppressScroll = true; headManualUntil = 0;
-      const done = () => { setTimeout(() => { restoreAnchor(restoreOffset || 0); S.ignoreScrollUntil = performance.now() + 240; setTimeout(() => { updatePositionFromScroll(false); S.suppressScroll = false; updateMobileHeadVisibility(); }, 60); }, 0); };
+      const done = () => { setTimeout(() => { if (current.comic) { if (pagedComic) scrollComicStage(c.fraction || 0); else scrollComicTo(c.page || 0, c.fraction || 0); } else restoreAnchor(restoreOffset || 0); S.ignoreScrollUntil = performance.now() + 240; setTimeout(() => { updatePositionFromScroll(false); S.suppressScroll = false; updateMobileHeadVisibility(); }, 60); }, 0); };
       done();
     }
     function updateMobileHeadVisibility() {
@@ -411,6 +579,34 @@ enum LANWebPage {
         else toast(e.network || e.status === 503 ? '与手机的连接已中断，请确认共享仍处于开启状态。' : e.message);
       }
     }
+    // 封面按书只取一次：书架重绘（搜索输入、切换视图）不再重复请求，
+    // 已取到的字节转成对象 URL 复用；失败记录后该次浏览不再重试，回退字封。
+    const coverURLs = new Map();
+    function coverImg(src) {
+      const img = el('img', { src, alt: '', loading: 'lazy' });
+      img.addEventListener('error', () => img.remove());
+      return img;
+    }
+    function mountCover(book, node) {
+      if (book.cover) { node.append(coverImg(book.cover)); return; }
+      const known = coverURLs.get(book.id);
+      if (typeof known === 'string' && known.startsWith('blob:')) { node.append(coverImg(known)); return; }
+      if (known === 'failed') return;
+      if (known !== 'pending') {
+        coverURLs.set(book.id, 'pending');
+        fetch('/api/v1/cover/' + encodeURIComponent(book.id), { credentials: 'omit', cache: 'no-store' })
+          .then(response => response.ok ? response.blob() : null)
+          .then(blob => {
+            if (!blob) { coverURLs.set(book.id, 'failed'); return; }
+            coverURLs.set(book.id, URL.createObjectURL(blob));
+            document.querySelectorAll('[data-cover-for]').forEach(target => {
+              if (target.dataset.coverFor !== book.id || target.querySelector('img')) return;
+              target.append(coverImg(coverURLs.get(book.id)));
+            });
+          })
+          .catch(() => coverURLs.set(book.id, 'failed'));
+      }
+    }
     function initCoverStyle(node, index) {
       const tones = ['#9c263d', '#405b72', '#617052', '#875439', '#60537c'];
       const color = tones[Math.abs(index) % tones.length];
@@ -461,9 +657,9 @@ enum LANWebPage {
         if (S.viewMode === 'cover') {
           const grid = el('div', { class: 'cover-grid' });
           rows.forEach((book, i) => {
-            const image = el('img', { src: book.cover || ('/api/v1/cover/' + encodeURIComponent(book.id)), alt: '', loading: 'lazy' });
-            image.addEventListener('error', () => image.remove());
-            const box = el('span', { class: 'cover-box' }, el('span', { class: 'cover-fallback', 'aria-hidden': 'true', text: (book.title || '书').trim().slice(0, 1) }), image);
+            const box = el('span', { class: 'cover-box', dataset: { coverFor: book.id } },
+              el('span', { class: 'cover-fallback', 'aria-hidden': 'true', text: (book.title || '书').trim().slice(0, 1) }));
+            mountCover(book, box);
             const meta = (book.author || '佚名') + (book.totalChapters ? ' · 共 ' + book.totalChapters + ' 章' : '');
             grid.append(el('button', { class: 'cover-card', type: 'button', title: book.title, onClick: () => openBook(book) }, box,
               el('span', { class: 'cover-info' }, el('span', { class: 'cover-title', text: book.title }), el('span', { class: 'cover-meta', text: meta }),
@@ -473,11 +669,14 @@ enum LANWebPage {
           list.append(grid);
         } else {
           rows.forEach((book, i) => {
-            const spine = el('span', { class: 'spine', 'aria-hidden': 'true', text: (book.title || '书').trim().slice(0, 1) }); initCoverStyle(spine, i);
+            const thumb = el('span', { class: 'book-thumb', 'aria-hidden': 'true', dataset: { coverFor: book.id } });
+            const spine = el('span', { class: 'spine', text: (book.title || '书').trim().slice(0, 1) }); initCoverStyle(spine, i);
+            thumb.append(spine);
+            mountCover(book, thumb);
             const side = el('span', { class: 'book-side' }, el('span', { class: 'pct', text: progressPct(book) + '%' }),
               el('span', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: '--p:' + progressPct(book) + '%' })),
-              el('span', { class: 'tag', text: book.kind === 'local' ? (book.format === 'epub' ? '本地 EPUB' : '本地 TXT') : '在线书架' }));
-            list.append(el('button', { class: 'book', type: 'button', onClick: () => openBook(book) }, spine,
+              el('span', { class: 'tag', text: book.media === 'comic' ? (book.kind === 'local' ? '本地漫画' : '在线漫画') : (book.kind === 'local' ? (book.format === 'epub' ? '本地 EPUB' : '本地 TXT') : '在线书架') }));
+            list.append(el('button', { class: 'book', type: 'button', onClick: () => openBook(book) }, thumb,
               el('span', {}, el('span', { class: 'book-title', text: book.title }), el('span', { class: 'book-by', text: book.author || '佚名' }),
                 el('span', { class: 'book-last', text: book.chapterTitle || '尚未开始' })), side));
           });
@@ -497,12 +696,19 @@ enum LANWebPage {
     }
     async function openBook(book, resume = true) {
       try {
-        const cat = await api('/api/v1/catalog', { bookId: book.id });
-        S.current = { book, cat, writable: !!cat.writable, network: !!cat.network }; S.baseRevision = cat.progressRevision || '';
+        const comic = book.media === 'comic';
+        const cat = await api(comic ? '/api/v1/comic/catalog' : '/api/v1/catalog', { bookId: book.id });
+        S.current = { book, cat, comic, writable: !!cat.writable, network: !!cat.network }; S.baseRevision = cat.progressRevision || '';
         S.writable = S.current.writable;
-        const r = cat.resume || { index: 0, offset: 0 };
+        const r = cat.resume || { index: 0, offset: 0, page: 0, fraction: 0 };
         const savedDraft = S.offlineDraft && S.offlineDraft.bookId === book.id ? S.offlineDraft : null;
-        await loadChapter(savedDraft ? savedDraft.index : r.index, savedDraft ? savedDraft.offset : (resume ? r.offset : 0), { fromDraft: !!savedDraft });
+        if (comic) {
+          await loadComicChapter(savedDraft ? savedDraft.index : r.index,
+            savedDraft ? savedDraft.page : (resume ? r.page : 0),
+            savedDraft ? savedDraft.fraction : (resume ? r.fraction : 0), { fromDraft: !!savedDraft });
+        } else {
+          await loadChapter(savedDraft ? savedDraft.index : r.index, savedDraft ? savedDraft.offset : (resume ? r.offset : 0), { fromDraft: !!savedDraft });
+        }
       } catch (e) {
         if (e.network) toast('无法连接手机，请确认共享服务仍在前台运行。');
         else if (e.status === 401) showConnect('暂时无法连接手机，请确认共享已开启');
@@ -560,19 +766,41 @@ enum LANWebPage {
       if (!rect || (rect.top === 0 && rect.bottom === 0 && rect.height === 0)) { jumpTo(0); return; }
       jumpTo(window.scrollY + rect.top - readerLine());
     }
+    function comicPositionFromScroll() {
+      const nodes = [...document.querySelectorAll('.comic-page')]; const c = S.chapter;
+      if (!nodes.length || !c) return { page: c ? (c.page || 0) : 0, fraction: c ? (c.fraction || 0) : 0 };
+      const lineY = readerLine();
+      let target = nodes.find(n => n.getBoundingClientRect().bottom > lineY + 0.5) || nodes[nodes.length - 1];
+      const rect = target.getBoundingClientRect();
+      const page = Number(target.dataset.page || 0);
+      const fraction = Math.max(0, Math.min(1, (lineY - rect.top) / Math.max(1, rect.height)));
+      return { page, fraction };
+    }
     function updatePositionFromScroll(markDirty) {
       if (!S.chapter || S.suppressScroll || S.chapterLoading) return;
+      const bar = document.getElementById('reading-progress'), label = document.getElementById('chapter-pct');
+      if (S.current && S.current.comic) {
+        // 翻页模式的位置由 stage 滚动与翻页按钮维护，不从整页滚动推算。
+        if (isComicPaged()) { updateComicProgressUI(); return; }
+        const pos = comicPositionFromScroll(); const c = S.chapter;
+        if (pos.page !== c.page || Math.abs(pos.fraction - (c.fraction || 0)) > 0.001) {
+          c.page = pos.page; c.fraction = pos.fraction; if (markDirty) markDirtyPosition();
+        }
+        updateComicProgressUI();
+        return;
+      }
       const pos = chapterPosition(); const max = S.chapter.text.length;
       const p = Math.min(max, Math.max(0, pos));
       if (p !== S.chapter.position) { S.chapter.position = p; if (markDirty) markDirtyPosition(); }
       const pct = max ? Math.round((p / max) * 100) : 100;
-      const bar = document.getElementById('reading-progress'), label = document.getElementById('chapter-pct');
       if (bar) bar.style.width = pct + '%'; if (label) label.textContent = pct + '%';
     }
     function markDirtyPosition() {
       const c = S.chapter; if (!c) return;
       c.dirty = true;
-      S.offlineDraft = { bookId: S.current.book.id, index: c.index, offset: c.position, contentRevision: c.revision, baseRevision: c.baseRevision };
+      S.offlineDraft = S.current.comic
+        ? { bookId: S.current.book.id, index: c.index, page: c.page, fraction: c.fraction, contentRevision: c.revision, baseRevision: c.baseRevision }
+        : { bookId: S.current.book.id, index: c.index, offset: c.position, contentRevision: c.revision, baseRevision: c.baseRevision };
       updateSyncUI();
       clearTimeout(S.saveTimer);
       if (S.writable && !c.draftOnly && !c.conflict) S.saveTimer = setTimeout(() => saveNow(), 1800);
@@ -595,11 +823,14 @@ enum LANWebPage {
     }
     function updateOfflineInfo() {
       const info = document.getElementById('relay-info'); if (!info || !S.chapter) return;
+      if (S.current && S.current.comic) { info.textContent = ''; return; }
       const through = offlineThrough();
       info.textContent = through > S.chapter.index ? '离线可读至第 ' + (through + 1) + ' 章' : '';
     }
     function offlineThrough() {
-      if (!S.current || !S.chapter) return 0; let i = S.chapter.index, key = k => S.current.book.id + ':' + k;
+      if (!S.current || !S.chapter) return 0;
+      if (S.current.comic) return S.chapter.index;
+      let i = S.chapter.index, key = k => S.current.book.id + ':' + k;
       while (i < S.current.cat.chapters.length - 1 && (S.cache.has(key(i + 1)) || (S.chapter && S.chapter.index === i + 1))) i++;
       return i;
     }
@@ -652,6 +883,38 @@ enum LANWebPage {
         else toast(e.message);
       }
     }
+    async function loadComicChapter(index, page = 0, fraction = 0, options = {}) {
+      if (!S.current || S.chapterLoading) return;
+      const total = S.current.cat.chapters.length; if (index < 0 || index >= total) return;
+      S.chapterLoading = true; clearTimeout(S.saveTimer); closeModal(true);
+      try {
+        let payload;
+        try { payload = await api('/api/v1/comic/chapter', { bookId: S.current.book.id, index }); }
+        catch (e) {
+          if (e.network) { S.chapterLoading = false; showOffline(index); return; }
+          if (e.status === 401) { S.chapterLoading = false; reconnectAfterUnauthorized(); return; }
+          throw e;
+        }
+        if (!S.current) return;
+        const forBook = S.offlineDraft && S.offlineDraft.bookId === S.current.book.id ? S.offlineDraft : null;
+        const draft = forBook && forBook.index === index ? forBook : null;
+        const c = { index, title: payload.title, total: payload.total || total, pages: payload.pages || [],
+          revision: payload.revision, baseRevision: forBook ? forBook.baseRevision : (payload.progressRevision || S.baseRevision),
+          page: draft ? draft.page : (page < 0 ? Math.max(0, (payload.pages || []).length - 1) : Math.min(Math.max(0, page), Math.max(0, (payload.pages || []).length - 1))),
+          fraction: draft ? draft.fraction : Math.max(0, Math.min(1, fraction)),
+          dirty: !!draft, saving: false, offline: !!forBook, conflict: false, draftOnly: !S.writable };
+        if (payload.progressRevision && !forBook) S.baseRevision = payload.progressRevision;
+        S.chapter = c; S.chapterLoading = false;
+        renderReader();
+        if (draft) { S.offlineDraft = { ...draft, contentRevision: c.revision }; if (S.writable) setTimeout(() => saveNow(), 200); }
+        startAutoSave();
+      } catch (e) {
+        S.chapterLoading = false;
+        if (e.status === 409 && e.code === 'uncached') toast(e.message);
+        else if (e.status === 401) showConnect('暂时无法连接手机，请确认共享已开启');
+        else toast(e.message);
+      }
+    }
     function startAutoSave() {
       if (S.saveInterval) return;
       S.saveInterval = setInterval(() => { if (S.chapter && S.chapter.dirty && S.writable && !S.busySave && !S.chapter.conflict) saveNow(); }, 10000);
@@ -673,19 +936,33 @@ enum LANWebPage {
       const c = S.chapter, cur = S.current; if (!c || !cur || S.busySave || !cur.writable || !S.writable) { updateSyncUI(); return false; }
       if (c.conflict) return false;
       if (!c.dirty && !silent) return true;
-      const snapshot = { index: c.index, offset: c.position, contentRevision: c.revision, baseRevision: c.baseRevision };
+      const comic = !!(cur.comic && c.pages);
+      const snapshot = comic
+        ? { index: c.index, page: c.page || 0, fraction: c.fraction || 0, contentRevision: c.revision, baseRevision: c.baseRevision }
+        : { index: c.index, offset: c.position, contentRevision: c.revision, baseRevision: c.baseRevision };
       S.busySave = true; c.saving = true; updateSyncUI();
       try {
-        const res = await api('/api/v1/progress', { bookId: cur.book.id, ...snapshot, requestId: cryptoRandom() });
+        const res = await api(comic ? '/api/v1/comic/progress' : '/api/v1/progress', { bookId: cur.book.id, ...snapshot, requestId: cryptoRandom() });
         c.baseRevision = res.revision; S.baseRevision = res.revision; S.busySave = false; c.saving = false;
         // More scrolling may have happened while the request was in flight.
         if (c.index === snapshot.index && c.revision === snapshot.contentRevision) {
-          c.offline = false; c.dirty = Math.abs(c.position - snapshot.offset) > 0;
+          c.offline = false;
+          c.dirty = comic
+            ? (c.page !== snapshot.page || Math.abs((c.fraction || 0) - snapshot.fraction) > 0.001)
+            : Math.abs(c.position - snapshot.offset) > 0;
           if (S.offlineDraft && S.offlineDraft.bookId === cur.book.id && S.offlineDraft.index === c.index) {
-            if (c.dirty) S.offlineDraft = { bookId: cur.book.id, index: c.index, offset: c.position, contentRevision: c.revision, baseRevision: c.baseRevision };
+            if (c.dirty) S.offlineDraft = comic
+              ? { bookId: cur.book.id, index: c.index, page: c.page, fraction: c.fraction, contentRevision: c.revision, baseRevision: c.baseRevision }
+              : { bookId: cur.book.id, index: c.index, offset: c.position, contentRevision: c.revision, baseRevision: c.baseRevision };
             else S.offlineDraft = null;
           }
-          const book = S.books.find(b => b.id === cur.book.id); if (book) { book.chapterTitle = c.title; book.progress = c.total > 1 ? (c.index + c.position / Math.max(1, c.text.length)) / c.total : c.position / Math.max(1, c.text.length); }
+          const book = S.books.find(b => b.id === cur.book.id);
+          if (book) {
+            book.chapterTitle = c.title;
+            book.progress = comic
+              ? (c.total > 1 ? (c.index + Math.min(1, ((c.page || 0) + 1) / Math.max(1, (c.pages || []).length))) / c.total : 0)
+              : (c.total > 1 ? (c.index + c.position / Math.max(1, c.text.length)) / c.total : c.position / Math.max(1, c.text.length));
+          }
         }
         updateSyncUI(); updateOfflineInfo();
         if (!silent) announce('已同步到手机');
@@ -705,7 +982,7 @@ enum LANWebPage {
     }
     function cryptoRandom() { const b = new Uint8Array(16); crypto.getRandomValues(b); return [...b].map(x => x.toString(16).padStart(2, '0')).join(''); }
     async function refreshCatalog() {
-      const cat = await api('/api/v1/catalog', { bookId: S.current.book.id });
+      const cat = await api(S.current && S.current.comic ? '/api/v1/comic/catalog' : '/api/v1/catalog', { bookId: S.current.book.id });
       S.current.cat = Object.assign({}, S.current.cat, cat);
       S.current.writable = !!cat.writable; S.writable = S.current.writable;
       return cat;
@@ -732,19 +1009,22 @@ enum LANWebPage {
     }
     async function openConflict() {
       if (S.conflict) return; S.conflict = { open: true };
-      let resume = { index: S.chapter.index, offset: S.chapter.position };
+      const comic = !!(S.current && S.current.comic);
+      let resume = comic ? { index: S.chapter.index, page: S.chapter.page, fraction: S.chapter.fraction } : { index: S.chapter.index, offset: S.chapter.position };
       try { const cat = await refreshCatalog(); resume = cat.resume || resume; S.baseRevision = cat.progressRevision || S.baseRevision; } catch (e) { if (e.status === 401) { reconnectAfterUnauthorized(); return; } }
       const clientChapter = S.chapter.title, phoneChapter = S.current.cat.chapters[resume.index] || '第 ' + (resume.index + 1) + ' 章';
       const phonePct = Math.round(((resume.index + (resume.fraction || 0)) / Math.max(1, S.current.cat.chapters.length)) * 100);
       const clientPct = Math.round(((S.chapter.index + S.chapter.position / Math.max(1, S.chapter.text.length)) / Math.max(1, S.current.cat.chapters.length)) * 100);
+      const phoneLine = comic ? ('第 ' + (resume.index + 1) + ' 章 · 第 ' + ((resume.page || 0) + 1) + ' 页') : ('手机 · ' + phonePct + '%');
+      const clientLine = comic ? ('第 ' + (S.chapter.index + 1) + ' 章 · 第 ' + ((S.chapter.page || 0) + 1) + ' 页') : ('这台电脑 · ' + clientPct + '%');
       const panel = el('section', { class: 'sheet center', role: 'dialog', 'aria-modal': 'true', 'aria-label': '阅读位置冲突' });
       panel.dataset.locked = 'true';
       panel.append(el('h2', { text: '两端读到了不同位置' }),
         el('p', { text: '手机上的进度在你离线期间发生了变化。选择一端继续，另一端的位置不会被悄悄覆盖。', style: 'color:var(--muted);font-size:14px;line-height:1.75;margin:0 0 18px' }),
-        el('div', { class: 'relay' }, el('strong', { text: '手机 · ' + phonePct + '%' }), el('p', { text: '第 ' + (resume.index + 1) + ' 章 · ' + phoneChapter, style: 'margin:6px 0 0' })),
-        el('div', { class: 'relay' }, el('strong', { text: '这台电脑 · ' + clientPct + '%' }), el('p', { text: '第 ' + (S.chapter.index + 1) + ' 章 · ' + clientChapter, style: 'margin:6px 0 0' })),
+        el('div', { class: 'relay' }, el('strong', { text: comic ? '手机' : phoneLine }), el('p', { text: comic ? phoneLine : ('第 ' + (resume.index + 1) + ' 章 · ' + phoneChapter), style: 'margin:6px 0 0' })),
+        el('div', { class: 'relay' }, el('strong', { text: comic ? '这台电脑' : clientLine }), el('p', { text: comic ? clientLine : ('第 ' + (S.chapter.index + 1) + ' 章 · ' + clientChapter), style: 'margin:6px 0 0' })),
         el('div', { class: 'choices', style: 'margin-top:20px' },
-          el('button', { class: 'btn', text: '用手机的位置', onClick: async () => { S.conflict = null; S.offlineDraft = null; closeModal(true); S.chapter.dirty = false; stopAutoSave(); S.chapter = null; await loadChapter(resume.index, resume.offset, { fromDraft: true }); } }),
+          el('button', { class: 'btn', text: '用手机的位置', onClick: async () => { S.conflict = null; S.offlineDraft = null; closeModal(true); S.chapter.dirty = false; stopAutoSave(); S.chapter = null; if (comic) await loadComicChapter(resume.index, resume.page, resume.fraction, { fromDraft: true }); else await loadChapter(resume.index, resume.offset, { fromDraft: true }); } }),
           el('button', { class: 'btn quiet', text: '保留电脑的位置', onClick: () => keepComputerPosition(panel) })));
       setModal(panel);
     }
@@ -755,13 +1035,15 @@ enum LANWebPage {
         const base = await probeServerBaseline(S.current.book.id, S.chapter);
         if (!base) throw new ApiError(409, '手机上的正文已更新，请改用手机位置或重新打开这一章。', 'conflict');
         S.chapter.baseRevision = base; S.baseRevision = base; S.chapter.conflict = false; S.chapter.dirty = true;
-        S.offlineDraft = { bookId: S.current.book.id, index: S.chapter.index, offset: S.chapter.position, contentRevision: S.chapter.revision, baseRevision: base };
+        S.offlineDraft = S.current.comic
+          ? { bookId: S.current.book.id, index: S.chapter.index, page: S.chapter.page, fraction: S.chapter.fraction, contentRevision: S.chapter.revision, baseRevision: base }
+          : { bookId: S.current.book.id, index: S.chapter.index, offset: S.chapter.position, contentRevision: S.chapter.revision, baseRevision: base };
         S.conflict = null; closeModal(true); await saveNow();
         if (S.chapter && S.chapter.dirty && !S.chapter.offline) toast('保存未完成，请再试一次。');
       } catch (e) { toast(e.message); button.disabled = false; button.textContent = old; }
     }
     async function probeServerBaseline(bookId, chapter) {
-      try { const ch = await api('/api/v1/chapter', { bookId, index: chapter.index, position: 0 });
+      try { const ch = await api(S.current && S.current.comic ? '/api/v1/comic/chapter' : '/api/v1/chapter', { bookId, index: chapter.index, position: 0 });
         if (ch.revision === chapter.revision) return ch.progressRevision; } catch (_) {}
       return null;
     }
@@ -769,22 +1051,23 @@ enum LANWebPage {
       if (!S.chapter || !S.current) return; const target = S.chapter.index + delta, total = S.current.cat.chapters.length;
       if (target < 0 || target >= total) return;
       await flushBeforeLeave();
-      await loadChapter(target, 0);
+      if (S.current.comic) await loadComicChapter(target, 0, 0); else await loadChapter(target, 0);
     }
     function showOffline(targetIndex) {
       const through = offlineThrough();
+      const comic = !!(S.current && S.current.comic);
       const panel = el('section', { class: 'sheet center', role: 'dialog', 'aria-modal': 'true', 'aria-label': '连接中断' });
       panel.append(el('h2', { text: '与手机的连接中断了' }),
-        el('p', { text: '当前页面仍可阅读已接收的章节。重新连接前，不能取新章节或把进度保存到手机。', style: 'color:var(--muted);font-size:14px;line-height:1.75' }),
-        el('div', { class: 'relay' }, el('strong', { text: '离线可读至第 ' + (through + 1) + ' 章' }), el('p', { text: '第 ' + (targetIndex + 1) + ' 章尚未接收。' })),
+        el('p', { text: comic ? '当前页面仍可阅读已加载的漫画页。重新连接前，未加载的页面无法查看，进度也不能保存到手机。' : '当前页面仍可阅读已接收的章节。重新连接前，不能取新章节或把进度保存到手机。', style: 'color:var(--muted);font-size:14px;line-height:1.75' }),
+        el('div', { class: 'relay' }, el('strong', { text: comic ? '已加载的页面可继续阅读' : '离线可读至第 ' + (through + 1) + ' 章' }), el('p', { text: comic ? '尚未加载的页面需要重新连接手机。' : '第 ' + (targetIndex + 1) + ' 章尚未接收。' })),
         el('div', { class: 'choices' },
-          el('button', { class: 'btn', text: '继续读已接收的章节', onClick: () => { closeModal(true); if (S.chapter) { S.chapter.offline = true; updateSyncUI(); } } }),
+          el('button', { class: 'btn', text: comic ? '继续阅读已加载页面' : '继续读已接收的章节', onClick: () => { closeModal(true); if (S.chapter) { S.chapter.offline = true; updateSyncUI(); } } }),
           el('button', { class: 'btn quiet', text: '重新连接手机', onClick: reconnectAfterUnauthorized })));
       setModal(panel);
       if (S.chapter) { S.chapter.offline = true; updateSyncUI(); }
     }
     function prefetchAround(index) {
-      if (!S.current || !S.settings.prefetch) return;
+      if (!S.current || !S.settings.prefetch || S.current.comic) return;
       const bookId = S.current.book.id, next = S.current.cat.chapters.length;
       for (const offset of [1, 2]) {
         const i = index + offset; if (i >= next) continue; const key = bookId + ':' + i;
@@ -807,7 +1090,7 @@ enum LANWebPage {
         el('button', { class: 'close', 'aria-label': '关闭目录', text: '×', onClick: closeModal }));
       const all = titles.map((t, i) => ({ t, i }));
       let rows = all, start = 0, end = 0;
-      const openChapter = async row => { closeModal(true); await flushBeforeLeave(); await loadChapter(row.i, 0); };
+      const openChapter = async row => { closeModal(true); await flushBeforeLeave(); if (S.current && S.current.comic) await loadComicChapter(row.i, 0, 0); else await loadChapter(row.i, 0); };
       const render = () => {
         const nodes = rows.slice(start, end).map(row => el('button', {
           class: 'catalog-row', type: 'button', title: row.t, 'aria-current': row.i === current ? 'true' : null,
@@ -888,16 +1171,26 @@ enum LANWebPage {
           rebuild();
         } }, el('span')),
         el('span', { class: 'pref-hint', text: hint }));
-      sheet.replaceChildren(
+      const comic = !!(S.current && S.current.comic);
+      const setComicMode = mode => {
+        if (s.comicMode === mode) return;
+        s.comicMode = mode; applySettings();
+        if (S.chapter) renderReader();
+        rebuild();
+      };
+      const rows = [
         el('div', { class: 'settings-head' }, el('h2', { text: '设置' }), close),
-        prefRow('阅读主题', swatches),
-        prefRow('正文字体', fonts),
-        prefRow('字体大小', size),
-        prefRow('文字粗细', weights),
-        prefRow('页面宽度', widths),
-        toggleRow('prefetch', '自动预取', '后台预取后续两章'),
-        toggleRow('showProgress', '阅读进度', '底部显示本章阅读百分比'));
-      if (S.current && S.chapter) {
+        prefRow('阅读主题', swatches)
+      ];
+      if (comic) rows.push(prefRow('翻页方式', el('div', { class: 'choices' },
+        pick('上下滚动', s.comicMode !== 'page', () => setComicMode('scroll')),
+        pick('左右翻页', s.comicMode === 'page', () => setComicMode('page')))));
+      if (!comic) rows.push(prefRow('正文字体', fonts), prefRow('字体大小', size), prefRow('文字粗细', weights));
+      rows.push(prefRow('页面宽度', widths));
+      if (!comic) rows.push(toggleRow('prefetch', '自动预取', '后台预取后续两章'));
+      rows.push(toggleRow('showProgress', '阅读进度', '底部显示本章阅读百分比'));
+      sheet.replaceChildren(...rows);
+      if (S.current && S.chapter && !comic) {
         const through = offlineThrough(), total = S.current.cat.chapters.length;
         const relay = el('div', { class: 'pref-row relay' });
         const progressLine = el('p', { id: 'batch-status', text: '离线可读至第 ' + (through + 1) + ' / ' + total + ' 章' });
@@ -907,7 +1200,7 @@ enum LANWebPage {
         sheet.append(relay);
       }
     }
-    function applySettingsToReader() { /* CSS variables update the rendered chapter without replacing the DOM or losing the anchor. */ if (S.chapter) { S.suppressScroll = true; const pos = S.chapter.position; setTimeout(() => { positionSideRail(); restoreAnchor(pos); S.ignoreScrollUntil = performance.now() + 240; setTimeout(() => { updatePositionFromScroll(false); S.suppressScroll = false; updateMobileHeadVisibility(); positionSideRail(); }, 60); }, 0); } }
+    function applySettingsToReader() { /* CSS variables update the rendered chapter without replacing the DOM or losing the anchor. */ if (S.chapter) { S.suppressScroll = true; const pos = S.chapter.position, page = S.chapter.page, fraction = S.chapter.fraction, comic = !!(S.current && S.current.comic); setTimeout(() => { positionSideRail(); if (comic) { if (isComicPaged()) scrollComicStage(fraction || 0); else scrollComicTo(page || 0, fraction || 0); } else restoreAnchor(pos); S.ignoreScrollUntil = performance.now() + 240; setTimeout(() => { updatePositionFromScroll(false); S.suppressScroll = false; updateMobileHeadVisibility(); positionSideRail(); }, 60); }, 0); } }
     async function downloadNext(limit, statusLine, relay, rebuild) {
       if (S.batch) return; const start = S.chapter.index + 1, end = Math.min(S.current.cat.chapters.length - 1, start + limit - 1);
       if (start > end) { statusLine.textContent = '已经是最后一章。'; return; }
@@ -926,6 +1219,7 @@ enum LANWebPage {
     }
     window.addEventListener('scroll', () => {
       updateMobileHeadVisibility();
+      if (isComicPaged()) return;
       if (!S.current || !S.chapter || S.suppressScroll || performance.now() < S.ignoreScrollUntil) return;
       clearTimeout(S.scrollTimer);
       S.scrollTimer = setTimeout(() => { updatePositionFromScroll(true); }, 140);
@@ -956,10 +1250,14 @@ enum LANWebPage {
       if (document.querySelector('.overlay')) return;
       const tag = (e.target && e.target.tagName) || '';
       if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
+      if (S.current && S.current.comic && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault(); turnComicPage(e.key === 'ArrowLeft' ? -1 : 1); return;
+      }
       if (e.key === 'ArrowLeft') { e.preventDefault(); goChapter(-1); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); goChapter(1); }
       else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         e.preventDefault();
+        if (comicVerticalStep(e.key === 'ArrowUp' ? -1 : 1)) return;
         const distance = Math.max(240, window.innerHeight * 0.78);
         const limit = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
         const next = Math.min(limit, Math.max(0, window.scrollY + (e.key === 'ArrowUp' ? -distance : distance)));
@@ -969,8 +1267,11 @@ enum LANWebPage {
     window.addEventListener('pagehide', () => {
       if (!S.chapter || !S.chapter.dirty || !S.writable || !S.current) return;
       try {
-        const body = JSON.stringify({ bookId: S.current.book.id, index: S.chapter.index, offset: S.chapter.position, contentRevision: S.chapter.revision, baseRevision: S.chapter.baseRevision });
-        fetch('/api/v1/progress', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body });
+        const comic = !!(S.current && S.current.comic);
+        const payload = comic
+          ? { bookId: S.current.book.id, index: S.chapter.index, page: S.chapter.page, fraction: S.chapter.fraction, contentRevision: S.chapter.revision, baseRevision: S.chapter.baseRevision }
+          : { bookId: S.current.book.id, index: S.chapter.index, offset: S.chapter.position, contentRevision: S.chapter.revision, baseRevision: S.chapter.baseRevision };
+        fetch(comic ? '/api/v1/comic/progress' : '/api/v1/progress', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       } catch (_) {}
     });
     applySettings();

@@ -828,6 +828,36 @@ final class ConfigTransferServiceTests: XCTestCase {
     }
 
     @MainActor
+    func testResetToDefaultsClearsCustomThemeUUIDsGlobalAppearanceAndSyncsLiveStore() throws {
+        let suite = "config.transfer.reset.appearance.\(UUID().uuidString)"
+        let target = try XCTUnwrap(UserDefaults(suiteName: suite))
+        target.removePersistentDomain(forName: suite)
+        defer { target.removePersistentDomain(forName: suite) }
+
+        let liveStore = ReaderPreferencesStore(defaults: target, premiumGate: nil)
+        liveStore.setAppearanceMode(.night)
+        _ = liveStore.applyColorThemeSelection(index: -3, isDark: false, customID: "custom-day-uuid")
+        _ = liveStore.applyColorThemeSelection(index: -4, isDark: true, customID: "custom-night-uuid")
+        _ = liveStore.applyWallpaperSelection(index: 22, customID: nil, isDark: false)
+        let dummyGlobal = #"{"enabled":true,"mode":"day","day":{"themeIndex":3,"layout":{"fontSize":22,"lineSpacing":10,"horizontalPadding":18,"verticalPadding":12,"topMargin":12,"bottomMargin":12,"widgetLeft":16,"widgetRight":16,"widgetBottom":12,"widgetTitleLeft":16,"widgetTitleTop":12,"fontName":"","layoutPresetID":"default1","alignmentRaw":3,"headIndentCharacters":2,"fontWeight":0,"wordSpacing":0,"paragraphSpacing":10,"titleWordSpacing":0,"titleLineSpacing":6,"titleTopSpacing":0,"titleBottomSpacing":14,"titleFontWeight":0.4,"titleFontSizeOffset":6,"titleAlignmentRaw":0,"typesetStyleRaw":0}},"night":{"themeIndex":11,"layout":{"fontSize":22,"lineSpacing":10,"horizontalPadding":18,"verticalPadding":12,"topMargin":12,"bottomMargin":12,"widgetLeft":16,"widgetRight":16,"widgetBottom":12,"widgetTitleLeft":16,"widgetTitleTop":12,"fontName":"","layoutPresetID":"default1","alignmentRaw":3,"headIndentCharacters":2,"fontWeight":0,"wordSpacing":0,"paragraphSpacing":10,"titleWordSpacing":0,"titleLineSpacing":6,"titleTopSpacing":0,"titleBottomSpacing":14,"titleFontWeight":0.4,"titleFontSizeOffset":6,"titleAlignmentRaw":0,"typesetStyleRaw":0}}}"#
+        target.set(dummyGlobal, forKey: ReaderPreferencesStore.globalAppearanceStorageKey)
+        target.set(true, forKey: "reader.bookAppearance.keep-me")
+        liveStore.syncStandardPreferencesFromDefaults()
+
+        _ = ConfigTransferService.resetToDefaults(in: target)
+
+        XCTAssertNil(target.object(forKey: ReaderPreferencesStore.dayThemeCustomIDStorageKey))
+        XCTAssertNil(target.object(forKey: ReaderPreferencesStore.nightThemeCustomIDStorageKey))
+        XCTAssertNil(target.object(forKey: ReaderPreferencesStore.dayWallpaperIndexStorageKey))
+        XCTAssertNil(target.object(forKey: ReaderPreferencesStore.wallpaperVersionStorageKey))
+        XCTAssertNil(target.object(forKey: ReaderPreferencesStore.globalAppearanceStorageKey))
+        XCTAssertTrue(target.bool(forKey: "reader.bookAppearance.keep-me"))
+        XCTAssertEqual(liveStore.standardAppearanceMode, .system)
+        XCTAssertFalse(liveStore.hasEnabledGlobalAppearance)
+        XCTAssertNil(liveStore.defaultWallpaperIndex(isDark: false))
+    }
+
+    @MainActor
     func testResetAllSettingsPreservesMigratableLegacyWebDAVPasswordForOriginalAccountOnly() throws {
         let suite = "config.transfer.reset.webdav.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

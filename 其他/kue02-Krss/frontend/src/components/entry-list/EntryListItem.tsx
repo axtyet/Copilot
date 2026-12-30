@@ -19,7 +19,6 @@ import {
 import { BellOff, ShieldOff, Sparkles, Wand2 } from "lucide-react";
 import { Ripple } from "m3-ripple";
 import { cn } from "@/lib/utils";
-import { apiUrl } from "@/lib/server-url";
 import { formatRelativeTime } from "@/lib/date-utils";
 import { stripHtml } from "@/lib/html-utils";
 import { estimateReadingMinutes } from "@/lib/reading-time";
@@ -27,6 +26,8 @@ import { getEntryImages } from "@/lib/extract-images";
 import { useImagePreviewStore } from "@/stores/image-preview-store";
 import { useTranslationStore } from "@/stores/translation-store";
 import { FeedIcon } from "@/components/ui/feed-icon";
+import { FeedIconBadges } from "@/components/feed/FeedIconBadges";
+import { useFeedBadgeViewInStack } from "@/hooks/useFeedBadgeViewInStack";
 import { useEntrySourceJump } from "./entry-source-jump";
 import { MarqueeText } from "@/components/ui/marquee-text";
 import {
@@ -396,7 +397,6 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
     const publishedAt = entry.publishedAt
       ? formatRelativeTime(entry.publishedAt, t)
       : null;
-    const [iconError, setIconError] = useState(false);
     const [imageError, setImageError] = useState(false);
     const [isThumbLoaded, setIsThumbLoaded] = useState(false);
     // 24-4：代理图 401 先续期再重载一次（cookie 自愈），不行才隐藏
@@ -426,7 +426,6 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
           : [],
       [feed, feedMenu.folders],
     );
-    const showIcon = feed?.iconPath && !iconError;
     const fallbackTitle = t("entry.untitled");
     const fallbackFeedName = t("entry.unknown_feed");
     const cardImageSize = useUISettingKey("cardImageSize");
@@ -728,35 +727,27 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
      * 推荐流统一左列用的 20px 订阅图标（文章卡 / 社媒推荐态共用；原生社媒视图仍是 32px 圆头像）。
      * 未读标记压在图标上（`UnreadIndicator`）；点图标 = 跳去这个订阅（52-4）。
      */
+    const avatarJump =
+      feed && onSelectFeedFromEntry
+        ? () => onSelectFeedFromEntry(feed.id)
+        : undefined;
+    const viewBadgeInEntryStack = useFeedBadgeViewInStack(
+      feed?.iconBadgeOverrides,
+      "entry",
+      showContentTypeBadge && Boolean(feed),
+    );
     const asideSourceIcon = (
       <UnreadIndicator unread={isUnread} count={feedUnreadCount}>
-        {showIcon ? (
-          <img
-            src={apiUrl(`/icons/${feed.iconPath}`)}
-            alt=""
-            width={20}
-            height={20}
-            loading="lazy"
-            decoding="async"
-            {...sourceProps}
-            className={cn(
-              "size-5 shrink-0 rounded-[var(--ui-icon-radius,3px)] object-contain",
-              sourceProps?.className,
-            )}
-            onError={() => setIconError(true)}
-          />
-        ) : (
-          /* FeedIcon 自己不收事件，包一层把点击挂上（尺寸不变，图标仍是 size-5） */
-          <span
-            {...sourceProps}
-            className={cn(
-              "flex size-5 shrink-0 items-center justify-center",
-              sourceProps?.className,
-            )}
-          >
-            <FeedIcon className="size-5 text-muted-foreground/50" />
-          </span>
-        )}
+        <FeedIconBadges
+          feed={feed}
+          placement="entry"
+          size={20}
+          contentType={feed?.type ?? "article"}
+          showViewBadge={showContentTypeBadge}
+          avatarTitle={sourceProps?.title}
+          onAvatarClick={avatarJump}
+          className={sourceProps?.className}
+        />
       </UnreadIndicator>
     );
 
@@ -924,49 +915,41 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
                 /* 原生社媒视图：头像式 favicon（Folo 用 32px 的源图标当作者头像）；
                    未读标记（用户 12-2）用 HeroUI Badge 挂在它左上角 */
                 <UnreadIndicator unread={isUnread} count={feedUnreadCount} className="mt-1">
-                  {showIcon ? (
-                    <img
-                      src={apiUrl(`/icons/${feed.iconPath}`)}
-                      alt=""
-                      width={32}
-                      height={32}
-                      loading="lazy"
-                      decoding="async"
-                      // 52-4：社交视图同样可点（头像 = 源图标）
-                      {...sourceProps}
-                      className={cn(
-                        "size-8 shrink-0 rounded-full object-cover",
-                        sourceProps?.className,
-                      )}
-                      onError={() => setIconError(true)}
-                    />
-                  ) : (
-                    <div
-                      {...sourceProps}
-                      className={cn(
-                        "flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary text-muted-foreground/70",
-                        sourceProps?.className,
-                      )}
-                    >
-                    {/* 源没给图标时，社交条目按平台给字形（Folo 这里显示作者头像） */}
-                    {socialSource?.platform === "x" ? (
-                      <svg
-                        className="size-3.5"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth={2.5}
-                        strokeLinecap="round"
-                      >
-                        <path d="M5 5l14 14M19 5L5 19" />
-                      </svg>
-                    ) : socialSource ? (
-                      <Globe className="size-4" />
-                    ) : (
-                      <FeedIcon className="size-4" />
-                    )}
-                    </div>
-                  )}
+                  <FeedIconBadges
+                    feed={feed}
+                    placement="entry"
+                    size={32}
+                    rounded="circle"
+                    contentType={feed?.type ?? "social"}
+                    showViewBadge={showContentTypeBadge}
+                    avatarTitle={sourceProps?.title}
+                    onAvatarClick={avatarJump}
+                    className={sourceProps?.className}
+                    fallback={
+                      socialSource?.platform === "x" ? (
+                        <span className="flex size-full items-center justify-center rounded-full bg-secondary text-muted-foreground/70">
+                          <svg
+                            className="size-3.5"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth={2.5}
+                            strokeLinecap="round"
+                          >
+                            <path d="M5 5l14 14M19 5L5 19" />
+                          </svg>
+                        </span>
+                      ) : socialSource ? (
+                        <span className="flex size-full items-center justify-center rounded-full bg-secondary text-muted-foreground/70">
+                          <Globe className="size-4" />
+                        </span>
+                      ) : (
+                        <span className="flex size-full items-center justify-center rounded-full bg-secondary text-muted-foreground/70">
+                          <FeedIcon className="size-4" />
+                        </span>
+                      )
+                    }
+                  />
                 </UnreadIndicator>
               )}
 
@@ -1078,7 +1061,7 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
                   (showContentTypeBadge ||
                     (entry.reasons && entry.reasons.length > 0)) && (
                     <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                      {showContentTypeBadge && (
+                      {showContentTypeBadge && !viewBadgeInEntryStack && (
                         <ContentTypeBadge type={feed?.type ?? "social"} />
                       )}
                       <EntryReasonChips reasons={entry.reasons} />
@@ -1431,7 +1414,7 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
             (showContentTypeBadge ||
               (entry.reasons && entry.reasons.length > 0)) && (
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                {showContentTypeBadge && (
+                {showContentTypeBadge && !viewBadgeInEntryStack && (
                   <ContentTypeBadge type={feed?.type ?? "article"} />
                 )}
                 <EntryReasonChips reasons={entry.reasons} />

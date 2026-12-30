@@ -13,7 +13,7 @@ import UIKit
         scrollView.showsVerticalScrollIndicator = true
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.contentInsetAdjustmentBehavior = .never
-        scrollView.topEdgeEffect.style = .automatic
+        scrollView.topEdgeEffect.style = .soft
         scrollView.topEdgeEffect.isHidden = false
         let hostedView = context.coordinator.hostingController.view!
         hostedView.backgroundColor = .clear
@@ -55,6 +55,7 @@ struct VideoDetailSplitDetailPane: View {
     @Environment(\.showsVideoDetailActionCounts) private var showsActionCounts
     @Environment(\.markRelatedVideoNavigation) private var markRelatedVideoNavigation
     @Environment(\.openAppURLAction) private var openAppURL
+    @Environment(\.openSearchKeywordAction) private var openSearchKeyword
     let dependencies: AppDependencies
     let viewModel: VideoDetailViewModel
     @ObservedObject var updateGate: VideoDetailContentUpdateGate
@@ -104,6 +105,7 @@ struct VideoDetailSplitDetailPane: View {
             .environment(\.showsVideoDetailActionCounts, showsActionCounts)
             .environment(\.markRelatedVideoNavigation, markRelatedVideoNavigation)
             .environment(\.openAppURLAction, openAppURL)
+            .environment(\.openSearchKeywordAction, openSearchKeyword)
             .environment(\.videoDetailStandardHorizontalInset, standardHorizontalInset)
             .environment(\.videoCoverAspectRatio, dependencies.libraryStore.videoCoverAspectRatio)
             .environment(\.shouldAllowVideoRouteTap, .init { allowsContentTap })

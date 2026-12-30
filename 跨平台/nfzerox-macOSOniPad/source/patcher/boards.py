@@ -33,15 +33,15 @@ class BoardSpec:
     family: str           # IPSW family key in profiles/releases.json ("a12z", "a12x", "a12_spring2019", "a12_102", "a13")
     iboot_tag: str        # Filename stem for iBSS.<tag>.raw / iBEC.<tag>.raw
     dt_tag: str           # Filename stem for DeviceTree.<tag>.bin
-    gfx_fw: str           # Relative path under extracted IPSW dir, e.g. Firmware/agx/armfw_g11g.im4p
-    sio_fw: str           # Relative path under extracted IPSW dir
+    gfx_fw: str           # Relative path under the IPSW dir of the kernelcache, e.g. Firmware/agx/armfw_g11g.im4p
+    sio_fw: str           # Relative path under the IPSW dir of the kernelcache
     metal_plugin: str     # "AGXMetalA12" or "AGXMetalA13"
     connector: str        # "USB-C" or "Lightning"
     ram_gb: int
-    aop_fw: str = ""      # Optional relative path under extracted IPSW dir
-    isp_fw: str = ""
-    ave_fw: str = ""
-    ane_fw: str = ""
+    aop_fw: str = ""      # Optional relative path under the board's own IPSW dir
+    isp_fw: str = ""      # (same)
+    ave_fw: str = ""      # Optional relative path under the IPSW dir of the kernelcache
+    ane_fw: str = ""      # (same)
 
 
 # Pure hardware facts — zero build numbers, zero CDN URLs, zero versioned folder paths!
@@ -52,14 +52,14 @@ BOARDS: dict[str, BoardSpec] = {
     "j420":  BoardSpec("j420",  "iPad8,11", 'iPad Pro 12.9" (4th gen, Wi-Fi)',        "A12Z", "0x8027", "0x38", "a12z", "j420",    "j420ap",  "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     6, "Firmware/AOP/aopfw-ipad8baop.RELEASE.im4p", "Firmware/isp_bni/adc-petra-j4x.im4p", "Firmware/ave/AppleAVE2FW_H11G.im4p", "Firmware/ane/h11_ane_fw_pontus_release.im4p"),
     "j421":  BoardSpec("j421",  "iPad8,12", 'iPad Pro 12.9" (4th gen, Cellular)',     "A12Z", "0x8027", "0x3A", "a12z", "j420",    "j421ap",  "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     6, "Firmware/AOP/aopfw-ipad8baop.RELEASE.im4p", "Firmware/isp_bni/adc-petra-j4x.im4p", "Firmware/ave/AppleAVE2FW_H11G.im4p", "Firmware/ane/h11_ane_fw_pontus_release.im4p"),
     # --- A12X (T8027, USB-C; pairs with A12Z kernelcache via kernel_from_family) ---
-    "j317":  BoardSpec("j317",  "iPad8,1",  'iPad Pro 11" (1st gen, Wi-Fi)',          "A12X", "0x8027", "0x0C", "a12x", "j317",    "j317ap",  "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     4),
-    "j317x": BoardSpec("j317x", "iPad8,2",  'iPad Pro 11" (1st gen, Wi-Fi, 1TB/6GB)', "A12X", "0x8027", "0x1C", "a12x", "j317x",   "j317xap", "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     6),
-    "j318":  BoardSpec("j318",  "iPad8,3",  'iPad Pro 11" (1st gen, Cellular)',       "A12X", "0x8027", "0x0E", "a12x", "j317",    "j318ap",  "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     4),
-    "j318x": BoardSpec("j318x", "iPad8,4",  'iPad Pro 11" (1st gen, Cellular, 1TB)',   "A12X", "0x8027", "0x1E", "a12x", "j317x",   "j318xap", "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     6),
-    "j320":  BoardSpec("j320",  "iPad8,5",  'iPad Pro 12.9" (3rd gen, Wi-Fi)',        "A12X", "0x8027", "0x08", "a12x", "j320",    "j320ap",  "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     4),
-    "j320x": BoardSpec("j320x", "iPad8,6",  'iPad Pro 12.9" (3rd gen, Wi-Fi, 1TB)',   "A12X", "0x8027", "0x18", "a12x", "j320x",   "j320xap", "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     6),
-    "j321":  BoardSpec("j321",  "iPad8,7",  'iPad Pro 12.9" (3rd gen, Cellular)',     "A12X", "0x8027", "0x0A", "a12x", "j320",    "j321ap",  "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     4),
-    "j321x": BoardSpec("j321x", "iPad8,8",  'iPad Pro 12.9" (3rd gen, Cellular, 1TB)', "A12X", "0x8027", "0x1A", "a12x", "j320x",   "j321xap", "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     6),
+    "j317":  BoardSpec("j317",  "iPad8,1",  'iPad Pro 11" (1st gen, Wi-Fi)',          "A12X", "0x8027", "0x0C", "a12x", "j317",    "j317ap",  "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     4, "Firmware/AOP/aopfw-ipad8aop.RELEASE.im4p", "Firmware/isp_bni/adc-petra-j3x.im4p", "Firmware/ave/AppleAVE2FW_H11G.im4p", "Firmware/ane/h11_ane_fw_pontus_release.im4p"),
+    "j317x": BoardSpec("j317x", "iPad8,2",  'iPad Pro 11" (1st gen, Wi-Fi, 1TB/6GB)', "A12X", "0x8027", "0x1C", "a12x", "j317x",   "j317xap", "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     6, "Firmware/AOP/aopfw-ipad8aop.RELEASE.im4p", "Firmware/isp_bni/adc-petra-j3x.im4p", "Firmware/ave/AppleAVE2FW_H11G.im4p", "Firmware/ane/h11_ane_fw_pontus_release.im4p"),
+    "j318":  BoardSpec("j318",  "iPad8,3",  'iPad Pro 11" (1st gen, Cellular)',       "A12X", "0x8027", "0x0E", "a12x", "j317",    "j318ap",  "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     4, "Firmware/AOP/aopfw-ipad8aop.RELEASE.im4p", "Firmware/isp_bni/adc-petra-j3x.im4p", "Firmware/ave/AppleAVE2FW_H11G.im4p", "Firmware/ane/h11_ane_fw_pontus_release.im4p"),
+    "j318x": BoardSpec("j318x", "iPad8,4",  'iPad Pro 11" (1st gen, Cellular, 1TB)',   "A12X", "0x8027", "0x1E", "a12x", "j317x",   "j318xap", "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     6, "Firmware/AOP/aopfw-ipad8aop.RELEASE.im4p", "Firmware/isp_bni/adc-petra-j3x.im4p", "Firmware/ave/AppleAVE2FW_H11G.im4p", "Firmware/ane/h11_ane_fw_pontus_release.im4p"),
+    "j320":  BoardSpec("j320",  "iPad8,5",  'iPad Pro 12.9" (3rd gen, Wi-Fi)',        "A12X", "0x8027", "0x08", "a12x", "j320",    "j320ap",  "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     4, "Firmware/AOP/aopfw-ipad8aop.RELEASE.im4p", "Firmware/isp_bni/adc-petra-j3x.im4p", "Firmware/ave/AppleAVE2FW_H11G.im4p", "Firmware/ane/h11_ane_fw_pontus_release.im4p"),
+    "j320x": BoardSpec("j320x", "iPad8,6",  'iPad Pro 12.9" (3rd gen, Wi-Fi, 1TB)',   "A12X", "0x8027", "0x18", "a12x", "j320x",   "j320xap", "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     6, "Firmware/AOP/aopfw-ipad8aop.RELEASE.im4p", "Firmware/isp_bni/adc-petra-j3x.im4p", "Firmware/ave/AppleAVE2FW_H11G.im4p", "Firmware/ane/h11_ane_fw_pontus_release.im4p"),
+    "j321":  BoardSpec("j321",  "iPad8,7",  'iPad Pro 12.9" (3rd gen, Cellular)',     "A12X", "0x8027", "0x0A", "a12x", "j320",    "j321ap",  "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     4, "Firmware/AOP/aopfw-ipad8aop.RELEASE.im4p", "Firmware/isp_bni/adc-petra-j3x.im4p", "Firmware/ave/AppleAVE2FW_H11G.im4p", "Firmware/ane/h11_ane_fw_pontus_release.im4p"),
+    "j321x": BoardSpec("j321x", "iPad8,8",  'iPad Pro 12.9" (3rd gen, Cellular, 1TB)', "A12X", "0x8027", "0x1A", "a12x", "j320x",   "j321xap", "Firmware/agx/armfw_g11g.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "USB-C",     6, "Firmware/AOP/aopfw-ipad8aop.RELEASE.im4p", "Firmware/isp_bni/adc-petra-j3x.im4p", "Firmware/ave/AppleAVE2FW_H11G.im4p", "Firmware/ane/h11_ane_fw_pontus_release.im4p"),
     # --- A12 (T8020, Lightning) ---
     "j210":  BoardSpec("j210",  "iPad11,1", "iPad mini (5th gen, Wi-Fi)",             "A12",  "0x8020", "0x14", "a12_spring2019", "j210",    "j210ap",  "Firmware/agx/armfw_g11p.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "Lightning", 3),
     "j211":  BoardSpec("j211",  "iPad11,2", "iPad mini (5th gen, Cellular)",          "A12",  "0x8020", "0x16", "a12_spring2019", "j210",    "j211ap",  "Firmware/agx/armfw_g11p.im4p", "Firmware/SmartIOFirmware_ASCv2.im4p", "AGXMetalA12", "Lightning", 3),
@@ -101,10 +101,21 @@ def _find_extracted_subdir(parent: Path, build: str) -> Path:
     return parent / f"{build}__extracted"
 
 
-def _resolve_kernel_path(fw: Path, profile: dict[str, Any], family: str) -> Path:
+def _kernel_family(profile: dict[str, Any], family: str) -> str:
+    """Family whose IPSW supplies the kernelcache (A12X boots the A12Z one: `kernel_from_family`)."""
+    return profile["families"][family].get("kernel_from_family", family)
+
+
+def _family_manifest_dir(fw: Path, profile: dict[str, Any], family: str) -> Path:
+    """Extracted firmware directory of a family's own IPSW."""
     fam_cfg = profile["families"][family]
-    if "kernel_from_family" in fam_cfg:
-        return _resolve_kernel_path(fw, profile, fam_cfg["kernel_from_family"])
+    build = _family_build(fam_cfg, family)
+    return _find_extracted_subdir(fw / fam_cfg["fw_subdir"].format(build=build), build)
+
+
+def _resolve_kernel_path(fw: Path, profile: dict[str, Any], family: str) -> Path:
+    family = _kernel_family(profile, family)
+    fam_cfg = profile["families"][family]
     build = _family_build(fam_cfg, family)
     candidates = fam_cfg.get("kernel_candidates", [])
     for pat in candidates:
@@ -122,6 +133,16 @@ def get_board(board: str) -> BoardSpec:
     if key not in BOARDS:
         raise KeyError(f"Unknown board '{board}'. Supported: {', '.join(sorted(BOARDS))}")
     return BOARDS[key]
+
+
+def ramdisk_bootargs(spec: BoardSpec) -> str:
+    """Board-specific boot-args added to the installer ramdisk ("" = none).
+
+    A12X: the exploit re-enters SecureROM, which initializes the USB-C port controller (ACE) a second
+    time; from then on it no longer reports the cable, and the kernel keeps USB off. Force USB 2.0
+    device mode instead of waiting for it (first argument: device controller, second: host off).
+    """
+    return "force-usb2-device=1 force-usb-device=1" if spec.soc == "A12X" else ""
 
 
 def _parse_hex_id(val: int | str) -> int:
@@ -194,26 +215,40 @@ def detect_connected_board() -> tuple[BoardSpec, str] | None:
 
 
 def resolve_paths(spec: BoardSpec, scratch_dir: Path, profile_name: str | None = None) -> dict[str, Path]:
+    """Resolve every firmware input of a board.
+
+    `manifest_dir` is the board's own IPSW and `kernel_manifest_dir` the one of the kernelcache. They
+    differ for A12X, which boots the A12Z kernelcache of a newer release. The GFX, SIO, AVE and ANE
+    firmware belongs to the drivers in that kernelcache, so it comes from `kernel_manifest_dir`
+    (same T8027 silicon). AOP and ISP firmware is specific to the board's sensors and cameras.
+    `kext_donor`, only present for such a board, is the kernelcache of its own release. It has the
+    drivers that the newer one lacks.
+    """
     _pname, profile = load_release_profile(profile_name)
     fam_cfg = profile["families"][spec.family]
     build = _family_build(fam_cfg, spec.family)
     fw = scratch_dir / "fw"
     dec = fw / "dec" / fam_cfg["dec_subdir"].format(build=build)
-    fw_parent = fw / fam_cfg["fw_subdir"].format(build=build)
-    manifest_dir = _find_extracted_subdir(fw_parent, build)
-    return {
+    manifest_dir = _family_manifest_dir(fw, profile, spec.family)
+    kernel_dir = _family_manifest_dir(fw, profile, _kernel_family(profile, spec.family))
+    paths = {
         "ibss": dec / f"iBSS.{spec.iboot_tag}.raw",
         "ibec": dec / f"iBEC.{spec.iboot_tag}.raw",
         "dtree": dec / f"DeviceTree.{spec.dt_tag}.bin",
         "kernel": _resolve_kernel_path(fw, profile, spec.family),
-        "gfx_fw": manifest_dir / spec.gfx_fw,
-        "sio_fw": manifest_dir / spec.sio_fw,
+        "gfx_fw": kernel_dir / spec.gfx_fw,
+        "sio_fw": kernel_dir / spec.sio_fw,
         "aop_fw": (manifest_dir / spec.aop_fw) if spec.aop_fw else Path(""),
         "isp_fw": (manifest_dir / spec.isp_fw) if spec.isp_fw else Path(""),
-        "ave_fw": (manifest_dir / spec.ave_fw) if spec.ave_fw else Path(""),
-        "ane_fw": (manifest_dir / spec.ane_fw) if spec.ane_fw else Path(""),
+        "ave_fw": (kernel_dir / spec.ave_fw) if spec.ave_fw else Path(""),
+        "ane_fw": (kernel_dir / spec.ane_fw) if spec.ane_fw else Path(""),
         "manifest_dir": manifest_dir,
+        "kernel_manifest_dir": kernel_dir,
     }
+    if "kernel_from_family" in fam_cfg:
+        name = "kernelcache.release.*.decompressed"
+        paths["kext_donor"] = next(iter(sorted(dec.glob(name))), dec / name)
+    return paths
 
 
 def get_family_release(spec: BoardSpec, profile_name: str | None = None) -> dict[str, Any]:
@@ -238,9 +273,9 @@ if __name__ == "__main__":
             kfam = fc.get("kernel_from_family", s.family)
             kb = prof["families"][kfam]["build"]
             print(f"{k:6s} {s.soc:4s} {s.product:8s} {s.chip_id}/{s.board_id} {s.connector:9s} {s.ram_gb}GB  boot={fc['build']} kern={kb}  {s.name}")
-    elif len(sys.argv) == 2 and sys.argv[1] == "--a12z":
+    elif len(sys.argv) == 2 and sys.argv[1] in ("--a12z", "--a12x"):
         for k, s in BOARDS.items():
-            if s.soc == "A12Z":
+            if s.soc == sys.argv[1][2:].upper():
                 print(f"{k:6s} {s.product:8s} CPID={s.chip_id} BDID={s.board_id} iboot={s.iboot_tag:4s} dt={s.dt_tag:6s} {s.ram_gb}GB  {s.name}")
     elif len(sys.argv) == 2 and sys.argv[1] == "--detect":
         res = detect_connected_board()
@@ -264,6 +299,6 @@ if __name__ == "__main__":
         print(json.dumps({**spec.__dict__, "release": rel, **paths}, indent=2))
     else:
         raise SystemExit(
-            "Usage: python -m patcher.boards --list | --a12z | --detect | --detect-board | "
+            "Usage: python -m patcher.boards --list | --a12z | --a12x | --detect | --detect-board | "
             "--from-ids <CPID> <BDID> | --from-product <PRODUCT> | <board> <scratch_dir>"
         )

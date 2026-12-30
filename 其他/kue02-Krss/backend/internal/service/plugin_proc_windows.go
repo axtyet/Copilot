@@ -37,7 +37,8 @@ func defaultMemoryWatchdog() (int64, time.Duration) { return 0, 0 }
 func applyChildProcAttr(cmd *exec.Cmd) {}
 
 // buildPluginCommand 组装插件启动命令（Windows）：直起插件二进制，Job 在 attachPluginJob 挂接。
-func (h *PluginHost) buildPluginCommand(p *externalPluginProcess, entry string) (*exec.Cmd, error) {
+// remoteAccess 参数预留（Windows 沙箱 / rlimit 策略不变，见 plugin_wrap_windows.go）。
+func (h *PluginHost) buildPluginCommand(p *externalPluginProcess, entry string, remoteAccess bool) (*exec.Cmd, error) {
 	return exec.Command(entry), nil
 }
 

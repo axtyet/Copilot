@@ -39,8 +39,10 @@ export interface AISettings {
   summaryLanguage: string;
   /** 旧的单值翻译通道（兼容用，始终等于 translateChannels 的第一个） */
   translateChannel: string;
-  /** 免费翻译通道轮询列表（顺序即轮询顺序）；空 = 不走免费通道，翻译直接用模型 */
+  /** 翻译通道轮询列表（内置免 key 通道 + 插件翻译通道，顺序即轮询顺序）；空 = 不走通道，翻译直接用模型 */
   translateChannels: string[];
+  /** 译文展示方式（issue #31）：translated=仅译文（默认）| bilingual=双语对照（一段原文一段译文） */
+  translationDisplayMode?: "translated" | "bilingual";
   /** 免费通道失败时是否自动切回模型（默认开） */
   fallbackToModel: boolean;
   /** AI 调用是否走代理（遵循「网络」里配置的代理）；开=走代理，关=直连，默认关闭 */

@@ -17,12 +17,15 @@
 
 namespace atrium {
 
+class SnapshotRows;
+
 struct WindowPicture {
     IconImage image;  // the window, with kPicturePad transparent px around it
     IconImage shadow; // its shadow at half the size, kShadowPad of the picture's px around it
     int width = 0, height = 0; // the window's part of `image`, px
     float corner = 0; // its corner radius, px
     bool ok = false;
+    std::shared_ptr<const SnapshotRows> rows; // replaces image only for parked Stage Manager pictures
 };
 
 constexpr int kPicturePad = 2;

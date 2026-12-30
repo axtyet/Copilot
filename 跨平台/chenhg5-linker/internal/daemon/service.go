@@ -1091,7 +1091,11 @@ func (s *Service) buildOnce(p *profile.Profile) (*profile.Resolved, *compile.Res
 		// Nor mieru lines.
 		NoMieru: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureMieru),
 		// An older Helper refuses no_drop on the refusals of IPv6 off.
-		NoRejectNoDrop: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureRejectNoDrop)})
+		NoRejectNoDrop: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureRejectNoDrop),
+		// Nor a second test URL for automatic groups.
+		NoURLFallback: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureURLFallback),
+		// Nor the marks of router mode.
+		NoRedirectMarks: !s.mobile() && s.wantRemote(p) && !s.helperHas(core.FeatureRedirectMarks)})
 	if err != nil {
 		s.buildRefused = true
 		return nil, nil, nil, errorf(api.CodeInvalid, "", "compile: %v", err)

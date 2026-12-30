@@ -40,13 +40,15 @@ struct LANHTTP: Sendable {
 
     let handle: @Sendable (Request) async -> Response
     static let maxBody = 8192
-    static let securityHeaders = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n"
+    // img-src 允许 'self'：封面与漫画页图片来自同源受控接口，不出站；blob/data 供既有对象 URL 流程。
+    static let securityHeaders = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n"
 
     static func validate(method: String, path: String, headers: [String: String], authority: String) -> Response? {
         guard headers["host"] == authority, headers["transfer-encoding"] == nil else {
             return .problem(403, "请使用手机上显示的地址。")
         }
-        if method == "GET", ["/", "/reader.css", "/reader.js"].contains(path) || path.hasPrefix("/api/v1/cover/") { return nil }
+        if method == "GET", ["/", "/reader.css", "/reader.js"].contains(path)
+            || path.hasPrefix("/api/v1/cover/") || path.hasPrefix("/api/v1/comic/page/") { return nil }
         guard method == "POST", path.hasPrefix("/api/") else { return .problem(404, "页面不存在。") }
         guard headers["origin"] == "http://" + authority,
               headers["content-type"]?.lowercased().split(separator: ";").first == "application/json",

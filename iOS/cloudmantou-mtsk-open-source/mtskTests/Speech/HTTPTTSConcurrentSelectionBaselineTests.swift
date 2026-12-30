@@ -143,7 +143,7 @@ struct HTTPTTSConcurrentSelectionBaselineTests {
     }
 
     private func makeProvider(profile: TTSProviderProfile, env: TestEnvironment) -> HTTPTTSProvider {
-        HTTPTTSProvider(profile: profile, secureStore: env.store, cookieManager: env.cookieManager)
+        HTTPTTSProvider(profile: profile, secureStore: env.store, cookieManager: env.cookieManager, environment: .current)
     }
 
     private func waitUntil(

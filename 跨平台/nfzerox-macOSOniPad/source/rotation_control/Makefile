@@ -21,7 +21,8 @@ $(STAMP): RotationLockHost.swift RotationLockControl.swift ControlVisibilityFix.
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources" "$(APPEX)/Contents/MacOS" "$(APPEX)/Contents/Resources"
 	cp HostInfo.plist "$(APP)/Contents/Info.plist"
 	cp ControlInfo.plist "$(APPEX)/Contents/Info.plist"
-	xcrun actool "$(CURDIR)/AppIcon.icon" \
+	python3 ../tools/icon_compat.py AppIcon.icon "$(BUILD)/AppIcon.icon"
+	xcrun actool "$(CURDIR)/$(BUILD)/AppIcon.icon" \
 		--compile "$(CURDIR)/$(APP)/Contents/Resources" \
 		--output-format human-readable-text --warnings --errors \
 		--output-partial-info-plist "$(CURDIR)/$(BUILD)/.icon_partial.plist" \

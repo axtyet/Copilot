@@ -441,6 +441,40 @@ final class XBSParagraphReviewTests: XCTestCase {
         XCTAssertEqual(marks.map(\.count), [8, nil, 1200])
     }
 
+    func testParagraphPrefetchOnlyVisibleAndNextChapter() {
+        // 连续阅读到第 10 章：只查可见章与下一章，不预查上一章和打开时的首章。
+        XCTAssertEqual(
+            ReaderParagraphPrefetchPolicy.targetChapterIndexes(
+                visibleIndex: 10, currentIndex: 4, candidateIndexes: [3, 4, 5, 9, 10, 11]),
+            [10, 11])
+        // 下一可读章跳过卷下标。
+        XCTAssertEqual(
+            ReaderParagraphPrefetchPolicy.targetChapterIndexes(
+                visibleIndex: 10, currentIndex: 10, candidateIndexes: [9, 10, 12]),
+            [10, 12])
+        // 目录跳章后可见状态还没更新：以当前章为准。
+        XCTAssertEqual(
+            ReaderParagraphPrefetchPolicy.targetChapterIndexes(
+                visibleIndex: 10, currentIndex: 20, candidateIndexes: [19, 20, 21]),
+            [20, 21])
+        // 最后一章只有可见章。
+        XCTAssertEqual(
+            ReaderParagraphPrefetchPolicy.targetChapterIndexes(
+                visibleIndex: 21, currentIndex: 4, candidateIndexes: [20, 21]),
+            [21])
+    }
+
+    func testParagraphCacheKeepsRecentEightChapters() {
+        let order = (1...8).map { "ch-\($0)" }
+        let updated = ReaderParagraphPrefetchPolicy.updatedOrder(
+            order, touching: ["ch-9", "ch-10"], keeping: ["ch-9", "ch-10"])
+        XCTAssertEqual(updated, ["ch-3", "ch-4", "ch-5", "ch-6", "ch-7", "ch-8", "ch-9", "ch-10"])
+        // 翻回旧章刷新其最近使用顺序，不被淘汰。
+        let revisited = ReaderParagraphPrefetchPolicy.updatedOrder(
+            updated, touching: ["ch-3", "ch-4"], keeping: ["ch-3", "ch-4"])
+        XCTAssertEqual(revisited, ["ch-5", "ch-6", "ch-7", "ch-8", "ch-9", "ch-10", "ch-3", "ch-4"])
+    }
+
     func testCommentBubbleCapsAt99Plus() {
         let big = ReaderInlineMedia.attachments(in: "<comment count=\"108891\" onpress=\"x\">").first
         XCTAssertEqual(big?.commentCount, "99+")

@@ -261,7 +261,7 @@ struct HTTPTTSVoiceSelectionTests {
             voicePackConfig: dynamicConfig
         )
         #expect(dynamicConfig.supportsVoiceSelection)
-        let dynamicProvider = HTTPTTSProvider(profile: dynamicProfile, secureStore: credentials)
+        let dynamicProvider = HTTPTTSProvider(profile: dynamicProfile, secureStore: credentials, environment: .current)
         #expect(dynamicProvider.capabilities.supportsVoiceList)
         let dynamicVoices = try await dynamicProvider.voices()
         #expect(dynamicVoices.map(\.id) == ["voiceA", "voiceB"])
@@ -286,7 +286,7 @@ struct HTTPTTSVoiceSelectionTests {
         // A fixed rule that only declares availableVoices gets no picker:
         // selecting a voice would not change synthesis output.
         #expect(!fixedConfig.supportsVoiceSelection)
-        let fixedProvider = HTTPTTSProvider(profile: fixedProfile, secureStore: credentials)
+        let fixedProvider = HTTPTTSProvider(profile: fixedProfile, secureStore: credentials, environment: .current)
         #expect(!fixedProvider.capabilities.supportsVoiceList)
         let fixedVoices = try await fixedProvider.voices()
         #expect(fixedVoices.count == 1)
@@ -332,7 +332,8 @@ struct HTTPTTSVoiceSelectionTests {
         let templateProvider = HTTPTTSProvider(
             profile: templateProfile,
             secureStore: credentials,
-            urlSession: session
+            urlSession: session,
+            environment: .current
         )
         _ = try await templateProvider.synthesize(
             TTSSynthesisRequest(text: "你好", voice: "voiceA", speed: 1.0, format: .wav, sampleRate: 8000)
@@ -364,7 +365,8 @@ struct HTTPTTSVoiceSelectionTests {
         let scriptProvider = HTTPTTSProvider(
             profile: scriptProfile,
             secureStore: credentials,
-            urlSession: session
+            urlSession: session,
+            environment: .current
         )
         _ = try await scriptProvider.synthesize(
             TTSSynthesisRequest(text: "你好", voice: "voiceA", speed: 1.0, format: .wav, sampleRate: 8000)
@@ -452,7 +454,7 @@ struct HTTPTTSVoiceSelectionTests {
             voice: "voiceA",
             voicePackConfig: globalThisConfig
         )
-        let globalThisProvider = HTTPTTSProvider(profile: globalThisProfile, secureStore: credentials)
+        let globalThisProvider = HTTPTTSProvider(profile: globalThisProfile, secureStore: credentials, environment: .current)
         #expect(globalThisProvider.capabilities.supportsVoiceList)
         #expect(try await globalThisProvider.voices().map(\.id) == ["voiceA", "voiceB"])
 
@@ -487,7 +489,7 @@ struct HTTPTTSVoiceSelectionTests {
             voice: "voiceA",
             voicePackConfig: plainObjectConfig
         )
-        let plainObjectProvider = HTTPTTSProvider(profile: plainObjectProfile, secureStore: credentials)
+        let plainObjectProvider = HTTPTTSProvider(profile: plainObjectProfile, secureStore: credentials, environment: .current)
         #expect(!plainObjectProvider.capabilities.supportsVoiceList)
         let fixedVoices = try await plainObjectProvider.voices()
         #expect(fixedVoices.count == 1)
@@ -548,7 +550,7 @@ struct HTTPTTSVoiceSelectionTests {
             synthesisOptions: TTSSynthesisOptions(speed: 1.0, format: .wav, sampleRate: 8000),
             voicePackConfig: TTSVoicePackConfig(origin: .legadoHTTPTTS, httpRule: indirectRule, availableVoices: voices)
         )
-        let indirectProvider = HTTPTTSProvider(profile: indirectProfile, secureStore: credentials, urlSession: session)
+        let indirectProvider = HTTPTTSProvider(profile: indirectProfile, secureStore: credentials, urlSession: session, environment: .current)
         #expect(indirectProvider.capabilities.supportsVoiceList)
         for voice in ["voiceA", "voiceB"] {
             _ = try await indirectProvider.synthesize(
@@ -566,7 +568,7 @@ struct HTTPTTSVoiceSelectionTests {
             synthesisOptions: TTSSynthesisOptions(speed: 1.0, format: .wav, sampleRate: 8000),
             voicePackConfig: TTSVoicePackConfig(origin: .legadoHTTPTTS, httpRule: fixedRule, availableVoices: voices)
         )
-        let fixedProvider = HTTPTTSProvider(profile: fixedProfile, secureStore: credentials, urlSession: session)
+        let fixedProvider = HTTPTTSProvider(profile: fixedProfile, secureStore: credentials, urlSession: session, environment: .current)
         #expect(!fixedProvider.capabilities.supportsVoiceList)
         for voice in ["voiceA", "voiceB"] {
             _ = try await fixedProvider.synthesize(
@@ -606,7 +608,7 @@ struct HTTPTTSVoiceSelectionTests {
             synthesisOptions: TTSSynthesisOptions(speed: 1.0, format: .wav, sampleRate: 8000),
             voicePackConfig: TTSVoicePackConfig(origin: .legadoHTTPTTS, httpRule: calledRule, availableVoices: voices)
         )
-        let calledProvider = HTTPTTSProvider(profile: calledProfile, secureStore: credentials, urlSession: session)
+        let calledProvider = HTTPTTSProvider(profile: calledProfile, secureStore: credentials, urlSession: session, environment: .current)
         #expect(calledProvider.capabilities.supportsVoiceList)
         for voice in ["voiceA", "voiceB"] {
             _ = try await calledProvider.synthesize(
@@ -625,7 +627,7 @@ struct HTTPTTSVoiceSelectionTests {
             synthesisOptions: TTSSynthesisOptions(speed: 1.0, format: .wav, sampleRate: 8000),
             voicePackConfig: TTSVoicePackConfig(origin: .legadoHTTPTTS, httpRule: uncalledRule, availableVoices: voices)
         )
-        let uncalledProvider = HTTPTTSProvider(profile: uncalledProfile, secureStore: credentials, urlSession: session)
+        let uncalledProvider = HTTPTTSProvider(profile: uncalledProfile, secureStore: credentials, urlSession: session, environment: .current)
         #expect(!uncalledProvider.capabilities.supportsVoiceList)
         for voice in ["voiceA", "voiceB"] {
             _ = try await uncalledProvider.synthesize(

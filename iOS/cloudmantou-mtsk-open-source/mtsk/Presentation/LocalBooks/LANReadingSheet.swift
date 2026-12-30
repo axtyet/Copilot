@@ -43,7 +43,6 @@ struct LANReadingSheet: View {
 
     var body: some View {
         content
-            .tint(XiangseStyle.accent)
             .navigationTitle("局域网阅读")
             .navigationBarTitleDisplayMode(.inline)
             .hidesNavigationBarCompat(false)
@@ -286,7 +285,7 @@ struct LANReadingSheet: View {
         } header: {
             Text("共享内容").foregroundStyle(InkPaper.secondaryText)
         } footer: {
-            Text("勾选要共享的书架，只共享其中支持网页阅读的本地 TXT、文字重排 EPUB 与在线文字小说；固定版式、漫画与 PDF 暂不开放。书架跟随手机端分组设置；首次打开默认全选，修改后会记住你的选择。运行中修改时，请让其他设备刷新页面。")
+            Text("勾选要共享的书架，只共享其中支持网页阅读的本地 TXT、文字重排 EPUB、本地漫画与在线文字/漫画书；固定版式 EPUB、PDF、听书与视频暂不开放。书架跟随手机端分组设置；首次打开默认全选，修改后会记住你的选择。运行中修改时，请让其他设备刷新页面。")
                 .foregroundStyle(InkPaper.secondaryText)
         }
     }

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	tun "github.com/sagernet/sing-tun"
@@ -16,9 +17,19 @@ import (
 	"github.com/chenhg5/linker/internal/core"
 )
 
-type fakeFinder struct{ ifaces []control.Interface }
+type fakeFinder struct {
+	ifaces  []control.Interface
+	updates int
+	onRead  func(*fakeFinder) // what reading the interfaces again finds
+}
 
-func (f *fakeFinder) Update() error                   { return nil }
+func (f *fakeFinder) Update() error {
+	f.updates++
+	if f.onRead != nil {
+		f.onRead(f)
+	}
+	return nil
+}
 func (f *fakeFinder) Interfaces() []control.Interface { return f.ifaces }
 func (f *fakeFinder) ByName(name string) (*control.Interface, error) {
 	for i := range f.ifaces {
@@ -153,6 +164,41 @@ func TestBindTargetFollowsRoutes(t *testing.T) {
 	}
 	if n.AutoDetectInterfaceFunc() == nil {
 		t.Error("no binder")
+	}
+}
+
+// TestMissingInterfaceIsNotLookedForOnEveryDial: when the system names an
+// interface that cannot be found, the interfaces are read again once per
+// routeTTL, not on every dial and not once per address; an interface that
+// is there after that is used.
+func TestMissingInterfaceIsNotLookedForOnEveryDial(t *testing.T) {
+	nm := vpnLaptop()
+	n := &routeNetwork{NetworkManager: nm, lookup: func(netip.Addr) (int, error) { return 99, nil }}
+	for _, addr := range []string{"10.18.0.1:80", "10.18.0.1:81", "10.18.0.2:80", "10.18.0.3:80"} {
+		if name, _, err := n.bindTarget("tcp", addr); err != nil || name != "en0" {
+			t.Fatalf("%s: bound to %q (%v), want en0", addr, name, err)
+		}
+	}
+	if nm.finder.updates != 1 {
+		t.Errorf("read the interfaces %d times for one missing interface, want 1", nm.finder.updates)
+	}
+
+	// The VPN's interface is there when routeTTL is over.
+	nm.finder.onRead = func(f *fakeFinder) { f.ifaces = append(f.ifaces, iface(99, "utun11", "10.9.0.2/24")) }
+	n.missing[99] = time.Now().Add(-time.Second)
+	if name, _, _ := n.bindTarget("tcp", "10.18.0.1:80"); name != "utun11" {
+		t.Errorf("after routeTTL: bound to %q, want utun11", name)
+	}
+	if len(n.missing) != 0 {
+		t.Errorf("still remembered as missing: %v", n.missing)
+	}
+
+	// One that just came up is found by the first dial.
+	fresh := vpnLaptop()
+	fresh.finder.onRead = nm.finder.onRead
+	n = &routeNetwork{NetworkManager: fresh, lookup: n.lookup}
+	if name, _, _ := n.bindTarget("tcp", "10.18.0.1:80"); name != "utun11" {
+		t.Errorf("an interface that just came up: bound to %q, want utun11", name)
 	}
 }
 

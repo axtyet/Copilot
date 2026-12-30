@@ -219,7 +219,9 @@ public sealed partial class MainWindow : Window, IDisposable
         BuildTintSwatches();
         InitPins();
         InitSources();
-        InitHero();
+        // A deep link can open straight on a page that does not use the bar specimen.
+        int page = startPage >= 0 ? startPage : App.PageFromArgs(Environment.GetCommandLineArgs()) ?? 0;
+        InitHero(page);
         PhotoChanged += () =>
         {
             if (!_windowLoaded) return;
@@ -235,8 +237,6 @@ public sealed partial class MainWindow : Window, IDisposable
         var v = typeof(MainWindow).Assembly.GetName().Version;
         MainAbout.VersionLabel.Text = Loc.F("Version {0}", v?.ToString(3) ?? "1.0.0");
         ShowStatus(false);
-        // `--page widgets` (the widgets' menu): open on that page.
-        int page = startPage >= 0 ? startPage : App.PageFromArgs(Environment.GetCommandLineArgs()) ?? 0;
         SelectWidget(WidgetTarget.FromArgs(Environment.GetCommandLineArgs()));
         SelectPage(page);
         // Publish the handle only once the page message handler and navigation are ready.

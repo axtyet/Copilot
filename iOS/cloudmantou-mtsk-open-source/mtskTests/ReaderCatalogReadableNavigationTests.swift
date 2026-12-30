@@ -259,6 +259,97 @@ final class ReaderCatalogReadableNavigationTests: XCTestCase {
         XCTAssertTrue(movedAfterSync)
         XCTAssertEqual(store.currentChapter.id, allChapters[18].id)
     }
+
+    @MainActor
+    func testCatalogReconciliationRetainsPrefetchedSlotsWhenBookURLChanges() async {
+        let bookURL = "https://example.com/book/123"
+        let initialChapters = [
+            ChapterItem(sourceID: "src-1", title: "第1章", url: "https://example.com/ch/0", detailUrl: bookURL, bookUrl: nil, index: 0),
+            ChapterItem(sourceID: "src-1", title: "第2章", url: "https://example.com/ch/1", detailUrl: bookURL, bookUrl: nil, index: 1)
+        ]
+        let refreshedChapters = [
+            ChapterItem(sourceID: "src-1", title: "第1章", url: "https://example.com/ch/0", detailUrl: bookURL, bookUrl: bookURL, index: 0),
+            ChapterItem(sourceID: "src-1", title: "第2章", url: "https://example.com/ch/1", detailUrl: bookURL, bookUrl: bookURL, index: 1)
+        ]
+        let runner = CatalogNavTestRunner(chapters: refreshedChapters)
+        let sourceRepo = CatalogNavSourceRepo(alias: "src-1")
+        let cacheRepo = CatalogNavCacheRepo()
+        let progressRepo = CatalogNavProgressRepo()
+        let extraRepo = CatalogNavExtraRepo()
+
+        let syncFinished = expectation(description: "catalog sync finished")
+        actor SyncGate {
+            private var buffered: [ChapterItem]?
+            private var continuation: CheckedContinuation<[ChapterItem], Never>?
+            func wait() async -> [ChapterItem] {
+                if let buffered {
+                    self.buffered = nil
+                    return buffered
+                }
+                return await withCheckedContinuation { cont in continuation = cont }
+            }
+            func release(_ chapters: [ChapterItem]) {
+                if let continuation {
+                    self.continuation = nil
+                    continuation.resume(returning: chapters)
+                } else {
+                    buffered = chapters
+                }
+            }
+        }
+        let gate = SyncGate()
+        let store = ReaderStore(
+            bookID: bookID,
+            bookTitle: "测试书",
+            bookAuthor: "作者",
+            sourceType: "text",
+            chapter: initialChapters[0],
+            chapters: initialChapters,
+            chapterListLoader: { _, _ in
+                let result = await gate.wait()
+                syncFinished.fulfill()
+                return result
+            },
+            initialCatalogNeedsRefresh: true,
+            searchBooksUseCase: SearchBooksUseCase(
+                environment: .current,
+                sourceRepository: sourceRepo,
+                runner: runner,
+                deduplicator: SearchResultDeduplicator()
+            ),
+            fetchBookDetailUseCase: FetchBookDetailUseCase(sourceRepository: sourceRepo, runner: runner),
+            fetchChapterListUseCase: FetchChapterListUseCase(sourceRepository: sourceRepo, cacheRepository: cacheRepo, runner: runner),
+            fetchChapterContentUseCase: FetchChapterContentUseCase(
+                environment: .current,
+                sourceRepository: sourceRepo,
+                cacheRepository: cacheRepo,
+                runner: runner,
+                contentCleaner: ContentCleaner()
+            ),
+            saveReadingProgressUseCase: SaveReadingProgressUseCase(progressRepository: progressRepo, coverStore: CoverStore()),
+            progressRepository: progressRepo,
+            bookExtraRepository: extraRepo,
+            restoreSavedProgress: false,
+            commitPreparedSourceSwitchUseCase: CatalogNavCommitSpy()
+        )
+
+        await store.load()
+        for _ in 0..<100 where store.contentForChapter(at: 1) == nil {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNotNil(store.contentForChapter(at: 1))
+        let prefetchCallsBeforeSync = await runner.contentCalls(for: initialChapters[1].url)
+        XCTAssertEqual(prefetchCallsBeforeSync, 1)
+
+        await gate.release(refreshedChapters)
+        await fulfillment(of: [syncFinished], timeout: 3.0)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+
+        XCTAssertEqual(store.currentChapter.bookUrl, bookURL)
+        XCTAssertNotNil(store.contentForChapter(at: 1))
+        let prefetchCallsAfterSync = await runner.contentCalls(for: refreshedChapters[1].url)
+        XCTAssertEqual(prefetchCallsAfterSync, 1)
+    }
 }
 
 private actor CatalogNavProgressRepo: ProgressRepositoryProtocol {

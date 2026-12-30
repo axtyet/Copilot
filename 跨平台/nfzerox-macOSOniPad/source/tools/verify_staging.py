@@ -21,6 +21,7 @@ import os
 import plistlib
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -125,10 +126,16 @@ def verify_stage_account() -> None:
             assert (d / ".localized").is_file(), f"Missing {sub}/.localized"
             assert stat.S_IMODE(d.stat().st_mode) == want_mode, f"Wrong mode on {sub}"
         assert stat.S_IMODE((home / "Public/Drop Box").stat().st_mode) == 0o733
+        assert stat.S_IMODE(home.stat().st_mode) == 0o750
+        assert stat.S_IMODE((home / "Library/Preferences").stat().st_mode) == 0o700
+        assert guid == f"FFFFEEEE-DDDD-CCCC-BBBB-AAAA{uid:08X}", (
+            "The iPadOS kernel ignores ACL entries for an account with another UUID"
+        )
 
         # 5. Verify SetupAssistant & MiniBuddy skip + SoftwareUpdate baseline version tracking
         sa = plistlib.loads((home / "Library/Preferences/com.apple.SetupAssistant.plist").read_bytes())
         assert sa["MiniBuddyLaunchReason"] == 0 and sa["GPOnboardingHasShown"] is True
+        assert (home / ".skipbuddy").is_file()
         assert sa["selectedFDEEscrowType"] == "DeclinedFDE"
         ulw = plistlib.loads((home / "Library/Preferences/com.apple.loginwindow.plist").read_bytes())
         assert ulw["MiniBuddyLaunch"] is False and ulw["oneTimeSSMigrationComplete"] is True
@@ -146,6 +153,12 @@ def verify_stage_account() -> None:
             assert not udis.get("com.apple.SoftwareUpdateNotificationManager"), (
                 "SoftwareUpdateNotificationManager should remain enabled now that SUOSUBootVersion is pre-seeded"
             )
+
+        # Power Nap would turn the display on every 16 minutes; automatic sleep must stay on
+        pm = plistlib.loads((root / "Library/Preferences/com.apple.PowerManagement.plist").read_bytes())
+        assert set(pm) == {"AC Power", "Battery Power"}
+        for source, values in pm.items():
+            assert values["DarkWakeBackgroundTasks"] == 0 and values["System Sleep Timer"] == 1, (source, values)
 
         # 6. Verify stock Data permissions & no duplicate System Information.app symlink
         assert not legacy_sysinfo.exists() and not legacy_sysinfo.is_symlink(), "Legacy System Information.app symlink survived!"
@@ -224,6 +237,11 @@ def verify_stage_rootfs_invariants() -> None:
     assert not bad, f"Regressed disabled.plist: daemons must stay enabled: {sorted(bad)}"
     assert len(disabled_daemons) <= 7, f"disabled.plist grew unexpectedly ({len(disabled_daemons)}): {disabled_daemons}"
 
+    # launchd ignores disabled.plist for this service, which would write to the Update volume of iPadOS
+    assert 'LaunchDaemons/com.apple.mobile.softwareupdated.plist.disabled"' in sr, (
+        "stage-rootfs.sh must retire com.apple.mobile.softwareupdated.plist"
+    )
+
     # Verify absentd never replaces mobileactivationd
     assert 'ABSENT_DAEMONS=()' in sr, "ABSENT_DAEMONS must default to empty in native Cryptex mode"
     absent_block = sr.split("ABSENT_DAEMONS=(")[1].split("done")[0]
@@ -240,6 +258,18 @@ def verify_stage_rootfs_invariants() -> None:
         "stage-rootfs.sh must install com.macosonipad.hid-prefs-sync in BTM_LA_DIR"
     )
     assert "hidutil property --set" not in sr, "Legacy hardcoded hid-accel stomp should not remain in stage-rootfs.sh"
+
+    # Verify com.macosonipad.login-user (cache folder of the lock screen, ACLs of the home folder) runs at startup
+    m_lu = re.search(
+        r'cat > "\$BTM_LD_DIR/com\.macosonipad\.login-user\.plist" <<\'PLIST\'\n(.*?)\nPLIST',
+        sr,
+        re.S,
+    )
+    assert m_lu, "Could not locate com.macosonipad.login-user.plist heredoc in stage-rootfs.sh"
+    lu_plist = plistlib.loads(m_lu.group(1).encode("utf-8"))
+    lu_path = "/usr/local/libexec/macosonipad-login-user.sh"
+    assert lu_plist.get("ProgramArguments") == [lu_path] and lu_plist.get("RunAtLoad") is True, lu_plist
+    assert f'chmod 755 "$TARGET{lu_path}"' in sr, "macosonipad-login-user.sh must be executable"
 
     # Verify native Keyboard.app LaunchAgent auto-starts in Aqua sessions from BTM_LA_DIR
     m_ipk = re.search(
@@ -266,6 +296,20 @@ def verify_stage_rootfs_invariants() -> None:
         f"Unexpected com.macosonipad.touch-enable ProgramArguments: {te_plist.get('ProgramArguments')}"
     )
     assert te_plist.get("KeepAlive") is True, "com.macosonipad.touch-enable must set KeepAlive=true"
+
+    # Verify com.macosonipad.vm-donate turns page donation off at startup (else the memory compactor stops, with 4 GB
+    # of RAM after about an hour)
+    m_vd = re.search(
+        r'cat > "\$BTM_LD_DIR/com\.macosonipad\.vm-donate\.plist" <<\'PLIST\'\n(.*?)\nPLIST',
+        sr,
+        re.S,
+    )
+    assert m_vd, "Could not locate com.macosonipad.vm-donate.plist heredoc in stage-rootfs.sh"
+    vd_plist = plistlib.loads(m_vd.group(1).encode("utf-8"))
+    assert vd_plist.get("ProgramArguments") == ["/usr/sbin/sysctl", "vm.vm_page_donate_mode=0"], (
+        f"Unexpected com.macosonipad.vm-donate ProgramArguments: {vd_plist.get('ProgramArguments')}"
+    )
+    assert vd_plist.get("RunAtLoad") is True, "com.macosonipad.vm-donate must set RunAtLoad=true"
 
     # Verify com.macosonipad.ipad-rotated and native RotationLock --seed (zero Python/CLT dependency)
     m_rot = re.search(
@@ -302,6 +346,9 @@ def verify_stage_rootfs_invariants() -> None:
         "--seed",
     ], f"com.macosonipad.cc-seed-flashlight must use native Flashlight --seed: {cc_fl_plist.get('ProgramArguments')}"
     assert "os.utime(p, (s, s))" in sr, "stage-rootfs.sh must round Sandbox/Profiles mtimes to integer seconds"
+    assert "futimens(fd, ts)" in (SOURCE_DIR / "shims/ipad_ramdiskd.c").read_text(), (
+        "ipad_ramdiskd.c must restore the tar's file mtimes, or the rounding above is lost on the iPad"
+    )
 
     # Verify com.macosonipad.audio polls CoreAudio with --wait instead of a brittle one-shot sleep
     assert "<string>--wait</string>" in sr and "sleep 8; /usr/local/bin/set_default_audio" not in sr, (
@@ -313,6 +360,33 @@ def verify_stage_rootfs_invariants() -> None:
     assert {"kTCCServiceAccessibility", "kTCCServiceListenEvent", "kTCCServicePostEvent"} <= tcc_allow, (
         "Keyboard.entitlements must grant com.apple.private.tcc.allow for Accessibility/ListenEvent/PostEvent"
     )
+
+    # Verify com.macosonipad.applecamerad starts through the script that fetches the TrueDepth sensor patches from
+    # iPadOS (else no front camera), that the script only reads iPadOS and always ends in applecamerad
+    m_cam = re.search(
+        r'cat > "\$BTM_LD_DIR/com\.macosonipad\.applecamerad\.plist" <<\'PLIST\'\n(.*?)\nPLIST',
+        sr,
+        re.S,
+    )
+    assert m_cam, "Could not locate com.macosonipad.applecamerad.plist heredoc in stage-rootfs.sh"
+    cam_plist = plistlib.loads(m_cam.group(1).encode("utf-8"))
+    cam_script = "/usr/local/libexec/macosonipad-applecamerad.sh"
+    assert cam_plist.get("ProgramArguments") == [cam_script], (
+        f"Unexpected com.macosonipad.applecamerad ProgramArguments: {cam_plist.get('ProgramArguments')}"
+    )
+    m_cs = re.search(
+        r'cat > "\$TARGET' + re.escape(cam_script) + r'" <<\'APPLECAMERAD_SH\'\n(.*?)\nAPPLECAMERAD_SH',
+        sr,
+        re.S,
+    )
+    assert m_cs, f"Could not locate the {cam_script} heredoc in stage-rootfs.sh"
+    cam_sh = m_cs.group(1)
+    assert cam_sh.splitlines()[-1] == "exec /usr/local/bin/applecamerad.ipad", (
+        f"{cam_script} must end by becoming applecamerad"
+    )
+    mounts = re.findall(r"mount_apfs .*", cam_sh)
+    assert mounts and all("-o rdonly," in m for m in mounts), f"{cam_script} must mount iPadOS volumes read-only"
+    subprocess.run(["/bin/sh", "-n"], input=cam_sh, text=True, check=True)
 
     # Verify transplanted BTLEServer rewrites MediaExperience to libbtleserver_stub.dylib (AVSystemController symbols)
     assert (
@@ -371,6 +445,30 @@ def verify_media_dspg_transforms() -> None:
         assert token in spk_out, f"Missing expected speaker DSPG token: {token!r}"
     assert "inTelemetry" not in spk_out, "Dangling inTelemetry reference in generated speaker DSPG"
 
+    # A12X graphs (J317/J320): the telemetry goes to a protection box for the woofers only, a join box feeds
+    # the output, there is no loudness normalizer, and the file does not end in a newline
+    a12x_fixture = spk_fixture
+    for old, new in (
+        (
+            "( AUSpeakerProtectionV3 1 ) inputTelemetryFormatFixedChannelCount16",
+            "( AUSpeakerProtectionV3_LF 1 ) inputTelemetryFormatFixedChannelCount8",
+        ),
+        ("wire ( AUSpeakerProtectionV3 0 ) ( out 0 )", "wire ( PreOutJoinBox 0 ) ( out 0 )"),
+        ("wireGraphProperty byvl (AULoudnessNormalizer 21 0 0)\n", "wireGraphParam veqg (AUVariableEQV2 5 0 0)"),
+    ):
+        assert old in a12x_fixture
+        a12x_fixture = a12x_fixture.replace(old, new)
+    a12x_out = _generate_speaker_dspg(a12x_fixture)
+    for token in (
+        "\nwire ( telemetry 0 ) ( AUSpeakerProtectionV3_LF 1 ) inputTelemetryFormatFixedChannelCount8Interleaved\n",
+        "\nwire ( PreOutJoinBox 0 ) ( Ramp 0 ) outputFormatFixedChannelCount8\n",
+        "\nwire ( Ramp 0 ) ( out 0 ) outputFormatFixedChannelCount8\n",
+        "\nwireGraphParam veqg (AUVariableEQV2 5 0 0)\n",
+        "\nwireGraphParam mvol (Gain 0 0 0)\n",
+    ):
+        assert token in a12x_out, f"Missing expected A12X speaker DSPG token: {token!r}"
+    assert "inTelemetry" not in a12x_out, "Dangling inTelemetry reference in generated A12X speaker DSPG"
+
     mic_fixture = (
         "box AUChannelSelector (aufx clsl appl) 1 1\n"
         "box AUAGCV2 (aufx agc2 appl) 1 1\n"
@@ -390,7 +488,10 @@ def verify_media_dspg_transforms() -> None:
     assert "AUAGCV2" not in mic_out, "AUAGCV2 must be removed from mic DSPG"
     assert "box dead0 dead 1 0" in mic_out and "box Gain dbgn 1 1" in mic_out
     assert "wireGraphParam mvol (Gain 0 0 0)" in mic_out
-    print("  [OK] patch_media_configs.py speaker (balance/ramp/telemetry) & mic DSPG transforms verified")
+    # On A12X the box after the dropped AUAGCV2 is AUMeisterStueck
+    a12x_mic = _generate_mic_dspg(mic_fixture.replace("AUToneMeister", "AUMeisterStueck"))
+    assert "wire (AUVariableEQV2 0) (AUMeisterStueck 0) outputFormatFixedChannelCount1\n" in a12x_mic
+    print("  [OK] patch_media_configs.py speaker (balance/ramp/telemetry) & mic DSPG transforms verified (A12Z, A12X)")
 
 
 def verify_devicetree_parity() -> None:
@@ -399,8 +500,9 @@ def verify_devicetree_parity() -> None:
 
     sys.path.insert(0, str(SOURCE_DIR))
     from patcher.config import get_scratch_dir
-    from patcher.devicetree_patch import parse_adt, patch_devicetree_for_macos
+    from patcher.devicetree_patch import max_vnodes, parse_adt, patch_devicetree_for_macos
 
+    assert (max_vnodes("iPad8,9"), max_vnodes("iPad8,5")) == (131072, 66560), "kern.maxvnodes: 6 GB, 4 GB"
     scratch = get_scratch_dir(SOURCE_DIR)
     candidates = [
         scratch / "fw/dec/ipad_24C101/DeviceTree.j417ap.bin",
@@ -514,7 +616,6 @@ def verify_export_trie_and_bootset_invariants() -> None:
 def verify_scripts_and_copy_invariants() -> None:
     """Verify shell/Python script syntax, calm user-facing copy, and built bundle signatures."""
     import py_compile
-    import subprocess
 
     repo_root = SOURCE_DIR.parent
     shell_scripts = [repo_root / "start.sh", SOURCE_DIR / "run.sh"]

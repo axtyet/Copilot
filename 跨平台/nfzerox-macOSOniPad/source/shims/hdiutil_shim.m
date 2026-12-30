@@ -9,6 +9,8 @@
  *     that when com_apple_hdid_kernel is set.
  *   - Other images (UDBZ, ULMO, encrypted) go through DiskImages2 with `diskutil image attach`.
  *     The output is translated to the one of hdiutil. Sparse images fail there as well.
+ *   - `hdiutil create` mounts the new image to fill it. The driver cannot write compressed images,
+ *     sparse bundles and encrypted images, so these are created as a plain image and converted.
  *   - Every other verb, and every option that has no counterpart, goes to the real hdiutil.
  */
 #import <Foundation/Foundation.h>
@@ -22,10 +24,21 @@
 #define ORIG "/usr/bin/hdiutil.orig"
 
 static volatile pid_t child;
+static char temp_dir[PATH_MAX], temp_image[PATH_MAX];
+
+static void remove_temp(void) {
+    if (temp_image[0]) unlink(temp_image);
+    if (temp_dir[0]) rmdir(temp_dir);
+}
 
 static void stop_child(int sig) {
     if (child > 0) kill(child, sig);
+    remove_temp();
     _exit(128 + sig);
+}
+
+static void catch_signals(void) {
+    for (int s = 0; s < 3; s++) signal((int[]){ SIGINT, SIGTERM, SIGHUP }[s], stop_child);
 }
 
 static void run_orig(char **argv) {
@@ -82,10 +95,84 @@ static NSArray *entities(NSData *plist) {
     return found.count ? found : nil;
 }
 
+/* Returns if the driver can write the image itself, or if an option is unknown. */
+static void create(int argc, char **argv) {
+    NSSet *flags = [NSSet setWithArray:@[
+        @"-autostretch", @"-noautostretch", @"-crossdev", @"-nocrossdev", @"-scrub", @"-noscrub", @"-anyowners",
+        @"-noanyowners", @"-skipunreadable", @"-noskipunreadable", @"-atomic", @"-noatomic", @"-spotlight",
+        @"-nospotlight" ]];
+    NSSet *values = [NSSet setWithArray:@[
+        @"-size", @"-sectors", @"-megabytes", @"-align", @"-fs", @"-volname", @"-uid", @"-gid", @"-mode", @"-stretch",
+        @"-fsargs", @"-layout", @"-library", @"-partitionType", @"-copyuid" ]];
+    NSSet *target_values = [NSSet setWithArray:@[ @"-certificate", @"-pubkey", @"-imagekey", @"-tgtimagekey" ]];
+    NSDictionary *formats = @{ @"UDIF" : @"UDRW", @"SPARSE" : @"UDSP", @"SPARSEBUNDLE" : @"UDSB" };
+    NSMutableArray<NSString *> *plain = [@[ @"create" ] mutableCopy], *convert = [@[ @"convert" ] mutableCopy];
+    NSString *out = nil, *format = nil, *type = @"UDIF";
+    BOOL folder = NO, encrypted = NO, replace = NO, plist = NO, quiet = NO;
+    for (int i = 2; i < argc; i++) {
+        NSString *a = @(argv[i]), *v = i + 1 < argc ? @(argv[i + 1]) : nil;
+        if (![a hasPrefix:@"-"]) {
+            if (out) return;
+            out = a;
+        } else if ([a isEqual:@"-plist"]) plist = YES;
+        else if ([a isEqual:@"-quiet"]) quiet = YES;
+        else if ([a isEqual:@"-ov"]) { replace = YES; [convert addObject:a]; }
+        else if ([a isEqual:@"-stdinpass"] || [a isEqual:@"-agentpass"]) [convert addObject:a];
+        else if ([a isEqual:@"-encryption"]) {
+            encrypted = YES;
+            [convert addObject:a];
+            if ([v hasPrefix:@"AES-"]) { [convert addObject:v]; i++; }
+        } else if ([flags containsObject:a]) [plain addObject:a];
+        else if (!v) return;
+        else {
+            i++;
+            if ([a isEqual:@"-format"]) format = v;
+            else if ([a isEqual:@"-type"]) type = v;
+            else if ([a isEqual:@"-srcfolder"] || [a isEqual:@"-srcdir"]) {
+                folder = YES;
+                [plain addObjectsFromArray:@[ a, v ]];
+            } else if ([values containsObject:a]) [plain addObjectsFromArray:@[ a, v ]];
+            else if ([target_values containsObject:a]) [convert addObjectsFromArray:@[ a, v ]];
+            else return;
+        }
+    }
+    format = folder ? format ?: @"UDZO" : formats[type];
+    if (!out || !format || [format isEqual:@"UDTO"]) return;
+    if (!encrypted && ([format isEqual:@"UDRW"] || (!folder && [type isEqual:@"SPARSE"]))) return;
+    /* The real hdiutil says what is wrong with the name */
+    for (NSString *ext in @[ @"", @".dmg", @".sparseimage", @".sparsebundle" ])
+        if (!replace && access([out stringByAppendingString:ext].fileSystemRepresentation, F_OK) == 0) return;
+
+    BOOL sparse = !folder && ![type isEqual:@"UDIF"];
+    snprintf(temp_dir, sizeof temp_dir, "%s/hdiutil.XXXXXX", NSTemporaryDirectory().fileSystemRepresentation);
+    if (!mkdtemp(temp_dir)) { perror("hdiutil: create failed"); exit(1); }
+    snprintf(temp_image, sizeof temp_image, "%s/image.%s", temp_dir, sparse ? "sparseimage" : "dmg");
+    catch_signals();
+    [plain addObjectsFromArray:folder ? @[ @"-format", @"UDRW" ] : @[ @"-type", sparse ? @"SPARSE" : @"UDIF" ]];
+    [plain addObjectsFromArray:@[ @"-quiet", @(temp_image) ]];
+    [convert addObjectsFromArray:@[ @(temp_image), @"-format", format, @"-o", out, @"-plist" ]];
+    int rc;
+    run(@ORIG, plain, nil, NO, !quiet, &rc);
+    NSData *d = rc == 0 ? run(@ORIG, convert, nil, YES, !quiet, &rc) : nil;
+    remove_temp();
+    if (rc != 0) {
+        if (!d && !quiet) fprintf(stderr, "hdiutil: create failed\n");
+        exit(1);
+    }
+    if (plist) [NSFileHandle.fileHandleWithStandardOutput writeData:d];
+    else if (!quiet) {
+        NSArray *made = [NSPropertyListSerialization propertyListWithData:d options:0 format:nil error:nil];
+        if ([made isKindOfClass:NSArray.class] && made.count) out = [made[0] description];
+        printf("created: %s\n", out.UTF8String);
+    }
+    exit(0);
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc < 3 || (strcmp(argv[1], "attach") != 0 && strcmp(argv[1], "mount") != 0)) run_orig(argv);
         setenv("com_apple_hdid_kernel", "1", 1);
+        if (argc > 2 && strcmp(argv[1], "create") == 0) create(argc, argv);
+        if (argc < 3 || (strcmp(argv[1], "attach") != 0 && strcmp(argv[1], "mount") != 0)) run_orig(argv);
 
         NSMutableArray<NSString *> *args = [@[ @"image", @"attach", @"--plist" ] mutableCopy];
         const char *image = NULL, *random_root = NULL;
@@ -114,7 +201,7 @@ int main(int argc, char **argv) {
         }
         char real[PATH_MAX];
         if (!known || !image || !realpath(image, real)) run_orig(argv);
-        for (int s = 0; s < 3; s++) signal((int[]){ SIGINT, SIGTERM, SIGHUP }[s], stop_child);
+        catch_signals();
 
         int rc;
         NSString *path = @(real);

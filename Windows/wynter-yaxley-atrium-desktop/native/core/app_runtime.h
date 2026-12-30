@@ -212,6 +212,7 @@ void RemoveTrayIcon();
 void OpenTray();
 void OpenSystem(const std::wstring& what);
 void UpdateStatus();
+void UpdateVolumeStatus();
 
 void ToggleTray(RECT);
 void ToggleControl(RECT);

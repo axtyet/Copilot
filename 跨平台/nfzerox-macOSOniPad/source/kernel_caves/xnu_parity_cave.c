@@ -20,6 +20,7 @@ extern int uio_addiov(void *uio, uint64_t baseaddr, uint64_t length);
 extern int dofileread(void *proc, int fd, void *uio, int flags, int64_t *retval);
 extern int dofilewrite(void *proc, int fd, void *uio, int flags, int unused, int64_t *retval);
 extern uint32_t k_avd_create_decoder(void *target, void *in_ipad, void *out_ipad);
+extern int k_mac_system_check_settime(const void *cred);
 
 /*
  * #483 csrctl(uint32_t op, void *useraddr, size_t usersize)
@@ -312,4 +313,14 @@ __attribute__((naked)) void cave_task_policy_set_compat(void) {
         "mov w8, #0\n"
         "b task_policy_set_epilogue\n"
     );
+}
+
+/*
+ * macOS settimeofday() parity: a program without the entitlement has to be root. The iPadOS kernel leaves the decision
+ * to the sandbox, so every program outside of one was allowed to set the clock.
+ * Replaces the call of mac_system_check_settime(); cr_uid is at +0x18 of the credential.
+ */
+int cave_check_settime(const void *cred) {
+    if (*(const uint32_t *)((const uint8_t *)cred + 0x18) != 0) return EPERM;
+    return k_mac_system_check_settime(cred);
 }

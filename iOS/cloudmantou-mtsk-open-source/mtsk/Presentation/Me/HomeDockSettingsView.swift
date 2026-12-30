@@ -34,6 +34,7 @@ struct HomeDockSettingsView: View {
             } footer: {
                 Text("最多显示 \(HomeDockConfiguration.maxVisible) 项，「书架」「发现」始终显示。")
             }
+            .inkListRowSurface()
 
             Section {
                 ForEach(toolEntries, id: \.id) { entry in
@@ -45,12 +46,14 @@ struct HomeDockSettingsView: View {
             } footer: {
                 Text("工具默认不占用导航栏位置，需要时可在这里开启；书架右上角的「+」与此处工具菜单共用「书架加号菜单」配置。")
             }
+            .inkListRowSurface()
 
             Section {
                 toggleRow("显示文字", isOn: $showsText, identifier: "settings.homeDock.toggle.text")
                 toggleRow("搜索按钮独立", isOn: $searchIndependent,
                           identifier: "settings.homeDock.toggle.searchIndependent")
             }
+            .inkListRowSurface()
 
             Section {
                 Button("恢复默认") {
@@ -60,11 +63,14 @@ struct HomeDockSettingsView: View {
                 .disabled(configuration == .standard)
                 .accessibilityIdentifier("settings.homeDock.reset")
             }
+            .inkListRowSurface()
         }
         .environment(\.editMode, .constant(.active))
         .listStyle(.insetGrouped)
+        .appSettingsSurface()
         .navigationTitle("悬浮导航栏")
         .navigationBarTitleDisplayMode(.inline)
+        .immersiveNavigationBarCompat()
         .onAppear {
             configuration = HomeDockConfiguration.decoded(from: storedJSON)
         }
@@ -116,14 +122,8 @@ struct HomeDockSettingsView: View {
     }
 
     private func toggleRow(_ title: String, isOn: Binding<Bool>, identifier: String) -> some View {
-        HStack(spacing: 12) {
-            Text(title)
-            Spacer(minLength: 8)
-            Toggle(title, isOn: isOn)
-                .labelsHidden()
-                .accessibilityIdentifier(identifier)
-        }
-        .frame(minHeight: 44)
+        Toggle(title, isOn: isOn)
+            .accessibilityIdentifier(identifier)
     }
 
     private func row(_ entry: HomeDockConfiguration.Entry) -> some View {
@@ -158,7 +158,6 @@ struct HomeDockSettingsView: View {
             .disabled(entry.id.isAlwaysShown || isAtLimit)
             .accessibilityIdentifier("settings.homeDock.toggle.\(entry.id.rawValue)")
         }
-        .frame(minHeight: 44)
         .moveDisabled(entry.id.isPinnedLast)
         .accessibilityIdentifier("settings.homeDock.row.\(entry.id.rawValue)")
     }

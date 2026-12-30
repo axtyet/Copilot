@@ -1173,11 +1173,31 @@ func (s *syncSourceService) postProcessTouched(ctx context.Context, touched map[
 		if err != nil {
 			continue
 		}
+		if accum.newCount > 0 || accum.updatedCnt > 0 {
+			s.markSyncBadgeChanged(ctx, feed)
+		}
 		siteURL := ""
 		if feed.SiteURL != nil {
 			siteURL = *feed.SiteURL
 		}
 		s.ingest.postProcessSaved(ctx, feed, accum.newCount, accum.updatedCnt, accum.newEntries, siteURL, accum.iconURL)
+	}
+}
+
+// markSyncBadgeChanged 在同步源拉到新条目/更新条目时刷新这条订阅的「同步源」徽标变化时间。
+// 前端按 changedAt 把最新变化的徽标排到最前；sync 徽标是一次性动态，被用户看过消费后沉底，下一次条目更新会再次置顶。
+// 补丁走仓库层按 key 更新，与插件动态状态的合并写回串行互斥，互不覆盖。
+func (s *syncSourceService) markSyncBadgeChanged(ctx context.Context, feed model.Feed) {
+	if s.deps.Sync == nil || s.deps.Feeds == nil || feed.ID == 0 {
+		return
+	}
+	link, err := s.deps.Sync.GetFeedLinkByFeedID(ctx, feed.ID)
+	if err != nil || link == nil || strings.TrimSpace(link.PluginID) == "" {
+		return
+	}
+	changedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := s.deps.Feeds.UpdateSyncBadgeChangedAt(ctx, feed.ID, "sync:"+link.PluginID, changedAt); err != nil {
+		logger.Warn("mark sync badge changed failed", "module", "service", "action", "update", "resource", "feed_badge", "feed_id", feed.ID, "plugin", link.PluginID, "error", err)
 	}
 }
 

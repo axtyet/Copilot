@@ -451,10 +451,14 @@ void OpenSystem(const std::wstring& what)
 
 void UpdateStatus()
 {
-    if (g_app.gamePause.paused)
-        return;
-    if (g_app.status)
+    if (!g_app.gamePause.paused && g_app.status)
         g_app.status->Refresh();
+}
+
+void UpdateVolumeStatus()
+{
+    if (!g_app.gamePause.paused && g_app.status)
+        g_app.status->RefreshVolume();
 }
 
 void ToggleTray(RECT anchor)

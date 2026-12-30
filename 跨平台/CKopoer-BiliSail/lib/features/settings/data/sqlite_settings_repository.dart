@@ -63,7 +63,7 @@ class SqliteSettingsRepository
   });
 
   static const _snapshotKey = 'preferences.v1';
-  static const _snapshotVersion = 100;
+  static const _snapshotVersion = 103;
   static const _firstNeutralThemeVersion = 97;
   static const _firstMobileQualityVersion = 87;
   static const _firstDouyinSnapshotVersion = 62;
@@ -230,7 +230,14 @@ class SqliteSettingsRepository
               .where((item) => item.name == decoded['navigationBarMode'])
               .firstOrNull ??
           NavigationBarMode.automatic,
-      showFeaturedNavigation: boolean('showFeaturedNavigation', true),
+      hiddenHomeTabs: switch (decoded['hiddenHomeTabs']) {
+        final List<Object?> names => {
+          for (final tab in HomeTab.optional)
+            if (names.contains(tab.name)) tab,
+        },
+        _ => {if (!boolean('showFeaturedNavigation', true)) HomeTab.featured},
+      },
+      homeTabOrder: HomeTabOrder.fromJson(decoded['homeTabOrder']),
       showSidebarInPlaybackTabs: boolean('showSidebarInPlaybackTabs', false),
       fullTextTooltips: boolean('fullTextTooltips', defaultFullTextTooltips),
       sidebarCollapsed: boolean('sidebarCollapsed', false),
@@ -440,11 +447,15 @@ class SqliteSettingsRepository
               .firstOrNull ??
           PlaybackBackendPreference.mediaKit,
       androidAudioOutput: _androidAudioOutput(decoded),
+      nativeVideoLayer: boolean(
+        'nativeVideoLayer',
+        AppSettings.defaultNativeVideoLayer,
+      ),
       androidVideoOutput:
           AndroidVideoOutputPreference.values
               .where((item) => item.name == decoded['androidVideoOutput'])
               .firstOrNull ??
-          AndroidVideoOutputPreference.renderedTexture,
+          AppSettings.defaultAndroidVideoOutput,
       playbackCache: (
         videoForwardMiB: integer(
           'videoForwardCacheMiB',
@@ -561,7 +572,8 @@ class SqliteSettingsRepository
         'commentFilter': value.commentFilter.toJson(),
         'dynamicFilter': value.dynamicFilter.toJson(),
         'navigationBarMode': value.navigationBarMode.name,
-        'showFeaturedNavigation': value.showFeaturedNavigation,
+        'hiddenHomeTabs': [for (final tab in value.hiddenHomeTabs) tab.name],
+        'homeTabOrder': value.homeTabOrder.toJson(),
         'showSidebarInPlaybackTabs': value.showSidebarInPlaybackTabs,
         'fullTextTooltips': value.fullTextTooltips,
         'sidebarStyle': value.sidebarStyle.name,
@@ -681,6 +693,7 @@ class SqliteSettingsRepository
         'androidAudioDriver': value.androidAudioOutput.driver.name,
         'androidAudioPerformanceMode': value.androidAudioOutput.mode.name,
         'androidVideoOutput': value.androidVideoOutput.name,
+        'nativeVideoLayer': value.nativeVideoLayer,
         'videoForwardCacheMiB': value.playbackCache.videoForwardMiB,
         'videoBackwardCacheMiB': value.playbackCache.videoBackwardMiB,
         'liveForwardCacheMiB': value.playbackCache.liveForwardMiB,

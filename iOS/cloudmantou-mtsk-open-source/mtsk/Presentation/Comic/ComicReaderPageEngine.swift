@@ -418,8 +418,12 @@ final class ComicReaderPageContentViewController: UIViewController {
 @MainActor
 protocol ComicReaderPageEngineDelegate: AnyObject {
     func pageEngineDidTapCenter(_ engine: ComicReaderPageEngine)
-    /// 菜单显示时用户滑动翻页：先收起菜单，翻页照常由分页容器完成。
-    func pageEngineDidBeginSwipe(_ engine: ComicReaderPageEngine)
+    func pageEngine(_ engine: ComicReaderPageEngine, didUpdateSwipeHint state: ReaderSwipeGestureHintState?)
+    func pageEngine(
+        _ engine: ComicReaderPageEngine,
+        didTriggerSwipeGesture direction: ReaderSwipeDirection,
+        action: ReaderSwipeGestureAction
+    )
 }
 
 /// 单页容器（UIPageViewController 横向翻页，跨章节连续）。
@@ -429,6 +433,19 @@ final class ComicReaderPageEngine: UIViewController {
     weak var session: ComicReaderViewModel?
 
     var isChromeVisible = false
+    /// 工具栏收起且未处于缩放态时启用漫画四向自定义滑动手势。
+    var allowsCustomSwipeGestures = false {
+        didSet {
+            guard oldValue != allowsCustomSwipeGestures else { return }
+            customSwipeController.isEnabled = allowsCustomSwipeGestures
+        }
+    }
+    var supportedCustomSwipeActions: Set<ReaderSwipeGestureAction> = ReaderSwipeGestureConfiguration.comicOnlineSupportedActions {
+        didSet {
+            customSwipeController.supportedActions = supportedCustomSwipeActions
+        }
+    }
+    private let customSwipeController = ReaderCustomSwipeGestureController(scope: .comic)
 
     /// 漫画背景：图片以外的整页留白；卡片翻动、圆角裁切和平移都使用这层底色。
     var comicBackground: ComicBackgroundColor = .system {
@@ -464,6 +481,7 @@ final class ComicReaderPageEngine: UIViewController {
     private weak var observedCardScrollView: UIScrollView?
     /// 跟踪已创建的页控制器，背景色变化时原地刷新而不重建分页引擎。
     private let pageControllers = NSHashTable<ComicReaderPageContentViewController>.weakObjects()
+    private var neighborPrefetchTasks: [Task<Void, Never>] = []
 
     /// 卡片堆叠改过的分页容器及其原始 zPosition，落定后原样还回去。
     private struct CardStackingEntry {
@@ -513,9 +531,48 @@ final class ComicReaderPageEngine: UIViewController {
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
         pager.view.addGestureRecognizer(tap)
+        setupCustomSwipeGesture()
         applyPageDirection()
         refreshCardEffect()
         applyComicBackground()
+    }
+
+    private var isCurrentPageZoomed: Bool {
+        guard let current = pager.viewControllers?.first as? ComicReaderPageContentViewController else {
+            return false
+        }
+        return current.zoomView.scrollView.zoomScale > 1.01
+    }
+
+    private func setupCustomSwipeGesture() {
+        customSwipeController.isEnabled = allowsCustomSwipeGestures
+        customSwipeController.supportedActions = supportedCustomSwipeActions
+        customSwipeController.shouldReceiveTouch = { [weak self] touch in
+            guard let self else { return false }
+            guard !ReaderCustomSwipeGestureController.isControlTouch(touch),
+                  !self.isGestureTransitioning,
+                  !self.isCurrentPageZoomed else {
+                return false
+            }
+            return true
+        }
+        customSwipeController.canBegin = { [weak self] in
+            guard let self else { return false }
+            return !self.isGestureTransitioning && !self.isCurrentPageZoomed
+        }
+        customSwipeController.shouldRequireFailureOfOther = { [weak self] other in
+            guard let self, let gestureView = other.view else { return false }
+            return gestureView === self.pager.view || gestureView.isDescendant(of: self.pager.view)
+        }
+        customSwipeController.onHintChange = { [weak self] hint in
+            guard let self else { return }
+            self.delegate?.pageEngine(self, didUpdateSwipeHint: hint)
+        }
+        customSwipeController.onTrigger = { [weak self] direction, action in
+            guard let self else { return }
+            self.delegate?.pageEngine(self, didTriggerSwipeGesture: direction, action: action)
+        }
+        customSwipeController.attach(to: view)
     }
 
     /// UIPageViewController 的翻页方向由内部滚动视图的书写方向决定：
@@ -527,7 +584,6 @@ final class ComicReaderPageEngine: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         pager.view.frame = view.bounds
-        syncBackGesturePriority()
         if isCardMode || observedCardScrollView != nil {
             refreshCardEffect()
         }
@@ -536,10 +592,8 @@ final class ComicReaderPageEngine: UIViewController {
 
     override func didMove(toParent parent: UIViewController?) {
         super.didMove(toParent: parent)
-        guard parent == nil else {
-            syncBackGesturePriority()
-            return
-        }
+        guard parent == nil else { return }
+        cancelNeighborPrefetches()
         cardScrollObservation = nil
         observedCardScrollView = nil
         if isCardMode { resetCardEffect() }
@@ -547,18 +601,8 @@ final class ComicReaderPageEngine: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        syncBackGesturePriority()
         if let current = pager.viewControllers?.first as? ComicReaderPageContentViewController {
             confirmVisibleImageIfCurrent(current)
-        }
-    }
-
-    private func syncBackGesturePriority() {
-        if let pagingScrollView {
-            NavigationBackGesture.requireBackGesturesToFail(for: pagingScrollView, in: self)
-        }
-        for page in pageControllers.allObjects {
-            NavigationBackGesture.requireBackGesturesToFail(for: page.zoomView.scrollView, in: self)
         }
     }
 
@@ -670,7 +714,6 @@ final class ComicReaderPageEngine: UIViewController {
         pageControllers.add(vc)
         vc.applyComicBackgroundColor(comicBackground.resolvedColor(systemIsDark: comicBackgroundSystemIsDark))
         vc.zoomView.delegate = self
-        NavigationBackGesture.requireBackGesturesToFail(for: vc.zoomView.scrollView, in: self)
         // 创建即加载：滑动到位时首屏已就绪（管线按稳定身份去重，不重复下载）。
         loadPageContent(vc)
         return vc
@@ -732,21 +775,30 @@ final class ComicReaderPageEngine: UIViewController {
 
     private var imagePixelDimension: CGFloat { max(view.bounds.width * traitCollection.displayScale, 1024) }
 
+    private func cancelNeighborPrefetches() {
+        neighborPrefetchTasks.forEach { $0.cancel() }
+        neighborPrefetchTasks.removeAll()
+    }
+
     private func prefetchNeighbors(of vc: ComicReaderPageContentViewController) {
-        guard let session, let position = pagePosition(of: vc) else { return }
+        cancelNeighborPrefetches()
+        guard let session, session.isPrefetchingEnabled, let position = pagePosition(of: vc) else { return }
+        let dimension = imagePixelDimension
         for neighbor in [position - 1, position + 1] {
             guard linearPages.indices.contains(neighbor) else { continue }
             let entry = linearPages[neighbor]
-            Task { [weak session] in
+            let task = Task { [weak session] in
+                guard !Task.isCancelled else { return }
                 // 与可见页同尺寸档：内存键才一致，进页时直接命中，
                 // 不再在翻页动画里异步解码（1024 档喂不了 1284 档的请求）。
                 _ = try? await session?.loadImage(
                     chapterIndex: entry.chapterIndex,
                     page: entry.page,
-                    maxPixelDimension: self.imagePixelDimension,
+                    maxPixelDimension: dimension,
                     priority: .utility
                 )
             }
+            neighborPrefetchTasks.append(task)
         }
     }
 
@@ -944,9 +996,6 @@ extension ComicReaderPageEngine: UIPageViewControllerDelegate {
         willTransitionTo pendingViewControllers: [UIViewController]
     ) {
         guard programmaticTransitionID == nil else { return }
-        if isChromeVisible {
-            delegate?.pageEngineDidBeginSwipe(self)
-        }
         isGestureTransitioning = true
         armTransitionWatchdog()
     }

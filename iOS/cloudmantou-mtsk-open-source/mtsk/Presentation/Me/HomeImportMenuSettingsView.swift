@@ -21,6 +21,7 @@ struct HomeImportMenuSettingsView: View {
             } header: {
                 Text("预览")
             }
+            .inkListRowSurface()
 
             Section {
                 ForEach(current.entries) { entry in
@@ -37,6 +38,7 @@ struct HomeImportMenuSettingsView: View {
             } footer: {
                 Text("书架顶栏「+」与底部导航栏「添加书籍」共用此菜单配置；至少保留 1 项。「局域网阅读」关闭后仍可从侧滑菜单进入。")
             }
+            .inkListRowSurface()
 
             Section {
                 Button("恢复默认", role: .destructive) {
@@ -48,11 +50,11 @@ struct HomeImportMenuSettingsView: View {
                 .deleteDisabled(true)
                 .accessibilityIdentifier("settings.homeImportMenu.reset")
             }
+            .inkListRowSurface()
         }
         .environment(\.editMode, .constant(.active))
         .listStyle(.insetGrouped)
         .appSettingsSurface()
-        .tint(ShelfCustomizationTheme.accent)
         .navigationTitle("书架加号菜单")
         .navigationBarTitleDisplayMode(.inline)
         .immersiveNavigationBarCompat()
@@ -124,7 +126,6 @@ struct HomeImportMenuSettingsView: View {
             .disabled(isLastEnabled)
             .accessibilityIdentifier("settings.homeImportMenu.toggle.\(entry.id.rawValue)")
         }
-        .frame(minHeight: 44)
         .accessibilityIdentifier("settings.homeImportMenu.row.\(entry.id.rawValue)")
     }
 

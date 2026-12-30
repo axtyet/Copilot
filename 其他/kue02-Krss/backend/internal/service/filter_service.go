@@ -250,6 +250,7 @@ func (s *filterService) Create(ctx context.Context, params FilterWriteParams) (m
 		return model.Filter{}, err
 	}
 	logger.Info("filter created", "module", "service", "action", "create", "resource", "filter", "result", "ok", "filter_id", created.ID)
+	publishFilterEvent(plugin.EventFilterCreated, created)
 	return created, nil
 }
 
@@ -289,7 +290,11 @@ func (s *filterService) Update(ctx context.Context, id int64, params FilterWrite
 		return model.Filter{}, err
 	}
 	logger.Info("filter updated", "module", "service", "action", "update", "resource", "filter", "result", "ok", "filter_id", id)
-	return s.filters.GetByID(ctx, id)
+	updated, err := s.filters.GetByID(ctx, id)
+	if err == nil {
+		publishFilterEvent(plugin.EventFilterUpdated, updated)
+	}
+	return updated, err
 }
 
 // contentTypeWhitelist 视图能绑的内容类型（与 handler 的参数白名单同一套语义）。
@@ -421,7 +426,8 @@ func effectiveActions(kind string, actions model.FilterActions) model.FilterActi
 
 // Delete 删除规则。revert=true 时顺带把这条规则静音的条目恢复未读。
 func (s *filterService) Delete(ctx context.Context, id int64, revert bool) (int64, error) {
-	if _, err := s.filters.GetByID(ctx, id); err != nil {
+	filterSnapshot, err := s.filters.GetByID(ctx, id)
+	if err != nil {
 		return 0, ErrFilterNotFound
 	}
 	var reverted int64
@@ -435,6 +441,7 @@ func (s *filterService) Delete(ctx context.Context, id int64, revert bool) (int6
 	if err := s.filters.Delete(ctx, id); err != nil {
 		return 0, err
 	}
+	publishFilterEvent(plugin.EventFilterDeleted, filterSnapshot)
 	logger.Info("filter deleted", "module", "service", "action", "delete", "resource", "filter", "result", "ok", "filter_id", id, "reverted", reverted)
 	return reverted, nil
 }
@@ -780,6 +787,7 @@ func (s *filterService) ApplyToHistory(ctx context.Context, filterID int64, limi
 			s.dispatchWebhook(ctx, filter, feed, entry, effective, now)
 			// 插件动作（55 批）：同样异步，没装/停用/失败写 last_error（推送就是 bark 插件的动作）
 			s.dispatchPluginActions(ctx, filter, feed, entry, effective, now)
+			s.dispatchNotifyProvider(ctx, feed, entry)
 			stats[filter.ID]++
 			applied++
 			break
@@ -900,8 +908,12 @@ func (s *filterService) ApplyToEntries(ctx context.Context, feed model.Feed, ent
 			}
 			// webhook / 插件动作是「要出网」的动作：异步投递，结果写回规则的 last_error
 			entry.ID = entryID
+			PluginEventBusFn().Publish(plugin.EventFilterMatched, plugin.EventFilterMatchedPayload{
+				Feed: sanitizeFeedForEvent(feed), Entry: entry, FilterID: filter.ID, Actions: sanitizeFilterActionsForEvent(effective),
+			})
 			s.dispatchWebhook(ctx, filter, feed, entry, effective, now)
 			s.dispatchPluginActions(ctx, filter, feed, entry, effective, now)
+			s.dispatchNotifyProvider(ctx, feed, entry)
 			stats[filter.ID]++
 			applied++
 			// 首个命中即停：一条条目只由顺序最靠前的那条规则处理
@@ -1045,6 +1057,7 @@ func (s *filterService) ReapplyQualityRules(ctx context.Context, entryIDs []int6
 			}
 			s.dispatchWebhook(ctx, filter, feed, entry, effective, now)
 			s.dispatchPluginActions(ctx, filter, feed, entry, effective, now)
+			s.dispatchNotifyProvider(ctx, feed, entry)
 			stats[filter.ID]++
 			applied++
 			if set := alreadyMatched[filter.ID]; set != nil {
@@ -1753,6 +1766,22 @@ func (s *filterService) dispatchPluginActions(ctx context.Context, filter model.
 			s.clearPluginFailure(runCtx, filter)
 		}(ref, action)
 	}
+}
+
+// dispatchNotifyProvider 把命中条目转发给选中的 notify Provider（异步、隔离）。
+// 未选中 / 失败只记日志，不影响既有 webhook 与插件动作路径（零回归）。
+func (s *filterService) dispatchNotifyProvider(ctx context.Context, feed model.Feed, entry model.Entry) {
+	title := ""
+	if entry.Title != nil {
+		title = strings.TrimSpace(*entry.Title)
+	}
+	body := feed.Title
+	if entry.URL != nil && strings.TrimSpace(*entry.URL) != "" {
+		body = strings.TrimSpace(body + " " + *entry.URL)
+	}
+	go func() {
+		notifyWithProvider(context.WithoutCancel(ctx), title, body, entry.ID)
+	}()
 }
 
 func (s *filterService) markPluginFailure(ctx context.Context, filter model.Filter, reason string, at time.Time) {

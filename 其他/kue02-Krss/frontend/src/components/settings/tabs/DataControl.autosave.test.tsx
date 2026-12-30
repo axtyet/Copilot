@@ -29,6 +29,9 @@ vi.mock("@tanstack/react-query", () => ({
 vi.mock("@/components/settings/tabs/MCPOutboundSection", () => ({
   MCPOutboundSection: () => null,
 }));
+vi.mock("@/components/settings/tabs/OfflineReadingSection", () => ({
+  OfflineReadingSection: () => null,
+}));
 
 vi.mock("@/lib/settings-sync", () => ({
   pullSettingsFromServer: vi.fn(),

@@ -83,6 +83,66 @@ describe("auth-store", () => {
     expect(useAuthStore.getState().shouldRedirectToRoot).toBe(true);
   });
 
+  it("断网且有 token 与本地用户缓存时回落为已登录（离线可读首屏）", async () => {
+    setAuthToken("valid-token");
+    localStorage.setItem(
+      "krss-auth-user",
+      JSON.stringify({
+        username: "dev",
+        nickname: "Dev",
+        email: "dev@example.com",
+        avatarUrl: "",
+      }),
+    );
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+
+    await useAuthStore.getState().initialize();
+
+    expect(getAuthToken()).toBe("valid-token");
+    expect(useAuthStore.getState().state).toBe("authenticated");
+    expect(useAuthStore.getState().user?.username).toBe("dev");
+  });
+
+  it("断网但没有本地用户缓存时仍显示网络错误页", async () => {
+    setAuthToken("valid-token");
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+
+    await useAuthStore.getState().initialize();
+
+    expect(useAuthStore.getState().state).toBe("network-error");
+    expect(useAuthStore.getState().user).toBeNull();
+  });
+
+  it("初始化成功后缓存用户信息，登出时清掉", async () => {
+    setAuthToken("valid-token");
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ exists: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            username: "dev",
+            nickname: "Dev",
+            email: "dev@example.com",
+            avatarUrl: "",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    await useAuthStore.getState().initialize();
+
+    expect(useAuthStore.getState().state).toBe("authenticated");
+    expect(localStorage.getItem("krss-auth-user")).toContain("dev");
+
+    useAuthStore.getState().handleUnauthorized();
+    expect(localStorage.getItem("krss-auth-user")).toBeNull();
+  });
+
   it("consumeRootRedirect 会清除一次性跳转标记", () => {
     useAuthStore.setState({ shouldRedirectToRoot: true });
 

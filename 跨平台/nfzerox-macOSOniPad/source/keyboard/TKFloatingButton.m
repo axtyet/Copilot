@@ -9,6 +9,15 @@ static const CGFloat kButtonSize = 44.0;
 static const CGFloat kEdgeMargin = 10.0;
 static const CGFloat kDragThresh = 5.0;
 
+static inline CGRect tk_btn_msgSend_rect(id obj, SEL sel) {
+    if (!obj) return CGRectZero;
+#if defined(__x86_64__)
+    return ((CGRect (*)(id, SEL))objc_msgSend_stret)(obj, sel);
+#else
+    return ((CGRect (*)(id, SEL))objc_msgSend)(obj, sel);
+#endif
+}
+
 static BOOL ret_NO(id self, SEL _cmd) { (void)self; (void)_cmd; return NO; }
 static BOOL ret_YES_1(id self, SEL _cmd, id a) { (void)self; (void)_cmd; (void)a; return YES; }
 static CGRect panel_constrain_passthrough(id self, SEL _cmd, CGRect frameRect, id screen) {
@@ -23,6 +32,7 @@ static CGRect panel_constrain_passthrough(id self, SEL _cmd, CGRect frameRect, i
     NSTimer *_idleTimer;
     BOOL _isDragging;
     BOOL _isShown;
+    NSInteger _windowLevel;
     CGPoint _dragStartMouse;
     CGPoint _dragStartOrigin;
     BOOL _movedBeyondThresh;
@@ -74,7 +84,7 @@ static Class get_or_register_button_view_class(void) {
 static CGRect primary_screen_frame(void) {
     NSArray *screens = ((id (*)(id, SEL))objc_msgSend)(objc_getClass("NSScreen"), sel_registerName("screens"));
     id scr = screens.firstObject ?: ((id (*)(id, SEL))objc_msgSend)(objc_getClass("NSScreen"), sel_registerName("mainScreen"));
-    return scr ? ((CGRect (*)(id, SEL))objc_msgSend)(scr, sel_registerName("frame")) : CGRectZero;
+    return scr ? tk_btn_msgSend_rect(scr, sel_registerName("frame")) : CGRectZero;
 }
 
 /* Snap bounds for the screen nearest to appKitPt: full physical screen frame on
@@ -85,7 +95,7 @@ static CGRect screen_snap_bounds_for_point(CGPoint appKitPt) {
     id bestScr = nil;
     CGFloat bestDistSq = INFINITY;
     for (id scr in screens) {
-        CGRect f = ((CGRect (*)(id, SEL))objc_msgSend)(scr, sel_registerName("frame"));
+        CGRect f = tk_btn_msgSend_rect(scr, sel_registerName("frame"));
         if (CGRectContainsPoint(f, appKitPt)) {
             bestScr = scr;
             break;
@@ -103,8 +113,8 @@ static CGRect screen_snap_bounds_for_point(CGPoint appKitPt) {
         bestScr = screens.firstObject ?: ((id (*)(id, SEL))objc_msgSend)(objc_getClass("NSScreen"), sel_registerName("mainScreen"));
     }
     if (!bestScr) return CGRectMake(0, 0, 1024, 768);
-    CGRect f  = ((CGRect (*)(id, SEL))objc_msgSend)(bestScr, sel_registerName("frame"));
-    CGRect vf = ((CGRect (*)(id, SEL))objc_msgSend)(bestScr, sel_registerName("visibleFrame"));
+    CGRect f  = tk_btn_msgSend_rect(bestScr, sel_registerName("frame"));
+    CGRect vf = tk_btn_msgSend_rect(bestScr, sel_registerName("visibleFrame"));
     CGFloat topLimit = (vf.size.height > 0 && CGRectGetMaxY(vf) <= CGRectGetMaxY(f))
         ? CGRectGetMaxY(vf) : CGRectGetMaxY(f);
     CGFloat h = topLimit - f.origin.y;
@@ -170,16 +180,53 @@ static CGPoint nearest_edge_origin(CGRect b, CGPoint curOrigin, NSInteger *outEd
 
 @implementation TKFloatingButtonController
 
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _windowLevel = 1501;
+    }
+    return self;
+}
+
 - (BOOL)isShown {
     return _isShown;
+}
+
+- (nullable id)panel {
+    return _panel;
+}
+
+- (uint32_t)windowNumber {
+    if (!_panel) return 0;
+    NSInteger wn = ((NSInteger (*)(id, SEL))objc_msgSend)(_panel, sel_registerName("windowNumber"));
+    return (wn > 0) ? (uint32_t)wn : 0;
+}
+
+- (void)setWindowLevel:(NSInteger)level {
+    _windowLevel = level;
+    if (_panel) {
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(_panel, sel_registerName("setLevel:"), _windowLevel);
+        if ([_panel respondsToSelector:sel_registerName("setCanBecomeVisibleWithoutLogin:")]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(_panel, sel_registerName("setCanBecomeVisibleWithoutLogin:"), YES);
+        }
+    }
+}
+
+- (void)bringToFrontRegardless {
+    if (!_isShown || !_panel) return;
+    ((void (*)(id, SEL, NSInteger))objc_msgSend)(_panel, sel_registerName("setLevel:"), _windowLevel);
+    if ([_panel respondsToSelector:sel_registerName("setCanBecomeVisibleWithoutLogin:")]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(_panel, sel_registerName("setCanBecomeVisibleWithoutLogin:"), YES);
+    }
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(_panel, sel_registerName("setIgnoresMouseEvents:"), NO);
+    ((void (*)(id, SEL, id))objc_msgSend)(_panel, sel_registerName("orderFrontRegardless"), nil);
 }
 
 - (void)show {
     g_btnCtrl = self;
     _isShown = YES;
     if (_panel) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(_panel, sel_registerName("setIgnoresMouseEvents:"), NO);
-        ((void (*)(id, SEL, id))objc_msgSend)(_panel, sel_registerName("orderFrontRegardless"), nil);
+        [self bringToFrontRegardless];
         [self bumpActiveAlpha];
         return;
     }
@@ -205,7 +252,10 @@ static CGPoint nearest_edge_origin(CGRect b, CGPoint curOrigin, NSInteger *outEd
         initFrame, (1 << 7), 2, NO);
     ((void (*)(id, SEL, BOOL))objc_msgSend)(_panel, sel_registerName("setFloatingPanel:"), YES);
     ((void (*)(id, SEL, BOOL))objc_msgSend)(_panel, sel_registerName("setMovable:"), NO);
-    ((void (*)(id, SEL, NSInteger))objc_msgSend)(_panel, sel_registerName("setLevel:"), 1501);
+    ((void (*)(id, SEL, NSInteger))objc_msgSend)(_panel, sel_registerName("setLevel:"), _windowLevel);
+    if ([_panel respondsToSelector:sel_registerName("setCanBecomeVisibleWithoutLogin:")]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(_panel, sel_registerName("setCanBecomeVisibleWithoutLogin:"), YES);
+    }
     ((void (*)(id, SEL, BOOL))objc_msgSend)(_panel, sel_registerName("setHidesOnDeactivate:"), NO);
     ((void (*)(id, SEL, BOOL))objc_msgSend)(_panel, sel_registerName("setOpaque:"), NO);
     ((void (*)(id, SEL, BOOL))objc_msgSend)(_panel, sel_registerName("setHasShadow:"), YES);
@@ -320,7 +370,7 @@ static CGPoint nearest_edge_origin(CGRect b, CGPoint curOrigin, NSInteger *outEd
     if (!_isShown || !_panel) return NO;
     CGRect sf = primary_screen_frame();
     CGPoint akPt = CGPointMake(cgPoint.x, sf.size.height - cgPoint.y);
-    CGRect pf = ((CGRect (*)(id, SEL))objc_msgSend)(_panel, sel_registerName("frame"));
+    CGRect pf = tk_btn_msgSend_rect(_panel, sel_registerName("frame"));
     return CGRectContainsPoint(CGRectInset(pf, -4, -4), akPt);
 }
 
@@ -369,7 +419,7 @@ static CGPoint current_mouse_location_appkit(void) {
     _isDragging = YES;
     _movedBeyondThresh = NO;
     _dragStartMouse = current_mouse_location_appkit();
-    CGRect pf = ((CGRect (*)(id, SEL))objc_msgSend)(_panel, sel_registerName("frame"));
+    CGRect pf = tk_btn_msgSend_rect(_panel, sel_registerName("frame"));
     /* Cancel any in-flight snap animation cleanly at the current frame. */
     ((void (*)(id, SEL, CGRect, BOOL))objc_msgSend)(_panel, sel_registerName("setFrame:display:"), pf, NO);
     _dragStartOrigin = pf.origin;
@@ -409,7 +459,7 @@ static CGPoint current_mouse_location_appkit(void) {
 
 - (void)snapToNearestEdgeAnimated:(BOOL)animated {
     if (!_panel) return;
-    CGRect pf = ((CGRect (*)(id, SEL))objc_msgSend)(_panel, sel_registerName("frame"));
+    CGRect pf = tk_btn_msgSend_rect(_panel, sel_registerName("frame"));
     CGPoint center = CGPointMake(CGRectGetMidX(pf), CGRectGetMidY(pf));
     CGRect sb = screen_snap_bounds_for_point(center);
 
@@ -455,7 +505,7 @@ static CGPoint current_mouse_location_appkit(void) {
     if (!_panel) return;
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     if ([ud objectForKey:@"TKFloatingButtonEdge"] && [ud objectForKey:@"TKFloatingButtonFraction"]) {
-        CGRect pf = ((CGRect (*)(id, SEL))objc_msgSend)(_panel, sel_registerName("frame"));
+        CGRect pf = tk_btn_msgSend_rect(_panel, sel_registerName("frame"));
         CGRect sb = screen_snap_bounds_for_point(CGPointMake(CGRectGetMidX(pf), CGRectGetMidY(pf)));
         CGPoint target = origin_for_edge_fraction(sb, [ud integerForKey:@"TKFloatingButtonEdge"],
                                                   (CGFloat)[ud doubleForKey:@"TKFloatingButtonFraction"]);
@@ -575,8 +625,10 @@ static id make_submenu_item(NSString *title, NSArray *children) {
         make_menu_item(@"Never",  @selector(menuRetNever:), self, retMode == TKReturnDismissNever, nil),
     ]));
 
-    add(sep());
-    add(make_menu_item(@"Quit Keyboard", @selector(menuQuit:), self, NO, nil));
+    if (![self.delegate isScreenLocked]) {
+        add(sep());
+        add(make_menu_item(@"Quit Keyboard", @selector(menuQuit:), self, NO, nil));
+    }
 }
 
 - (void)handleRightMouseDown:(id)nsEvent {

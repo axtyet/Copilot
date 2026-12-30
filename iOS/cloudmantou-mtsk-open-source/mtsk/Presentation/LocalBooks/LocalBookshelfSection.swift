@@ -301,29 +301,56 @@ struct LocalBookCover: View {
     var width: CGFloat = 60
     var height: CGFloat = 84
     @State private var image: UIImage?
+    @State private var shownKey: String?
     @State private var placeholderSince: TimeInterval?
 
     init(book: LocalBook, width: CGFloat = 60, height: CGFloat = 84) {
         self.book = book
         self.width = width
         self.height = height
-        if let path = book.effectiveCoverPath,
-           let cached = RecentCoverImages.cache.object(forKey: Self.cacheKey(path: path, width: width, height: height)) {
+        if let key = Self.cacheKey(for: book, width: width, height: height),
+           let cached = RecentCoverImages.cache.object(forKey: key as NSString) {
             _image = State(initialValue: cached)
+            _shownKey = State(initialValue: key)
         } else {
             _image = State(initialValue: nil)
+            _shownKey = State(initialValue: nil)
         }
     }
 
-    private static func cacheKey(path: String, width: CGFloat, height: CGFloat) -> NSString {
-        "local-book-cover|\(path)|\(width)x\(height)" as NSString
+    /// 缓存键必须包含 `book.id`：不同 EPUB 往往共享相同的内部相对封面路径（如 `contents/OEBPS/Images/cover.jpg`），
+    /// 缺少书籍身份会导致连续导入时后导入书籍直接命中前一本的内存缓存封面。
+    nonisolated static func cacheKey(bookID: String, path: String, width: CGFloat, height: CGFloat) -> String {
+        "local-book-cover|\(bookID)|\(path)|\(width)x\(height)"
+    }
+
+    private static func normalizedCoverPath(for book: LocalBook) -> String? {
+        guard let path = book.effectiveCoverPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !path.isEmpty else { return nil }
+        return path
+    }
+
+    private static func cacheKey(for book: LocalBook, width: CGFloat, height: CGFloat) -> String? {
+        guard let path = normalizedCoverPath(for: book) else { return nil }
+        return cacheKey(bookID: book.id, path: path, width: width, height: height)
+    }
+
+    private var currentKey: String? {
+        Self.cacheKey(for: book, width: width, height: height)
+    }
+
+    private var displayedImage: UIImage? {
+        guard let currentKey else { return nil }
+        if shownKey == currentKey { return image }
+        return RecentCoverImages.cache.object(forKey: currentKey as NSString)
     }
 
     var body: some View {
+        let activeImage = displayedImage
         ZStack {
             if AppSkinLayout.active.localShelf.isInk {
-                if let image {
-                    Image(uiImage: image).resizable().scaledToFill()
+                if let activeImage {
+                    Image(uiImage: activeImage).resizable().scaledToFill()
                         .frame(width: width, height: height)
                         .clipped()
                         .overlay(InkBookSpine(coverWidth: width))
@@ -354,8 +381,8 @@ struct LocalBookCover: View {
                 }
             } else {
                 Color(.secondarySystemBackground)
-                if let image {
-                    Image(uiImage: image).resizable().scaledToFill()
+                if let activeImage {
+                    Image(uiImage: activeImage).resizable().scaledToFill()
                         .frame(width: width, height: height)
                         .clipped()
                         .transition(.opacity)
@@ -368,21 +395,24 @@ struct LocalBookCover: View {
                 }
             }
         }
-        .task(id: book.effectiveCoverPath) {
-            guard let path = book.effectiveCoverPath else {
+        .task(id: currentKey) {
+            guard let path = Self.normalizedCoverPath(for: book),
+                  let key = currentKey else {
                 image = nil
+                shownKey = nil
                 placeholderSince = nil
                 return
             }
-            let key = Self.cacheKey(path: path, width: width, height: height)
             // 书架行在原生左滑/重排时会重建 SwiftUI 根视图：命中最近封面缓存时首帧直接复用，
             // 不再先清空成占位图再异步读盘，避免整行（封面位）闪烁。
-            if let cached = RecentCoverImages.cache.object(forKey: key) {
+            if let cached = RecentCoverImages.cache.object(forKey: key as NSString) {
                 image = cached
+                shownKey = key
                 placeholderSince = nil
                 return
             }
             image = nil
+            shownKey = nil
             placeholderSince = ProcessInfo.processInfo.systemUptime
             let bookID = book.id
             let maxPixelSize = Int(height * 3)
@@ -394,10 +424,14 @@ struct LocalBookCover: View {
             }.value
             guard !Task.isCancelled else { return }
             if let thumbnail {
-                RecentCoverImages.store(thumbnail, forKey: key as String)
-                CoverImageFadeIn.apply(placeholderSince: placeholderSince) { image = thumbnail }
+                RecentCoverImages.store(thumbnail, forKey: key)
+                CoverImageFadeIn.apply(placeholderSince: placeholderSince) {
+                    image = thumbnail
+                    shownKey = key
+                }
             } else {
                 image = nil
+                shownKey = nil
             }
             placeholderSince = nil
         }

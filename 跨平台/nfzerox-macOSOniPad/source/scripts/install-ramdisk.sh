@@ -376,7 +376,7 @@ def stream_tar_to_dev(
     t0 = time.monotonic()
     if tar_or_dir.is_dir():
         tar_proc = subprocess.Popen(
-            ["tar", "--format", "pax", "-cf", "-", "-C", str(tar_or_dir), "."],
+            ["tar", "--format", "pax", "--no-read-sparse", "-cf", "-", "-C", str(tar_or_dir), "."],
             stdout=subprocess.PIPE,
         )
         assert tar_proc.stdout is not None

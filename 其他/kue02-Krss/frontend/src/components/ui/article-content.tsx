@@ -91,6 +91,8 @@ function pruneIframeCache() {
 export interface ArticleContentBlock {
   key: string;
   html: string;
+  /** 双语对照（issue #31）：该块对应的原文 HTML；有值时先渲染原文块再渲染译文块。 */
+  originalHtml?: string;
 }
 
 type ArticleContentProps =
@@ -261,6 +263,13 @@ export function ArticleContent(props: ArticleContentProps) {
     if (blocks) {
       const allImages: string[] = [];
       for (const block of blocks) {
+        if (block.originalHtml) {
+          for (const img of extractImagesFromHtml(block.originalHtml, articleUrl)) {
+            if (!allImages.includes(img)) {
+              allImages.push(img);
+            }
+          }
+        }
         const blockImages = extractImagesFromHtml(block.html, articleUrl);
         for (const img of blockImages) {
           if (!allImages.includes(img)) {
@@ -302,14 +311,43 @@ export function ArticleContent(props: ArticleContentProps) {
       <ArticleLinkContext.Provider value={articleUrl}>
         <div className={className}>
           {"blocks" in props && props.blocks ? (
-            props.blocks.map((block) => (
-              <ArticleContentBlockRenderer
-                key={block.key}
-                content={block.html}
-                articleUrl={articleUrl}
-                fitImages={fitImages}
-              />
-            ))
+            props.blocks.map((block) =>
+              block.originalHtml ? (
+                <div
+                  key={block.key}
+                  className="bilingual-pair"
+                  data-bilingual-pair=""
+                >
+                  <div
+                    className="bilingual-source"
+                    data-bilingual-role="source"
+                  >
+                    <ArticleContentBlockRenderer
+                      content={block.originalHtml}
+                      articleUrl={articleUrl}
+                      fitImages={fitImages}
+                    />
+                  </div>
+                  <div
+                    className="bilingual-target"
+                    data-bilingual-role="target"
+                  >
+                    <ArticleContentBlockRenderer
+                      content={block.html}
+                      articleUrl={articleUrl}
+                      fitImages={fitImages}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <ArticleContentBlockRenderer
+                  key={block.key}
+                  content={block.html}
+                  articleUrl={articleUrl}
+                  fitImages={fitImages}
+                />
+              ),
+            )
           ) : "content" in props ? (
             <ArticleContentBlockRenderer
               content={props.content}

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entry, Feed } from "@/types/api";
 
 const state = vi.hoisted(() => ({
@@ -18,6 +18,10 @@ const originalSiteProps = vi.hoisted(
 
 const transcriptProps = vi.hoisted(() => ({
   calls: [] as Array<{ entryId: string; embedded?: boolean }>,
+}));
+
+const commentSlotProps = vi.hoisted(() => ({
+  calls: [] as Array<{ scrollNode?: HTMLElement | null }>,
 }));
 
 const aiCalls = vi.hoisted(() => ({
@@ -151,6 +155,17 @@ vi.mock("@/plugins/PluginPanel", () => ({
   PluginPanel: () => null,
 }));
 
+vi.mock("@/components/comments/EntryComments", () => ({
+  EntryCommentSlot: (props: { scrollNode?: HTMLElement | null }) => {
+    commentSlotProps.calls.push({ scrollNode: props.scrollNode });
+    return <section data-slot="entry.comments" />;
+  },
+}));
+
+vi.mock("@/plugins/PluginSidebar", () => ({
+  PluginSidebar: () => null,
+}));
+
 vi.mock("./PodcastPlayerPanel", () => ({
   PodcastPlayerPanel: () => <div data-testid="podcast-player-panel" />,
 }));
@@ -200,10 +215,6 @@ describe("PodcastDetail 简介 / 字幕切换", () => {
     matchState.match = undefined;
     matchState.pending = false;
     originalSiteProps.length = 0;
-  });
-
-  afterEach(() => {
-    document.body.innerHTML = "";
   });
 
   it("默认显示简介，切换字幕时隐藏简介并显示内嵌字幕面板", () => {
@@ -267,6 +278,19 @@ describe("PodcastDetail 简介 / 字幕切换", () => {
       read: true,
       skipInvalidate: true,
     });
+  });
+
+  it("评论区挂载时渲染唯一宿主回到顶部按钮，且评论区与按钮绑定同一滚动容器", () => {
+    commentSlotProps.calls.length = 0;
+    render(<PodcastDetail entryId="ep1" onBack={() => undefined} />);
+
+    const section = document.querySelector('[data-slot="entry.comments"]');
+    const scroller = section?.closest(".overflow-y-auto");
+    expect(section).toBeTruthy();
+    expect(scroller).toBeTruthy();
+    expect(commentSlotProps.calls.at(-1)?.scrollNode).toBe(scroller);
+    expect(screen.getAllByTestId("back-to-top-button")).toHaveLength(1);
+    expect(screen.getByTestId("back-to-top-button").getAttribute("data-stage")).toBe("hidden");
   });
 
   it("切换到另一集时重置回简介", () => {

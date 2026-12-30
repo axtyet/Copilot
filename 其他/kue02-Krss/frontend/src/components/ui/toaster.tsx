@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { TriangleAlert } from "lucide-react";
 import { dismissToast, useToasts } from "@/stores/toast-store";
 
 /** 全局提示条：底部居中，自动消失（配合 stores/toast-store 使用） */
@@ -41,9 +42,15 @@ export function Toaster() {
             toast.onClick?.();
             dismissToast(toast.id);
           }}
-          className="nf-enter pointer-events-auto max-w-[80vw] truncate rounded-full border border-border/60 bg-overlay/90 px-3.5 py-1.5 text-xs font-medium text-foreground shadow-nf backdrop-blur-xl transition-colors duration-200 hover:bg-overlay"
+          className="nf-enter pointer-events-auto inline-flex max-w-[80vw] items-center gap-1.5 rounded-full border border-border/60 bg-overlay/90 px-3.5 py-1.5 text-xs font-medium text-foreground shadow-nf backdrop-blur-xl transition-colors duration-200 hover:bg-overlay"
         >
-          {toast.message}
+          {toast.tone === "danger" && (
+            <TriangleAlert
+              className="size-3.5 shrink-0 text-destructive"
+              aria-hidden="true"
+            />
+          )}
+          <span className="min-w-0 truncate">{toast.message}</span>
         </button>
       ))}
     </div>,

@@ -41,4 +41,17 @@ describe("plugins/api normalize", () => {
     expect(normalized.actions).toEqual([]);
     expect(normalized.sections).toEqual([]);
   });
+
+  it("permissions 每项裁剪空白并去重，与后端 DeclaresPermission 口径一致", () => {
+    const normalized = normalize({
+      ...base,
+      permissions: [" credentials ", "credentials", " network ", "", "   "],
+    } as PluginMeta);
+    expect(normalized.permissions).toEqual(["credentials", "network"]);
+  });
+
+  it("permissions 缺省时保持 undefined，不补空数组", () => {
+    const normalized = normalize({ ...base } as PluginMeta);
+    expect(normalized.permissions).toBeUndefined();
+  });
 });

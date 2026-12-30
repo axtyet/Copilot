@@ -85,6 +85,19 @@ func (s *podcastTranscriptService) runGeneration(ctx context.Context, entry mode
 		segments     []model.PodcastTranscriptSegment
 		detectedLang string
 	)
+
+	// 选中 asr Provider 时优先走插件转写；未选中 / 失败 / 超时回落既有云端 / 本机识别路径。
+	if audioURL := resolveEnclosureAudioURL(entry); audioURL != "" {
+		if asr, ok := transcribeWithProvider(ctx, audioURL, language); ok {
+			segments = segmentsFromProviderTranscript(asr.Transcript)
+			detectedLang = asr.Language
+			if len(segments) > 0 {
+				s.persistProviderTranscript(ctx, entryID, token, language, detectedLang, segments)
+				return
+			}
+		}
+	}
+
 	switch cfg.Engine {
 	case "cloud":
 		segments, detectedLang, err = s.transcribeCloud(ctx, entryID, token, cfg, audioPath, tmpDir, language, prompt)
@@ -829,4 +842,81 @@ func derefPtr(v *string) string {
 		return ""
 	}
 	return *v
+}
+
+// resolveEnclosureAudioURL 解析条目 enclosure 的绝对音频地址（无合法地址返回空串）。
+func resolveEnclosureAudioURL(entry model.Entry) string {
+	if entry.EnclosureURL == nil || strings.TrimSpace(*entry.EnclosureURL) == "" {
+		return ""
+	}
+	rawURL := strings.TrimSpace(*entry.EnclosureURL)
+	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		if entry.URL != nil && *entry.URL != "" {
+			if base, err := url.Parse(*entry.URL); err == nil {
+				if ref, err := url.Parse(rawURL); err == nil {
+					rawURL = base.ResolveReference(ref).String()
+				}
+			}
+		}
+	}
+	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		return ""
+	}
+	return rawURL
+}
+
+// segmentsFromProviderTranscript 把插件返回的纯文本按句子拆成字幕句（无时间轴，Start/End 置 0）。
+func segmentsFromProviderTranscript(text string) []model.PodcastTranscriptSegment {
+	lines := splitTranscriptSentences(text)
+	segments := make([]model.PodcastTranscriptSegment, 0, len(lines))
+	for _, line := range lines {
+		segments = append(segments, model.PodcastTranscriptSegment{Text: line})
+	}
+	return segments
+}
+
+// persistProviderTranscript 保存插件转写结果并收尾任务（与既有引擎同口径的后处理与落库）。
+func (s *podcastTranscriptService) persistProviderTranscript(ctx context.Context, entryID int64, token, language, detectedLang string, segments []model.PodcastTranscriptSegment) {
+	_ = s.transcripts.UpdateTranscriptJob(ctx, entryID, token, "postprocess", 94)
+	segments = ResegmentTranscript(CleanTranscriptSegments(segments))
+	if len(segments) == 0 {
+		s.failProviderTranscript(ctx, entryID, token, "provider transcript contains no usable cues after post-processing")
+		return
+	}
+	finalLang := language
+	if finalLang == "auto" {
+		finalLang = strings.TrimSpace(detectedLang)
+		if finalLang == "" {
+			finalLang = "auto"
+		}
+	}
+	transcript := model.PodcastTranscript{
+		EntryID:   entryID,
+		Source:    "generated",
+		Format:    transcriptFormatASR,
+		Language:  finalLang,
+		Text:      TranscriptPlainText(segments),
+		Segments:  segments,
+		Model:     "plugin",
+		Provider:  "plugin-asr",
+		UpdatedAt: time.Now(),
+	}
+	if err := s.transcripts.CompleteTranscriptJob(ctx, transcript, token); err != nil {
+		if errors.Is(err, repository.ErrTranscriptJobNotActive) {
+			return
+		}
+		s.failProviderTranscript(ctx, entryID, token, "save transcript: "+err.Error())
+		return
+	}
+	logger.Info("podcast transcript generated via provider",
+		"module", "service", "action", "generate", "resource", "transcript", "result", "ok",
+		"entry_id", entryID, "provider", "plugin-asr", "segments", len(segments), "language", finalLang)
+}
+
+// failProviderTranscript 标记转写任务失败并记日志（脱离响应 ctx 的后台口径由调用方保证）。
+func (s *podcastTranscriptService) failProviderTranscript(ctx context.Context, entryID int64, token, msg string) {
+	_ = s.transcripts.FailTranscriptJob(context.Background(), entryID, token, msg)
+	logger.Warn("podcast provider transcript failed",
+		"module", "service", "action", "generate", "resource", "transcript", "result", "failed",
+		"entry_id", entryID, "error", msg)
 }

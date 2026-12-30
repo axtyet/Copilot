@@ -1,3 +1,4 @@
+import { invalidateHostEffectGrants } from "./bridge";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { fetchPluginAreas, type PluginAreasResult } from "./api";
@@ -87,6 +88,7 @@ export function loadPluginAreas(force = false): Promise<void> {
 
 /** 重新拉（授权变了 / 想确认一次）。 */
 export function refreshPluginAreas(): Promise<void> {
+  invalidateHostEffectGrants();
   return loadPluginAreas(true);
 }
 

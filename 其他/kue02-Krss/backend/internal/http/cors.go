@@ -45,6 +45,11 @@ func CORSMiddleware() echo.MiddlewareFunc {
 			echo.HeaderAuthorization,
 		},
 		MaxAge: 86400,
+		// 内嵌登录安全验证代理自己回完整 CORS（sandbox iframe 的 opaque origin 需要
+		// 透传 X-Zse-* 等上游请求头做预检），不能被全局白名单拦截或覆盖。
+		Skipper: func(c echo.Context) bool {
+			return strings.HasPrefix(c.Request().URL.Path, "/api/plugin-login-verify/")
+		},
 	})
 }
 

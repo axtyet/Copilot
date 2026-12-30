@@ -47,6 +47,7 @@ struct DiagnosticPreviewSheet: View {
                         }
                     }
                 }
+                .inkListRowSurface()
 
                 Section("按分类剔除") {
                     ForEach(preview.categoryCounts, id: \.category) { item in
@@ -64,6 +65,7 @@ struct DiagnosticPreviewSheet: View {
                         }
                     }
                 }
+                .inkListRowSurface()
 
                 Section {
                     Toggle(isOn: $excludingSensitive) {
@@ -78,6 +80,7 @@ struct DiagnosticPreviewSheet: View {
                 } header: {
                     Text("敏感内容（\(preview.sensitiveCount) 行）")
                 }
+                .inkListRowSurface()
 
                 if preview.systemCrashReportCount > 0 {
                     Section("系统崩溃诊断") {
@@ -88,6 +91,7 @@ struct DiagnosticPreviewSheet: View {
                             Spacer()
                         }
                     }
+                    .inkListRowSurface()
                 }
 
                 if preview.hasReplayReport {
@@ -99,6 +103,7 @@ struct DiagnosticPreviewSheet: View {
                             Spacer()
                         }
                     }
+                    .inkListRowSurface()
                 }
 
                 Section("原文前 \(min(preview.sample.count, 100)) 行") {
@@ -131,7 +136,7 @@ struct DiagnosticPreviewSheet: View {
                                 .lineLimit(3)
                         }
                         .padding(.vertical, 2)
-                        .listRowBackground(line.isSensitive ? Color.yellow.opacity(0.12) : Color.clear)
+                        .listRowBackground(line.isSensitive ? Color.yellow.opacity(0.12) : InkPaper.cardSurface)
                     }
                 }
 
@@ -140,8 +145,10 @@ struct DiagnosticPreviewSheet: View {
                         .appFont(size: 12)
                         .foregroundStyle(.secondary)
                 }
+                .inkListRowSurface()
             }
             .listStyle(.insetGrouped)
+            .appSettingsSurface()
 
             HStack(spacing: AppSpacing.compact) {
                 Button("取消", action: onCancel)
@@ -154,8 +161,9 @@ struct DiagnosticPreviewSheet: View {
             }
             .padding(.horizontal, AppSpacing.standard)
             .padding(.vertical, AppSpacing.compact)
-            .background(InkPaper.pageCanvas)
+            .background(InkPaper.groupedCanvas)
         }
+        .appCanvasBackgroundCompat(InkPaper.groupedCanvas)
     }
 
     private var summaryLine: String {

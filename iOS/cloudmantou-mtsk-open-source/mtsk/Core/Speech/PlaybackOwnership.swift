@@ -29,7 +29,6 @@ final class PlaybackOwnership {
     static let didChangeNotification = Notification.Name("mtsk.playbackOwnership.didChange")
 
     private(set) var current: Claim?
-    var onOwnerChange: ((Claim?) -> Void)?
     private let notificationCenter: NotificationCenter
     private var remoteHandlers: [Claim: (AudioPlaybackRemoteCommand) -> Void] = [:]
     private var readAloudRemoteClaim: Claim?
@@ -55,7 +54,6 @@ final class PlaybackOwnership {
     func claim(_ claim: Claim) {
         guard current != claim else { return }
         current = claim
-        onOwnerChange?(claim)
         notificationCenter.post(name: Self.didChangeNotification, object: self, userInfo: ["claim": claim])
     }
 
@@ -64,7 +62,6 @@ final class PlaybackOwnership {
     func release(_ claim: Claim) -> Bool {
         guard current == claim else { return false }
         current = nil
-        onOwnerChange?(nil)
         return true
     }
 

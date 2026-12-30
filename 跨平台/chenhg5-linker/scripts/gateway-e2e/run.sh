@@ -78,6 +78,20 @@ PIDS="$PIDS $!"
 for i in 1 2 3 4 5 6 7 8 9 10; do [ -S "$T/ss.sock" ] && break; sleep 0.5; done
 python3 "$TUNE2E/start_core.py" "$T/ss.sock" "$TUNE2E/ss-server.json" && ok "SS server core up" || bad "SS server"
 
+# A stand-in for systemd-resolved's resolvectl that keeps one interface's
+# DNS server: the core sets it as it starts and Linker takes it back.
+mkdir -p "$T/bin" "$T/resolved"
+cat > "$T/bin/resolvectl" <<SH
+#!/bin/sh
+echo "\$*" >> "$T/resolved/log"
+case "\$1" in
+dns) if [ \$# -gt 2 ]; then echo "\$3" > "$T/resolved/\$2"; else echo "Link 9 (\$2): \$(cat "$T/resolved/\$2" 2> /dev/null)"; fi;;
+revert) echo reverted > "$T/resolved/\$2";;
+esac
+SH
+chmod +x "$T/bin/resolvectl"
+PATH=$T/bin:$PATH; export PATH
+
 profile() { # profile <gateway extra fields>: writes the profile to $T/profile.yaml
 	cat > "$T/profile.yaml" <<YAML
 mode: rule
@@ -112,6 +126,13 @@ nft list tables 2> /dev/null | grep -q sing-box && ok "auto_redirect: the core a
 [ "$(get 203.0.113.5)" = 200 ] && ok "LAN device: TCP to 203.0.113.5 captured on the router, through SS, 200" || bad "LAN TCP not captured"
 UIP=$(DEV python3 "$TUNE2E/dnsq.py" 203.0.113.53 www.other.test 2>&1 | tail -n 1)
 case "$UIP" in 198.18.*|198.19.*) ok "LAN device: UDP DNS to any server is captured and answered with a fake IP ($UIP)";; *) bad "LAN UDP DNS answered '$UIP'";; esac
+# Most devices have the router itself as their DNS server. Nothing listens on
+# its port 53 here: only the TUN's DNS hijack answers.
+for proto in udp tcp; do
+	RIP=$(DEV python3 "$TUNE2E/dnsq.py" 192.168.77.1 www.other.test $proto 2>&1 | tail -n 1)
+	case "$RIP" in 198.18.*|198.19.*) ok "LAN device: $proto DNS to the router's own address is answered ($RIP)";; *) bad "LAN $proto DNS to the router answered '$RIP'";; esac
+done
+[ "$(cat "$T/resolved/tun0" 2> /dev/null)" = reverted ] && ok "systemd-resolved: the router's own lookups do not go to the TUN (#632)" || { bad "systemd-resolved still sends the router's lookups to the TUN"; cat "$T/resolved/log"; }
 FIP=$(DEV python3 -c "
 import socket,struct,random,sys
 q=struct.pack('>HHHHHH',random.randint(0,65535),0x0100,1,0,0,0)

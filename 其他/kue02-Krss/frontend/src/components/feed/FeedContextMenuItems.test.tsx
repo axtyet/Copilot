@@ -95,6 +95,7 @@ describe("FeedContextMenuItems（卡 B：第一栏与第二栏共用的订阅组
     expect(screen.getByText("actions.open_site")).toBeTruthy();
     expect(screen.getByText("actions.copy_site_url")).toBeTruthy();
     expect(screen.getByText("automation.rule_from_feed")).toBeTruthy();
+    expect(screen.queryByText("actions.share")).toBeNull();
     expect(screen.getByText("actions.unsubscribe")).toBeTruthy();
 
     // 顺序与原来第一栏一致：刷新 → 编辑 → 复制地址 → 主站 → 新建规则 → 删除（最后）

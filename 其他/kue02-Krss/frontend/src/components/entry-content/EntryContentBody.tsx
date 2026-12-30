@@ -11,7 +11,8 @@ import type { ReadingRole } from "@/lib/reading-style";
 import { CalendarIcon, ClockIcon } from "@/components/ui/icons";
 import { FeedIcon } from "@/components/ui/feed-icon";
 import { PluginSlot } from "@/plugins/PluginSlot";
-import { PluginPanel } from "@/plugins/PluginPanel";
+import { PluginSidebar } from "@/plugins/PluginSidebar";
+import { EntryCommentSlot } from "@/components/comments/EntryComments";
 import { AreaMount } from "@/plugins/AreaHost";
 import { useEntryDecorations } from "@/components/reader/useEntryDecorations";
 import { useReaderTextRange } from "@/components/reader/useReaderTextRange";
@@ -53,6 +54,8 @@ interface EntryContentBodyProps {
   editMode?: boolean;
   /** 是否渲染「回到顶部」按钮（移动端 pager 邻页传 false，避免 fixed 按钮叠露在屏幕角） */
   showBackToTop?: boolean;
+  /** issue #31：正文为空时正文空态里的「查看原文网站」直达按钮 */
+  onOpenOriginalSite?: () => void;
 }
 
 export function EntryContentBody({
@@ -72,6 +75,7 @@ export function EntryContentBody({
   notice,
   editMode: editModeProp,
   showBackToTop = true,
+  onOpenOriginalSite,
 }: EntryContentBodyProps) {
   const { t } = useTranslation();
   const { publishedLong, readingTime } = useEntryMeta(entry, displayContent);
@@ -377,17 +381,18 @@ export function EntryContentBody({
           highlightContent={highlightContent}
           fitImages={isSocial}
           bodyRef={setBodyNode}
+          onOpenOriginalSite={onOpenOriginalSite}
         />
       </article>
       {/**
-       * 评论面板（`entry.detail.footer`）：文章/社交媒体/通知视图的正文详情也挂上，
-       * 让声明了 page 且条目 URL 命中主机后缀的评论插件（B 站 / YouTube / 知乎）在
-       * 非视频视图同样能展示。没有启用/不匹配时 PluginPanel 返回 null，不留空壳。
+       * 评论区（`entry.detail.footer`）：优先宿主内置评论区；无匹配评论 provider 时
+       * 回落旧 iframe 插件面板通道，两者都无则整块不渲染、不留空壳。
        * 宽度对齐正文栏，与阅读器排版一致。
        */}
       <div className="mx-auto w-full max-w-[clamp(45ch,60vw,65ch)] px-4 pb-8 sm:px-5">
-        <PluginPanel
-          surface="entry.detail.footer"
+        {/* 阅读器侧栏挂点：动作入口 / 沙箱面板，位于评论面板之上；无贡献时整块不占位 */}
+        <PluginSidebar
+          surface="reader.sidebar"
           entry={{
             id: entry.id,
             title: entry.title,
@@ -395,6 +400,18 @@ export function EntryContentBody({
             feedId: entry.feedId,
             contentType: entry.contentType ?? undefined,
           }}
+          selection={{ entryIds: [entry.id] }}
+        />
+        <EntryCommentSlot
+          key={entry.id}
+          entry={{
+            id: entry.id,
+            title: entry.title,
+            url: entry.url,
+            feedId: entry.feedId,
+            contentType: entry.contentType ?? undefined,
+          }}
+          scrollNode={scrollNode ?? null}
         />
         {/* K0 · F1：详情页脚挂点；没有贡献时 AreaMount 返回 null */}
         <AreaMount
@@ -412,7 +429,9 @@ export function EntryContentBody({
         />
       )}
 
-      {scrollNode && showBackToTop && <BackToTopButton scrollNode={scrollNode} />}
+      {scrollNode && showBackToTop && (
+        <BackToTopButton scrollNode={scrollNode} />
+      )}
     </div>
   );
 }

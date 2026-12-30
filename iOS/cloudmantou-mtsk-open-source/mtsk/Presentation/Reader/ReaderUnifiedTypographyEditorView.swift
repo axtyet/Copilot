@@ -16,9 +16,6 @@ struct ReaderUnifiedTypographyEditorView: View {
     @ObservedObject var appearance: ReaderAppearanceLibrary
     let previewContext: ReaderLivePreviewContext
     var forceStandardScope: Bool
-    var bookID: String?
-    var allowsDialogueHighlight: Bool
-    var showDialogueHighlight: Bool
     var onDidCommit: ((ReaderLayoutPreferences) -> Void)?
     var onDidCancel: (() -> Void)?
 
@@ -33,12 +30,11 @@ struct ReaderUnifiedTypographyEditorView: View {
     @State private var lastAppliedBaseline: ReaderLayoutPreferences
     @State private var activeSection: ReaderTypographySection = .body
     @State private var sectionPickerRejectionToken: Int = 0
-    @State private var previewMode: ReaderLivePreviewMode = .actualSize
     @State private var activeGuide: ReaderPreviewGuideKind?
     @State private var isFullscreenPreview = false
     @State private var didFinishEditor = false
 
-    @State private var previewHeightRatio: CGFloat = 0.45
+    @State private var previewHeightRatio: CGFloat = Self.defaultPreviewRatio
     @State private var dragStartRatio: CGFloat?
     @State private var keyboardHeight: CGFloat = 0
     @AppStorage("r_statusBarStatus") private var storedStatusBarMode = 0
@@ -93,6 +89,7 @@ struct ReaderUnifiedTypographyEditorView: View {
     @State private var pendingAlertMessage: String?
     @State private var isReadingImportFile = false
 
+    private static let defaultPreviewRatio: CGFloat = 0.45
     private static let minPreviewRatio: CGFloat = 0.30
     private static let maxPreviewRatio: CGFloat = 0.65
 
@@ -127,9 +124,6 @@ struct ReaderUnifiedTypographyEditorView: View {
         appearance: ReaderAppearanceLibrary = .shared,
         previewContext: ReaderLivePreviewContext,
         forceStandardScope: Bool = false,
-        bookID: String? = nil,
-        allowsDialogueHighlight: Bool = true,
-        showDialogueHighlight: Bool = true,
         initialTrialPreset: ReaderCustomLayoutPreset? = nil,
         onDidCommit: ((ReaderLayoutPreferences) -> Void)? = nil,
         onDidCancel: (() -> Void)? = nil
@@ -139,9 +133,6 @@ struct ReaderUnifiedTypographyEditorView: View {
         self.appearance = appearance
         self.previewContext = previewContext
         self.forceStandardScope = forceStandardScope
-        self.bookID = bookID
-        self.allowsDialogueHighlight = allowsDialogueHighlight
-        self.showDialogueHighlight = showDialogueHighlight
         self.onDidCommit = onDidCommit
         self.onDidCancel = onDidCancel
 
@@ -168,7 +159,7 @@ struct ReaderUnifiedTypographyEditorView: View {
     }
 
     private var activeTheme: ReaderThemeOption {
-        appearance.readingTheme(for: preferences, systemScheme: nil)
+        previewContext.theme
     }
 
     private var deviceClass: ReaderLayoutPreset.DeviceClass {
@@ -185,7 +176,7 @@ struct ReaderUnifiedTypographyEditorView: View {
 
     private var chromeBackground: Color {
         if isInk {
-            return Color(.systemBackground)
+            return InkChrome.paperBar
         }
         return ReaderSettingsStyle.panelBackground
     }
@@ -227,13 +218,6 @@ struct ReaderUnifiedTypographyEditorView: View {
         var context = previewContext
         context.referenceViewportSize = liveReferenceViewportSize
         context.referenceSafeAreaInsets = liveReferenceSafeAreaInsets
-        if showDialogueHighlight, let bookID {
-            _ = preferences.dialogueHighlightRevision
-            context.dialogueHighlight = preferences.effectiveDialogueHighlight(
-                for: bookID,
-                allowed: allowsDialogueHighlight
-            )
-        }
         return context
     }
 
@@ -339,10 +323,11 @@ struct ReaderUnifiedTypographyEditorView: View {
                     activeSection: activeSection,
                     appearanceLibrary: appearance,
                     onDismiss: {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                        withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) {
                             isFullscreenPreview = false
                         }
-                    }
+                    },
+                    onCommit: handleCommitTap
                 )
                 .transition(reduceMotion ? .identity : .opacity)
                 .zIndex(10)
@@ -383,6 +368,7 @@ struct ReaderUnifiedTypographyEditorView: View {
         )
         .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
             sheetContent(for: sheet)
+                .preferredColorScheme(effectiveColorScheme)
         }
         .confirmationDialog(
             "当前排版有未保存的微调",
@@ -452,7 +438,6 @@ struct ReaderUnifiedTypographyEditorView: View {
                 onDidCancel?()
             }
         }
-        .readerNativeSheetPresentation(.large)
     }
 
     // MARK: - Main Column
@@ -503,7 +488,6 @@ struct ReaderUnifiedTypographyEditorView: View {
                 context: effectivePreviewContext,
                 draft: session.draft,
                 activeSection: activeSection,
-                mode: previewMode,
                 activeGuide: activeGuide,
                 appearanceLibrary: appearance
             )
@@ -512,14 +496,12 @@ struct ReaderUnifiedTypographyEditorView: View {
             .clipped()
 
             VStack(spacing: 8) {
-                previewModeBar
-
-                resizeDragHandle(totalHeight: totalHeight)
+                previewDetentBar(totalHeight: totalHeight)
 
                 presetAndSectionHeader
             }
             .padding(.horizontal, 14)
-            .padding(.top, 6)
+            .padding(.top, 4)
             .padding(.bottom, 8)
             .background(chromeBackground)
             .overlay(alignment: .bottom) {
@@ -545,45 +527,6 @@ struct ReaderUnifiedTypographyEditorView: View {
         return min(max(preferred, 120), maxAllowed)
     }
 
-    private func resizeDragHandle(totalHeight: CGFloat) -> some View {
-        ZStack {
-            Capsule()
-                .fill(chromeTextSecondary.opacity(0.45))
-                .frame(width: 40, height: 5)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 22)
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                .onChanged { value in
-                    if dragStartRatio == nil {
-                        dragStartRatio = previewHeightRatio
-                    }
-                    let base = dragStartRatio ?? previewHeightRatio
-                    let deltaRatio = value.translation.height / max(totalHeight, 1)
-                    previewHeightRatio = min(max(base + deltaRatio, Self.minPreviewRatio), Self.maxPreviewRatio)
-                }
-                .onEnded { _ in
-                    dragStartRatio = nil
-                }
-        )
-        .accessibilityElement()
-        .accessibilityLabel("预览高度分隔条")
-        .accessibilityValue("\(Int((previewHeightRatio * 100).rounded()))%")
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment:
-                previewHeightRatio = min(previewHeightRatio + 0.05, Self.maxPreviewRatio)
-            case .decrement:
-                previewHeightRatio = max(previewHeightRatio - 0.05, Self.minPreviewRatio)
-            @unknown default:
-                break
-            }
-        }
-        .accessibilityIdentifier("reader.typographyEditor.resizeHandle")
-    }
-
     // MARK: - Landscape / Wide Layout
 
     private func landscapeBody(in size: CGSize) -> some View {
@@ -595,16 +538,15 @@ struct ReaderUnifiedTypographyEditorView: View {
                     context: effectivePreviewContext,
                     draft: session.draft,
                     activeSection: activeSection,
-                    mode: previewMode,
                     activeGuide: activeGuide,
                     appearanceLibrary: appearance
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
 
-                previewModeBar
+                previewDetentBar(totalHeight: nil)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 4)
                     .background(chromeBackground)
                     .overlay(alignment: .top) {
                         Rectangle()
@@ -638,101 +580,135 @@ struct ReaderUnifiedTypographyEditorView: View {
         }
     }
 
-    // MARK: - Preview Mode Bar
+    // MARK: - 1:1 Preview Detent Bar
 
-    private var previewModeBar: some View {
+    private func openFullscreenPreview() {
+        guard inputCoordinator.commitActiveField() else {
+            return
+        }
+        AppHaptics.light()
+        withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) {
+            isFullscreenPreview = true
+        }
+    }
+
+    /// 合并原「原大/整页/全屏」栏与拖拽条为单行：左「1:1 实时预览」、中可拖拉/下拉看整页抓手（竖屏）、右「看整页 ⌄」。
+    private func previewDetentBar(totalHeight: CGFloat?) -> some View {
         HStack(spacing: 8) {
-            Spacer(minLength: 0)
+            Text("1:1 实时预览")
+                .appChromeFont(size: 11.5, weight: .medium)
+                .foregroundStyle(chromeTextSecondary.opacity(0.78))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-            ForEach(ReaderLivePreviewMode.allCases) { mode in
-                let isSelected = previewMode == mode
-                Button {
-                    AppHaptics.light()
-                    previewMode = mode
-                } label: {
-                    Text(mode.title)
-                        .appChromeFont(size: 13, weight: isSelected ? .semibold : .regular)
-                        .foregroundStyle(isSelected ? chromeAccent : chromeTextSecondary)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 32)
-                        .background(
-                            Capsule()
-                                .fill(isSelected ? chromeAccent.opacity(0.16) : Color.clear)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityIdentifier("reader.typographyEditor.mode.\(mode.rawValue)")
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            if let totalHeight {
+                detentDragHandle(totalHeight: totalHeight)
             }
 
             Button {
-                guard inputCoordinator.commitActiveField() else {
-                    return
-                }
-                AppHaptics.light()
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    isFullscreenPreview = true
-                }
+                openFullscreenPreview()
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .appChromeFont(size: 11, weight: .semibold)
-                    Text("全屏")
-                        .appChromeFont(size: 13, weight: .medium)
-                }
-                .foregroundStyle(chromeTextSecondary)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 32)
-                .contentShape(Rectangle())
+                Text("看整页")
+                    .appChromeFont(size: 12, weight: .semibold)
+                    .foregroundStyle(chromeTextSecondary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 26)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(isInk ? InkReader.fill : ReadingChromeStyle.onChrome(0.08))
+                    )
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .frame(minWidth: 44, minHeight: 44)
+            .buttonStyle(InkReaderPressStyle())
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .accessibilityLabel("看整页")
+            .accessibilityHint("收起编辑区，1:1 查看整页排版效果")
             .accessibilityIdentifier("reader.typographyEditor.fullscreen")
-
-            Spacer(minLength: 0)
         }
         .frame(height: 36)
     }
 
-    // MARK: - Tabbed Controls (Per-Tab Scroll Offset Preserved)
-
-    private var tabbedControlsArea: some View {
+    private func detentDragHandle(totalHeight: CGFloat) -> some View {
         ZStack {
-            ForEach(ReaderTypographySection.allCases) { section in
-                let isActive = section == activeSection
-                ScrollView(.vertical, showsIndicators: true) {
-                    ReaderTypographyDraftControls(
-                        draft: $session.draft,
-                        section: section,
-                        theme: activeTheme,
-                        preferences: preferences,
-                        bookID: bookID,
-                        allowsDialogueHighlight: allowsDialogueHighlight,
-                        showDialogueHighlight: showDialogueHighlight,
-                        availableBodyHeight: availableBodyHeight,
-                        referenceViewportSize: effectivePreviewContext.referenceViewportSize,
-                        referenceSafeAreaInsets: effectivePreviewContext.referenceSafeAreaInsets,
-                        allowsDoubleColumn: effectivePreviewContext.allowsDoubleColumn,
-                        isScrollMode: effectivePreviewContext.turnPageType == 3,
-                        inputCoordinator: inputCoordinator,
-                        onAdjustingGuide: { guide in
-                            if activeGuide != guide {
-                                activeGuide = guide
-                            }
-                        }
-                    )
-                    .padding(.horizontal, 14)
-                    .padding(.top, 10)
-                    .padding(.bottom, 24)
-                }
-                .opacity(isActive ? 1 : 0)
-                .allowsHitTesting(isActive)
-                .accessibilityHidden(!isActive)
-                .zIndex(isActive ? 1 : 0)
+            Capsule()
+                .fill(chromeTextSecondary.opacity(dragStartRatio == nil ? 0.45 : 0.85))
+                .frame(width: 38, height: 4)
+        }
+        .frame(width: 76, height: 44)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            AppHaptics.light()
+            withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) {
+                previewHeightRatio = Self.defaultPreviewRatio
             }
         }
+        .gesture(
+            DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStartRatio == nil {
+                        dragStartRatio = previewHeightRatio
+                    }
+                    let base = dragStartRatio ?? previewHeightRatio
+                    let deltaRatio = value.translation.height / max(totalHeight, 1)
+                    previewHeightRatio = min(max(base + deltaRatio, Self.minPreviewRatio), Self.maxPreviewRatio)
+                }
+                .onEnded { value in
+                    let startRatio = dragStartRatio ?? Self.defaultPreviewRatio
+                    dragStartRatio = nil
+                    let rawRatio = startRatio + value.translation.height / max(totalHeight, 1)
+                    let predictedPull = value.predictedEndTranslation.height - value.translation.height
+                    let shouldInspectFullPage = rawRatio >= Self.maxPreviewRatio + 0.08
+                        || (value.translation.height >= 48 && predictedPull >= 110)
+                    if shouldInspectFullPage {
+                        previewHeightRatio = startRatio
+                        openFullscreenPreview()
+                    }
+                }
+        )
+        .accessibilityElement()
+        .accessibilityLabel("预览高度分隔条")
+        .accessibilityValue("\(Int((previewHeightRatio * 100).rounded()))%")
+        .accessibilityHint("上下拖动调整预览比例，向下拉到底可查看整页，轻点两下还原默认比例")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                previewHeightRatio = min(previewHeightRatio + 0.05, Self.maxPreviewRatio)
+            case .decrement:
+                previewHeightRatio = max(previewHeightRatio - 0.05, Self.minPreviewRatio)
+            @unknown default:
+                break
+            }
+        }
+        .accessibilityIdentifier("reader.typographyEditor.resizeHandle")
+    }
+
+    // MARK: - Tabbed Controls (Render Active Tab Only for 60/120fps Slider Dragging)
+
+    private var tabbedControlsArea: some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            ReaderTypographyDraftControls(
+                draft: $session.draft,
+                section: activeSection,
+                availableBodyHeight: availableBodyHeight,
+                referenceViewportSize: effectivePreviewContext.referenceViewportSize,
+                referenceSafeAreaInsets: effectivePreviewContext.referenceSafeAreaInsets,
+                allowsDoubleColumn: effectivePreviewContext.allowsDoubleColumn,
+                isScrollMode: effectivePreviewContext.turnPageType == 3,
+                showsTypesetStylePicker: forceStandardScope,
+                inputCoordinator: inputCoordinator,
+                onAdjustingGuide: { guide in
+                    if activeGuide != guide {
+                        activeGuide = guide
+                    }
+                }
+            )
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 24)
+        }
+        .id(activeSection)
     }
 
     // MARK: - Missing Font Banner
@@ -1060,6 +1036,7 @@ struct ReaderUnifiedTypographyEditorView: View {
             onDidCommit?(session.draft.validated())
             dismiss()
         } catch {
+            isFullscreenPreview = false
             presentAlert(title: String(localized: "保存失败"), message: error.localizedDescription)
         }
     }

@@ -45,8 +45,9 @@ public:
     DesktopShelf(const DesktopShelf&) = delete;
     DesktopShelf& operator=(const DesktopShelf&) = delete;
 
-    // Read (and kept up to date) only while an organizer widget shows; px: the icons' size.
-    void SetActive(bool on, int px);
+    // A parked organizer keeps its icons for display reconnects. Removing the last one frees them.
+    enum class Activity { Unused, Parked, Active };
+    void SetActivity(Activity activity, int px);
     // What the organizers had added to them, read with the desktop (after it, once each).
     void SetPins(std::vector<ShelfPin> pins);
     std::vector<ShelfItem> Latest() const;
@@ -63,7 +64,8 @@ private:
     mutable std::mutex mu_;
     std::vector<ShelfItem> items_;
     std::vector<ShelfPin> pins_;
-    bool read_ = false, active_ = false, stop_ = false, pinsChanged_ = false;
+    Activity activity_ = Activity::Unused;
+    bool read_ = false, stop_ = false, pinsChanged_ = false;
     int px_ = 64;
     std::thread thread_;
 };

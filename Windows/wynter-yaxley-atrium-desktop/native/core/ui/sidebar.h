@@ -257,7 +257,7 @@ private:
     std::wstring HeaderSummary(sidebar::Section sec) const;
     bool SectionEmpty(sidebar::Section sec) const;
 
-    // State, layout and workers (sidebar.cpp).
+    // State and layout (sidebar.cpp), Shell loop (sidebar_worker.cpp).
     void UpdateLayout(bool glide = false); // glide: the sections move to their new heights
     void PublishGlass(float slideX, float alpha, bool animating);
     void FinishClose();

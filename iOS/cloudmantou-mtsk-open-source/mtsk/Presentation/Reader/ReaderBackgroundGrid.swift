@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// 阅读器的「主题与背景」面板内容：纯色 / 纸张 / 我的图片三栏，每格是一张 3:4 小纸样，
 /// 中间一个「文」字用当前生效配色主题的正文颜色写，选中的描一圈陶土色。
@@ -33,23 +32,51 @@ struct ReaderBackgroundGrid: View {
     let onSelectWallpaper: (ReaderWallpaper) -> Void
     var scopeNotice: String? = nil
     var onError: ((String) -> Void)? = nil
+    /// 在系统设置表单/弹窗内呈现时传 true，改用系统前景色与 `.surface` 分段样式。
+    var usesFormSurface: Bool = false
 
     enum Tab: String, CaseIterable, Identifiable {
         case plain = "纯色", paper = "纸张", mine = "我的图片"
         var id: String { rawValue }
     }
 
+    private enum ActiveSheet: Identifiable {
+        case photoPicker
+        case filePicker
+        case nameImport(id: UUID, data: Data, defaultTitle: String)
+        case renameTheme(ReaderImportedTheme)
+
+        var id: String {
+            switch self {
+            case .photoPicker: return "photoPicker"
+            case .filePicker: return "filePicker"
+            case .nameImport(let id, _, _): return "nameImport.\(id.uuidString)"
+            case .renameTheme(let theme): return "renameTheme.\(theme.id.uuidString)"
+            }
+        }
+    }
+
     @ObservedObject private var library = ReaderAppearanceLibrary.shared
+    @Environment(\.colorScheme) private var colorScheme
     @State private var tab: Tab?
     @State private var showsImportChoices = false
-    @State private var importingFile = false
-    @State private var importingPhoto = false
+    @State private var activeSheet: ActiveSheet?
+    @State private var pendingSheet: ActiveSheet?
+    @State private var isDismissingSheet = false
     @State private var pickedPhoto: Result<Data, Error>?
     @State private var paywallFeature: PremiumFeature?
     @State private var importTask: Task<Void, Never>?
     @State private var busy = false
     @State private var pendingDeleteTheme: ReaderImportedTheme?
     @State private var pendingDeleteReport: ReaderThemeReferenceReport?
+
+    private var accentColor: Color { usesFormSurface ? AppPalette.interactiveAccent : ReaderSettingsStyle.accent }
+    private var primaryTextColor: Color { usesFormSurface ? .primary : ReadingChromeStyle.onChrome(1) }
+    private var secondaryTextColor: Color { usesFormSurface ? .secondary : ReadingChromeStyle.onChrome(0.66) }
+    private var noticeTextColor: Color { usesFormSurface ? .secondary : ReadingChromeStyle.onChrome(0.62) }
+    private var swatchBorderColor: Color { usesFormSurface ? Color.primary.opacity(0.14) : Color.black.opacity(0.1) }
+    private var addStrokeColor: Color { usesFormSurface ? Color.secondary.opacity(0.45) : ReadingChromeStyle.onChrome(0.25) }
+    private var addIconColor: Color { usesFormSurface ? .secondary : ReadingChromeStyle.onChrome(0.6) }
 
     private var currentTab: Tab {
         if let tab { return tab }
@@ -66,7 +93,7 @@ struct ReaderBackgroundGrid: View {
             AppSegmentedControl(
                 options: Tab.allCases.map { ($0, $0.rawValue) },
                 selection: Binding(get: { currentTab }, set: { tab = $0 }),
-                style: .readerChrome,
+                style: usesFormSurface ? .surface : .readerChrome,
                 height: 34,
                 accessibilityIdentifier: "reader.backgroundGrid.tabs"
             )
@@ -74,7 +101,7 @@ struct ReaderBackgroundGrid: View {
             if let scopeNotice, !scopeNotice.isEmpty {
                 Text(scopeNotice)
                     .appChromeFont(size: 11.5)
-                    .foregroundStyle(ReadingChromeStyle.onChrome(0.62))
+                    .foregroundStyle(noticeTextColor)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("reader.backgroundGrid.scopeNotice")
             }
@@ -100,24 +127,57 @@ struct ReaderBackgroundGrid: View {
             Button("从文件选择图片") { beginFileImport() }
             Button("取消", role: .cancel) {}
         }
-        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.image]) { result in
-            receiveFile(result) { url in
-                let data = try await Task.detached { try ReaderAppearanceLibrary.readFile(url) }.value
-                let title = url.deletingPathExtension().lastPathComponent
-                let theme = try await library.addTheme(
-                    title: title.isEmpty ? String(localized: "导入的背景") : String(title.prefix(40)),
-                    imageData: data
+        // 统一使用单一 sheet 承载相册、文件选择、命名与重命名，在 onDismiss 后衔接下一弹窗，避免 iOS 退场竞态与多 sheet 冲突。
+        .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
+            switch sheet {
+            case .photoPicker:
+                ReaderBackgroundPhotoPicker { result in
+                    pickedPhoto = result
+                    isDismissingSheet = true
+                    activeSheet = nil
+                }
+            case .filePicker:
+                LocalDocumentImportPicker(
+                    allowedContentTypes: ReaderAppearanceImportTarget.image.contentTypes,
+                    allowsMultipleSelection: false,
+                    onPick: { result in
+                        isDismissingSheet = true
+                        activeSheet = nil
+                        switch result {
+                        case .success(let urls):
+                            guard let url = urls.first else { return }
+                            importPickedImageFile(url)
+                        case .failure(let error):
+                            onError?(error.localizedDescription)
+                        }
+                    },
+                    onCancel: {
+                        isDismissingSheet = true
+                        activeSheet = nil
+                    }
                 )
-                selectImportedTheme(theme)
+            case .nameImport(_, let data, let defaultTitle):
+                ReaderBackgroundNameSheet(
+                    title: String(localized: "命名导入的背景"),
+                    initialName: defaultTitle,
+                    saveTitle: String(localized: "导入")
+                ) { chosenTitle in
+                    let theme = try await library.addTheme(title: chosenTitle, imageData: data)
+                    selectImportedTheme(theme)
+                }
+                .preferredColorScheme(colorScheme)
+            case .renameTheme(let theme):
+                ReaderBackgroundNameSheet(
+                    title: String(localized: "重命名背景"),
+                    initialName: theme.title
+                ) { chosenTitle in
+                    try library.renameTheme(theme, to: chosenTitle)
+                }
+                .preferredColorScheme(colorScheme)
             }
         }
-        .sheet(isPresented: $importingPhoto, onDismiss: preparePickedPhoto) {
-            ReaderBackgroundPhotoPicker { result in
-                pickedPhoto = result
-                importingPhoto = false
-            }
-        }
-        .premiumPaywallSheet(feature: $paywallFeature)
+        // 隔离付费页到独立背景节点，避免与外层 .sheet(item: $activeSheet) 同级冲突。
+        .background(Color.clear.premiumPaywallSheet(feature: $paywallFeature))
         .alert(
             "删除自定义背景",
             isPresented: Binding(
@@ -193,26 +253,26 @@ struct ReaderBackgroundGrid: View {
                 .aspectRatio(3 / 4, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.black.opacity(0.1), lineWidth: 0.5))
+                    .strokeBorder(swatchBorderColor, lineWidth: 0.5))
                 .padding(2.5)
                 .overlay(alignment: .topLeading) {
-                    ReaderWallpaperBadge(isRequired: item.requiresPro)
+                    PremiumLockedBadge(.readerWallpaper, isRequired: item.requiresPro)
                 }
                 .overlay(RoundedRectangle(cornerRadius: 12.5, style: .continuous)
-                    .strokeBorder(on ? ReaderSettingsStyle.accent : .clear, lineWidth: 2))
+                    .strokeBorder(on ? accentColor : .clear, lineWidth: 2))
                 .overlay(alignment: .topTrailing) {
                     if on {
                         Image(systemName: "checkmark")
                             .appChromeFont(size: 9, weight: .heavy)
                             .foregroundStyle(.white)
                             .frame(width: 18, height: 18)
-                            .background(Circle().fill(ReaderSettingsStyle.accent))
+                            .background(Circle().fill(accentColor))
                             .offset(x: -6, y: 6)
                     }
                 }
                 Text(item.title)
                     .appChromeFont(size: 12, weight: on ? .semibold : .regular)
-                    .foregroundStyle(ReadingChromeStyle.onChrome(on ? 1 : 0.66))
+                    .foregroundStyle(on ? primaryTextColor : secondaryTextColor)
                     .lineLimit(1)
             }
             .contentShape(Rectangle())
@@ -223,6 +283,11 @@ struct ReaderBackgroundGrid: View {
         .accessibilityAddTraits(on ? .isSelected : [])
         .contextMenu {
             if let customTheme {
+                Button {
+                    presentSheet(.renameTheme(customTheme))
+                } label: {
+                    Label("重命名", systemImage: "pencil")
+                }
                 Button("删除", role: .destructive) {
                     requestDeleteTheme(customTheme)
                 }
@@ -236,13 +301,13 @@ struct ReaderBackgroundGrid: View {
         } label: {
             VStack(spacing: 6) {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(ReadingChromeStyle.onChrome(0.25), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .strokeBorder(addStrokeColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                     .aspectRatio(3 / 4, contentMode: .fit)
                     .overlay(Image(systemName: "plus").font(.system(size: 18, weight: .light))
-                        .foregroundStyle(ReadingChromeStyle.onChrome(0.6)))
+                        .foregroundStyle(addIconColor))
                     .padding(2.5)
-                    .overlay(alignment: .topLeading) { ReaderWallpaperBadge() }
-                Text("添加").appChromeFont(size: 12).foregroundStyle(ReadingChromeStyle.onChrome(0.66))
+                    .overlay(alignment: .topLeading) { PremiumLockedBadge(.readerWallpaper) }
+                Text("添加").appChromeFont(size: 12).foregroundStyle(secondaryTextColor)
             }
         }
         .buttonStyle(.plain)
@@ -292,38 +357,59 @@ struct ReaderBackgroundGrid: View {
         }
     }
 
+    private func presentSheet(_ sheet: ActiveSheet) {
+        if isDismissingSheet || activeSheet != nil {
+            pendingSheet = sheet
+        } else {
+            activeSheet = sheet
+        }
+    }
+
     private func beginPhotoImport() {
-        guard !importingPhoto, !importingFile else { return }
+        guard activeSheet == nil else { return }
         performImportAction {
             try await library.requireWallpaperAccess()
-            importingPhoto = true
+            presentSheet(.photoPicker)
         }
     }
 
     private func beginFileImport() {
-        guard !importingFile, !importingPhoto else { return }
+        guard activeSheet == nil else { return }
         performImportAction {
             try await library.requireWallpaperAccess()
-            importingFile = true
+            presentSheet(.filePicker)
         }
     }
 
-    private func preparePickedPhoto() {
+    private func handleSheetDismiss() {
+        isDismissingSheet = false
+        if let next = pendingSheet {
+            pendingSheet = nil
+            activeSheet = next
+            return
+        }
         guard let result = pickedPhoto else { return }
         pickedPhoto = nil
-        performImportAction {
+        do {
             let data = try result.get()
-            let theme = try await library.addTheme(title: String(localized: "导入的背景"), imageData: data)
-            selectImportedTheme(theme)
+            presentSheet(.nameImport(id: UUID(), data: data, defaultTitle: library.nextImportedBackgroundTitle()))
+        } catch {
+            onError?(error.localizedDescription)
         }
     }
 
-    private func receiveFile(_ result: Result<URL, Error>, action: @escaping @MainActor (URL) async throws -> Void) {
-        switch result {
-        case .success(let url):
-            performImportAction { try await action(url) }
-        case .failure(let error):
-            onError?(error.localizedDescription)
+    private func importPickedImageFile(_ url: URL) {
+        performImportAction {
+            defer {
+                let tmpPath = FileManager.default.temporaryDirectory.standardizedFileURL.path
+                if url.standardizedFileURL.path.hasPrefix(tmpPath) {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
+            let data = try await Task.detached { try ReaderAppearanceLibrary.readFile(url) }.value
+            let rawTitle = url.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+            let defaultTitle = rawTitle.isEmpty ? library.nextImportedBackgroundTitle() : String(rawTitle.prefix(40))
+            presentSheet(.nameImport(id: UUID(), data: data, defaultTitle: defaultTitle))
         }
     }
 }

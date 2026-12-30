@@ -95,9 +95,10 @@ func TestFetchAndSaveIconForFeed_DoesNotOverwriteRemoteIcon(t *testing.T) {
 		return model.Feed{ID: 9, IconPath: &iconPath}, nil
 	}
 	// 即便调用方要按 favicon/RSS 图抓取，也应直接保留远端图标，不覆盖、不出网。
-	got, err := svc.FetchAndSaveIconForFeed(context.Background(), 9, "https://example.com/feed-image.png", "https://example.com")
+	got, badge, err := svc.FetchAndSaveIconForFeed(context.Background(), 9, "https://example.com/feed-image.png", "https://example.com")
 	require.NoError(t, err)
 	require.Equal(t, name, got)
+	require.Empty(t, badge)
 	// 远端图标文件缺失时不可按 favicon 兜底重建同名文件。
 	require.NoError(t, os.Remove(filepath.Join(dir, "icons", name)))
 	require.NoError(t, svc.EnsureIconForFeed(context.Background(), 9, name, "https://example.com"))

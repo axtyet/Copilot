@@ -1,12 +1,19 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { ActionResultView } from "./action-result";
+
+const { copyToClipboardMock } = vi.hoisted(() => ({
+  copyToClipboardMock: vi.fn(),
+}));
 
 vi.mock("react-i18next", () => {
   const t = (key: string) => key;
   return { useTranslation: () => ({ t }) };
 });
-vi.mock("@/stores/toast-store", () => ({ showToast: vi.fn() }));
+vi.mock("@/stores/toast-store", () => ({
+  showToast: vi.fn(),
+  copyToClipboard: copyToClipboardMock,
+}));
 vi.mock("./api", () => ({
   invokePluginAction: vi.fn(async () => ({
     payload: { status: "risk_control", redirect: "javascript:alert(1)" },
@@ -70,5 +77,42 @@ describe("qr 结果的 URL 白名单（K0 收口）", () => {
       { timeout: 4000 },
     );
     expect(screen.queryByRole("link")).toBeNull();
+  });
+});
+
+describe("dialog 结果的复制按钮", () => {
+  it("带 copy 时渲染复制按钮，点击把 copy 值交给剪贴板", () => {
+    copyToClipboardMock.mockClear();
+    render(
+      <ActionResultView
+        plugin="share-links"
+        response={{
+          kind: "dialog",
+          title: "只读链接",
+          body: "可复制给外部阅读器",
+          copy: "https://e.x/share/abc",
+        }}
+      />,
+    );
+
+    const button = screen.getByText("actions.copy");
+    expect(button).toBeTruthy();
+    fireEvent.click(button);
+
+    expect(copyToClipboardMock).toHaveBeenCalledWith(
+      "https://e.x/share/abc",
+      "actions.copy",
+      "actions.copy_failed",
+    );
+  });
+
+  it("不带 copy 时不渲染复制按钮", () => {
+    render(
+      <ActionResultView
+        plugin="share-links"
+        response={{ kind: "dialog", title: "提示", body: "正文" }}
+      />,
+    );
+    expect(screen.queryByText("actions.copy")).toBeNull();
   });
 });

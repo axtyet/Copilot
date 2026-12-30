@@ -464,6 +464,48 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
+  testWidgets('home tab edits update the preview and wait for confirmation', (
+    tester,
+  ) async {
+    final repo = _Repository();
+    await _show(tester, repo, size: const Size(1440, 900));
+    final preview = _key('quick-preview-frame');
+    Finder live() => find.descendant(of: preview, matching: find.text('直播'));
+    expect(live(), findsOneWidget);
+    await _tap(tester, _key('home-tab-editor'));
+    await _tap(tester, _key('home-tab-popular'));
+    await _tap(tester, _key('home-tab-popular'));
+    await _tap(tester, findMaterialTooltip('下移推荐'));
+    await _tap(
+      tester,
+      find.descendant(of: find.byType(Dialog), matching: find.text('侧边栏')),
+    );
+    await _tap(tester, _key('home-tab-live'));
+    await _tap(tester, find.text('确定'));
+    expect(live(), findsNothing);
+    expect(
+      find.descendant(
+        of: preview,
+        matching: find.textContaining('热门　推荐', findRichText: true),
+      ),
+      findsOneWidget,
+    );
+    await _tap(tester, _key('quick-review'));
+    expect(find.textContaining('宽屏首页顶部顺序'), findsOneWidget);
+    expect(find.textContaining('显示直播入口'), findsOneWidget);
+    expect(find.textContaining('显示热门入口'), findsNothing);
+    expect(repo.settings.hiddenHomeTabs, isEmpty);
+    expect(repo.settings.homeTabOrder.toJson(), isEmpty);
+    expect(repo.writes, 0);
+    await _tap(tester, _key('quick-next'));
+    expect(repo.settings.hiddenHomeTabs, {HomeTab.live});
+    expect(
+      repo.settings.homeTabOrder[(compact: false, bar: HomeTabBar.home)].first,
+      HomeTab.popular,
+    );
+    expect(repo.writes, 1);
+  });
+
   testWidgets('only the quick setup form moves between steps and review', (
     tester,
   ) async {

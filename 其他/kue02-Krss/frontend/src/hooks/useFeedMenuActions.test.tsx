@@ -54,7 +54,7 @@ vi.mock("@/plugins/api", async (importOriginal) => {
   return { ...actual, triggerSyncSourceFeedsSync };
 });
 
-vi.mock("@/stores/toast-store", () => ({ showToast }));
+vi.mock("@/stores/toast-store", () => ({ showToast, showKeyedToast: showToast }));
 
 vi.mock("@/stores/editing-feed-store", () => ({
   useEditingFeedStore: (

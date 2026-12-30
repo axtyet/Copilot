@@ -32,6 +32,14 @@ func TestCompareVersions(t *testing.T) {
 		{"1.4.7-dev.1+aaa", "1.4.7-dev.1+bbb", 0},
 		{"1.5.0-dev.1", "1.4.7", 1},
 		{"1.4.7-dev.2", "1.4.7-dev.1", 1},
+		// 预发布数字段按数值比较：dev.9 < dev.10；稳定版 > 预发布；dev.53 < dev.54。
+		{"1.4.9-dev.9", "1.4.9-dev.10", -1},
+		{"1.4.9-dev.53", "1.4.9-dev.54", -1},
+		{"1.4.9-dev.54", "1.4.9", -1},
+		{"1.4.9", "1.4.9-dev.54", 1},
+		// 预发布段数少的更小；构建元数据忽略。
+		{"1.0.0-alpha", "1.0.0-alpha.1", -1},
+		{"1.0.0+build.1", "1.0.0", 0},
 	}
 	for _, tc := range cases {
 		require.Equal(t, tc.want, selfupdate.CompareVersions(tc.a, tc.b), "CompareVersions(%q, %q)", tc.a, tc.b)

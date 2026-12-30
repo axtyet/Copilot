@@ -58,6 +58,7 @@ struct LocalBookReaderView: View {
     @StateObject private var speech = LocalBookSpeechController()
     @StateObject private var consentGate = ReaderCloudConsentGate()
     @State private var showsFanjianDialog = false
+    @State private var showsLocalBookDetail = false
     /// 本书繁简覆盖值（nil 跟随全局）。`book` 是传入的快照，改动先落这里再写回书库。
     @State private var bookFanjianMode: Int?
     @State private var listeningRequest: SpeechListeningRequest?
@@ -93,7 +94,7 @@ struct LocalBookReaderView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var chapter: Int
     @State private var progression: Double
-    @StateObject private var preferences = ReaderPreferencesStore()
+    @StateObject private var preferences: ReaderPreferencesStore
     @State private var viewportReader = ReaderViewportReader()
     @StateObject private var autoReadSession = ReaderAutoReadSession()
     @StateObject private var brightnessController = ReaderBrightnessController()
@@ -162,7 +163,7 @@ struct LocalBookReaderView: View {
 
     @State private var typographyEditorSession: LocalTypographyEditorSession?
     private enum Panel: String, Identifiable {
-        case contents, settings, fonts, theme, paging, interaction, more, speech
+        case contents, settings, fonts, theme, paging, interaction, more, speech, dialogueHighlight
 
         var id: String { rawValue }
 
@@ -170,7 +171,7 @@ struct LocalBookReaderView: View {
         var isSettingsDetail: Bool {
             switch self {
             case .fonts, .theme, .paging, .interaction, .more: return true
-            case .contents, .settings, .speech: return false
+            case .contents, .settings, .speech, .dialogueHighlight: return false
             }
         }
     }
@@ -241,7 +242,22 @@ struct LocalBookReaderView: View {
     }
 
     private var effectiveReaderColorScheme: ColorScheme? {
-        preferences.sessionAppearanceOverride ?? readerSystemColorScheme
+        preferences.sessionAppearanceOverride
+            ?? readerSystemColorScheme
+            ?? ReaderSystemAppearanceResolver.currentDisplayColorScheme()
+    }
+
+    static func initialAppearanceBookID(
+        for book: LocalBook,
+        epubSpineLayout: EPUBPublicationParser.SpineLayout
+    ) -> String? {
+        let initialOriginalEPUB = book.format == .epub
+            && ((UserDefaults.standard.object(forKey: book.originalEPUBPreferenceKey) as? Bool) ?? epubSpineLayout.isEntirelyFixed)
+        let initialPDFMode = book.format == .pdf
+            ? (LocalPDFDisplayMode(rawValue: UserDefaults.standard.integer(forKey: book.pdfDisplayModePreferenceKey)) ?? .original)
+            : .original
+        let usesIsolated = (book.format == .pdf && initialPDFMode != .reflow) || initialOriginalEPUB
+        return usesIsolated ? nil : LocalBookReadAloudSource.bookID(for: book)
     }
 
     init(book: LocalBook, library: LocalBookLibrary, epubSpineLayout: EPUBPublicationParser.SpineLayout,
@@ -252,6 +268,13 @@ struct LocalBookReaderView: View {
         self.epubSpineLayout = epubSpineLayout
         _prefersOriginalEPUB = AppStorage(book.originalEPUBPreferenceKey)
         _pdfDisplayModeRaw = AppStorage(wrappedValue: LocalPDFDisplayMode.original.rawValue, book.pdfDisplayModePreferenceKey)
+        let initialAppearanceScope = Self.initialAppearanceBookID(for: book, epubSpineLayout: epubSpineLayout).map {
+            ReaderBookAppearanceScope(
+                bookID: $0,
+                systemIsDark: ReaderSystemAppearanceResolver.currentDisplayColorScheme() == .dark
+            )
+        }
+        _preferences = StateObject(wrappedValue: ReaderPreferencesStore(initialBookAppearanceScope: initialAppearanceScope))
         _paging = StateObject(wrappedValue: preloadedPaging ?? LocalBookPagingStore(book: book))
         let epubResume = book.format == .epub ? LocalEPUBResumePosition(book: book, root: Self.contentRoot(for: book, in: library)) : nil
         let offset = epubResume == nil ? book.textOffset : epubResume?.textOffset
@@ -327,8 +350,14 @@ struct LocalBookReaderView: View {
         library.rootURL.appendingPathComponent(book.id, isDirectory: true).appendingPathComponent("contents", isDirectory: true)
     }
 
-    private var theme: ReaderThemeOption {
+    @State private var previewingThemeSlotDark: Bool? = nil
+
+    private var actualTheme: ReaderThemeOption {
         appearance.readingTheme(for: preferences, systemScheme: usesPDFImageLayout ? nil : effectiveReaderColorScheme)
+    }
+
+    private var theme: ReaderThemeOption {
+        resolvedLocalAppearance.option
     }
     /// 原书 EPUB 模式脱离简洁阅读的主题色与自定义壁纸，日间使用纯净白纸画布保留原书背景，夜间使用中性深色底。
     private var originalEPUBBackgroundUIColor: UIColor {
@@ -369,6 +398,7 @@ struct LocalBookReaderView: View {
             let safeTop = geometry.safeAreaInsets.top
             let safeBottom = geometry.safeAreaInsets.bottom
             let chromeVisible = barsVisible && renderedPanel != .contents
+            let bottomBarVisible = chromeVisible && !usesSingleLayerSettingsDrawer(for: panel) && !usesSingleLayerSettingsDrawer(for: renderedPanel)
             let floatingVisible = barsVisible && panel == nil
             let topBarHeight = safeTop + ReadingChromeStyle.topBarHeight
             let bottomLayout = ReaderBottomBarLayout()
@@ -462,7 +492,7 @@ struct LocalBookReaderView: View {
                     .padding(.trailing, geometry.safeAreaInsets.trailing)
                     .padding(.bottom, safeBottom)
                     .readerBottomBarBackground(bottomLayout, safeBottomInset: safeBottom)
-                    .readerChromeBarVisibility(chromeVisible, hiddenOffset: bottomBarHeight, reduceMotion: reduceMotion, animation: chromeAnimation)
+                    .readerChromeBarVisibility(bottomBarVisible, hiddenOffset: bottomBarHeight, reduceMotion: reduceMotion, animation: chromeAnimation)
                 }.ignoresSafeArea()
                 .allowsHitTesting(chromeVisible)
                 .accessibilityHidden(!chromeVisible)
@@ -574,11 +604,22 @@ struct LocalBookReaderView: View {
             followsSystemAppearance: preferences.autoDarkMode && !usesPDFImageLayout,
             isFullPlayerPresented: speechSession.isFullPlayerPresented,
             menuVisible: barsVisible || panel != nil,
-            backgroundColor: theme.fallbackBackgroundColor
+            backgroundColor: (barsVisible || panel != nil) ? ReadingChromeStyle.background : theme.fallbackBackgroundColor,
+            resolvedColorScheme: theme.isDark ? .dark : .light
         )
         .readerPersistentOverlaysHidden(preferences.autoHideHomeIndicator && !barsVisible && panel == nil)
         .appToast(message: readerToast, bottomPadding: 36)
-        .task(id: bookAppearanceScope) { preferences.bindBookAppearance(to: bookAppearanceScope) }
+        .onReceive(PremiumGate.observedAccess(for: .readerBookAppearance)) { _ in
+            if !usesIsolatedOriginalLayout {
+                preferences.migrateEnabledGlobalAppearanceToStandardIfNeeded(using: appearance)
+            }
+        }
+        .task(id: bookAppearanceScope) {
+            preferences.bindBookAppearance(to: bookAppearanceScope)
+            if !usesIsolatedOriginalLayout {
+                preferences.migrateEnabledGlobalAppearanceToStandardIfNeeded(using: appearance)
+            }
+        }
         .onChangeCompat(of: usesPDFImageLayout) { isPDFOriginal in
             if isPDFOriginal {
                 preferences.clearSessionAppearanceOverride()
@@ -711,7 +752,11 @@ struct LocalBookReaderView: View {
             .alert("字体与背景", isPresented: Binding(get: { appearanceMessage != nil }, set: { if !$0 { appearanceMessage = nil } })) {
             Button("确定", role: .cancel) { appearanceMessage = nil }
         } message: { Text(appearanceMessage ?? "") }
-        .premiumPaywallSheet(feature: $wallpaperPaywallFeature)
+        .premiumPaywallSheet(feature: $wallpaperPaywallFeature) { feature in
+            if feature == .readerBookAppearance {
+                setPerBookAppearanceEnabled(true)
+            }
+        }
         .sheet(item: $appearanceManagerMode) { mode in
             ReaderAppearanceManager(fontName: $preferences.fontName, preferences: preferences,
                                     isDark: theme.isDark, mode: mode)
@@ -917,7 +962,7 @@ struct LocalBookReaderView: View {
         }
         .alert("翻页区域", isPresented: $tutorialPresented) {
             Button("知道了", role: .cancel) {}
-        } message: { Text("轻触中间显示工具栏，展开时可点左上角返回或直接右滑退出。正文四向滑动可在「设置 → 交互」中自定义。") }
+        } message: { Text("轻触中间显示工具栏，展开时可点左上角返回或直接右滑退出。正文四向滑动可在「设置 → 手势」中自定义。") }
         .sheet(isPresented: $showsTapZoneEditor) {
             ReaderTapZoneEditor(
                 onBackToInteraction: {
@@ -944,6 +989,7 @@ struct LocalBookReaderView: View {
                     showReaderToast("规则数量已达上限")
                 }
             }
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showsSelectionMenuEditor) {
             CompatibleNavigationRoot {
@@ -956,6 +1002,19 @@ struct LocalBookReaderView: View {
                     }
                 )
             }
+            .preferredColorScheme(theme.isDark ? .dark : .light)
+        }
+        .sheet(isPresented: $showsLocalBookDetail) {
+            CompatibleNavigationRoot {
+                LocalBookDetailRoute(book: book, library: library) { _, chapter in
+                    showsLocalBookDetail = false
+                    if let chapter {
+                        selectCatalogChapter(chapter)
+                    }
+                }
+            }
+            .appContainerEnvironment(container)
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
     }
 
@@ -1059,16 +1118,13 @@ struct LocalBookReaderView: View {
         }
         .background(
             Color.clear
-                .sheet(item: $typographyEditorSession) { editor in
+                .fullScreenCover(item: $typographyEditorSession) { editor in
                     ReaderUnifiedTypographyEditorView(
                         preferences: preferences,
                         presetStore: .shared,
                         appearance: appearance,
                         previewContext: editor.context,
                         forceStandardScope: false,
-                        bookID: annotationBookID,
-                        allowsDialogueHighlight: allowsDialogueHighlight,
-                        showDialogueHighlight: true,
                         onDidCommit: { _ in
                             if chapter == editor.anchorChapter {
                                 initialTextOffset = editor.anchorTextOffset
@@ -1379,7 +1435,7 @@ struct LocalBookReaderView: View {
     private var isSettingsPanelSelected: Bool {
         switch panel {
         case .settings, .fonts, .theme, .paging, .interaction: return true
-        case .contents, .more, .speech, nil: return false
+        case .contents, .more, .speech, .dialogueHighlight, nil: return false
         }
     }
 
@@ -1563,6 +1619,7 @@ struct LocalBookReaderView: View {
             || selectionFilterDraft != nil
             || showsTapZoneEditor
             || showsSelectionMenuEditor
+            || showsLocalBookDetail
             || typographyEditorSession != nil
             || appearanceManagerMode != nil
             || wallpaperPaywallFeature != nil
@@ -1667,6 +1724,7 @@ struct LocalBookReaderView: View {
         }
     }
     private func closePanel(hideBars: Bool = false) {
+        previewingThemeSlotDark = nil
         if panel == .contents || renderedPanel == .contents {
             closeCatalogToReading()
             return
@@ -1710,37 +1768,42 @@ struct LocalBookReaderView: View {
     }
 
     private func selectTheme(_ selected: ReaderThemeOption) {
-        // 兼容入口：按索引归类到「纯色配色主题」或「壁纸」，两者都不改明暗模式。
-        if let palette = appearance.colorTheme(forAnyBrightness: selected.storageIndex), palette.isDark == selected.isDark {
-            selectColorTheme(palette)
-        } else if let wallpaper = appearance.wallpapers.first(where: { $0.storageIndex == selected.storageIndex }) {
-            selectWallpaper(wallpaper)
+        // 兼容入口：按索引归类到「壁纸（纸张/图片）」或「纯色配色主题」，两者都不改明暗模式，仅写入当前明暗槽位。
+        if let wallpaper = appearance.wallpapers.first(where: { $0.storageIndex == selected.storageIndex }) {
+            selectWallpaper(wallpaper, targetIsDark: actualTheme.isDark)
+        } else if let palette = appearance.colorTheme(forAnyBrightness: selected.storageIndex) {
+            selectColorTheme(palette, targetIsDark: actualTheme.isDark)
         }
     }
 
-    private func selectColorTheme(_ theme: ReaderColorTheme) {
-        wallpaperActionTask?.cancel()
-        wallpaperActionTask = Task {
-            do {
-                _ = try await appearance.selectColorTheme(
-                    theme,
-                    for: preferences,
-                    systemScheme: usesPDFImageLayout ? nil : effectiveReaderColorScheme
-                )
-            } catch is CancellationError {
-            } catch let required as PremiumRequiredError {
-                wallpaperPaywallFeature = required.feature
-            } catch {
-                appearanceMessage = error.localizedDescription
-            }
+    private func selectColorTheme(_ theme: ReaderColorTheme, targetIsDark: Bool? = nil) {
+        performAppearanceAction {
+            _ = try await appearance.selectColorTheme(
+                theme,
+                for: preferences,
+                systemScheme: usesPDFImageLayout ? nil : effectiveReaderColorScheme,
+                targetIsDark: targetIsDark
+            )
         }
     }
 
-    private func selectWallpaper(_ wallpaper: ReaderWallpaper) {
+    private func selectWallpaper(_ wallpaper: ReaderWallpaper, targetIsDark: Bool? = nil) {
+        performAppearanceAction {
+            _ = try await appearance.selectWallpaper(wallpaper, for: preferences, targetIsDark: targetIsDark)
+        }
+    }
+
+    private func setPerBookAppearanceEnabled(_ enabled: Bool) {
+        performAppearanceAction {
+            try await preferences.setPerBookAppearanceEnabled(enabled, using: appearance)
+        }
+    }
+
+    private func performAppearanceAction(_ action: @escaping @MainActor () async throws -> Void) {
         wallpaperActionTask?.cancel()
         wallpaperActionTask = Task {
             do {
-                _ = try await appearance.selectWallpaper(wallpaper, for: preferences)
+                try await action()
             } catch is CancellationError {
             } catch let required as PremiumRequiredError {
                 wallpaperPaywallFeature = required.feature
@@ -1828,7 +1891,9 @@ struct LocalBookReaderView: View {
             ? .constant(rollback?.visiblePageCount ?? visiblePageCount)
             : $visiblePageCount
         return ReaderRendererHost(
-            bookID: LocalBookReadAloudSource.bookID(for: book), chapterID: localChapterID(index),
+            bookID: LocalBookReadAloudSource.bookID(for: book),
+            environment: container.environment,
+            chapterID: localChapterID(index),
             chapterIndex: index, chapterURL: content.path, chapterSourceID: "local",
             bookTitle: book.title, chapterTitle: chapterTitle(at: index),
             text: filtered.text,
@@ -2546,10 +2611,22 @@ struct LocalBookReaderView: View {
                 onError: { webError = $0 })
         }
     }
+    /// 设置与子面板共用贴底抽屉，展开期间隐藏底栏。
+    private func usesSingleLayerSettingsDrawer(for target: Panel?) -> Bool {
+        guard let target else { return false }
+        return target == .settings || target == .fonts || target == .theme || target == .paging || target == .interaction || target == .dialogueHighlight
+    }
+
+    /// PDF 和原书 EPUB 保留模式专用标题栏。
+    private var usesGrabberOnlyQuickSettingsHeader: Bool {
+        book.format != .pdf && !usesOriginalEPUB
+    }
+
     /// 设置类面板走与在线阅读器相同的共用外壳（`ReaderPanelShell`）：高度预算、标题栏和进出场滑移一致。
     /// 返回回导航栈的上一层（通常是「设置」），切换带方向动画，与在线一致。
     private func settingsPanelShell(_ target: Panel, geometry: GeometryProxy) -> some View {
         let layout = ReaderBottomBarLayout()
+        let singleLayer = usesSingleLayerSettingsDrawer(for: target)
         return ReaderPanelShell(
             title: panelTitle(target),
             backTitle: panelNavigation.parent.map { panelTitle($0) },
@@ -2568,8 +2645,10 @@ struct LocalBookReaderView: View {
             horizontalInsets: EdgeInsets(top: 0, leading: geometry.safeAreaInsets.leading,
                                           bottom: geometry.safeAreaInsets.bottom, trailing: geometry.safeAreaInsets.trailing),
             safeBottomInset: geometry.safeAreaInsets.bottom,
-            toolbarHeight: layout.panelAnchorHeight,
-            bottomOffset: layout.panelAnchorHeight + geometry.safeAreaInsets.bottom,
+            toolbarHeight: singleLayer ? 0 : layout.panelAnchorHeight,
+            bottomOffset: singleLayer ? 0 : layout.panelAnchorHeight + geometry.safeAreaInsets.bottom,
+            showsHeader: !(target == .settings && usesGrabberOnlyQuickSettingsHeader),
+            includesSafeBottomPadding: singleLayer,
             cardAccessibilityIdentifier: "local.reader.panel",
             contentAccessibilityIdentifier: nil
         ) {
@@ -2602,6 +2681,7 @@ struct LocalBookReaderView: View {
             if usesPDFImageLayout { return 258 }
             return book.format == .txt ? 193 : 148
         case .speech: return 214
+        case .dialogueHighlight: return 360
         case .contents, .paging: return 480 - 44
         case .theme: return ReaderChromeAppearanceKind.active.themePanelHeight
         }
@@ -2612,24 +2692,23 @@ struct LocalBookReaderView: View {
         case .contents: return "目录"
         case .settings: return "阅读设置"
         case .fonts: return "字体"
-        case .theme: return "主题"
+        case .theme: return "阅读背景"
         case .paging: return "翻页方式"
-        case .interaction: return "交互"
+        case .interaction: return "手势"
         case .more: return "更多功能"
         case .speech: return "听书"
+        case .dialogueHighlight: return "对话高亮"
         }
     }
-    /// 与在线阅读器共用的快捷设置面板：参数与在线 `readerSettingsPanel` 对齐，
-    /// 包含左右边距、行距两项本地原先没有的调节。
+    /// 与在线阅读器共用的快捷设置面板。
     private var quickSettingsPanel: some View {
-        ReaderQuickSettingsPanel(fontSize: $preferences.fontSize, fontWeight: $preferences.fontWeight,
-            horizontalPadding: Binding(get: { preferences.horizontalPadding }, set: { preferences.horizontalPadding = $0 }),
-            lineSpacing: Binding(get: { preferences.lineSpacing }, set: { preferences.lineSpacing = $0 }),
-            wordSpacing: Binding(get: { preferences.wordSpacing }, set: { preferences.wordSpacing = $0 }),
-            paragraphSpacing: Binding(get: { preferences.paragraphSpacing }, set: { preferences.paragraphSpacing = $0 }),
+        let normalizedFontName = ReaderFontOption.normalizedFontName(preferences.fontName)
+        return ReaderQuickSettingsPanel(fontSize: $preferences.fontSize,
             brightness: brightnessController.displayedBrightness,
             followsSystemBrightness: brightnessController.followsSystemBrightness,
-            selectedTheme: theme, themeChoices: quickThemes,
+            selectedTheme: theme,
+            selectedThemeIndex: resolvedLocalAppearance.activeBackgroundStorageIndex,
+            themeChoices: quickThemes,
             onThemeSelect: { choice in
                 if choice.opensThemePanel { open(.theme) }
                 else { selectTheme(choice.theme) }
@@ -2638,7 +2717,20 @@ struct LocalBookReaderView: View {
             onBrightnessChange: { brightnessController.setManualBrightness($0) },
             onFollowsSystemBrightnessChange: { brightnessController.setFollowsSystemBrightness($0) },
             isBookAppearanceEnabled: preferences.isBookAppearanceEnabled,
-            editingScopeNotice: preferences.activeEditingScopeNotice)
+            editingScopeNotice: preferences.isBookAppearanceEnabled ? preferences.activeEditingScopeLabel : nil,
+            currentFontTitle: ReaderSettingsSummary.fontTitle(for: normalizedFontName, in: appearance.fontOptions),
+            appearanceMode: preferences.activeAppearanceMode,
+            allowsFollowSystemAppearance: !usesPDFImageLayout,
+            onSelectAppearanceMode: { mode in
+                wallpaperActionTask?.cancel()
+                preferences.setAppearanceMode(mode)
+            },
+            typesetStyle: preferences.typesetStyle,
+            onSelectTypesetStyle: { preferences.typesetStyle = $0 },
+            layoutSummary: ReaderSettingsSummary.typesetSummary(for: preferences.typesetStyle),
+            pagingSummary: ReaderSettingsSummary.pagingTitle(for: preferences.turnPageType),
+            gestureSummary: ReaderSettingsSummary.gestureSummary(),
+            onClose: usesGrabberOnlyQuickSettingsHeader ? { closePanel() } : nil)
     }
 
     @ViewBuilder private func panelContent(_ target: Panel) -> some View {
@@ -2674,7 +2766,7 @@ struct LocalBookReaderView: View {
                         ReaderSettingsDivider()
                         themePanel
                         settingsAction("翻页方式") { open(.paging) }
-                        settingsAction("交互") { open(.interaction) }
+                        settingsAction("手势") { open(.interaction) }
                     }
                 }
             } else if usesOriginalEPUB {
@@ -2682,7 +2774,7 @@ struct LocalBookReaderView: View {
                     localBrightnessControl
                     ReaderSettingsDivider()
                     settingsAction("主题") { open(.theme) }
-                    settingsAction("交互") { open(.interaction) }
+                    settingsAction("手势") { open(.interaction) }
                 }
             } else {
                 quickSettingsPanel
@@ -2703,7 +2795,17 @@ struct LocalBookReaderView: View {
         case .interaction: interactionPanel
         case .speech: speechPanel
         case .more: moreTools
+        case .dialogueHighlight: dialogueHighlightPanel
         }
+    }
+
+    private var dialogueHighlightPanel: some View {
+        ReaderDialogueHighlightDrawerContent(
+            preferences: preferences,
+            bookID: annotationBookID,
+            theme: theme,
+            allowsDialogueHighlight: allowsDialogueHighlight
+        )
     }
     private var localBrightnessControl: some View {
         ReaderSettingsBrightnessControl(
@@ -2740,7 +2842,7 @@ struct LocalBookReaderView: View {
         .environment(\.colorScheme, AppSkinBehavior.active.readerFollowsThemeColorScheme ? (theme.isDark ? .dark : .light) : .dark)
     }
     private var moreTools: some View {
-        let actionColumns = Array(repeating: GridItem(.flexible(), spacing: 0), count: (book.format != .pdf && !usesOriginalEPUB) ? 3 : 2)
+        let actionColumns = Array(repeating: GridItem(.flexible(), spacing: 0), count: (!usesPDFImageLayout && !usesOriginalEPUB) ? 3 : 2)
         return VStack(spacing: 0) {
             if book.format == .txt {
                 Button("重新识别目录", action: openChapterEditor)
@@ -2773,6 +2875,17 @@ struct LocalBookReaderView: View {
                     showsFanjianDialog = true
                 }
                 .accessibilityIdentifier("local.reader.more.fanjian")
+                if !usesPDFImageLayout && !usesOriginalEPUB {
+                    ReaderToolbarActionButton(title: String(localized: "对话高亮"), systemImage: "text.quote") {
+                        open(.dialogueHighlight)
+                    }
+                    .accessibilityIdentifier("local.reader.more.dialogueHighlight")
+                }
+                ReaderToolbarActionButton(title: String(localized: "书籍详情"), systemImage: "book.closed") {
+                    closePanel()
+                    showsLocalBookDetail = true
+                }
+                .accessibilityIdentifier("local.reader.more.bookDetail")
             }.padding(.vertical, AppSpacing.small)
             if usesPDFImageLayout {
                 ReaderSettingsDivider()
@@ -2794,28 +2907,36 @@ struct LocalBookReaderView: View {
             }
         }.background(ReaderSettingsStyle.panelBackground)
     }
+    private var resolvedLocalAppearance: ReaderResolvedAppearance {
+        if let previewDark = previewingThemeSlotDark {
+            return appearance.resolvedAppearance(for: preferences.activeAppearanceSelection, isDark: previewDark)
+        }
+        return appearance.readingAppearance(for: preferences, systemScheme: usesPDFImageLayout ? nil : effectiveReaderColorScheme)
+    }
+
     private var quickThemes: [ReaderQuickThemeChoice] {
-        ReaderQuickThemeChoice.shortcuts(
-            current: theme,
-            available: appearance.paletteOptions(for: theme.isDark)
-        )
+        appearance.quickBackgroundChoices(for: resolvedLocalAppearance)
     }
 
     private var themePanel: some View {
         ReaderThemePanel(
             appearance: appearance,
             preferences: preferences,
-            isDark: theme.isDark,
+            isDark: actualTheme.isDark,
             scopeNotice: usesIsolatedOriginalLayout
-                ? "原版版面背景与小说阅读方案独立，调整不会影响小说全局方案。"
-                : preferences.activeEditingScopeNotice,
+                ? "原版版面背景独立，不影响小说方案。"
+                : (preferences.isGlobalAppearanceEnabled ? preferences.activeEditingScopeLabel : nil),
             allowsFollowSystem: !usesPDFImageLayout,
-            onSelectColorTheme: selectColorTheme,
-            onSelectWallpaper: selectWallpaper,
-            onSelectMode: { mode in
+            onSelectColorTheme: { selectColorTheme($0, targetIsDark: $1) },
+            onSelectWallpaper: { selectWallpaper($0, targetIsDark: $1) },
+            onSelectMode: usesIsolatedOriginalLayout ? { mode in
                 wallpaperActionTask?.cancel()
                 preferences.setAppearanceMode(mode)
-            },
+            } : nil,
+            onTogglePerBookAppearance: (!usesIsolatedOriginalLayout && preferences.isBookAppearanceAvailable) ? { enabled in
+                setPerBookAppearanceEnabled(enabled)
+            } : nil,
+            onPreviewSlotChange: { previewingThemeSlotDark = $0 },
             onError: { message in appearanceMessage = message },
             onOpenBackgroundManager: { appearanceManagerMode = .backgrounds }
         )

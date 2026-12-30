@@ -1,6 +1,7 @@
 #include "warp_harness.h"
 
 #include "bar_edge.h"
+#include "ui/snapshot_rows.h"
 #include "ui/surface.h"
 
 #include <algorithm>
@@ -191,6 +192,26 @@ winrt::com_ptr<ID3D11Texture2D> MakeSolidFp16Texture(const Gpu& gpu, int width, 
     winrt::com_ptr<ID3D11Texture2D> tex;
     winrt::check_hresult(gpu.device->CreateTexture2D(&td, &init, tex.put()));
     return tex;
+}
+
+TEST(GlassRenderTest, LargeFlightKeepsItsThumbnailAndShadowWithoutKeepingTwoLargeBitmaps)
+{
+    const Gpu gpu = Gpu::ForWarp();
+    auto target = atrium::render_test::CreateWarpD2dTarget(gpu, 128, 64);
+    atrium::Surface surface(GetModuleHandleW(nullptr), L"Atrium flight cache", false);
+    atrium::Canvas c(surface, target.d2d.get(), 1.f);
+    const atrium::IconImage thumbnail(400, 250, std::vector<uint8_t>(400 * 250 * 4, 255));
+    const auto rows = atrium::SnapshotRows::Pack({3204, 2004, std::vector<uint8_t>(3204 * 2004 * 4, 255)});
+    ASSERT_TRUE(rows);
+    c.WarmImage(L"thumbnail", thumbnail);
+    c.WarmImage(L"large", {}, rows.get());
+    c.WarmImage(L"shadow", thumbnail);
+    EXPECT_TRUE(c.Cached(L"large"));
+    EXPECT_TRUE(c.Cached(L"thumbnail"));
+    EXPECT_TRUE(c.Cached(L"shadow"));
+    c.WarmImage(L"next", {}, rows.get());
+    EXPECT_TRUE(c.Cached(L"next"));
+    EXPECT_FALSE(c.Cached(L"large"));
 }
 
 TEST(GlassRenderTest, AppNamesStayReadableAcrossLightAndDarkWindows)
@@ -587,6 +608,53 @@ TEST(GlassRenderTest, CompareShaderDetectsIdenticalAndChangedBackdrop)
         return;
     }
     EXPECT_TRUE(changedRb->changed);
+}
+
+TEST(GlassRenderTest, CompareIncludesPartialTilesAndIgnoresAlpha)
+{
+    const Gpu gpu = Gpu::ForWarp();
+    constexpr int kW = 125, kH = 93, kPad = GlassRenderer::kPad;
+    constexpr int kSourceW = kW + 2 * kPad, kSourceH = kH + 2 * kPad;
+    GlassRenderer glass(GlassRenderer::Offscreen{}, gpu, kW, kH, false);
+    const BgraPixel base{40, 120, 200, 255};
+    const auto frame = MakeSolidBgraTexture(gpu, kSourceW, kSourceH, base);
+    glass.UpdateBackdrop(frame.get(), kPad, kPad);
+    ASSERT_TRUE(glass.Present(MakeDefaultParams(), {}));
+
+    auto compareLast = [&](BgraPixel pixel) {
+        const auto next = MakeSolidWithModifiedPixel(gpu, kSourceW, kSourceH, base, kSourceW - 1, kSourceH - 1, pixel);
+        glass.UpdateBackdrop(next.get(), kPad, kPad);
+        return PollGlassReadback(gpu, glass);
+    };
+    const auto alpha = compareLast({40, 120, 200, 0});
+    if (!alpha)
+        FAIL() << "Missing readback for alpha-only change";
+    EXPECT_FALSE(alpha->changed);
+    const auto rgb = compareLast({40, 121, 200, 255});
+    if (!rgb)
+        FAIL() << "Missing readback for last RGB texel";
+    EXPECT_TRUE(rgb->changed);
+}
+
+TEST(GlassRenderTest, FullyFadedGlassClearsOldPixelsAndStillReportsInk)
+{
+    const Gpu gpu = Gpu::ForWarp();
+    GlassRenderer glass(GlassRenderer::Offscreen{}, gpu, kDefaultW, kDefaultH, false);
+    const auto dark = MakeSolidBgraTexture(gpu, kFrameW, kFrameH, {10, 10, 10, 255});
+    const auto light = MakeSolidBgraTexture(gpu, kFrameW, kFrameH, {240, 240, 240, 255});
+    auto params = MakeDefaultParams();
+    params.blurMix = 1.f;
+    params.blurLod = 5.5f;
+    const auto visible = RenderOffscreen(gpu, glass, dark.get(), 64, 64, params);
+    ASSERT_GT(visible.At(kDefaultW / 2, kDefaultH / 2).a, 0);
+    params.fade = 1.f;
+    const auto faded = RenderOffscreen(gpu, glass, light.get(), 64, 64, params);
+    EXPECT_TRUE(std::ranges::all_of(faded.pixels, [](uint8_t v) { return v == 0; }));
+    const auto ink = PollGlassReadback(gpu, glass);
+    if (!ink)
+        FAIL() << "Missing luminance readback for fully faded glass";
+    EXPECT_TRUE(ink->changed);
+    EXPECT_NEAR(ink->RegionLuma(64, 64, 320, 160), 240.f / 255, 0.02f);
 }
 
 TEST(GlassRenderTest, CompareRingBufferCoalescesBurst)

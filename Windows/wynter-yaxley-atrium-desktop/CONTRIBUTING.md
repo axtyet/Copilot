@@ -24,6 +24,20 @@ Thanks for your interest. The most valuable contributions to Atrium right now ar
 - **Adding or changing a setting**: update all four places together — `native/core/settings.{h,cpp}`, `settings/Atrium.Settings/BarSettings.cs`, `docs/SETTINGS-PROTOCOL.md`, and `tests/fixtures/settings-schema.json` (`SettingsChecks` cross-checks them automatically).
 - **Adding UI strings**: update every locale file in `locales/*.json` (`LocalizationChecks` and `tools/check-localization.ps1` verify completeness and format specifiers).
 
+### Naming files by responsibility
+
+Keep the existing module name. Use a suffix when the whole file has one role. Lint checks direct calls in these files, so keep the work on the correct thread even when calling helpers.
+
+| Path in `native/core/` | Responsibility |
+| --- | --- |
+| `ui/`, `main`, `extras_host`, `app_*`, `bar*`, `*_input`, `*_ui` | Handle input or UI state without infinite waits or blocking WinRT `.get()`. The render loop lives in `bar_render.cpp`. |
+| `*_worker.cpp` | Run background work. Post results to the window with `PostMessageW` or `PostOwned`. Keep window changes in the UI handler. |
+| `*_model.cpp` | Compute model state without changing windows. |
+| `*_paint.cpp` | Draw from prepared data. Keep file and network I/O, shell image loading and blocking waits out of painting. |
+| `*_hot.cpp` | Run per-frame calculations with the same restrictions as painting. Reuse storage and benchmark allocations. |
+
+In Settings, use `Logic/` or `*.Model.cs` for new UI-independent code. The families of files linked by `tests/SettingsChecks/SettingsChecks.csproj` also stay free of UI dependencies, including partials such as `BarSettings.Json.cs`.
+
 ## Local checks
 
 Run these from the repository root before opening a pull request:
@@ -52,6 +66,8 @@ CI retains the unit-only floor of 58% and 10,500 covered lines. The combined rep
 ### Performance checks
 
 Run `./tools/ci/benchmarks.ps1` after a Release build to measure the CPU workloads without instrumentation. Catalog matching has a 2 ms budget for 1,000 apps. Five queries against a synthetic million-file index each have a 75 ms budget. An overrun triggers two more runs and CI checks each workload's median. Incorrect results and index storage over 56 bytes per file fail immediately.
+
+The isolated `atrium_hover_benchmark` sweeps 32 taskbar icons for 1,000 frames after warm-up. A regular C++ `operator new` allocation on the measured thread fails the check. Timing is advisory and excludes drawing and GPU work.
 
 For Spotlight assembly and layout, clipboard loading, filtering and thumbnails, icon eviction and Stage Manager occlusion, CI reports timings for review. It uses the last five successful main pushes and requires three matching CPU models, logical processor counts, OS builds and architectures. Slowdowns exceeding both 35% and 0.2 ms trigger repeat measurements. An empty history is valid. CI publishes the JSON, raw coverage reports and logs in the `native-quality` artifact.
 

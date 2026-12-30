@@ -9,7 +9,7 @@ import {
   scheduleSettingsFlush,
   type SettingsDeviceClass,
 } from "@/lib/settings-sync";
-import type { ContentType, ListViewType } from "@/types/api";
+import type { ContentType, FeedIconBadgeScope, ListViewType } from "@/types/api";
 import type { ScrollMarkReadTiming } from "@/components/entry-list/useScrollMarkRead";
 import type { ReadDecision } from "@/lib/read-decision";
 import type {
@@ -33,6 +33,11 @@ import {
   type ReadingStyleSettings,
 } from "@/lib/reading-style";
 import { resolveReadingFontPair } from "@/lib/reading-fonts";
+import {
+  normalizeScreenEffect,
+  SCREEN_EFFECT_DEFAULT,
+  type ScreenEffectState,
+} from "@/screen-effect/model";
 
 export type CardImageSize = "none" | "small" | "large";
 export type ScrollReadOverride = "inherit" | "on" | "off";
@@ -219,6 +224,11 @@ interface UISettings {
    * 对所有桌面视图生效：经典三栏、两栏（hideList）、覆盖（coverList）与内联（inlineContent）。
    */
   contentPanelBackground: boolean;
+  /**
+   * 文章阅读进度条（issue #31，默认开 = 现状）：
+   * 关掉后正文工具栏下方不再渲染进度条。
+   */
+  readingProgressBar: boolean;
   /** 视图切换器样式（见 ViewSwitcherStyle）：桌面侧栏与移动端底栏共用。 */
   viewSwitcherStyle: ViewSwitcherStyle;
   /** 视图切换放不下时的排布方式（见 ViewSwitcherOverflow）：横滑、挤压或换行（仅桌面经典样式）。 */
@@ -421,6 +431,12 @@ interface UISettings {
    *   card    = 卡片（描边 + 圆角 + 淡底 + 轻阴影，用户 2026-09-18 要求新增）
    */
   quoteStyle: QuoteStyle;
+  /** 订阅图标角标总开关（默认开）；关闭后所有角标隐藏，推荐视图恢复名称旁文字标签 */
+  feedIconBadges: boolean;
+  /** 图标角标显示范围：仅订阅栏 / 仅条目 / 都显示 */
+  feedIconBadgeScope: FeedIconBadgeScope;
+  /** 全局隐藏的徽标键列表（缺省显示） */
+  feedIconBadgeHidden: string[];
   /**
    * 形状 · 圆角基准（唯一持久化键，数值 px，0–24，默认 8）：
    * 落 `--radius = {v}px`（HeroUI 原生按钮 ×3、表单 `--field-radius` ×1.5）与 `--ui-icon-radius = {v}px`；
@@ -525,6 +541,11 @@ interface UISettings {
   tocOffsetY: number;
   /** 目录是否固定（固定后正文向对侧让位），默认 false */
   tocPinned: boolean;
+  /**
+   * 整页显示效果（染色 / 纸纹 / 压暗 / 灰度）；跨设备同步的全局偏好，
+   * 归一规则见 `screen-effect/model.ts`，渲染层见 `screen-effect/ScreenEffectLayer.tsx`。
+   */
+  screenEffect: ScreenEffectState;
 }
 
 /**
@@ -675,6 +696,8 @@ const SILENT_SAVE_UI_KEYS = new Set<string>([
   "viewSwitcherStyle",
   // 视图切换排布：横滑 / 换行当场生效，不必弹保存提示
   "viewSwitcherOverflow",
+  // 整页显示效果：滑杆拖动时界面当场变化，不必每动一下弹「已保存」
+  "screenEffect",
 ]);
 
 /** 存储/同步的整包形状（与 `types/settings.ts` 的 UISettingsPackage 同形） */
@@ -798,6 +821,12 @@ export function sanitizeBag(input: unknown): Record<string, unknown> {
       out.readingStyle = sanitizeReadingStyle(value);
       continue;
     }
+    // 整页显示效果：逐字段归一下夹取（非法 tint / 越界数值 / 非布尔都在归一内回落），
+    // 不走下面的浅合并，免得脏字段被原样带进 CSS 层。
+    if (key === "screenEffect") {
+      out.screenEffect = normalizeScreenEffect(value);
+      continue;
+    }
     // 界面中英文字体：默认 undefined 的可选键，且 "" 是「中文跟随系统」的显式值，
     // 必须在类型闸门前特判放行、按字符串截断保留空串。
     if (key === "uiFontFamily" || key === "uiFontFamilyCjk") {
@@ -824,6 +853,26 @@ export function sanitizeBag(input: unknown): Record<string, unknown> {
     // 默认是字符串、但允许显式 null 的键（accentColor=「跟随主题」）：先于类型闸门放行。
     if (NULLABLE_STRING_KEYS.has(key)) {
       if (value === null || typeof value === "string") out[key] = value;
+      continue;
+    }
+    // 图标角标显示范围：只认 sidebar / entries / both，脏值丢弃回落默认 both。
+    if (key === "feedIconBadgeScope") {
+      if (value === "sidebar" || value === "entries" || value === "both") {
+        out[key] = value;
+      }
+      continue;
+    }
+    // 图标角标全局隐藏列表：只留非空字符串键，去重、限量，避免脏数据无限膨胀。
+    if (key === "feedIconBadgeHidden" && Array.isArray(value)) {
+      const keys: string[] = [];
+      for (const item of value) {
+        if (typeof item !== "string") continue;
+        const trimmed = item.trim();
+        if (!trimmed || keys.includes(trimmed)) continue;
+        if (keys.length >= 200) break;
+        keys.push(trimmed);
+      }
+      out[key] = keys;
       continue;
     }
     // 已读按钮动作：白名单枚举校验，脏值/大小写变体回退 "all"。
@@ -1028,6 +1077,8 @@ export const defaultUISettings: UISettings = {
   sidebarVisible: true,
   // 内容区白色卡片底：默认开 = 现状；关掉只把背景改透明，阴影保留
   contentPanelBackground: true,
+  // 阅读进度条：默认开 = 现状
+  readingProgressBar: true,
   // 视图切换器：默认经典（分段胶囊 / 贴底通栏）
   viewSwitcherStyle: "classic",
   // 视图切换放不下：默认换行（自动换行多行，全部可见）
@@ -1111,6 +1162,10 @@ export const defaultUISettings: UISettings = {
   splitterAutoHide: false,
   reduceMotion: false,
   quoteStyle: "card",
+  feedIconBadges: true,
+  // 角标默认「都显示」：侧栏与条目各视图都渲染；用户可在设置里收窄到仅侧栏 / 仅条目
+  feedIconBadgeScope: "both",
+  feedIconBadgeHidden: [],
   unreadStyle: "badge",
   unreadBadge: DEFAULT_UNREAD_BADGE,
   componentRadius: COMPONENT_RADIUS_DEFAULT,
@@ -1182,6 +1237,8 @@ export const defaultUISettings: UISettings = {
   tocPinned: false,
   // R18 保护：默认开启（跨设备同步，不进 DEVICE_SCOPED_UI_KEYS）
   r18Protection: true,
+  // 整页显示效果：默认关闭（中性参数，不改外观）
+  screenEffect: { ...SCREEN_EFFECT_DEFAULT },
 };
 
 /**

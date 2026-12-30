@@ -131,6 +131,7 @@ struct ReadingHistoryView: View {
                                         .foregroundStyle(InkPaper.inkTertiary)
                                 }
                             }
+                            .inkListRowSurface()
                         }
                     }
                 }

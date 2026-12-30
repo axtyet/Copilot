@@ -95,6 +95,9 @@
         "fdfe:dcba:9876::1/126"
       ],
       "auto_redirect": true,
+      "auto_redirect_input_mark": "0x04000000",
+      "auto_redirect_output_mark": "0x08000000",
+      "auto_redirect_reset_mark": "0x10000000",
       "auto_route": true,
       "include_interface": [
         "br-lan"

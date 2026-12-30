@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
 
 	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/repository"
@@ -36,9 +37,63 @@ const marketPlatformMaxBytes = 64 << 20
 // marketCacheTTL registry.json 的内存缓存时长，避免每次打开插件页都打 GitHub。
 const marketCacheTTL = 5 * time.Minute
 
-// DefaultPluginTopicAPI 用 GitHub topic 发现社区插件（P5）。它只负责「发现」，
-// 社区插件没有官方 registry 的平台包信息，因此标 tier=community 且不可直接安装（先埋点）。
+// DefaultPluginTopicAPI 用 GitHub topic 发现社区插件仓。命中仓库后读取其默认分支根目录的
+// registry.json（格式同官方仓），合并进市场清单，来源标 tier=community，可像官方插件一样安装/更新。
 const DefaultPluginTopicAPI = "https://api.github.com/search/repositories?q=topic:krss-plugin&per_page=50"
+
+// defaultGitHubRawBase 社区 topic 仓原始文件的根地址（registry.json / README）。
+const defaultGitHubRawBase = "https://raw.githubusercontent.com"
+
+// 来源 tier 取值（由宿主按来源赋值，插件自报无效）：
+//   - official：第一个 registry 源（官方仓）；
+//   - community：其余配置的额外 registry 源、GitHub topic 发现的社区仓；
+//   - local：本机上传 / 手工安装；
+//   - builtin：编译进二进制的内置插件。
+const (
+	tierOfficial  = "official"
+	tierCommunity = "community"
+	tierLocal     = "local"
+	tierBuiltin   = "builtin"
+)
+
+// normalizeTier 归一化来源 tier：旧版本持久化 / 旧数据里的 thirdparty 统一映射为 community。
+func normalizeTier(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", tierLocal:
+		return tierLocal
+	case tierOfficial:
+		return tierOfficial
+	case tierCommunity, "thirdparty": // thirdparty 为旧口径，升级后归一为 community
+		return tierCommunity
+	case tierBuiltin:
+		return tierBuiltin
+	}
+	return strings.TrimSpace(v)
+}
+
+// isOfficialTier 判定是否走官方严格路径（校验 / 签名门禁按官方口径）：显式 official，
+// 或空 / 未标注 tier（按基线保守语义归官方严格，不当非官方豁免）。
+func isOfficialTier(tier string) bool {
+	tier = strings.TrimSpace(tier)
+	if tier == "" {
+		return true
+	}
+	return normalizeTier(tier) == tierOfficial
+}
+
+// isSignatureExemptTier 判定是否豁免宿主内置官方公钥签名：仅 community / local / builtin；
+// 空 tier 与官方源不豁免（走官方严格路径）。
+func isSignatureExemptTier(tier string) bool {
+	tier = strings.TrimSpace(tier)
+	if tier == "" {
+		return false
+	}
+	switch normalizeTier(tier) {
+	case tierCommunity, tierLocal, tierBuiltin:
+		return true
+	}
+	return false
+}
 
 // 市场相关错误。
 var (
@@ -46,8 +101,16 @@ var (
 	ErrPluginMarketNotFound    = errors.New("市场里没有这个插件")
 	ErrPluginMarketNoPlatform  = errors.New("没有当前平台的安装包")
 	ErrPluginMarketChecksum    = errors.New("插件包校验失败")
-	// ErrPluginMarketNotInstallable 社区 / 第三方插件能看见但装不了（缺 registry.json / 平台包）。
+	// ErrPluginMarketNotInstallable 插件包条目不能当作单个插件直接安装（需打开插件包选择成员）。
 	ErrPluginMarketNotInstallable = errors.New("该插件暂不支持一键安装")
+	// ErrPluginBundleInvalid 插件包清单不合法（id/成员为空、字段越界等）。
+	ErrPluginBundleInvalid = errors.New("插件包格式不合法")
+	// ErrPluginBundleUnavailable 导入插件包拉取失败（网络 / 非 200 / 响应过大）。
+	ErrPluginBundleUnavailable = errors.New("插件包加载失败")
+	// ErrPluginBundleNotFound 市场里找不到这个插件包（刷新过或来源已失效）。
+	ErrPluginBundleNotFound = errors.New("插件包不存在")
+	// ErrPluginBundleRecordNotFound 本地没有这个插件包的安装记录。
+	ErrPluginBundleRecordNotFound = errors.New("未找到这个已安装的插件包")
 )
 
 // MarketPlatform 某个平台（<os>-<arch>）的插件包下载信息。
@@ -66,12 +129,19 @@ type MarketItem struct {
 	Version     string `json:"version"` // 源里的最新版本
 	Author      string `json:"author,omitempty"`
 	Icon        string `json:"icon,omitempty"`
+	IconURL     string `json:"iconUrl,omitempty"`    // 市场图标原始 https 地址（未安装时由宿主代理拉取缓存）
 	Homepage    string `json:"homepage,omitempty"`   // 插件主页（仓库里的插件目录）
 	ReadmeURL   string `json:"readmeUrl,omitempty"`  // 插件自身 README 的原始地址（详情弹窗按需拉取）
 	Readme      string `json:"readme,omitempty"`     // README 原文（旧字段，兼容内联清单）
 	ReadmeHTML  string `json:"readmeHtml,omitempty"` // README 渲染后的 HTML（旧字段，兼容内联清单）
 	Tier        string `json:"tier"`
 	Source      string `json:"source,omitempty"` // 来自哪个源（registry 地址）；只由宿主按来源填
+	// Repo 来源仓库 owner/repo（GitHub raw / github.com / html_url / 额外源路径推导）；
+	// 审核匹配与已安装清单回退解析都用它，宿主按来源填，不读 registry 自报。
+	Repo string `json:"repo,omitempty"`
+	// Reviewed 是否命中官方审核清单（reviewed.json）：repo + id + 版本三者同时命中。
+	// 仅展示用，不构成信任保证；宿主按清单实时比对。
+	Reviewed bool `json:"reviewed"`
 	// Permissions / Hosts 只用于「安装确认」弹窗展示插件会申请什么能力、访问哪些主机；最终以插件包内 manifest 为准。
 	Permissions      []string                  `json:"permissions,omitempty"`
 	Hosts            []string                  `json:"hosts,omitempty"`
@@ -79,17 +149,81 @@ type MarketItem struct {
 	Installed        bool                      `json:"installed"`
 	InstalledVersion string                    `json:"installedVersion,omitempty"`
 	UpdateAvailable  bool                      `json:"updateAvailable"`
+	// Size 当前平台安装包大小（字节，取 platforms[当前平台].size）；当前平台无包时缺省。
+	Size int64 `json:"size,omitempty"`
 	// SDKVersion / MinHostVersion 兼容声明（registry 索引 + 包内 manifest 同源）：
 	// 缺省 = 旧插件，不拦截；显式声明后安装/更新由 checkPluginCompat 校验。
-	SDKVersion     string `json:"sdkVersion,omitempty"`
-	MinHostVersion string `json:"minHostVersion,omitempty"`
+	SDKVersion     string              `json:"sdkVersion,omitempty"`
+	MinHostVersion string              `json:"minHostVersion,omitempty"`
+	Compatibility  PluginCompatibility `json:"compatibility"`
+	// Kind 条目类型：plugin（缺省，省略不写）或 bundle（插件包）。
+	// 插件包与插件同在发现列表里混排，但点开是「文件夹」：成员是 Plugins 里的插件引用。
+	Kind string `json:"kind,omitempty"`
+	// BundleID 清单自报的插件包原始 id（命名空间化前）；命名空间后的 id 在 ID 字段。
+	// 审核清单按原始 BundleID 匹配，记录里也保留原始 id。
+	BundleID string `json:"bundleId,omitempty"`
+	// Plugins 插件包的成员引用（仅 kind=bundle）：成员是指向某个 registry 条目的链接，
+	// 不含下载地址 / 权限 / 凭证，解析与安装都走成员插件自己的市场条目。
+	Plugins []BundleMember `json:"plugins,omitempty"`
+	// Imported / Error 只用于通过链接导入的插件包：卡片标「导入」，拉取失败时保留占位并可移除。
+	Imported bool   `json:"imported,omitempty"`
+	Error    string `json:"error,omitempty"`
+	// BundleInstalled 本地已有这个插件包的安装记录（记录与来源解耦，来源失效仍保留）。
+	BundleInstalled bool `json:"bundleInstalled,omitempty"`
+	// SourceRemovable 导入来源仍可「移除来源」（只有导入链接支持；本地快照与其它来源为 false）。
+	SourceRemovable bool `json:"sourceRemovable,omitempty"`
+}
+
+// BundleMember 插件包里的一个成员插件引用。
+//
+// 清单输入形态：{ "url": "<registry.json>#<plugin-id>", "minVersion": "可选" }；
+// url 必填，必须是 http(s) 地址且 # 后带非空插件 id。API 输出时附带解析结果：
+// Plugin 为该来源 registry 里匹配到的市场条目（未找到 / 拉取失败时为 nil），Error 记录原因。
+type BundleMember struct {
+	URL        string      `json:"url"`
+	MinVersion string      `json:"minVersion,omitempty"`
+	Plugin     *MarketItem `json:"plugin,omitempty"`
+	Error      string      `json:"error,omitempty"`
+}
+
+// memberFragmentID 从成员链接里拆出 registry 基地址与 fragment 插件 id。
+// 返回的 base 去掉 fragment；fragment 为空时返回错误。
+func memberFragmentID(rawURL string) (base, fragment string, err error) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return "", "", fmt.Errorf("%w: 成员链接为空", ErrPluginBundleInvalid)
+	}
+	u, perr := url.Parse(rawURL)
+	if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return "", "", fmt.Errorf("%w: 成员链接必须是 http(s) 地址: %q", ErrPluginBundleInvalid, rawURL)
+	}
+	fragment = strings.TrimSpace(u.Fragment)
+	if fragment == "" {
+		return "", "", fmt.Errorf("%w: 成员链接缺少 # 后的插件 id: %q", ErrPluginBundleInvalid, rawURL)
+	}
+	u.Fragment = ""
+	return u.String(), fragment, nil
+}
+
+// bundleManifest 插件包清单：registry.json 的 bundles[] 与仓库根 bundle.json 同构。
+// 只描述「包含哪些插件」，绝不包含二进制 / 下载地址 / 凭证 / 设置。
+type bundleManifest struct {
+	SchemaVersion int            `json:"schemaVersion,omitempty"`
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	Description   string         `json:"description,omitempty"`
+	Author        string         `json:"author,omitempty"`
+	Icon          string         `json:"icon,omitempty"`
+	Homepage      string         `json:"homepage,omitempty"`
+	Plugins       []BundleMember `json:"plugins"`
 }
 
 // marketRegistry registry.json 顶层结构。
 type marketRegistry struct {
-	Version     int          `json:"version"`
-	GeneratedAt string       `json:"generatedAt"`
-	Plugins     []marketItem `json:"plugins"`
+	Version     int              `json:"version"`
+	GeneratedAt string           `json:"generatedAt"`
+	Plugins     []marketItem     `json:"plugins"`
+	Bundles     []bundleManifest `json:"bundles,omitempty"`
 }
 
 // marketItem 是 registry.json 单个插件的原始形态（不含本机状态）。
@@ -100,6 +234,7 @@ type marketItem struct {
 	Version     string `json:"version"`
 	Author      string `json:"author,omitempty"`
 	Icon        string `json:"icon,omitempty"`
+	IconURL     string `json:"iconUrl,omitempty"`
 	Homepage    string `json:"homepage,omitempty"`
 	ReadmeURL   string `json:"readmeUrl,omitempty"`
 	Readme      string `json:"readme,omitempty"`
@@ -145,21 +280,48 @@ func FetchPluginMarket(ctx context.Context, client *http.Client, url string) ([]
 	if err := json.Unmarshal(raw, &reg); err != nil {
 		return nil, fmt.Errorf("%w: 解析市场索引失败: %v", ErrPluginMarketUnavailable, err)
 	}
-	out := make([]MarketItem, 0, len(reg.Plugins))
+	// 插件包与插件同处发现列表：插件包排在前面，但 id 不得与插件冲突（避免包遮住同名插件）。
+	// tier 一律由来源赋值（见 FetchPluginMarkets），绝不读清单自报。
+	pluginIDs := make(map[string]bool, len(reg.Plugins))
 	for _, it := range reg.Plugins {
-		if strings.TrimSpace(it.ID) == "" {
+		if id := strings.TrimSpace(it.ID); id != "" {
+			pluginIDs[id] = true
+		}
+	}
+	out := make([]MarketItem, 0, len(reg.Plugins)+len(reg.Bundles))
+	seenBundle := make(map[string]bool, len(reg.Bundles))
+	for _, raw := range reg.Bundles {
+		b, berr := normalizeBundleManifest(raw)
+		if berr != nil {
+			slog.Warn("plugin market: 跳过不合法的插件包", "id", raw.ID, "err", berr)
+			continue
+		}
+		if pluginIDs[b.ID] {
+			slog.Warn("plugin market: 插件包 id 与插件冲突，跳过", "id", b.ID)
+			continue
+		}
+		if seenBundle[b.ID] {
+			continue
+		}
+		seenBundle[b.ID] = true
+		out = append(out, bundleMarketItem(b, "official"))
+	}
+	for _, it := range reg.Plugins {
+		id := strings.TrimSpace(it.ID)
+		if id == "" {
 			continue
 		}
 		// **绝不读 registry 自报的 tier**：来源决定档次，由 FetchPluginMarkets 按 URL 顺序赋值。
 		// 这里单源取用时默认 official（它就是第一个源）。
 		tier := "official"
-		out = append(out, MarketItem{
-			ID:             it.ID,
+		item := MarketItem{
+			ID:             id,
 			Name:           it.Name,
 			Description:    it.Description,
 			Version:        it.Version,
 			Author:         it.Author,
 			Icon:           it.Icon,
+			IconURL:        it.IconURL,
 			Homepage:       it.Homepage,
 			ReadmeURL:      it.ReadmeURL,
 			Readme:         it.Readme,
@@ -170,9 +332,180 @@ func FetchPluginMarket(ctx context.Context, client *http.Client, url string) ([]
 			Platforms:      it.Platforms,
 			SDKVersion:     it.SDKVersion,
 			MinHostVersion: it.MinHostVersion,
-		})
+		}
+		decorateMarketItem(&item)
+		out = append(out, item)
 	}
 	return out, nil
+}
+
+// decorateMarketItem 补齐随宿主环境变化的展示 / 判定字段：当前平台包大小与兼容状态。
+// FetchPluginMarket 产出也会装饰一次；Market 从缓存复制后仍会重跑本函数，确保缓存切片
+// 被复用时按当前宿主/平台重算，不依赖缓存里的旧值。
+func decorateMarketItem(item *MarketItem) {
+	if item == nil {
+		return
+	}
+	if pf, ok := item.Platforms[platformKey()]; ok {
+		item.Size = pf.Size
+	} else {
+		item.Size = 0
+	}
+	item.Compatibility = CheckPluginCompatibility(item.SDKVersion, item.MinHostVersion)
+}
+
+func decorateMarketItems(items []MarketItem) {
+	for i := range items {
+		decorateMarketItem(&items[i])
+	}
+}
+
+// memberRegistrySuccessTTL 成员来源 registry 成功后的内存缓存时长（与市场清单同口径 5 分钟）。
+const memberRegistrySuccessTTL = 5 * time.Minute
+
+// memberRegistryFailTTL 成员来源 registry 拉取失败后的短缓存时长，避免失效链接每轮都卡超时。
+const memberRegistryFailTTL = 2 * time.Minute
+
+// memberRegistryTimeout 单次成员 registry 拉取超时（契约口径 ≤12s）。
+const memberRegistryTimeout = 12 * time.Second
+
+// memberRegistryCacheEntry 一个成员来源 registry 的解析缓存条目（成功 / 失败都缓存短暂）。
+type memberRegistryCacheEntry struct {
+	items   []MarketItem
+	err     error
+	fetched time.Time
+	fail    bool
+}
+
+// fetchMemberRegistry 拉取成员链接指向的 registry（复用 GitHub 镜像 / SSRF 守卫 / 4MB 上限 /
+// 成功 5 分钟、失败 2 分钟缓存；同进程内同 base URL 复用）。条目 tier 先按 FetchPluginMarket
+// 缺省 official，调用方再按来源覆盖。
+func (s *pluginService) fetchMemberRegistry(ctx context.Context, baseURL string) ([]MarketItem, error) {
+	s.memberRegistryMu.Lock()
+	if e, ok := s.memberRegistryCache[baseURL]; ok {
+		ttl := memberRegistrySuccessTTL
+		if e.fail {
+			ttl = memberRegistryFailTTL
+		}
+		if time.Since(e.fetched) < ttl {
+			items := e.items
+			err := e.err
+			s.memberRegistryMu.Unlock()
+			return items, err
+		}
+	}
+	s.memberRegistryMu.Unlock()
+
+	client := s.marketHTTPClient(ctx, memberRegistryTimeout)
+	if s.marketClient == nil {
+		if guardErr := network.CheckURLHost(ctx, baseURL); guardErr != nil {
+			err := fmt.Errorf("%w: 成员来源地址被 SSRF 守卫拒绝: %v", ErrPluginMarketUnavailable, guardErr)
+			s.cacheMemberRegistry(baseURL, nil, err, true)
+			return nil, err
+		}
+		guarded := *client
+		guarded.CheckRedirect = bundleRedirectGuard
+		client = &guarded
+	}
+	items, err := FetchPluginMarket(ctx, client, baseURL)
+	if err != nil {
+		s.cacheMemberRegistry(baseURL, nil, err, true)
+		return nil, err
+	}
+	s.cacheMemberRegistry(baseURL, items, nil, false)
+	return items, nil
+}
+
+func (s *pluginService) cacheMemberRegistry(baseURL string, items []MarketItem, err error, fail bool) {
+	s.memberRegistryMu.Lock()
+	if s.memberRegistryCache == nil {
+		s.memberRegistryCache = map[string]memberRegistryCacheEntry{}
+	}
+	s.memberRegistryCache[baseURL] = memberRegistryCacheEntry{
+		items: items, err: err, fetched: time.Now(), fail: fail,
+	}
+	s.memberRegistryMu.Unlock()
+}
+
+// resolveBundleMembers 解析一个插件包的全部成员链接：拆 base registry + fragment id →
+// 拉取来源 registry → 按 id 定位条目 → 补 tier/source/repo/审核/本机安装状态。
+// 单成员失败只标该成员 Plugin=nil + Error，不影响其它成员；解析结果只用于响应，不写本地快照。
+func (s *pluginService) resolveBundleMembers(ctx context.Context, item *MarketItem, catalog []plugin.CatalogItem, reviewed reviewedList) {
+	if item == nil || item.Kind != "bundle" || len(item.Plugins) == 0 {
+		return
+	}
+	installed := make(map[string]plugin.CatalogItem, len(catalog))
+	for _, cur := range catalog {
+		installed[cur.ID] = cur
+	}
+	officialURL := ""
+	if urls := s.marketRegistryURLs(); len(urls) > 0 {
+		officialURL = urls[0]
+	}
+	seen := make(map[string]bool, len(item.Plugins))
+	resolved := make([]BundleMember, 0, len(item.Plugins))
+	for _, member := range item.Plugins {
+		base, fragment, perr := memberFragmentID(member.URL)
+		if perr != nil {
+			resolved = append(resolved, BundleMember{URL: member.URL, MinVersion: member.MinVersion, Error: perr.Error()})
+			continue
+		}
+		key := base + "#" + fragment
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out := BundleMember{URL: member.URL, MinVersion: member.MinVersion}
+		items, ferr := s.fetchMemberRegistry(ctx, base)
+		if ferr != nil {
+			out.Error = fmt.Sprintf("成员来源拉取失败: %v", ferr)
+			resolved = append(resolved, out)
+			continue
+		}
+		var target *MarketItem
+		for i := range items {
+			if items[i].Kind != "" || items[i].ID != fragment {
+				continue
+			}
+			cp := items[i]
+			target = &cp
+			break
+		}
+		if target == nil {
+			out.Error = fmt.Sprintf("来源 registry 里找不到插件 %q", fragment)
+			resolved = append(resolved, out)
+			continue
+		}
+		if base == officialURL {
+			target.Tier = tierOfficial
+		} else {
+			target.Tier = tierCommunity
+		}
+		target.Source = base
+		if target.Repo == "" {
+			target.Repo = repoFromSource(base)
+		}
+		target.Reviewed = reviewedMatches(reviewed.entries, target.Repo, target.ID, target.Version)
+		if cur, ok := installed[target.ID]; ok {
+			target.Installed = true
+			target.InstalledVersion = cur.Version
+			target.UpdateAvailable = cur.Version != "" && target.Version != "" &&
+				compareVersions(target.Version, cur.Version) > 0
+		}
+		decorateMarketItem(target)
+		out.Plugin = target
+		resolved = append(resolved, out)
+	}
+	item.Plugins = resolved
+}
+
+// resolveBundleItems 批量解析一组条目中插件包的成员链接（非包条目原样保留）。
+func (s *pluginService) resolveBundleItems(ctx context.Context, items []MarketItem, catalog []plugin.CatalogItem, reviewed reviewedList) {
+	for i := range items {
+		if items[i].Kind == "bundle" {
+			s.resolveBundleMembers(ctx, &items[i], catalog, reviewed)
+		}
+	}
 }
 
 // marketHosts 取 registry 索引里声明的代抓主机（没有就空）。
@@ -184,21 +517,36 @@ func marketHosts(it marketItem) []string {
 }
 
 // tierForSource 由安装来源反推档次（source 存 registry 地址或 builtin/official 标记）。
+// 旧数据里的 thirdparty 口径归一为 community；统一走 normalizeTier 归一化，避免两套口径漂移。
 func (s *pluginService) tierForSource(source string) string {
+	var raw string
 	switch source {
 	case "":
-		return "local"
-	case "builtin", "official":
-		return source
+		raw = tierLocal
+	case tierBuiltin:
+		raw = tierBuiltin
+	case tierOfficial:
+		raw = tierOfficial
+	case tierCommunity, "thirdparty": // 旧口径 thirdparty 归一为 community
+		raw = tierCommunity
+	default:
+		if urls := s.marketRegistryURLs(); len(urls) > 0 && source == urls[0] {
+			raw = tierOfficial
+		} else {
+			raw = tierCommunity
+		}
 	}
-	if urls := s.marketRegistryURLs(); len(urls) > 0 && source == urls[0] {
-		return "official"
-	}
-	return "thirdparty"
+	return normalizeTier(raw)
+}
+
+// thirdPartyBundleID 给非官方来源的插件包 id 加来源命名空间，避免不同市场源发布同 id 包互相覆盖。
+func thirdPartyBundleID(sourceURL, id string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(sourceURL)))
+	return "thirdparty:" + hex.EncodeToString(sum[:6]) + ":" + id
 }
 
 // FetchPluginMarkets 按顺序拉多个源并合并：同 id 以先出现者为准（顺序即优先级），
-// tier 只由来源决定 —— 第一个源 = official，其余 = thirdparty（community 留给 topic 发现）。
+// tier 只由来源决定 —— 第一个源 = official，其余 = community（topic 社区仓同属 community）。
 // 单个源失败只记日志；全部失败才返回 ErrPluginMarketUnavailable。
 func FetchPluginMarkets(ctx context.Context, client *http.Client, urls []string) ([]MarketItem, error) {
 	if len(urls) == 0 {
@@ -224,17 +572,23 @@ func FetchPluginMarkets(ctx context.Context, client *http.Client, urls []string)
 			continue
 		}
 		ok++
-		tier := "thirdparty"
+		tier := tierCommunity
 		if idx == 0 {
-			tier = "official"
+			tier = tierOfficial
 		}
 		for _, it := range items {
+			// 插件包 id 带来源命名空间（官方源保持裸 id 兼容），不同市场源发布同 id 包时
+			// 不会互相覆盖；同源内重复仍由 FetchPluginMarket 去重。
+			if it.Kind == "bundle" && tier != "official" {
+				it.ID = thirdPartyBundleID(url, it.ID)
+			}
 			if seen[it.ID] {
 				continue // 同 id 高优先级源已占了
 			}
 			seen[it.ID] = true
 			it.Tier = tier
 			it.Source = url
+			it.Repo = repoFromSource(url)
 			out = append(out, it)
 		}
 	}
@@ -309,14 +663,17 @@ func downloadAndVerify(ctx context.Context, client *http.Client, platform Market
 //
 // 为什么在后端转：前端没有 remark 生态的直接依赖，加一套要改 bun.lock（CI 用
 // --frozen-lockfile）；后端 goldmark 是纯 Go，转换一次随 registry 缓存复用。
-// 安全口径：goldmark 默认不解析内联 HTML（raw HTML 原样转义），README 里的
-// <script> 之类不会变成标签；前端再过一遍 parseHtml 的 rehype-sanitize 双保险。
+// 开 GFM 扩展：表格 / 任务列表 / 删除线 / 自动链接按 GitHub 风格渲染。
+// 安全口径：不开 html.Unsafe，raw HTML 仍原样转义（<script> 之类不会变成标签）；
+// 前端再过一遍 parseHtml 的 rehype-sanitize 双保险。
+var readmeRenderer = goldmark.New(goldmark.WithExtensions(extension.GFM))
+
 func renderReadme(src string) string {
 	if strings.TrimSpace(src) == "" {
 		return ""
 	}
 	var buf bytes.Buffer
-	if err := goldmark.Convert([]byte(src), &buf); err != nil {
+	if err := readmeRenderer.Convert([]byte(src), &buf); err != nil {
 		return ""
 	}
 	return buf.String()
@@ -406,6 +763,26 @@ func (s *pluginService) FetchPluginReadme(ctx context.Context, rawURL string) (s
 	return html, nil
 }
 
+// FetchPluginMarketIcon 按市场条目 id 取其 registry 声明的 iconUrl，复用外部图标代理缓存链路。
+// 条目不存在 / 未声明 iconUrl / 拉取失败返回 errPluginIconNotFound（handler 回 404，前端回落默认图标）。
+// 安全口径与已安装插件的外部图标一致：仅 https 公网、SSRF 逐跳复核、超时 / 大小 / 类型限制、按 URL 缓存。
+func (s *pluginService) FetchPluginMarketIcon(ctx context.Context, id string) (IconAsset, error) {
+	items, err := s.Market(ctx)
+	if err != nil {
+		return IconAsset{}, errPluginIconNotFound
+	}
+	id = strings.TrimSpace(id)
+	for _, it := range items {
+		if it.ID == id {
+			if strings.TrimSpace(it.IconURL) == "" {
+				return IconAsset{}, errPluginIconNotFound
+			}
+			return s.FetchRemotePluginIcon(ctx, it.IconURL)
+		}
+	}
+	return IconAsset{}, errPluginIconNotFound
+}
+
 // marketState 把 registry 条目与本机已装插件合并出安装/更新状态。
 func marketState(items []MarketItem, installed []plugin.CatalogItem) []MarketItem {
 	byID := make(map[string]plugin.CatalogItem, len(installed))
@@ -413,6 +790,10 @@ func marketState(items []MarketItem, installed []plugin.CatalogItem) []MarketIte
 		byID[it.ID] = it
 	}
 	for i := range items {
+		// 插件包不是可安装项：不参与 installed/updateAvailable，进度由前端按成员现算。
+		if items[i].Kind == "bundle" {
+			continue
+		}
 		if cur, ok := byID[items[i].ID]; ok {
 			items[i].Installed = true
 			items[i].InstalledVersion = cur.Version
@@ -515,24 +896,78 @@ func splitMarketURLs(raw string) []string {
 
 // topicSearchResult 是 GitHub 搜索仓库接口的裁剪形态。
 type topicSearchResult struct {
-	Items []struct {
-		FullName        string `json:"full_name"`
-		Name            string `json:"name"`
-		Description     string `json:"description"`
-		HTMLURL         string `json:"html_url"`
-		StargazersCount int    `json:"stargazers_count"`
-	} `json:"items"`
+	Items []topicRepo `json:"items"`
 }
 
-// FetchCommunityPlugins 从 GitHub topic（默认 krss-plugin）发现社区插件（P5 埋点用）。
-// 只取仓库元信息，标记 tier=community、Platforms 为空——真正的安装包分发由各自作者提供，
-// 本期不做自动安装，避免信任未校验的第三方二进制。
-func FetchCommunityPlugins(ctx context.Context, client *http.Client, url string) ([]MarketItem, error) {
-	return fetchCommunityPlugins(ctx, client, url, "")
+// topicRepo GitHub topic 搜到的一个仓库。
+type topicRepo struct {
+	FullName        string `json:"full_name"`
+	Name            string `json:"name"`
+	Description     string `json:"description"`
+	HTMLURL         string `json:"html_url"`
+	DefaultBranch   string `json:"default_branch"`
+	StargazersCount int    `json:"stargazers_count"`
+}
+
+// communityRepo 插件包探测沿用的仓库元信息类型（与 topicRepo 同构）。
+type communityRepo = topicRepo
+
+// FetchCommunityPlugins 从 GitHub topic 发现社区插件（纯函数式，便于单测）。
+// 每个仓库读取默认分支根目录的 registry.json（与官方仓同格式），条目标 tier=community、
+// Source=该 registry 地址、Repo=仓 full_name；仓库没有 registry.json 时退化为仓库级条目。
+// 同时探测仓库根 bundle.json（社区插件包约定：同一个 krss-plugin topic + 仓库根 bundle.json）；
+// 探测失败 / 不是合法包时保留 registry 条目或仓库级占位。
+func FetchCommunityPlugins(ctx context.Context, client *http.Client, url, rawBase string) ([]MarketItem, error) {
+	return fetchCommunityPlugins(ctx, client, url, "", rawBase)
 }
 
 // fetchCommunityPlugins 同 FetchCommunityPlugins，可带 GitHub token（提高速率上限 / 私有 topic）。
-func fetchCommunityPlugins(ctx context.Context, client *http.Client, url, token string) ([]MarketItem, error) {
+func fetchCommunityPlugins(ctx context.Context, client *http.Client, url, token, rawBase string) ([]MarketItem, error) {
+	return fetchCommunityPluginsGuarded(ctx, client, url, token, rawBase, false)
+}
+
+func fetchCommunityPluginsGuarded(ctx context.Context, client *http.Client, url, token, rawBase string, guard bool) ([]MarketItem, error) {
+	repos, err := fetchTopicRepos(ctx, client, url, token, guard)
+	if err != nil {
+		return nil, err
+	}
+	if rawBase = strings.TrimRight(strings.TrimSpace(rawBase), "/"); rawBase == "" {
+		rawBase = defaultGitHubRawBase
+	}
+	return fetchCommunityRepos(ctx, client, repos, rawBase, guard, true), nil
+}
+
+// fetchCommunityRepos 并发读取每个仓库的社区条目；单个仓库失败只退化/跳过，不影响其它仓库。
+func fetchCommunityRepos(ctx context.Context, client *http.Client, repos []topicRepo, rawBase string, guard, probeBundles bool) []MarketItem {
+	results := make([][]MarketItem, len(repos))
+	// 仓库可能很多，registry.json 拉取并发进行并限制同时请求数。
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for i, repo := range repos {
+		wg.Add(1)
+		go func(i int, repo topicRepo) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			results[i] = fetchTopicRepoItems(rctx, client, repo, rawBase, guard, probeBundles)
+		}(i, repo)
+	}
+	wg.Wait()
+	out := make([]MarketItem, 0, len(repos))
+	for _, items := range results {
+		out = append(out, items...)
+	}
+	return out
+}
+
+// fetchTopicRepos 调 GitHub 搜索接口拿 topic 仓库元信息。
+func fetchTopicRepos(ctx context.Context, client *http.Client, url, token string, guard bool) ([]topicRepo, error) {
+	reqClient, ok := guardCommunityClient(ctx, client, url, guard)
+	if !ok {
+		return nil, fmt.Errorf("%w: 社区仓发现地址被 SSRF 守卫拒绝", ErrPluginMarketUnavailable)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -542,32 +977,234 @@ func fetchCommunityPlugins(ctx context.Context, client *http.Client, url, token 
 	if token = strings.TrimSpace(token); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := client.Do(req)
+	resp, err := reqClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: 社区发现失败: %v", ErrPluginMarketUnavailable, err)
+		return nil, fmt.Errorf("%w: 社区仓发现失败: %v", ErrPluginMarketUnavailable, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: 社区发现返回 %d", ErrPluginMarketUnavailable, resp.StatusCode)
+		return nil, fmt.Errorf("%w: 社区仓发现返回 %d", ErrPluginMarketUnavailable, resp.StatusCode)
 	}
 	var parsed topicSearchResult
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&parsed); err != nil {
-		return nil, fmt.Errorf("%w: 解析社区结果失败: %v", ErrPluginMarketUnavailable, err)
+		return nil, fmt.Errorf("%w: 解析社区仓结果失败: %v", ErrPluginMarketUnavailable, err)
 	}
-	out := make([]MarketItem, 0, len(parsed.Items))
-	for _, it := range parsed.Items {
-		if strings.TrimSpace(it.FullName) == "" {
+	out := make([]topicRepo, 0, len(parsed.Items))
+	seen := make(map[string]bool, len(parsed.Items))
+	for _, repo := range parsed.Items {
+		repo.FullName = strings.TrimSpace(repo.FullName)
+		if repo.FullName == "" || seen[repo.FullName] {
 			continue
 		}
-		out = append(out, MarketItem{
-			ID:          it.FullName,
-			Name:        it.Name,
-			Description: it.Description,
-			Tier:        "community",
-			Platforms:   map[string]MarketPlatform{},
-		})
+		seen[repo.FullName] = true
+		out = append(out, repo)
 	}
 	return out, nil
+}
+
+// guardCommunityClient 在真实网络路径（未注入自定义客户端）下启用 SSRF 守卫：
+// 先复核目标主机，再对重定向逐跳复核；测试 / 显式配置自定义客户端时保持原客户端。
+func guardCommunityClient(ctx context.Context, client *http.Client, rawURL string, guard bool) (*http.Client, bool) {
+	if !guard {
+		return client, true
+	}
+	if err := network.CheckURLHost(ctx, rawURL); err != nil {
+		return nil, false
+	}
+	guarded := *client
+	guarded.CheckRedirect = bundleRedirectGuard
+	return &guarded, true
+}
+
+// fetchTopicRepoItems 读一个 topic 仓库的 registry.json；没有可读索引时退化为仓库级条目。
+// probeBundle 为 true 时额外探测仓库根 bundle.json，合法插件包替换仓库级占位或追加到 registry 条目之后。
+func fetchTopicRepoItems(ctx context.Context, client *http.Client, repo topicRepo, rawBase string, guard, probeBundle bool) []MarketItem {
+	regURL := rawRepoFileURL(rawBase, repo.FullName, repo.DefaultBranch, "registry.json")
+	regExists := false
+	var items []MarketItem
+	if regURL != "" {
+		if regClient, ok := guardCommunityClient(ctx, client, regURL, guard); ok {
+			got, err := FetchPluginMarket(ctx, regClient, regURL)
+			if err == nil {
+				regExists = true
+				items = got
+				readmeURL := rawRepoFileURL(rawBase, repo.FullName, repo.DefaultBranch, "README.md")
+				for i := range items {
+					items[i].Tier = tierCommunity
+					items[i].Source = regURL
+					items[i].Repo = repo.FullName
+					if items[i].Kind == "bundle" {
+						// 非官方仓库 registry 里的插件包同样带来源命名空间，避免与官方包 / 其它仓撞 id。
+						items[i].ID = thirdPartyBundleID(regURL, items[i].ID)
+					}
+					if items[i].Homepage == "" && repo.HTMLURL != "" {
+						items[i].Homepage = repo.HTMLURL
+					}
+					if items[i].ReadmeURL == "" && items[i].Readme == "" && readmeURL != "" {
+						items[i].ReadmeURL = readmeURL
+					}
+				}
+			} else if ctx.Err() != nil {
+				return nil
+			} else {
+				slog.Debug("plugin market: 社区仓 registry.json 不可用，退化为仓库级条目", "repo", repo.FullName, "err", err)
+			}
+		}
+	}
+	if probeBundle {
+		bundleURL := rawRepoFileURL(rawBase, repo.FullName, repo.DefaultBranch, "bundle.json")
+		if bundleURL != "" {
+			probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			bundleItem, ok := probeCommunityBundle(probeCtx, client, bundleURL, repo, guard)
+			cancel()
+			if ok {
+				return mergeCommunityBundleItem(items, repo.FullName, bundleItem)
+			}
+		}
+	}
+	if regExists {
+		// registry 存在但为空：不是可发现的插件仓，不塞占位条目。
+		if len(items) == 0 {
+			return nil
+		}
+		return items
+	}
+	name := strings.TrimSpace(repo.Name)
+	if name == "" {
+		name = repo.FullName
+	}
+	return []MarketItem{{
+		ID:          repo.FullName,
+		Name:        name,
+		Description: repo.Description,
+		Tier:        tierCommunity,
+		Source:      repo.HTMLURL,
+		Repo:        repo.FullName,
+		Homepage:    repo.HTMLURL,
+		ReadmeURL:   rawRepoFileURL(rawBase, repo.FullName, repo.DefaultBranch, "README.md"),
+		Platforms:   map[string]MarketPlatform{},
+	}}
+}
+
+// mergeCommunityBundleItem 合并仓库根 bundle.json 探测结果：无 registry 时替换仓库级占位，
+// 已有 registry 条目时追加（同 id 不重复）。
+func mergeCommunityBundleItem(items []MarketItem, placeholderID string, bundleItem MarketItem) []MarketItem {
+	for i := range items {
+		if items[i].ID == bundleItem.ID {
+			return items
+		}
+	}
+	if len(items) == 1 && items[0].ID == placeholderID && items[0].Kind == "" && len(items[0].Platforms) == 0 {
+		return []MarketItem{bundleItem}
+	}
+	return append(items, bundleItem)
+}
+
+// rawRepoFileURL 拼 GitHub 原始文件地址：<rawBase>/<owner>/<repo>/<branch>/<file>。
+// full_name 必须恰为 owner/repo；branch 按段转义，拒绝空段 / . / ..，避免拼出越界路径。
+func rawRepoFileURL(rawBase, fullName, branch, file string) string {
+	parts := strings.Split(strings.TrimSpace(fullName), "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" || parts[0] == "." || parts[0] == ".." || parts[1] == "." || parts[1] == ".." {
+		return ""
+	}
+	if strings.TrimSpace(branch) == "" {
+		branch = "main"
+	}
+	segments := strings.Split(strings.Trim(branch, "/"), "/")
+	if len(segments) == 0 {
+		return ""
+	}
+	escaped := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." {
+			return ""
+		}
+		escaped = append(escaped, url.PathEscape(seg))
+	}
+	return strings.TrimRight(rawBase, "/") + "/" + url.PathEscape(parts[0]) + "/" + url.PathEscape(parts[1]) + "/" + strings.Join(escaped, "/") + "/" + file
+}
+
+// probeCommunityBundle 拉取社区仓库根 bundle.json；合法则返回 kind=bundle 的条目。
+// ID 用仓库 full_name（与社区插件条目同一套命名空间），避免 manifest 自报 id 撞上官方插件。
+func probeCommunityBundle(ctx context.Context, client *http.Client, rawURL string, repo communityRepo, guard bool) (MarketItem, bool) {
+	probeClient, ok := guardCommunityClient(ctx, client, rawURL, guard)
+	if !ok {
+		return MarketItem{}, false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return MarketItem{}, false
+	}
+	req.Header.Set("User-Agent", "krss-plugin-market")
+	resp, err := probeClient.Do(req)
+	if err != nil {
+		return MarketItem{}, false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return MarketItem{}, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, bundleManifestMaxBytes+1))
+	if err != nil || int64(len(body)) > bundleManifestMaxBytes {
+		return MarketItem{}, false
+	}
+	manifest, err := parseBundleManifestBytes(body)
+	if err != nil {
+		return MarketItem{}, false
+	}
+	item := bundleMarketItem(manifest, "community")
+	item.ID = repo.FullName
+	item.Source = rawURL
+	item.Repo = repo.FullName
+	if item.Description == "" {
+		item.Description = repo.Description
+	}
+	if item.Homepage == "" {
+		item.Homepage = repo.HTMLURL
+	}
+	if item.Author == "" {
+		if owner, _, ok := strings.Cut(repo.FullName, "/"); ok {
+			item.Author = owner
+		}
+	}
+	return item, true
+}
+
+// communityCacheEntry 缓存社区发现（含 bundle.json 探测）结果，避免每次搜索重复打 topic 与 raw。
+type communityCacheEntry struct {
+	items   []MarketItem
+	fetched time.Time
+}
+
+const communityCacheTTL = 5 * time.Minute
+
+// loadCommunityPlugins 带短缓存地拉取社区发现结果；只缓存成功结果。
+func (s *pluginService) loadCommunityPlugins(ctx context.Context, client *http.Client, topicURL, token, rawBase string) ([]MarketItem, error) {
+	key := topicURL + "\x00" + rawBase
+	s.communityMu.Lock()
+	if s.communityCache != nil {
+		if e, ok := s.communityCache[key]; ok && time.Since(e.fetched) < communityCacheTTL {
+			items := append([]MarketItem(nil), e.items...)
+			s.communityMu.Unlock()
+			return items, nil
+		}
+	}
+	s.communityMu.Unlock()
+
+	items, err := fetchCommunityPluginsGuarded(ctx, client, topicURL, token, rawBase, s.marketClient == nil)
+	if err != nil {
+		return nil, err
+	}
+	s.communityMu.Lock()
+	if s.communityCache == nil {
+		s.communityCache = map[string]communityCacheEntry{}
+	}
+	s.communityCache[key] = communityCacheEntry{
+		items:   append([]MarketItem(nil), items...),
+		fetched: time.Now(),
+	}
+	s.communityMu.Unlock()
+	return items, nil
 }
 
 // topicAPIURL 解析 GitHub topic 发现接口（显式配置 > 环境变量 > 设置 market.github_topic > 默认 krss-plugin）。
@@ -610,112 +1247,345 @@ func (s *pluginService) githubToken(ctx context.Context) string {
 	return ""
 }
 
-// Market 官方市场清单（含本机安装/更新状态），带 5 分钟缓存。
+// appendTopicMarketItems 合并 GitHub topic 社区插件仓：官方 / 配置源优先，同 id 不覆盖；
+// topic 发现是尽力而为，失败只记日志，不影响官方清单。同时探测各仓 registry.json（插件 + bundles[]）
+// 与仓库根 bundle.json，社区包直接进入发现列表并可搜索。
+func (s *pluginService) appendTopicMarketItems(ctx context.Context, client *http.Client, base []MarketItem) []MarketItem {
+	topicURL := s.topicAPIURL(ctx)
+	if topicURL == "" {
+		return base
+	}
+	rawBase := strings.TrimRight(strings.TrimSpace(s.resolveRawBase()), "/")
+	community, err := fetchCommunityPluginsGuarded(ctx, client, topicURL, s.githubToken(ctx), rawBase, s.marketClient == nil)
+	if err != nil {
+		slog.Warn("plugin market: 社区仓 topic 发现失败，忽略", "err", err)
+		return base
+	}
+	seen := make(map[string]bool, len(base)+len(community))
+	for _, it := range base {
+		seen[it.ID] = true
+	}
+	out := base
+	added := 0
+	for _, it := range community {
+		if it.ID == "" || seen[it.ID] {
+			continue
+		}
+		seen[it.ID] = true
+		out = append(out, it)
+		added++
+	}
+	slog.Debug("plugin market: 社区仓 topic 发现", "found", len(community), "added", added)
+	return out
+}
+
+// Market 市场清单（官方 / 配置 registry 源 + GitHub topic 社区仓，含本机安装/更新状态），带 5 分钟缓存。
+// 导入包排在市场清单之前，再是仅剩本地快照的已安装包。
+// 安装记录与来源解耦：来源失效/移除后仍以「本地」快照出现在列表里。
 func (s *pluginService) Market(ctx context.Context) ([]MarketItem, error) {
 	s.applyMirrorSettings(ctx)
+	// 升级兼容：清掉旧版本内置默认包记录与处理标记（已装插件保留，不自动重装任何包）。
+	s.cleanupLegacyDefaultBundle(ctx)
 	client := s.marketHTTPClient(ctx, 20*time.Second)
 	urls := s.marketRegistryURLs()
-	items, err := s.market.get(func() ([]MarketItem, error) {
-		return FetchPluginMarkets(ctx, client, urls)
+	records := s.listInstalledBundleRecords(ctx)
+	recordByID := make(map[string]installedBundleRecord, len(records))
+	for _, rec := range records {
+		recordByID[rec.ID] = rec
+	}
+	imported := s.importedBundleItems(ctx)
+	importedURLs := s.installedBundleURLSet(ctx)
+
+	registryItems, regErr := s.market.get(func() ([]MarketItem, error) {
+		base, ferr := FetchPluginMarkets(ctx, client, urls)
+		if ferr != nil {
+			return nil, ferr
+		}
+		return s.appendTopicMarketItems(ctx, client, base), nil
 	}, marketCacheTTL)
-	if err != nil {
-		return nil, err
+	if regErr != nil {
+		// 来源整体不可用时，只要还有导入包 / 本地安装记录，就降级展示这些条目，
+		// 不让已安装的插件包因为市场源短暂故障而从「已安装」里消失。
+		if len(imported) == 0 && len(records) == 0 {
+			return nil, regErr
+		}
+		slog.Warn("plugin market: 市场源拉取失败，降级为本地插件包视图", "err", regErr)
+		registryItems = nil
+	}
+
+	merged := make([]MarketItem, 0, len(imported)+len(registryItems)+len(records))
+	seen := make(map[string]bool, cap(merged))
+	usedRecords := make(map[string]bool, len(records))
+	addBundle := func(item MarketItem) {
+		if item.ID == "" || seen[item.ID] {
+			return
+		}
+		seen[item.ID] = true
+		if rec, ok := recordByID[item.ID]; ok {
+			usedRecords[item.ID] = true
+			if item.Error != "" {
+				// 导入源这次拉取失败但本地有安装记录：改用本地快照展示，仍可管理 / 补装。
+				item = localBundleItem(rec, importedURLs)
+			} else {
+				applyBundleRecord(&item, rec)
+			}
+		}
+		if item.Kind == "bundle" && item.Imported && item.Source != "" {
+			item.SourceRemovable = true
+		}
+		merged = append(merged, item)
+	}
+
+	for _, it := range imported {
+		addBundle(it)
+	}
+	for _, it := range registryItems {
+		if it.Kind == "bundle" {
+			addBundle(it)
+			continue
+		}
+		// 社区 topic 仓没有 registry.json 时退化成仓库级占位条目，其 id（owner/repo）可能与已安装的
+		// 社区插件包记录相同：有安装记录时以本地插件包快照为准，不让占位条目盖掉已安装包。
+		if rec, ok := recordByID[it.ID]; ok {
+			if !seen[it.ID] {
+				seen[it.ID] = true
+				usedRecords[it.ID] = true
+				merged = append(merged, localBundleItem(rec, importedURLs))
+			}
+			continue
+		}
+		if seen[it.ID] {
+			continue
+		}
+		seen[it.ID] = true
+		merged = append(merged, it)
+	}
+	// 来源已移除 / 失效（社区源未刷新、市场下架等）的已安装包：以本地快照补齐，避免已安装集合凭空消失。
+	for _, rec := range records {
+		if usedRecords[rec.ID] || seen[rec.ID] {
+			continue
+		}
+		seen[rec.ID] = true
+		merged = append(merged, localBundleItem(rec, importedURLs))
 	}
 	catalog, err := s.Catalog(ctx)
 	if err != nil {
 		return nil, err
 	}
-	// 复制一份，避免缓存切片被就地改写状态。
-	out := make([]MarketItem, len(items))
-	copy(out, items)
-	return marketState(out, catalog), nil
+	out := marketState(merged, catalog)
+	decorateMarketItems(out)
+	reviewed := s.loadReviewed(ctx)
+	// 先解析成员链接（补成员条目与本机安装状态），再统一回填审核标记（包 + 成员插件）。
+	s.resolveBundleItems(ctx, out, catalog, reviewed)
+	annotateMarketReviewed(out, reviewed)
+	return out, nil
 }
 
-// SearchMarket 在官方清单 + 社区（GitHub topic）里按关键字过滤（id/名称/描述）。
-// 社区发现是**尽力而为**：失败只记日志，不影响官方结果（P5 先埋点）。
+// SearchMarket 在市场清单 + 社区（GitHub topic）里按关键字过滤。
+// 插件包除自身 id/名称/描述外，也按解析后的成员插件 id/名称或成员链接 fragment 匹配
+// （搜「知乎评论」能带出包含它的包）；不按当前市场清单 id 猜成员来源。
+// 社区发现是**尽力而为**：失败只记日志，不影响市场结果。
 func (s *pluginService) SearchMarket(ctx context.Context, query string) ([]MarketItem, error) {
 	s.applyMirrorSettings(ctx)
 	items, err := s.Market(ctx)
 	if err != nil {
 		return nil, err
 	}
+	var community []MarketItem
+	if topicURL := s.topicAPIURL(ctx); topicURL != "" {
+		client := s.marketHTTPClient(ctx, 20*time.Second)
+		base := strings.TrimRight(strings.TrimSpace(s.resolveRawBase()), "/")
+		got, cerr := s.loadCommunityPlugins(ctx, client, topicURL, s.githubToken(ctx), base)
+		if cerr != nil {
+			slog.Warn("plugin market: 社区发现失败，忽略", "err", cerr)
+		} else {
+			community = got
+		}
+	}
+	// 社区条目同样解析成员链接并补本机安装状态 / 审核标记。
+	catalog, err := s.Catalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	reviewed := s.loadReviewed(ctx)
+	s.resolveBundleItems(ctx, community, catalog, reviewed)
+	decorateMarketItems(community)
+	annotateMarketReviewed(community, reviewed)
+
 	q := strings.ToLower(strings.TrimSpace(query))
 	match := func(it MarketItem) bool {
 		if q == "" {
 			return true
 		}
-		hay := strings.ToLower(it.ID + " " + it.Name + " " + it.Description)
-		return strings.Contains(hay, q)
-	}
-	out := make([]MarketItem, 0, len(items))
-	for _, it := range items {
-		if match(it) {
-			out = append(out, it)
+		var b strings.Builder
+		b.WriteString(it.ID)
+		if it.BundleID != "" {
+			b.WriteByte(' ')
+			b.WriteString(it.BundleID)
 		}
-	}
-	if topicURL := s.topicAPIURL(ctx); topicURL != "" {
-		client := s.marketHTTPClient(ctx, 20*time.Second)
-		community, cerr := fetchCommunityPlugins(ctx, client, topicURL, s.githubToken(ctx))
-		if cerr != nil {
-			slog.Warn("plugin market: 社区发现失败，忽略", "err", cerr)
-		} else {
-			added := 0
-			for _, c := range community {
-				if match(c) {
-					out = append(out, c)
-					added++
+		b.WriteByte(' ')
+		b.WriteString(it.Name)
+		b.WriteByte(' ')
+		b.WriteString(it.Description)
+		if it.Kind == "bundle" {
+			for _, m := range it.Plugins {
+				if _, fragment, merr := memberFragmentID(m.URL); merr == nil {
+					b.WriteByte(' ')
+					b.WriteString(fragment)
+				}
+				if m.Plugin != nil {
+					b.WriteByte(' ')
+					b.WriteString(m.Plugin.ID)
+					if m.Plugin.Name != "" {
+						b.WriteByte(' ')
+						b.WriteString(m.Plugin.Name)
+					}
 				}
 			}
-			slog.Debug("plugin market: 社区发现", "total", len(community), "matched", added)
 		}
+		return strings.Contains(strings.ToLower(b.String()), q)
+	}
+
+	records := s.listInstalledBundleRecords(ctx)
+	recordByID := make(map[string]installedBundleRecord, len(records))
+	for _, rec := range records {
+		recordByID[rec.ID] = rec
+	}
+	out := make([]MarketItem, 0, len(items)+len(community))
+	indexByID := make(map[string]int, len(items)+len(community))
+	for _, it := range items {
+		if !match(it) {
+			continue
+		}
+		if _, exists := indexByID[it.ID]; exists {
+			continue
+		}
+		indexByID[it.ID] = len(out)
+		out = append(out, it)
+	}
+	added := 0
+	for _, c := range community {
+		if !match(c) {
+			continue
+		}
+		if idx, exists := indexByID[c.ID]; exists {
+			// 已安装的社区包在 Market 里先是本地快照；搜索发现社区源仍在时升级为带来源徽标的条目（保留安装记录与快照）。
+			if c.Kind == "bundle" && out[idx].Tier == "local" {
+				if rec, ok := recordByID[c.ID]; ok {
+					applyBundleRecord(&c, rec)
+				}
+				out[idx] = c
+			}
+			continue
+		}
+		if c.Kind == "bundle" {
+			if rec, ok := recordByID[c.ID]; ok {
+				applyBundleRecord(&c, rec)
+			}
+		}
+		indexByID[c.ID] = len(out)
+		out = append(out, c)
+		added++
+	}
+	if len(community) > 0 {
+		slog.Debug("plugin market: 社区发现", "total", len(community), "matched", added)
 	}
 	return out, nil
 }
 
-// isCommunityPlugin 该 id 是否是 GitHub topic 发现出来的社区插件（不可一键安装）。
-func (s *pluginService) isCommunityPlugin(ctx context.Context, id string) bool {
-	topicURL := s.topicAPIURL(ctx)
-	if topicURL == "" {
-		return false
-	}
-	client := s.marketHTTPClient(ctx, 15*time.Second)
-	items, err := fetchCommunityPlugins(ctx, client, topicURL, s.githubToken(ctx))
-	if err != nil {
-		return false
-	}
-	for _, it := range items {
-		if it.ID == id {
-			return true
-		}
-	}
-	return false
+// InstallFromMarket 从市场安装/更新一个插件（兼容旧调用：不带来源，按 id 在市场清单里定位）。
+// 下载当前平台包 → 校验 sha256 → 落盘安装；已安装时先 Archive 归档旧目录再装新包。
+func (s *pluginService) InstallFromMarket(ctx context.Context, id, version string) ([]plugin.CatalogItem, error) {
+	return s.InstallFromMarketSource(ctx, id, version, "")
 }
 
-// InstallFromMarket 从官方市场安装/更新一个插件：下载当前平台包 → 校验 sha256 → 落盘安装。
-// 已安装时先 Archive 归档旧目录（留底作回滚余量）再装新包，实现「更新」。
-func (s *pluginService) InstallFromMarket(ctx context.Context, id, version string) ([]plugin.CatalogItem, error) {
+// InstallFromMarketSource 来源感知安装：source 为空时保持 InstallFromMarket 旧行为；
+// source 非空时只拉取该 registry 定位 id 对应条目，tier 按官方源地址精确匹配实时判定，
+// 兼容 / 降级 / 平台 / sha256 / 签名 / 安装与启用策略全部复用普通单插件流程。
+func (s *pluginService) InstallFromMarketSource(ctx context.Context, id, version, source string) ([]plugin.CatalogItem, error) {
 	s.applyMirrorSettings(ctx)
-	items, err := s.Market(ctx)
+	target, err := s.locateMarketTarget(ctx, id, version, source)
+	if err != nil {
+		return nil, err
+	}
+	return s.installMarketTarget(ctx, target)
+}
+
+// locateMarketTarget 定位待安装的市场条目：source 为空从市场清单按 id 找；source 非空只拉该来源 registry。
+func (s *pluginService) locateMarketTarget(ctx context.Context, id, version, source string) (*MarketItem, error) {
+	id = strings.TrimSpace(id)
+	source = strings.TrimSpace(source)
+	if id == "" {
+		return nil, ErrPluginMarketNotFound
+	}
+	if source == "" {
+		items, err := s.Market(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for i := range items {
+			if items[i].ID == id {
+				target := items[i]
+				if version != "" && version != target.Version {
+					return nil, fmt.Errorf("%w: 源里没有版本 %s（最新 %s）", ErrPluginMarketNotFound, version, target.Version)
+				}
+				return &target, nil
+			}
+		}
+		return nil, ErrPluginMarketNotFound
+	}
+	items, err := s.fetchMemberRegistry(ctx, source)
 	if err != nil {
 		return nil, err
 	}
 	var target *MarketItem
 	for i := range items {
-		if items[i].ID == id {
-			target = &items[i]
-			break
+		if items[i].Kind != "" || items[i].ID != id {
+			continue
 		}
+		cp := items[i]
+		target = &cp
+		break
 	}
 	if target == nil {
-		// 社区（GitHub topic）发现得到的条目只有仓库元信息，没有 registry.json / 平台包，
-		// 不能一键安装；给一句明确原因，而不是「市场里没有」让人以为源挂了。
-		if s.isCommunityPlugin(ctx, id) {
-			return nil, fmt.Errorf("%w: 社区插件需作者提供 registry.json 与全平台安装包", ErrPluginMarketNotInstallable)
-		}
 		return nil, ErrPluginMarketNotFound
 	}
 	if version != "" && version != target.Version {
 		return nil, fmt.Errorf("%w: 源里没有版本 %s（最新 %s）", ErrPluginMarketNotFound, version, target.Version)
+	}
+	officialURL := ""
+	if urls := s.marketRegistryURLs(); len(urls) > 0 {
+		officialURL = urls[0]
+	}
+	if source == officialURL {
+		target.Tier = tierOfficial
+	} else {
+		target.Tier = tierCommunity
+	}
+	target.Source = source
+	if target.Repo == "" {
+		target.Repo = repoFromSource(source)
+	}
+	if catalog, cerr := s.Catalog(ctx); cerr == nil {
+		for _, cur := range catalog {
+			if cur.ID == id {
+				target.Installed = true
+				target.InstalledVersion = cur.Version
+				target.UpdateAvailable = cur.Version != "" && target.Version != "" &&
+					compareVersions(target.Version, cur.Version) > 0
+				break
+			}
+		}
+	}
+	decorateMarketItem(target)
+	return target, nil
+}
+
+// installMarketTarget 复用普通单插件安装流程：兼容 / 降级 / 平台 / 下载校验 / 签名 / 落盘 / 来源记录 / 启用策略。
+func (s *pluginService) installMarketTarget(ctx context.Context, target *MarketItem) ([]plugin.CatalogItem, error) {
+	id := target.ID
+	if target.Kind == "bundle" {
+		return nil, fmt.Errorf("%w: 插件包不能直接安装，请打开插件包选择要安装的插件", ErrPluginMarketNotInstallable)
 	}
 	// 兼容校验：SDK 版本 / 最低宿主版本不满足就拦下，不下载、不落盘，给出明确提示。
 	if err := checkPluginCompat(target.SDKVersion, target.MinHostVersion); err != nil {
@@ -747,12 +1617,13 @@ func (s *pluginService) InstallFromMarket(ctx context.Context, id, version strin
 		client = &guarded
 	}
 	// 官方包必须带 sha256：索引被替换就等于「远程直接执行任意二进制」，不能因为字段缺了就放行。
-	raw, err := downloadAndVerify(ctx, client, pf, target.Tier == "official" || target.Tier == "")
+	// 空 / 未标注 tier 按官方严格路径（isOfficialTier），与签名豁免口径一致。
+	raw, err := downloadAndVerify(ctx, client, pf, isOfficialTier(target.Tier))
 	if err != nil {
 		return nil, err
 	}
 	// 签名校验在归档旧版本之前：验不过就直接返回，已装版本原样保留，不进安装/回滚流程。
-	if err := s.verifyMarketPackage(ctx, pf, id, target.Version, raw); err != nil {
+	if err := s.verifyMarketPackage(ctx, pf, id, target.Version, target.Tier, raw); err != nil {
 		return nil, err
 	}
 	// 已安装（更新场景）：只归档旧目录，不走 Uninstall。
@@ -780,10 +1651,30 @@ func (s *pluginService) InstallFromMarket(ctx context.Context, id, version strin
 	if archived != "" {
 		restorePluginSettings(archived, filepath.Join(s.host.Dir(), id))
 	}
-	// 记安装来源（已安装页显示「官方 / 第三方」用）；写失败不影响安装。
+	// 记安装来源（已安装页显示「官方 / 社区」用）与来源仓库 owner/repo（审核匹配用）；
+	// 写失败不影响安装。
+	persistedRepo := target.Repo
+	if persistedRepo == "" {
+		persistedRepo = repoFromSource(target.Source)
+	}
 	if target.Source != "" && s.settings != nil {
 		if serr := s.settings.Set(ctx, "plugin."+id+".source", target.Source); serr != nil {
 			slog.Warn("plugin market: 记录安装来源失败", "plugin", id, "err", serr)
+		}
+		if persistedRepo != "" {
+			if rerr := s.settings.Set(ctx, "plugin."+id+".repo", persistedRepo); rerr != nil {
+				slog.Warn("plugin market: 记录来源仓库失败", "plugin", id, "err", rerr)
+			}
+		}
+		// 返回的清单立刻带上来源档次 / 仓库 / 审核标记，别等下一次刷新才重算。
+		reviewed := reviewedMatches(s.loadReviewed(ctx).entries, persistedRepo, id, target.Version)
+		for i := range catalog {
+			if catalog[i].ID == id {
+				catalog[i].Source = target.Source
+				catalog[i].Tier = s.tierForSource(target.Source)
+				catalog[i].Repo = persistedRepo
+				catalog[i].Reviewed = reviewed
+			}
 		}
 	}
 	// 启用策略（迁移 52）：
@@ -979,6 +1870,12 @@ func (s *pluginService) clearLegacyPluginMigrationPending(ctx context.Context, i
 // 返回 skippedRevoked=true 表示当前声明里有被用户手工撤销的项：只补未撤销的缺失授权，
 // 保留用户已有授权（不 Sync 删除），调用方应尊重撤销、不自动启用。
 func (s *pluginService) grantLegacyMigration(ctx context.Context, id string) (bool, error) {
+	return s.grantDeclaredPluginGrants(ctx, id, legacyMigrationGrantedBy)
+}
+
+// grantDeclaredPluginGrants 按插件当前声明的能力 / 域名 / 替换设施补齐授权行并写入同意快照，
+// 供旧内置插件迁移与普通外部插件安装复用；保留已有授权行，不覆盖用户撤销，返回是否有被撤销而跳过的项。
+func (s *pluginService) grantDeclaredPluginGrants(ctx context.Context, id, grantedBy string) (bool, error) {
 	if s.grants == nil {
 		return false, nil
 	}
@@ -1000,7 +1897,7 @@ func (s *pluginService) grantLegacyMigration(ctx context.Context, id string) (bo
 		}
 		desired = append(desired, repository.PluginGrant{
 			PluginID: id, Kind: kind, Value: value,
-			Source: repository.PluginGrantSourceMigration, GrantedAt: now, GrantedBy: legacyMigrationGrantedBy,
+			Source: repository.PluginGrantSourceMigration, GrantedAt: now, GrantedBy: grantedBy,
 		})
 	}
 	for _, perm := range declared {

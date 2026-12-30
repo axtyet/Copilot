@@ -1,36 +1,89 @@
 import SwiftUI
 
-/// 所有皮肤共享的「主题与背景」面板：顶部切换 日间 / 夜间 / 跟随系统；
-/// 下方「纯色」列出全部配色主题（当前生效明暗的一组在前，另一明暗的一组随后，另有「纸张 / 我的图片」独立壁纸）。
-/// 日 / 夜两组壁纸互通：另一明暗的纯色主题作为纯色壁纸落入日夜共用壁纸槽，按当前模式浓度适配后预览与生效。
+/// 四套主题共用日夜壁纸编辑。原版 PDF 和 EPUB 没有文本快捷面板，在这里切换明暗。
 struct ReaderThemePanel: View {
     @ObservedObject var appearance: ReaderAppearanceLibrary
     @ObservedObject var preferences: ReaderPreferencesStore
-    /// 当前生效明暗（已含跟随系统与会话覆盖）。
+    /// 当前真实生效的明暗（不含本面板临时预览覆盖）。
     let isDark: Bool
     var scopeNotice: String? = nil
     /// 是否提供「跟随系统」模式选项；PDF 原版图片版面不跟随系统，隐藏该选项避免误解。
     var allowsFollowSystem: Bool = true
-    let onSelectColorTheme: (ReaderColorTheme) -> Void
-    let onSelectWallpaper: (ReaderWallpaper) -> Void
+    let onSelectColorTheme: (ReaderColorTheme, Bool) -> Void
+    let onSelectWallpaper: (ReaderWallpaper, Bool) -> Void
     var onSelectMode: ((ReaderDayNightMode) -> Void)? = nil
+    /// 切换「仅本书独立方案」；nil 表示当前版面不支持单书独立外观（如原版 PDF / 原版 EPUB）。
+    var onTogglePerBookAppearance: ((Bool) -> Void)? = nil
+    /// 临时预览另一个时段（日间/夜间）的背景，nil 表示恢复当前真实模式。
+    var onPreviewSlotChange: ((Bool?) -> Void)? = nil
     var onError: ((String) -> Void)? = nil
-    let onOpenBackgroundManager: () -> Void
+    var onOpenBackgroundManager: (() -> Void)? = nil
+    /// 在系统设置页弹窗内呈现时传 true，改用系统前景色与 `.surface` 分段样式。
+    var usesFormSurface: Bool = false
+
+    @State private var confirmsApplyToAll = false
+    @State private var editingSlotDark: Bool?
+
+    init(
+        appearance: ReaderAppearanceLibrary,
+        preferences: ReaderPreferencesStore,
+        isDark: Bool,
+        scopeNotice: String? = nil,
+        allowsFollowSystem: Bool = true,
+        onSelectColorTheme: @escaping (ReaderColorTheme, Bool) -> Void,
+        onSelectWallpaper: @escaping (ReaderWallpaper, Bool) -> Void,
+        onSelectMode: ((ReaderDayNightMode) -> Void)? = nil,
+        onTogglePerBookAppearance: ((Bool) -> Void)? = nil,
+        onPreviewSlotChange: ((Bool?) -> Void)? = nil,
+        onError: ((String) -> Void)? = nil,
+        onOpenBackgroundManager: (() -> Void)? = nil,
+        initialSlotDark: Bool? = nil,
+        usesFormSurface: Bool = false
+    ) {
+        self.appearance = appearance
+        self.preferences = preferences
+        self.isDark = isDark
+        self.scopeNotice = scopeNotice
+        self.allowsFollowSystem = allowsFollowSystem
+        self.onSelectColorTheme = onSelectColorTheme
+        self.onSelectWallpaper = onSelectWallpaper
+        self.onSelectMode = onSelectMode
+        self.onTogglePerBookAppearance = onTogglePerBookAppearance
+        self.onPreviewSlotChange = onPreviewSlotChange
+        self.onError = onError
+        self.onOpenBackgroundManager = onOpenBackgroundManager
+        self.usesFormSurface = usesFormSurface
+        _editingSlotDark = State(initialValue: initialSlotDark)
+    }
+
+    private var effectiveEditDark: Bool {
+        editingSlotDark ?? isDark
+    }
+
+    private var isTemporaryPreview: Bool {
+        effectiveEditDark != isDark
+    }
+
+    private var isInk: Bool {
+        AppSkinLayout.active.readerSettings.isInk
+    }
 
     var body: some View {
         let selection = preferences.activeAppearanceSelection
-        let rawPaletteIndex = isDark ? selection.nightThemeIndex : selection.dayThemeIndex
-        let activePaletteIndex = appearance.normalizedThemeIndex(rawPaletteIndex, isDark: isDark)
-        let selectedWallpaperIndex = resolvedSelectedWallpaperIndex(selection)
-        let modeOptions: [(value: ReaderDayNightMode, title: String)] = (allowsFollowSystem
-            ? ReaderDayNightMode.allCases
-            : ReaderDayNightMode.allCases.filter { $0 != .system })
-            .map { ($0, $0.title) }
-        let currentMode = preferences.activeAppearanceMode
-        // 不提供「跟随系统」时，模式停留在 `.system` 的画面按日间解析，选中态显示为「日间」。
-        let displayedMode: ReaderDayNightMode = (!allowsFollowSystem && currentMode == .system) ? .day : currentMode
+        let dayResolved = appearance.resolvedAppearance(for: selection, isDark: false)
+        let nightResolved = appearance.resolvedAppearance(for: selection, isDark: true)
+        let rawPaletteIndex = effectiveEditDark ? selection.nightThemeIndex : selection.dayThemeIndex
+        let activePaletteIndex = appearance.normalizedThemeIndex(rawPaletteIndex, isDark: effectiveEditDark)
+        let selectedWallpaperIndex = resolvedSelectedWallpaperIndex(selection, isDark: effectiveEditDark)
+
         VStack(spacing: 0) {
             if let onSelectMode {
+                let modeOptions: [(value: ReaderDayNightMode, title: String)] = (allowsFollowSystem
+                    ? ReaderDayNightMode.allCases
+                    : ReaderDayNightMode.allCases.filter { $0 != .system })
+                    .map { ($0, $0.title) }
+                let currentMode = preferences.activeAppearanceMode
+                let displayedMode: ReaderDayNightMode = (!allowsFollowSystem && currentMode == .system) ? .day : currentMode
                 AppSegmentedControl(
                     options: modeOptions,
                     selection: Binding(
@@ -44,32 +97,216 @@ struct ReaderThemePanel: View {
                 .padding(.horizontal, 18)
                 .padding(.top, 14)
             }
+
+            if let onTogglePerBookAppearance {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            Text("仅本书独立方案")
+                                .appChromeFont(size: 13.5, weight: .medium)
+                                .foregroundStyle(isInk ? InkReader.text : ReadingChromeStyle.onChrome(0.9))
+                            if !preferences.allowsBookAppearance {
+                                PremiumFeatureBadge()
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        Toggle("", isOn: Binding(
+                            get: { preferences.isPerBookAppearanceEnabled },
+                            set: { next in
+                                AppHaptics.selection()
+                                onTogglePerBookAppearance(next)
+                            }
+                        ))
+                        .labelsHidden()
+                        .tint(isInk ? InkReader.accent : ReaderSettingsStyle.accent)
+                        .accessibilityLabel("仅本书独立方案")
+                        .accessibilityIdentifier("reader.appearance.perBookToggle")
+                    }
+                    if preferences.isPerBookAppearanceEnabled {
+                        Text("背景与排版仅对本书生效，关闭后恢复默认设置")
+                            .appChromeFont(size: 11.5)
+                            .foregroundStyle(isInk ? InkReader.secondary : ReadingChromeStyle.onChrome(0.62))
+                            .accessibilityIdentifier("reader.appearance.perBookHint")
+                        Button("将本书方案应用到全部书籍") {
+                            confirmsApplyToAll = true
+                        }
+                        .appChromeFont(size: 14, weight: .medium)
+                        .foregroundStyle(isInk ? InkReader.accent : ReaderSettingsStyle.accent)
+                        .frame(minHeight: AppControlMetrics.minimumTouchTarget)
+                        .accessibilityIdentifier("reader.bookAppearance.applyToAll")
+                        .confirmationDialog("将本书方案应用到全部书籍？", isPresented: $confirmsApplyToAll, titleVisibility: .visible) {
+                            Button("应用并关闭本书独立方案") {
+                                Task { @MainActor in
+                                    do {
+                                        try await preferences.applyCurrentBookAppearanceToAll(using: appearance)
+                                    } catch is CancellationError {
+                                    } catch {
+                                        onError?(error.localizedDescription)
+                                    }
+                                }
+                            }
+                            Button("取消", role: .cancel) {}
+                        } message: {
+                            Text("将使用本书的日夜背景、字体和排版替换默认设置。其他书的独立方案不变。")
+                        }
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+            }
+
+            // 日间背景 / 夜间背景 双槽独立切换卡
+            HStack(spacing: 10) {
+                slotCard(
+                    slotDark: false,
+                    label: "日间背景",
+                    icon: "sun.max",
+                    resolved: dayResolved,
+                    isLive: !isDark,
+                    isEditing: !effectiveEditDark
+                )
+                slotCard(
+                    slotDark: true,
+                    label: "夜间背景",
+                    icon: "moon",
+                    resolved: nightResolved,
+                    isLive: isDark,
+                    isEditing: effectiveEditDark
+                )
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 12)
+
+            if !usesFormSurface && isTemporaryPreview {
+                Text("正在预览\(effectiveEditDark ? "夜间" : "日间")背景（字体排版保持统一），返回后恢复当前\(isDark ? "夜间" : "日间")模式")
+                    .appChromeFont(size: 11.5, weight: .medium)
+                    .foregroundStyle(isInk ? InkReader.accent : ReaderSettingsStyle.accent)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 8)
+            }
+
             ReaderBackgroundGrid(
                 selectedColorThemeIndex: selectedWallpaperIndex == nil ? activePaletteIndex : nil,
                 selectedWallpaperIndex: selectedWallpaperIndex,
-                colorThemes: colorThemeItems(paletteIndex: rawPaletteIndex, isDark: isDark),
-                papers: wallpaperItems(paletteIndex: rawPaletteIndex, isDark: isDark, custom: false),
-                imported: wallpaperItems(paletteIndex: rawPaletteIndex, isDark: isDark, custom: true),
-                onSelectColorTheme: onSelectColorTheme,
-                onSelectWallpaper: onSelectWallpaper,
+                colorThemes: colorThemeItems(paletteIndex: rawPaletteIndex, isDark: effectiveEditDark),
+                papers: wallpaperItems(paletteIndex: rawPaletteIndex, isDark: effectiveEditDark, custom: false),
+                imported: wallpaperItems(paletteIndex: rawPaletteIndex, isDark: effectiveEditDark, custom: true),
+                onSelectColorTheme: { theme in
+                    onSelectColorTheme(theme, effectiveEditDark)
+                },
+                onSelectWallpaper: { wallpaper in
+                    onSelectWallpaper(wallpaper, effectiveEditDark)
+                },
                 scopeNotice: scopeNotice,
-                onError: onError
+                onError: onError,
+                usesFormSurface: usesFormSurface
             )
-            Button(action: onOpenBackgroundManager) {
-                Text("自定义背景与 XMS 主题")
-                    .appChromeFont(size: 14)
-                    .foregroundStyle(ReaderSettingsStyle.accent)
-                    .frame(maxWidth: .infinity, minHeight: AppControlMetrics.minimumTouchTarget)
-                    .contentShape(Rectangle())
+
+            if let onOpenBackgroundManager {
+                Button(action: onOpenBackgroundManager) {
+                    Text("自定义背景与 XMS 主题")
+                        .appChromeFont(size: 14, weight: .medium)
+                        .foregroundStyle(usesFormSurface ? AppPalette.interactiveAccent : (isInk ? InkReader.accent : ReaderSettingsStyle.accent))
+                        .frame(maxWidth: .infinity, minHeight: AppControlMetrics.minimumTouchTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("reader.appearance.manageBackgrounds")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("reader.appearance.manageBackgrounds")
         }
-        .background(ReaderSettingsStyle.panelBackground)
+        .background((usesFormSurface || isInk) ? Color.clear : ReaderSettingsStyle.panelBackground)
+        .onChangeCompat(of: isDark) { newDark in
+            guard !usesFormSurface else { return }
+            editingSlotDark = newDark
+            onPreviewSlotChange?(nil)
+        }
+        .onDisappear {
+            onPreviewSlotChange?(nil)
+        }
     }
 
-    private func resolvedSelectedWallpaperIndex(_ selection: ReaderAppearanceSelection) -> Int? {
-        if selection.hasExplicitWallpaper { return selection.wallpaperIndex }
+    private func slotCard(
+        slotDark: Bool,
+        label: String,
+        icon: String,
+        resolved: ReaderResolvedAppearance,
+        isLive: Bool,
+        isEditing: Bool
+    ) -> some View {
+        let option = resolved.option
+        let displayTitle = resolved.wallpaper?.title ?? resolved.palette.title
+        let accent = usesFormSurface ? AppPalette.interactiveAccent : (isInk ? InkReader.accent : ReaderSettingsStyle.accent)
+        let labelInactiveColor: Color = usesFormSurface ? .secondary : (isInk ? InkReader.secondary : ReadingChromeStyle.onChrome(0.6))
+        let titleColor: Color = usesFormSurface ? .primary : (isInk ? InkReader.text : ReadingChromeStyle.onChrome(0.92))
+        let thumbBorderColor: Color = usesFormSurface ? Color.primary.opacity(0.14) : ReadingChromeStyle.onChrome(0.14)
+        let idleFillColor: Color = usesFormSurface
+            ? InkPaper.cardSurface
+            : (isInk ? InkReader.fill : ReadingChromeStyle.onChrome(0.06))
+        return Button {
+            AppHaptics.selection()
+            editingSlotDark = slotDark
+            onPreviewSlotChange?(slotDark == isDark ? nil : slotDark)
+        } label: {
+            HStack(spacing: 9) {
+                ZStack {
+                    option.fallbackBackgroundColor
+                    ReaderThemeTextureView(theme: option, isThumbnail: true)
+                        .opacity(option.effectiveImageOpacity)
+                    Text("文")
+                        .appChromeFont(size: 13, weight: .medium)
+                        .foregroundStyle(option.textColor)
+                }
+                .frame(width: 30, height: 38)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(thumbBorderColor, lineWidth: 0.6)
+                )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Image(systemName: icon)
+                            .appChromeFont(size: 10.5, weight: .medium)
+                        Text(label)
+                            .appChromeFont(size: 11.5, weight: .medium)
+                        if isLive {
+                            Circle()
+                                .fill(accent)
+                                .frame(width: 5, height: 5)
+                        }
+                    }
+                    .foregroundStyle(isEditing ? accent : labelInactiveColor)
+
+                    Text(isLive ? "\(displayTitle) · 当前" : displayTitle)
+                        .appChromeFont(size: 13, weight: .semibold)
+                        .foregroundStyle(titleColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(isEditing ? accent.opacity(0.12) : idleFillColor)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(isEditing ? accent : Color.clear, lineWidth: 1.4)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(InkReaderPressStyle())
+        .accessibilityLabel("\(label)，\(displayTitle)\(isLive ? "，当前生效" : "")")
+        .accessibilityAddTraits(isEditing ? .isSelected : [])
+        .accessibilityIdentifier(slotDark ? "reader.appearance.slot.night" : "reader.appearance.slot.day")
+    }
+
+    private func resolvedSelectedWallpaperIndex(_ selection: ReaderAppearanceSelection, isDark: Bool) -> Int? {
+        if selection.hasExplicitWallpaper { return selection.wallpaperIndex(for: isDark) }
         return appearance.legacyProfileWallpaper(
             dayThemeIndex: selection.dayThemeIndex,
             nightThemeIndex: selection.nightThemeIndex,
@@ -77,8 +314,8 @@ struct ReaderThemePanel: View {
         )
     }
 
-    /// 纯色页列出全部配色主题：当前生效明暗在前（选中即写入该模式主题槽，原样预览），
-    /// 另一明暗随后（选中即成为日夜共用的纯色壁纸，预览按当前模式浓度叠在配色底色上）。
+    /// 纯色页列出全部配色主题：当前编辑明暗在前（选中即写入该槽配色并清空该槽壁纸），
+    /// 另一明暗随后（选中即作为该槽纯色壁纸，按该槽明暗浓度适配）。
     private func colorThemeItems(paletteIndex: Int, isDark: Bool) -> [ReaderBackgroundGrid.Item] {
         let ordered = appearance.colorThemes(for: isDark) + appearance.colorThemes(for: !isDark)
         return ordered.map { theme in
@@ -130,7 +367,7 @@ struct ReaderThemePanel: View {
     }
 }
 
-/// 字体面板：新版为带样张的字体卡片，经典为列表行。原在线 `readerFontDrawer` 抽出，
+/// 在线与本地阅读器共用字体样张和字重调节。
 /// 选中判断与可用性校验留给调用方（`onSelectFont`），这里只负责呈现。
 struct ReaderFontPanel: View {
     let fontOptions: [ReaderFontOption]
@@ -142,17 +379,10 @@ struct ReaderFontPanel: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @ViewBuilder
-    var body: some View {
-        if AppSkinLayout.active.readerFontDrawer.isInk {
-            inkBody
-        } else {
-            classicBody
-        }
-    }
-
     private var fontManagementButton: some View {
-        Button("导入与管理字体", systemImage: "square.and.arrow.down", action: onOpenAppearanceManager)
+        Button(action: onOpenAppearanceManager) {
+            Label("导入与管理字体", systemImage: "square.and.arrow.down")
+        }
             .appChromeFont(size: 14)
             .foregroundStyle(ReaderSettingsStyle.accent)
             .padding(AppSpacing.compact)
@@ -165,7 +395,7 @@ struct ReaderFontPanel: View {
     }
 
     /// 新版字体页：每种字体一张卡片，直接用该字体写一句样张；选中的卡片朱砂描边并带勾。
-    private var inkBody: some View {
+    var body: some View {
         VStack(spacing: 12) {
             fontManagementButton
 
@@ -226,57 +456,7 @@ struct ReaderFontPanel: View {
         .frame(maxWidth: .infinity)
     }
 
-    private var classicBody: some View {
-        VStack(spacing: 0) {
-            fontManagementButton
 
-            ReaderSettingsFontWeightStepper(fontWeight: $fontWeight)
-                .padding(.horizontal, AppSpacing.large)
-                .padding(.vertical, AppSpacing.compact)
-
-            ReaderSettingsDivider()
-
-            VStack(spacing: 0) {
-                ForEach(fontOptions) { option in
-                    let selected = isSelected(option)
-                    Button {
-                        onSelectFont(option)
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(option.title)
-                                    .font(option.fontName.isEmpty ? .system(size: 16) : .custom(option.fontName, size: 16))
-                                    .foregroundStyle(selected ? ReaderSettingsStyle.accent : ReadingChromeStyle.onChrome(0.88))
-                                if !option.detail.isEmpty {
-                                    Text(option.detail)
-                                        .appChromeFont(size: 12)
-                                        .foregroundStyle(ReadingChromeStyle.onChrome(0.44))
-                                }
-                            }
-                            Spacer()
-                            if selected {
-                                Image(systemName: "checkmark")
-                                    .appChromeFont(size: 15, weight: .bold)
-                                    .foregroundStyle(ReaderSettingsStyle.accent)
-                            }
-                        }
-                        .padding(.horizontal, AppSpacing.large)
-                        .padding(.vertical, AppSpacing.compact)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(selected ? ReaderSettingsStyle.accent.opacity(0.08) : Color.clear)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("reader.font.\(option.id)")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-
-                    ReaderSettingsDivider()
-                }
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .background(ReaderSettingsStyle.panelBackground)
-    }
 }
 
 /// 听书快捷面板：播放/暂停、语速、模式与配音、继续听、跳到听书进度、上下章、全屏播放器。

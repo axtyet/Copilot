@@ -28,6 +28,37 @@ func TestSettingsService_GetAISettings_Defaults(t *testing.T) {
 	require.Empty(t, settings.RequestOptions)
 	require.Equal(t, "zh-CN", settings.SummaryLanguage)
 	require.Equal(t, ai.DefaultRateLimit, settings.RateLimit)
+	require.Equal(t, "translated", settings.TranslationDisplayMode, "译文展示方式默认仅译文")
+}
+
+func TestSettingsService_AISettings_TranslationDisplayModeRoundTrip(t *testing.T) {
+	repo := newSettingsRepoStub()
+	svc := service.NewSettingsService(repo, ai.NewRateLimiter(0))
+
+	err := svc.SetAISettings(context.Background(), &service.AISettings{
+		Provider:               ai.ProviderOpenAI,
+		Model:                  "gpt-4",
+		TranslationDisplayMode: "bilingual",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "bilingual", repo.data[service.KeyAITranslationDisplayMode])
+
+	got, err := svc.GetAISettings(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "bilingual", got.TranslationDisplayMode)
+
+	// 非法值保存时归一回默认 translated；手写脏数据读取时也归一。
+	err = svc.SetAISettings(context.Background(), &service.AISettings{
+		Provider:               ai.ProviderOpenAI,
+		Model:                  "gpt-4",
+		TranslationDisplayMode: "side-by-side",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "translated", repo.data[service.KeyAITranslationDisplayMode])
+	repo.data[service.KeyAITranslationDisplayMode] = "bogus"
+	got, err = svc.GetAISettings(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "translated", got.TranslationDisplayMode)
 }
 
 func TestSettingsService_GetAISettings_MaskedKey(t *testing.T) {

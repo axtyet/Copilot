@@ -11,6 +11,7 @@
 #include "render/ui_font.h"
 #include "render/wifi_glyph.h"
 #include "ui/quad_sampling.h"
+#include "ui/snapshot_rows.h"
 
 #include <d2d1effects.h>
 
@@ -562,40 +563,64 @@ D2D1_SIZE_F Canvas::TextSize(const std::wstring& s, float size, float maxWidth, 
     return {m.widthIncludingTrailingWhitespace / scale, m.height / scale};
 }
 
-ID2D1Bitmap* Canvas::Bitmap(const std::wstring& key, const IconImage& image)
+ID2D1Bitmap* Canvas::Bitmap(const std::wstring& key, const IconImage& image, const SnapshotRows* rows)
 {
     if (const auto it = s_.bitmaps_.find(key); it != s_.bitmaps_.end() && it->second.bitmap) {
         it->second.lastUsed = ++s_.bitmapUseSeq_;
         return it->second.bitmap.get();
     }
-    if (image.Empty() || image.width <= 0 || image.height <= 0)
+    IconImage expanded;
+    if (rows) {
+        if (auto bitmap = rows->Upload(s_.D3DDevice(), d2d_))
+            return CacheBitmap(key, std::move(bitmap), rows->ImageBytes());
+        try {
+            expanded = rows->Expand();
+        } catch (const std::bad_alloc&) {
+            return nullptr; // keep the parked picture for the next frame
+        }
+    }
+    const IconImage& pixels = rows ? expanded : image;
+    if (pixels.Empty() || pixels.width <= 0 || pixels.height <= 0)
         return nullptr;
-    const size_t rowBytes = static_cast<size_t>(image.width) * 4;
-    if (static_cast<size_t>(image.height) > (std::numeric_limits<size_t>::max)() / rowBytes)
+    const size_t rowBytes = static_cast<size_t>(pixels.width) * 4;
+    if (static_cast<size_t>(pixels.height) > (std::numeric_limits<size_t>::max)() / rowBytes)
         return nullptr;
-    const size_t bytes = rowBytes * static_cast<size_t>(image.height);
-    if (image.ByteSize() < bytes)
+    const size_t bytes = rowBytes * static_cast<size_t>(pixels.height);
+    if (pixels.ByteSize() < bytes)
         return nullptr;
     winrt::com_ptr<ID2D1Bitmap> bmp;
     D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    if (FAILED(d2d_->CreateBitmap(D2D1::SizeU(UINT32(image.width), UINT32(image.height)), image.Data(), UINT32(rowBytes), &bp, bmp.put())) || !bmp)
+    if (FAILED(d2d_->CreateBitmap(D2D1::SizeU(UINT32(pixels.width), UINT32(pixels.height)), pixels.Data(), UINT32(rowBytes), &bp, bmp.put())) || !bmp)
         return nullptr;
-    while (!s_.bitmaps_.empty() && (s_.bitmaps_.size() >= Surface::kMaxBitmapCount || s_.bitmapBytes_ + bytes > Surface::kMaxBitmapBytes)) {
+    return CacheBitmap(key, std::move(bmp), bytes);
+}
+
+ID2D1Bitmap* Canvas::CacheBitmap(const std::wstring& key, winrt::com_ptr<ID2D1Bitmap> bitmap, size_t bytes)
+{
+    // A single 3200 x 2000 flight already exceeds the normal budget. Let its
+    // thumbnail and shadow coexist or they evict each other on every frame.
+    constexpr size_t kCompanions = 2 * 1024 * 1024;
+    size_t budget = std::max(Surface::kMaxBitmapBytes, bytes + kCompanions);
+    if (bytes <= kCompanions && s_.bitmapBytes_ + bytes > budget) {
+        for (const auto& entry : s_.bitmaps_)
+            budget = std::max(budget, entry.second.bytes + kCompanions);
+    }
+    while (!s_.bitmaps_.empty() && (s_.bitmaps_.size() >= Surface::kMaxBitmapCount || s_.bitmapBytes_ + bytes > budget)) {
         const auto victim = std::ranges::min_element(s_.bitmaps_, [](const auto& a, const auto& b) { return a.second.lastUsed < b.second.lastUsed; });
         if (victim == s_.bitmaps_.end())
             break;
         s_.bitmapBytes_ -= victim->second.bytes;
         s_.bitmaps_.erase(victim);
     }
-    ID2D1Bitmap* raw = bmp.get();
+    ID2D1Bitmap* raw = bitmap.get();
     s_.bitmapBytes_ += bytes;
-    s_.bitmaps_.emplace(key, Surface::CachedBitmap{std::move(bmp), bytes, ++s_.bitmapUseSeq_});
+    s_.bitmaps_.emplace(key, Surface::CachedBitmap{std::move(bitmap), bytes, ++s_.bitmapUseSeq_});
     return raw;
 }
 
-void Canvas::Image(const std::wstring& key, const IconImage& image, D2D1_RECT_F r, float opacity)
+void Canvas::Image(const std::wstring& key, const IconImage& image, D2D1_RECT_F r, float opacity, const SnapshotRows* rows)
 {
-    if (ID2D1Bitmap* b = Bitmap(key, image))
+    if (ID2D1Bitmap* b = Bitmap(key, image, rows))
         d2d_->DrawBitmap(b, Px(r), opacity * alpha_, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
 }
 
@@ -613,15 +638,16 @@ void Canvas::ImageMask(const std::wstring& key, const IconImage& mask, D2D1_RECT
     d2d_->SetAntialiasMode(aa);
 }
 
-void Canvas::ImagePerspective(const std::wstring& key, const IconImage& image, D2D1_RECT_F r, const D2D1_MATRIX_4X4_F& perspective, float opacity)
+void Canvas::ImagePerspective(const std::wstring& key, const IconImage& image, D2D1_RECT_F r, const D2D1_MATRIX_4X4_F& perspective, float opacity,
+                              const SnapshotRows* rows)
 {
-    if (ID2D1Bitmap* b = Bitmap(key, image)) {
+    if (ID2D1Bitmap* b = Bitmap(key, image, rows)) {
         const D2D1_RECT_F px = Px(r);
         d2d_->DrawBitmap(b, &px, opacity * alpha_, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, &perspective);
     }
 }
 
-void Canvas::WarmImage(const std::wstring& key, const IconImage& image) { (void)Bitmap(key, image); }
+void Canvas::WarmImage(const std::wstring& key, const IconImage& image, const SnapshotRows* rows) { (void)Bitmap(key, image, rows); }
 
 void Canvas::ImageQuad(const std::wstring& key, const IconImage& image, D2D1_RECT_F source, const std::array<D2D1_POINT_2F, 4>& quad, float opacity)
 {

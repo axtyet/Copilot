@@ -18,6 +18,54 @@ var (
 	ErrPluginIncompatibleHost = errors.New("插件需要更新版本的宿主")
 )
 
+// 兼容问题代码（前端据此挑选中英文原因文案，不在前端重写版本比较规则）。
+const (
+	PluginCompatSDKMajor   = "sdk_major"
+	PluginCompatSDKMinor   = "sdk_minor"
+	PluginCompatSDKTooOld  = "sdk_too_old"
+	PluginCompatHostTooOld = "host_too_old"
+	// PluginCompatVersionInvalid 声明的版本号不是合法 SemVer（形状非法，无法参与比较）。
+	PluginCompatVersionInvalid = "version_invalid"
+)
+
+// PluginCompatIssue 一条不满足的版本要求：只下结构化事实，文案由调用方按界面语言组织。
+type PluginCompatIssue struct {
+	Code            string `json:"code"`
+	RequiredVersion string `json:"requiredVersion"`
+	CurrentVersion  string `json:"currentVersion"`
+}
+
+// PluginCompatibility 插件相对当前宿主的版本兼容状态。
+type PluginCompatibility struct {
+	Compatible bool                `json:"compatible"`
+	Issues     []PluginCompatIssue `json:"issues,omitempty"`
+}
+
+// CheckPluginCompatibility 汇总插件声明的 SDK / 最低宿主版本与当前宿主的全部冲突。
+// 判定规则与 checkPluginCompat 共用同一组 helper，避免界面提示与安装拦截口径漂移。
+func CheckPluginCompatibility(sdkVersion, minHostVersion string) PluginCompatibility {
+	issues := make([]PluginCompatIssue, 0, 2)
+	if v := strings.TrimSpace(sdkVersion); v != "" && ValidateStrictSemVer(v) != nil {
+		issues = append(issues, PluginCompatIssue{
+			Code:            PluginCompatVersionInvalid,
+			RequiredVersion: v,
+			CurrentVersion:  plugin.SDKVersion,
+		})
+	} else if issue := sdkCompatIssue(sdkVersion); issue != nil {
+		issues = append(issues, *issue)
+	}
+	if v := strings.TrimSpace(minHostVersion); v != "" && ValidateStrictSemVer(v) != nil {
+		issues = append(issues, PluginCompatIssue{
+			Code:            PluginCompatVersionInvalid,
+			RequiredVersion: v,
+			CurrentVersion:  config.AppVersion,
+		})
+	} else if issue := hostCompatIssue(minHostVersion); issue != nil {
+		issues = append(issues, *issue)
+	}
+	return PluginCompatibility{Compatible: len(issues) == 0, Issues: issues}
+}
+
 // checkPluginCompat 校验插件声明的 SDK 版本与最低宿主版本。
 //
 // 兼容口径（向后优先）：
@@ -25,16 +73,21 @@ var (
 //   - 显式声明后才校验：宿主内嵌 SDK 低于要求、major 不匹配（0.x 连 minor 都视为破坏性），
 //     或宿主应用版本低于 minHostVersion 时拒绝安装/更新，并给出明确提示。
 func checkPluginCompat(sdkVersion, minHostVersion string) error {
+	// 形状校验先于兼容性比较：非法 SemVer 直接拒收，避免拿怪版本号去做分段数值比较。
+	if err := ValidateStrictSemVer(sdkVersion); err != nil {
+		return err
+	}
+	if err := ValidateStrictSemVer(minHostVersion); err != nil {
+		return err
+	}
 	if v := strings.TrimSpace(sdkVersion); v != "" {
 		if err := checkSDKCompat(v); err != nil {
 			return err
 		}
 	}
-	if v := strings.TrimSpace(minHostVersion); v != "" {
-		if compareVersions(config.AppVersion, v) < 0 {
-			return fmt.Errorf("%w: 插件需要宿主 v%s，当前宿主 v%s",
-				ErrPluginIncompatibleHost, v, config.AppVersion)
-		}
+	if issue := hostCompatIssue(minHostVersion); issue != nil {
+		return fmt.Errorf("%w: 插件需要宿主 v%s，当前宿主 v%s",
+			ErrPluginIncompatibleHost, issue.RequiredVersion, issue.CurrentVersion)
 	}
 	return nil
 }
@@ -44,23 +97,68 @@ func checkPluginCompat(sdkVersion, minHostVersion string) error {
 // 规则：宿主 SDK major 必须与要求一致；0.x 阶段 minor 也视为破坏性变更，必须相等；
 // 其余 patch 段向前兼容（宿主 SDK 更新即可）。
 func checkSDKCompat(required string) error {
+	issue := sdkCompatIssue(required)
+	if issue == nil {
+		return nil
+	}
+	switch issue.Code {
+	case PluginCompatSDKMajor:
+		return fmt.Errorf("%w: SDK major 不匹配（需要 v%s，当前 v%s）",
+			ErrPluginIncompatibleSDK, issue.RequiredVersion, issue.CurrentVersion)
+	case PluginCompatSDKMinor:
+		return fmt.Errorf("%w: SDK 0.x minor 不匹配（需要 v%s，当前 v%s）",
+			ErrPluginIncompatibleSDK, issue.RequiredVersion, issue.CurrentVersion)
+	default:
+		return fmt.Errorf("%w: 插件需要 SDK v%s，当前宿主内置 SDK v%s",
+			ErrPluginIncompatibleSDK, issue.RequiredVersion, issue.CurrentVersion)
+	}
+}
+
+// sdkCompatIssue 返回 SDK 版本冲突；空声明或满足要求返回 nil。
+func sdkCompatIssue(raw string) *PluginCompatIssue {
+	required := strings.TrimSpace(raw)
+	if required == "" {
+		return nil
+	}
 	host := plugin.SDKVersion
 	hostMajor, hostMinor, _ := semverParts(host)
 	reqMajor, reqMinor, _ := semverParts(required)
 	if hostMajor != reqMajor {
-		return fmt.Errorf("%w: SDK major 不匹配（需要 v%s，当前 v%s）",
-			ErrPluginIncompatibleSDK, required, host)
+		return &PluginCompatIssue{
+			Code:            PluginCompatSDKMajor,
+			RequiredVersion: required,
+			CurrentVersion:  host,
+		}
 	}
 	// SemVer 0.y.z：minor 升级视为破坏性变更，0.x 之间不互通。
 	if hostMajor == 0 && hostMinor != reqMinor {
-		return fmt.Errorf("%w: SDK 0.x minor 不匹配（需要 v%s，当前 v%s）",
-			ErrPluginIncompatibleSDK, required, host)
+		return &PluginCompatIssue{
+			Code:            PluginCompatSDKMinor,
+			RequiredVersion: required,
+			CurrentVersion:  host,
+		}
 	}
 	if compareVersions(host, required) < 0 {
-		return fmt.Errorf("%w: 插件需要 SDK v%s，当前宿主内置 SDK v%s",
-			ErrPluginIncompatibleSDK, required, host)
+		return &PluginCompatIssue{
+			Code:            PluginCompatSDKTooOld,
+			RequiredVersion: required,
+			CurrentVersion:  host,
+		}
 	}
 	return nil
+}
+
+// hostCompatIssue 返回最低宿主版本冲突；空声明或满足要求返回 nil。
+func hostCompatIssue(raw string) *PluginCompatIssue {
+	required := strings.TrimSpace(raw)
+	if required == "" || compareVersions(config.AppVersion, required) >= 0 {
+		return nil
+	}
+	return &PluginCompatIssue{
+		Code:            PluginCompatHostTooOld,
+		RequiredVersion: required,
+		CurrentVersion:  config.AppVersion,
+	}
 }
 
 // semverParts 取版本号的 major/minor/patch 整数；容忍 `v` 前缀与预发布/构建元数据后缀。

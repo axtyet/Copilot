@@ -84,6 +84,10 @@ export default defineConfig({
           "*.png",
           "*.svg",
         ],
+        // 主入口 chunk 合并 Miniflux/插件等宿主能力后已超过 workbox 默认 2 MiB 上限
+        // （构建会在 closeBundle 阶段直接失败）；提高到 3 MiB 让构建与离线 precache
+        // 保持可用。后续若继续增长应做 chunk 拆分，而不是无限抬高该阈值。
+        maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         // 不再设 navigateFallback：它会把 index.html 强制拉回 precache；离线 SPA 壳由
         // 导航 NetworkFirst 缓存兜底（在线访问过的壳会进 krss-html-shell）。
         // 显式置空覆盖 vite-plugin-pwa 的默认值 `index.html`（不写会被默认值回填）。
@@ -108,6 +112,38 @@ export default defineConfig({
                 maxEntries: 10,
                 maxAgeSeconds: 60 * 60 * 24 * 7,
               },
+              cacheableResponse: {
+                statuses: [200],
+              },
+            },
+          },
+          {
+            // 离线阅读（issue #25）：只读列表 / 元数据 / 详情接口 NetworkFirst 兜底。
+            // 白名单之外的接口（设置、认证、MCP、插件、凭证、备份、导出、AI、写入等）
+            // 一律不缓存 —— 带凭据 / 会变状态的响应不落离线缓存。
+            // 容量由前端缓存管理器按配额清理，这里不设 Workbox expiration。
+            urlPattern: ({ request, url, sameOrigin }) => {
+              if (!sameOrigin || request.method !== "GET") return false;
+              const p = url.pathname;
+              if (
+                p === "/api/entries" ||
+                p === "/api/entries/count" ||
+                p === "/api/entries/search" ||
+                p === "/api/feeds" ||
+                p === "/api/folders" ||
+                p === "/api/filters" ||
+                p === "/api/unread-counts" ||
+                p === "/api/filters/view-counts"
+              ) {
+                return true;
+              }
+              // 单条详情：/api/entries/<数字 id>
+              return /^\/api\/entries\/\d+$/.test(p);
+            },
+            handler: "NetworkFirst",
+            options: {
+              cacheName: "krss-offline-api-v1",
+              networkTimeoutSeconds: 4,
               cacheableResponse: {
                 statuses: [200],
               },
@@ -194,6 +230,9 @@ export default defineConfig({
     // 局域网 dev 访问：0.0.0.0 监听 + 放行任意 Host（仅开发服务器，生产走构建产物不受影响）
     host: "0.0.0.0",
     allowedHosts: true,
+    // sandbox iframe 的内嵌登录验证页是不透明源（Origin: null），页面内接口请求会先发 OPTIONS；
+    // Vite 自带 CORS 中间件会抢答这个预检且不返回带凭证的 Allow-Origin，必须交给后端代理处理。
+    cors: false,
     proxy: {
       "/api": backendOrigin,
       // 知乎安全验证同源内嵌代理：iframe 走 /account/unhuman，页面内接口走 /zhihu-verify-proxy

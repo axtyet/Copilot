@@ -70,7 +70,8 @@ struct TTSWebSocketBridgeTests {
         return HTTPTTSProvider(
             profile: profile,
             secureStore: InMemoryStore(),
-            urlSession: URLSession(configuration: config)
+            urlSession: URLSession(configuration: config),
+            environment: .current
         )
     }
 

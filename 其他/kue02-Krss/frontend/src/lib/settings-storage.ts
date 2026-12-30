@@ -14,6 +14,8 @@ export interface StorageKeySpec {
 
 export const LS_KEYS = {
   authToken: { key: "krss_auth_token" },
+  /** 最近一次成功登录/拉取到的用户信息（仅离线首屏兜底用，登出即清） */
+  authUser: { key: "krss-auth-user" },
   uiSettings: { key: "krss-ui-settings" },
   theme: { key: "krss-theme" },
   lightTheme: { key: "krss-light-theme" },

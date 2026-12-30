@@ -563,6 +563,42 @@ actor Database {
                 try execute("INSERT INTO schema_migrations (id, applied_at) VALUES ('014_chapter_cache_identity', \(Date().timeIntervalSince1970));",
                             dbPointer: dbPointer)
             }
+            if try !migrationApplied("download_management_v1", dbPointer: dbPointer) {
+                try ensureColumnExists(dbPointer: dbPointer, table: "chapter_cache", column: "download_origin",
+                                       definition: "INTEGER NOT NULL DEFAULT 0")
+                try execute("""
+                    CREATE INDEX IF NOT EXISTS idx_chapter_cache_book ON chapter_cache(source_id, book_url);
+                    CREATE TABLE IF NOT EXISTS download_chapter_state (
+                        kind TEXT NOT NULL, source_id TEXT NOT NULL, owner TEXT NOT NULL,
+                        detail_url TEXT NOT NULL, chapter_url TEXT NOT NULL, scope TEXT NOT NULL, title TEXT NOT NULL,
+                        chapter_title TEXT NOT NULL, error TEXT NOT NULL, updated_at REAL NOT NULL,
+                        PRIMARY KEY (kind, source_id, owner, chapter_url, scope)
+                    );
+                    INSERT OR IGNORE INTO schema_migrations (id, applied_at)
+                    VALUES ('download_management_v1', \(Date().timeIntervalSince1970));
+                    """, dbPointer: dbPointer)
+            }
+            // v2：失败记录按「作品 + 章节」唯一。鉴权作用域变化不能让旧失败永远隐藏，
+            // 也无法在整书删除时清理。重建表并合并重复行，保留最新一条。
+            if try !migrationApplied("download_management_v2", dbPointer: dbPointer) {
+                try execute("""
+                    DROP TABLE IF EXISTS download_chapter_state_v2;
+                    CREATE TABLE download_chapter_state_v2 (
+                        kind TEXT NOT NULL, source_id TEXT NOT NULL, owner TEXT NOT NULL,
+                        detail_url TEXT NOT NULL DEFAULT '', chapter_url TEXT NOT NULL, title TEXT NOT NULL,
+                        chapter_title TEXT NOT NULL, error TEXT NOT NULL, updated_at REAL NOT NULL,
+                        PRIMARY KEY (kind, source_id, owner, chapter_url)
+                    );
+                    INSERT OR REPLACE INTO download_chapter_state_v2
+                    (kind, source_id, owner, chapter_url, title, chapter_title, error, updated_at)
+                    SELECT kind, source_id, owner, chapter_url, title, chapter_title, coalesce(error, ''), updated_at
+                    FROM download_chapter_state ORDER BY updated_at ASC;
+                    DROP TABLE download_chapter_state;
+                    ALTER TABLE download_chapter_state_v2 RENAME TO download_chapter_state;
+                    INSERT OR IGNORE INTO schema_migrations (id, applied_at)
+                    VALUES ('download_management_v2', \(Date().timeIntervalSince1970));
+                    """, dbPointer: dbPointer)
+            }
             // Existing installations already applied 001 and never re-enter createTables.
             if try migrationApplied(bookAnnotationsMigrationID, dbPointer: dbPointer) == false {
                 try createBookAnnotationsTable(dbPointer: dbPointer)

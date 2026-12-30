@@ -44,6 +44,56 @@ describe("parseActionResult（§4.2 kind 分派 + 回退）", () => {
     expect(result).toEqual({ kind: "dialog", title: "注意", body: "正文", danger: true });
   });
 
+  it("dialog 携带 copy 时保留；空串/非字符串回落为 undefined", () => {
+    const withCopy = parseActionResult({
+      kind: "dialog",
+      payload: { title: "注意", body: "正文", copy: "https://e.x/share/abc" },
+    });
+    expect(withCopy).toEqual({
+      kind: "dialog",
+      title: "注意",
+      body: "正文",
+      danger: false,
+      copy: "https://e.x/share/abc",
+    });
+
+    const blank = parseActionResult({
+      kind: "dialog",
+      payload: { title: "注意", body: "正文", copy: "" },
+    });
+    expect(blank).toEqual({ kind: "dialog", title: "注意", body: "正文", danger: false, copy: undefined });
+
+    const nonString = parseActionResult({
+      kind: "dialog",
+      payload: { title: "注意", body: "正文", copy: 42 },
+    });
+    expect(nonString).toEqual({ kind: "dialog", title: "注意", body: "正文", danger: false, copy: undefined });
+  });
+
+  it("pageModal：解析 title/page/size/context；危险 page 路径回落 unknown", () => {
+    const parsed = parseActionResult({
+      kind: "pageModal",
+      payload: {
+        title: "分享文件夹",
+        page: "dialog.html",
+        size: "lg",
+        context: { targetType: "folder", targetId: 12, targetName: "技术" },
+      },
+    });
+    expect(parsed).toEqual({
+      kind: "pageModal",
+      title: "分享文件夹",
+      page: "dialog.html",
+      size: "lg",
+      context: { targetType: "folder", targetId: 12, targetName: "技术" },
+    });
+    for (const bad of ["/abs.html", "../secret.html", "a/../b.html", "https://e.x/a.html", ""]) {
+      expect(
+        parseActionResult({ kind: "pageModal", payload: { title: "x", page: bad } }),
+      ).toEqual({ kind: "unknown", kindName: "pageModal" });
+    }
+  });
+
   it("qr：保留 redirect（风控安全验证跳转）", () => {
     const result = parseActionResult({
       kind: "qr",

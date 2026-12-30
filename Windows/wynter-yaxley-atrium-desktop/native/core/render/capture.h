@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <memory>
+#include <span>
 #include <utility>
 
 namespace atrium {
@@ -44,6 +45,16 @@ inline MonitorColorInfo ResolveMonitorColorInfo(bool advancedColorEnabled, bool 
 
 MonitorColorInfo QueryMonitorColorInfo(HMONITOR monitor);
 
+// Only a complete list of dirty rectangles can rule out an update. Move
+// records share the metadata budget and can change the destination as well.
+inline bool FrameMayAffect(RECT region, UINT metadataBytes, std::span<const RECT> dirty)
+{
+    if (dirty.empty() || dirty.size_bytes() != metadataBytes)
+        return true;
+    return std::ranges::any_of(dirty,
+                               [&](const RECT& r) { return r.left < region.right && r.right > region.left && r.top < region.bottom && r.bottom > region.top; });
+}
+
 class BackdropSource {
 public:
     BackdropSource() = default;
@@ -52,6 +63,8 @@ public:
     virtual ~BackdropSource() = default;
     // The newest frame since the last call, or null; valid until Release().
     virtual ID3D11Texture2D* Acquire() = 0;
+    // Monitor-relative pixels, valid only for the acquired frame.
+    virtual bool MayAffect(RECT) const { return true; }
     virtual void Release() = 0;
     virtual bool RequiresPolling() const { return false; }
     // The source stopped (the display mode changed, the secure desktop came): make a new one.
@@ -120,6 +133,7 @@ public:
     DuplicationCapture& operator=(const DuplicationCapture&) = delete;
 
     ID3D11Texture2D* Acquire() override;
+    bool MayAffect(RECT region) const override;
     void Release() override;
     bool RequiresPolling() const override { return !paused_ && (dup_ || state_ == State::Reopen); }
     bool Lost() const override { return state_ == State::Lost; }
@@ -138,6 +152,7 @@ private:
     winrt::com_ptr<ID3D11Texture2D> texture_;
     HMONITOR monitor_ = nullptr;
     bool acquired_ = false;
+    UINT metadataBytes_ = 0;
     State state_ = State::Starting;
     bool paused_ = false;
     bool baselineAdvancedColor_ = false;

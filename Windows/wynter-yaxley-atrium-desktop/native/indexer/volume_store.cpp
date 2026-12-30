@@ -107,19 +107,22 @@ size_t VolumeStore::FindBucketSlotForIndex(uint64_t frn, uint32_t recordIndex) c
     }
 }
 
-void VolumeStore::CollectIndicesForFrn(uint64_t frn, std::vector<uint32_t>& out) const
+// Visitors may update metadata but must not insert, move or erase links.
+template<class Fn> bool VolumeStore::ForEachLink(uint64_t frn, Fn&& visit) const
 {
-    out.clear();
     if (buckets_.empty())
-        return;
+        return false;
+    bool found = false;
     const size_t mask = buckets_.size() - 1;
     size_t slot = static_cast<size_t>(HashFrn(frn)) & mask;
     for (;;) {
         const uint32_t cur = buckets_[slot];
         if (cur == kEmptySlot)
-            return;
-        if (cur != kTombstoneSlot && frns_[cur] == frn)
-            out.push_back(cur);
+            return found;
+        if (cur != kTombstoneSlot && frns_[cur] == frn) {
+            visit(cur);
+            found = true;
+        }
         slot = (slot + 1) & mask;
     }
 }
@@ -156,7 +159,7 @@ void VolumeStore::LinkChild(uint32_t idx, uint32_t parentIdx)
 {
     if (!childIndexBuilt_ || idx >= records_.size() || parentIdx >= records_.size())
         return;
-    const auto [it, inserted] = firstChild_.emplace(parentIdx, idx);
+    const auto [it, inserted] = firstChild_.try_emplace(parentIdx, idx);
     if (inserted) {
         prevSibling_[idx] = kInvalidRecordIndex;
         nextSibling_[idx] = kInvalidRecordIndex;
@@ -277,10 +280,11 @@ uint32_t VolumeStore::FindIndex(uint64_t frn) const
 
 uint32_t VolumeStore::FindLinkIndex(uint64_t frn, uint64_t parentFrn, std::wstring_view name) const
 {
-    if (buckets_.empty())
+    // New files have no link to compare. Skip name conversion and the parent lookup.
+    size_t slot = FindBucketSlot(frn);
+    if (slot == buckets_.size())
         return kInvalidRecordIndex;
     const size_t mask = buckets_.size() - 1;
-    size_t slot = static_cast<size_t>(HashFrn(frn)) & mask;
     const std::string foldedTarget = EncodeUtf8(FoldString(name));
     const uint32_t wantedParentIdx = bulkBuilding_ ? kInvalidRecordIndex : ResolveParentIndex(parentFrn);
 
@@ -308,19 +312,9 @@ uint32_t VolumeStore::FindLinkIndex(uint64_t frn, uint64_t parentFrn, std::wstri
 
 size_t VolumeStore::CountLinks(uint64_t frn) const
 {
-    if (buckets_.empty())
-        return 0;
-    const size_t mask = buckets_.size() - 1;
-    size_t slot = static_cast<size_t>(HashFrn(frn)) & mask;
     size_t count = 0;
-    for (;;) {
-        const uint32_t cur = buckets_[slot];
-        if (cur == kEmptySlot)
-            return count;
-        if (cur != kTombstoneSlot && frns_[cur] == frn)
-            ++count;
-        slot = (slot + 1) & mask;
-    }
+    ForEachLink(frn, [&](uint32_t) { ++count; });
+    return count;
 }
 
 const FileRecord* VolumeStore::Find(uint64_t frn) const
@@ -442,12 +436,8 @@ void VolumeStore::StoreMetadata(uint32_t recordIndex, uint64_t frn, bool hasMeta
         (*sparseMetadata_)[frn] = FileMetadata{size, lastWrite};
         if (records_.size() >= 256 && sparseMetadata_->size() * 2 >= records_.size()) {
             denseMetadata_.assign(records_.size(), FileMetadata{});
-            for (const auto& [keyFrn, meta] : *sparseMetadata_) {
-                std::vector<uint32_t> idxs;
-                CollectIndicesForFrn(keyFrn, idxs);
-                for (const uint32_t idx : idxs)
-                    denseMetadata_[idx] = meta;
-            }
+            for (const auto& entry : *sparseMetadata_)
+                ForEachLink(entry.first, [this, &entry](uint32_t idx) { denseMetadata_[idx] = entry.second; });
             sparseMetadata_.reset();
         }
     } else if (sparseMetadata_) {
@@ -649,30 +639,21 @@ bool VolumeStore::RenameLink(uint64_t frn, uint64_t oldParentFrn, std::wstring_v
 
 bool VolumeStore::UpdateMetadata(uint64_t frn, uint64_t size, uint64_t lastWrite)
 {
-    std::vector<uint32_t> idxs;
-    CollectIndicesForFrn(frn, idxs);
-    if (idxs.empty())
-        return false;
     const uint32_t mins = lastWrite != 0 ? FileTimeToMinutes(lastWrite) : 0u;
-    for (const uint32_t idx : idxs) {
+    return ForEachLink(frn, [&](uint32_t idx) {
         records_[idx].flags |= kFlagHasMetadata;
         if (mins != 0)
             mtimeMinutes_[idx] = mins;
         if (!size32_.empty())
             StoreCompactSize(idx, frn, (records_[idx].flags & kFlagFolder) != 0 ? 0ULL : size);
         StoreMetadata(idx, frn, true, size, lastWrite);
-    }
-    return true;
+    });
 }
 
 bool VolumeStore::UpdateCompactMetadata(uint64_t frn, uint64_t size, uint64_t lastWrite)
 {
-    std::vector<uint32_t> idxs;
-    CollectIndicesForFrn(frn, idxs);
-    if (idxs.empty())
-        return false;
     const uint32_t mins = lastWrite != 0 ? FileTimeToMinutes(lastWrite) : 0u;
-    for (const uint32_t idx : idxs) {
+    return ForEachLink(frn, [&](uint32_t idx) {
         const bool isFolder = (records_[idx].flags & kFlagFolder) != 0;
         const uint64_t effectiveSize = isFolder ? 0ULL : size;
         records_[idx].flags |= kFlagHasMetadata;
@@ -685,27 +666,22 @@ bool VolumeStore::UpdateCompactMetadata(uint64_t frn, uint64_t size, uint64_t la
             if (sparseMetadata_)
                 sparseMetadata_->erase(frn);
         }
-    }
-    return true;
+    });
 }
 
 bool VolumeStore::InvalidateMetadataAndTouchMtime(uint64_t frn, uint64_t lastWriteFileTime)
 {
-    std::vector<uint32_t> idxs;
-    CollectIndicesForFrn(frn, idxs);
-    if (idxs.empty())
-        return false;
     const uint32_t mins = lastWriteFileTime != 0 ? FileTimeToMinutes(lastWriteFileTime) : 0u;
-    for (const uint32_t idx : idxs) {
+    const bool found = ForEachLink(frn, [&](uint32_t idx) {
         records_[idx].flags &= static_cast<uint8_t>(~kFlagHasMetadata);
         if (mins != 0)
             mtimeMinutes_[idx] = mins;
         if (!denseMetadata_.empty())
             denseMetadata_[idx] = {};
-    }
-    if (sparseMetadata_)
+    });
+    if (found && sparseMetadata_)
         sparseMetadata_->erase(frn);
-    return true;
+    return found;
 }
 
 bool VolumeStore::UpdateMtime(uint64_t frn, uint64_t lastWriteFileTime)
@@ -719,13 +695,7 @@ bool VolumeStore::UpdateMtimeMinutes(uint64_t frn, uint32_t mtimeMinutes)
 {
     if (mtimeMinutes == 0)
         return false;
-    std::vector<uint32_t> idxs;
-    CollectIndicesForFrn(frn, idxs);
-    if (idxs.empty())
-        return false;
-    for (const uint32_t idx : idxs)
-        mtimeMinutes_[idx] = mtimeMinutes;
-    return true;
+    return ForEachLink(frn, [&](uint32_t idx) { mtimeMinutes_[idx] = mtimeMinutes; });
 }
 
 bool VolumeStore::RemoveAt(uint32_t idx)

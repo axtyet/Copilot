@@ -54,6 +54,7 @@ struct OfficialTTSFallbackTests {
         defaults.set(true, forKey: "com.mtsk.tts.legacy_speech_migrated.v1")
 
         let session = ReadAloudSessionStore(
+            providerFactory: { profile in TTSProviderFactory.makeProvider(for: profile, environment: .current) },
             officialServiceConfiguredProvider: { false },
             profilesProvider: { seededProfiles },
             secureStore: credentials,
@@ -119,6 +120,7 @@ struct OfficialTTSFallbackTests {
         defaults.set(true, forKey: "com.mtsk.tts.legacy_speech_migrated.v1")
 
         let session = ReadAloudSessionStore(
+            providerFactory: { profile in TTSProviderFactory.makeProvider(for: profile, environment: .current) },
             officialServiceConfiguredProvider: { false },
             profilesProvider: { seededProfiles },
             secureStore: credentials
@@ -159,6 +161,7 @@ struct OfficialTTSFallbackTests {
         defaults.set(true, forKey: "com.mtsk.tts.legacy_speech_migrated.v1")
 
         let session = ReadAloudSessionStore(
+            providerFactory: { profile in TTSProviderFactory.makeProvider(for: profile, environment: .current) },
             officialServiceConfiguredProvider: { true },
             profilesProvider: { seededProfiles },
             secureStore: credentials
@@ -376,6 +379,7 @@ struct OfficialTTSFallbackTests {
         )
         let coordinator = ReadAloudCoordinator(
             officialGateway: failingGateway,
+            providerFactory: { profile in TTSProviderFactory.makeProvider(for: profile, environment: .current) },
             officialServiceConfiguredProvider: { false }
         )
         let segment = SpeechSegment(
@@ -408,6 +412,7 @@ struct OfficialTTSFallbackTests {
         let credentials = InMemoryCredentialStore()
         var profilesProviderInvoked = false
         let session = ReadAloudSessionStore(
+            providerFactory: { profile in TTSProviderFactory.makeProvider(for: profile, environment: .current) },
             officialServiceConfiguredProvider: { false },
             profilesProvider: {
                 profilesProviderInvoked = true

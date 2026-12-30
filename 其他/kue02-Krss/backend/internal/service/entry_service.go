@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -20,8 +21,10 @@ type EntryListParams struct {
 	FolderID    *int64
 	ContentType *string
 	// ViewID 按「保存筛选视图」取条目（filters.kind = view）：作用域与条件都来自视图
-	ViewID       *int64
-	UnreadOnly   bool
+	ViewID     *int64
+	UnreadOnly bool
+	// ReadOnly 仅取已读条目（与 UnreadOnly 互斥）。
+	ReadOnly     bool
 	StarredOnly  bool
 	HasThumbnail bool
 	// IncludeMuted 为 true 时把被规则静音的条目也列出来（默认隐藏）。
@@ -30,8 +33,21 @@ type EntryListParams struct {
 	MutedOnly bool
 	// FoldedOnly 只看被规则折叠的条目（列表底部「查看折叠」）。
 	FoldedOnly bool
-	Limit      int
-	Offset     int
+	// PublishedBefore 只取发布时间早于该时刻的条目（MCP mark_all_read 等时间范围筛选用）。
+	PublishedBefore *time.Time
+	// PublishedAfter 只取发布时间晚于该时刻的条目（与 PublishedBefore 组成区间）。
+	PublishedAfter *time.Time
+	// IncludeFolded 为 true 时把被规则折叠的条目也列出来（默认隐藏）。
+	IncludeFolded bool
+	// BeforeID / AfterID 按条目自增 ID 范围过滤（e.id < / e.id >）。
+	BeforeID *int64
+	AfterID  *int64
+	// Order 排序："" 默认（published_at DESC, id DESC）；"id_asc" / "id_desc" 按条目 ID。
+	Order string
+	// FullContent 为 true 时 content 不截断（走全文；图片视图/视图求值本就截断参数为 0）。
+	FullContent bool
+	Limit       int
+	Offset      int
 }
 
 // EntrySearchParams 搜索增强的参数（service 层自有的类型，避免把 repository 类型暴露到 handler）。
@@ -56,6 +72,8 @@ type EntrySearchHit struct {
 type EntrySearchResult struct {
 	Hits  []EntrySearchHit
 	Total int
+	// ProviderHits 插件扩展来源补充命中（search.provider）；本地搜索失败不影响这里。
+	ProviderHits []plugin.SearchHit
 }
 
 // ViewMatchedFeed 「保存筛选视图」当前命中的订阅聚合：某订阅在这个视图下当前有多少条内容。
@@ -70,14 +88,20 @@ type EntryService interface {
 	List(ctx context.Context, params EntryListParams) ([]model.Entry, error)
 	// Count 与 List 同口径的总条数（不分页），供列表「共 N 条」标识。
 	Count(ctx context.Context, params EntryListParams) (int, error)
+	// ListIDs 与 List 同口径的条目 ID 列表（按 e.id 升序），供按状态批量操作圈定目标。
+	ListIDs(ctx context.Context, params EntryListParams) ([]int64, error)
 	// Search 关键词检索（FTS5），供搜索弹窗用
 	Search(ctx context.Context, keyword string, limit int) ([]model.Entry, error)
 	// SearchEntries 搜索增强（Issue #10）：基于 search_text 纯文本列检索，支持分页/范围/相关度与片段。
 	SearchEntries(ctx context.Context, params EntrySearchParams) (EntrySearchResult, error)
 	GetByID(ctx context.Context, id int64) (model.Entry, error)
+	// GetByIDs 按请求顺序返回存在的条目（忽略缺失/非法 id）。
+	GetByIDs(ctx context.Context, ids []int64) ([]model.Entry, error)
 	MarkAsRead(ctx context.Context, id int64, read bool) error
 	MarkManyAsRead(ctx context.Context, ids []int64, read bool) error
 	MarkAsStarred(ctx context.Context, id int64, starred bool) error
+	// MarkManyAsStarred 批量置/清星标（同步源 outbox 正常入队）。
+	MarkManyAsStarred(ctx context.Context, ids []int64, starred bool) error
 	// MarkOpened 记录一次详情打开：open_count 累加、opened_at 刷新；返回最新计数与时间。
 	MarkOpened(ctx context.Context, id int64) (openCount int, openedAt time.Time, err error)
 	// MarkReadComplete 标记读完（同时标已读，幂等）。
@@ -289,6 +313,12 @@ func (s *entryService) SearchEntries(ctx context.Context, params EntrySearchPara
 	for i, hit := range repoResult.Hits {
 		result.Hits[i] = EntrySearchHit{Entry: hit.Entry, Snippet: hit.Snippet}
 	}
+	// 插件搜索扩展来源（search.provider）：失败 / 超时的插件已在桥接内跳过，这里不阻断本地结果。
+	if bridge := pluginExtBridge(); bridge != nil {
+		if hits, err := bridge.SearchQuery(ctx, params.Keyword); err == nil {
+			result.ProviderHits = hits
+		}
+	}
 	return result, nil
 }
 
@@ -338,7 +368,7 @@ func (s *entryService) List(ctx context.Context, params EntryListParams) ([]mode
 	// 选「全部 / 文件夹 / 星标（仅当前视图）」时有 contentType=picture，但点某个订阅时
 	// selectionToParams 只带 feedId、不带 contentType，必须靠 hasThumbnail 识别，
 	// 否则按订阅看图片视图仍会被截断。
-	if params.HasThumbnail || (params.ContentType != nil && *params.ContentType == "picture") {
+	if params.HasThumbnail || params.FullContent || (params.ContentType != nil && *params.ContentType == "picture") {
 		contentTruncate = 0
 	}
 
@@ -347,11 +377,18 @@ func (s *entryService) List(ctx context.Context, params EntryListParams) ([]mode
 		FolderID:        params.FolderID,
 		ContentType:     params.ContentType,
 		UnreadOnly:      params.UnreadOnly,
+		ReadOnly:        params.ReadOnly,
 		StarredOnly:     params.StarredOnly,
 		HasThumbnail:    params.HasThumbnail,
 		IncludeMuted:    params.IncludeMuted,
 		MutedOnly:       params.MutedOnly,
 		FoldedOnly:      params.FoldedOnly,
+		PublishedBefore: params.PublishedBefore,
+		PublishedAfter:  params.PublishedAfter,
+		IncludeFolded:   params.IncludeFolded,
+		BeforeID:        params.BeforeID,
+		AfterID:         params.AfterID,
+		Order:           params.Order,
 		Limit:           limit,
 		Offset:          params.Offset,
 		ContentTruncate: contentTruncate,
@@ -362,8 +399,17 @@ func (s *entryService) List(ctx context.Context, params EntryListParams) ([]mode
 		logger.Error("entry list failed", "module", "service", "action", "list", "resource", "entry", "result", "failed", "error", err)
 		return nil, err
 	}
+	entries = s.applyRankPipeline(ctx, entries)
 	logger.Debug("entry list", "module", "service", "action", "list", "resource", "entry", "result", "ok", "count", len(entries))
 	return entries, nil
+}
+
+// applyRankPipeline 跑 rank 阶段：插件按权重调整条目顺序。无编排器 / 未表态时原样返回（零回归）。
+func (s *entryService) applyRankPipeline(ctx context.Context, entries []model.Entry) []model.Entry {
+	if s.pipeline == nil || len(entries) == 0 {
+		return entries
+	}
+	return s.pipeline.RankEntries(ctx, model.Feed{}, entries)
 }
 
 // Count 返回与 List 同口径的命中总条数（忽略分页参数）。
@@ -380,15 +426,21 @@ func (s *entryService) Count(ctx context.Context, params EntryListParams) (int, 
 		return len(entries), nil
 	}
 	filter := repository.EntryListFilter{
-		FeedID:       params.FeedID,
-		FolderID:     params.FolderID,
-		ContentType:  params.ContentType,
-		UnreadOnly:   params.UnreadOnly,
-		StarredOnly:  params.StarredOnly,
-		HasThumbnail: params.HasThumbnail,
-		IncludeMuted: params.IncludeMuted,
-		MutedOnly:    params.MutedOnly,
-		FoldedOnly:   params.FoldedOnly,
+		FeedID:          params.FeedID,
+		FolderID:        params.FolderID,
+		ContentType:     params.ContentType,
+		UnreadOnly:      params.UnreadOnly,
+		ReadOnly:        params.ReadOnly,
+		StarredOnly:     params.StarredOnly,
+		HasThumbnail:    params.HasThumbnail,
+		IncludeMuted:    params.IncludeMuted,
+		MutedOnly:       params.MutedOnly,
+		FoldedOnly:      params.FoldedOnly,
+		PublishedBefore: params.PublishedBefore,
+		PublishedAfter:  params.PublishedAfter,
+		IncludeFolded:   params.IncludeFolded,
+		BeforeID:        params.BeforeID,
+		AfterID:         params.AfterID,
 	}
 	total, err := s.entries.Count(ctx, filter)
 	if err != nil {
@@ -396,6 +448,38 @@ func (s *entryService) Count(ctx context.Context, params EntryListParams) (int, 
 		return 0, err
 	}
 	return total, nil
+}
+
+func (s *entryService) ListIDs(ctx context.Context, params EntryListParams) ([]int64, error) {
+	if params.ViewID != nil {
+		return nil, fmt.Errorf("%w: ListIDs 不支持保存筛选视图", ErrInvalid)
+	}
+	filter := repository.EntryListFilter{
+		FeedID:          params.FeedID,
+		FolderID:        params.FolderID,
+		ContentType:     params.ContentType,
+		UnreadOnly:      params.UnreadOnly,
+		ReadOnly:        params.ReadOnly,
+		StarredOnly:     params.StarredOnly,
+		HasThumbnail:    params.HasThumbnail,
+		IncludeMuted:    params.IncludeMuted,
+		MutedOnly:       params.MutedOnly,
+		FoldedOnly:      params.FoldedOnly,
+		PublishedBefore: params.PublishedBefore,
+		PublishedAfter:  params.PublishedAfter,
+		IncludeFolded:   params.IncludeFolded,
+		BeforeID:        params.BeforeID,
+		AfterID:         params.AfterID,
+	}
+	ids, err := s.entries.ListIDs(ctx, filter)
+	if err != nil {
+		logger.Error("entry list ids failed", "module", "service", "action", "list", "resource", "entry", "result", "failed", "error", err)
+		return nil, err
+	}
+	if ids == nil {
+		return []int64{}, nil
+	}
+	return ids, nil
 }
 
 // viewScanLimit 视图最多回看这么多条再在内存里按条件筛（避免为「一个视图」改造成 SQL 条件翻译）。
@@ -461,6 +545,10 @@ func (s *entryService) listByView(ctx context.Context, viewID int64, params Entr
 		entryCtx := buildEntryContext(entry, feed, folderNames, qualityMap)
 		// 视图不执行动作，AI 条件自然也不该在浏览列表时花钱：这里不注入判定函数（判不成 = 不命中）
 		if !MatchConditions(entryCtx, view.Conditions, now, nil) {
+			continue
+		}
+		// 时间范围筛选（PublishedBefore）：视图路径在内存里兜底同口径过滤，published_at 缺失的条目保留。
+		if params.PublishedBefore != nil && entry.PublishedAt != nil && !entry.PublishedAt.Before(*params.PublishedBefore) {
 			continue
 		}
 		if skipped < params.Offset {
@@ -583,6 +671,18 @@ func (s *entryService) viewContext(ctx context.Context) (map[int64]model.Feed, m
 	return feedByID, folderNames, nil
 }
 
+func (s *entryService) GetByIDs(ctx context.Context, ids []int64) ([]model.Entry, error) {
+	entries, err := s.entries.GetByIDs(ctx, ids)
+	if err != nil {
+		logger.Error("entries get by ids failed", "module", "service", "action", "fetch", "resource", "entry", "result", "failed", "error", err)
+		return nil, err
+	}
+	if entries == nil {
+		return []model.Entry{}, nil
+	}
+	return entries, nil
+}
+
 func (s *entryService) GetByID(ctx context.Context, id int64) (model.Entry, error) {
 	entry, err := s.entries.GetByID(ctx, id)
 	if err != nil {
@@ -635,7 +735,7 @@ func (s *entryService) Unmute(ctx context.Context, id int64) error {
 
 func (s *entryService) MarkAsRead(ctx context.Context, id int64, read bool) error {
 	// Check entry exists
-	_, err := s.entries.GetByID(ctx, id)
+	entry, err := s.entries.GetByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -650,6 +750,7 @@ func (s *entryService) MarkAsRead(ctx context.Context, id int64, read bool) erro
 	if s.syncOutbox != nil {
 		s.syncOutbox.EnqueueEntryAction(ctx, id, syncReadAction(read))
 	}
+	publishEntryStateEvent(read, plugin.EventEntryRead, plugin.EventEntryUnread, []int64{id}, entry.FeedID, 0, false)
 	logger.Info("entry read updated", "module", "service", "action", "update", "resource", "entry", "result", "ok", "entry_id", id, "read", read)
 	return nil
 }
@@ -666,6 +767,7 @@ func (s *entryService) MarkManyAsRead(ctx context.Context, ids []int64, read boo
 	if s.syncOutbox != nil {
 		s.syncOutbox.EnqueueEntriesAction(ctx, ids, syncReadAction(read))
 	}
+	publishEntryStateEvent(read, plugin.EventEntryRead, plugin.EventEntryUnread, ids, 0, 0, false)
 	logger.Info("entries read updated", "module", "service", "action", "update", "resource", "entry", "result", "ok", "count", len(ids), "read", read)
 	return nil
 }
@@ -719,13 +821,14 @@ func (s *entryService) MarkAllAsReadScoped(ctx context.Context, params EntryList
 		contentType = nil
 	}
 	filter := repository.EntryListFilter{
-		FeedID:       params.FeedID,
-		FolderID:     params.FolderID,
-		ContentType:  contentType,
-		UnreadOnly:   true,
-		StarredOnly:  params.StarredOnly,
-		MutedOnly:    params.MutedOnly,
-		IncludeMuted: params.StarredOnly || params.MutedOnly,
+		FeedID:          params.FeedID,
+		FolderID:        params.FolderID,
+		ContentType:     contentType,
+		UnreadOnly:      true,
+		StarredOnly:     params.StarredOnly,
+		MutedOnly:       params.MutedOnly,
+		IncludeMuted:    params.StarredOnly || params.MutedOnly,
+		PublishedBefore: params.PublishedBefore,
 	}
 	if s.syncOutbox != nil {
 		// 必须在本地置已读之前入队：SQL 以 entries.read = 0 为前提圈定本次真正被标掉的条目。
@@ -735,6 +838,7 @@ func (s *entryService) MarkAllAsReadScoped(ctx context.Context, params EntryList
 		logger.Error("entries mark all read scoped failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "starred_only", params.StarredOnly, "muted_only", params.MutedOnly, "error", err)
 		return err
 	}
+	publishEntryStateEvent(true, plugin.EventEntryRead, plugin.EventEntryUnread, nil, int64PtrValue(params.FeedID), int64PtrValue(params.FolderID), true)
 	logger.Info("entries marked read scoped", "module", "service", "action", "update", "resource", "entry", "result", "ok", "starred_only", params.StarredOnly, "muted_only", params.MutedOnly)
 	return nil
 }
@@ -800,6 +904,7 @@ func (s *entryService) MarkAllAsRead(ctx context.Context, feedID *int64, folderI
 		logger.Error("entries mark all read failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "feed_id", feedIDValue, "folder_id", folderIDValue, "content_type", contentTypeValue, "error", err)
 		return err
 	}
+	publishEntryStateEvent(true, plugin.EventEntryRead, plugin.EventEntryUnread, nil, int64PtrValue(feedID), int64PtrValue(folderID), true)
 	logger.Info("entries marked read", "module", "service", "action", "update", "resource", "entry", "result", "ok", "feed_id", feedIDValue, "folder_id", folderIDValue, "content_type", contentTypeValue)
 	return nil
 }
@@ -819,6 +924,21 @@ func (s *entryService) GetUnreadCounts(ctx context.Context) (map[int64]int, erro
 	return result, nil
 }
 
+func (s *entryService) MarkManyAsStarred(ctx context.Context, ids []int64, starred bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := s.entries.UpdateManyStarredStatus(ctx, ids, starred); err != nil {
+		logger.Error("entries update starred failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "count", len(ids), "starred", starred, "error", err)
+		return err
+	}
+	if s.syncOutbox != nil {
+		s.syncOutbox.EnqueueEntriesAction(ctx, ids, syncStarAction(starred))
+	}
+	logger.Info("entries starred updated", "module", "service", "action", "update", "resource", "entry", "result", "ok", "count", len(ids), "starred", starred)
+	return nil
+}
+
 func (s *entryService) MarkAsStarred(ctx context.Context, id int64, starred bool) error {
 	// Check entry exists
 	_, err := s.entries.GetByID(ctx, id)
@@ -836,6 +956,7 @@ func (s *entryService) MarkAsStarred(ctx context.Context, id int64, starred bool
 	if s.syncOutbox != nil {
 		s.syncOutbox.EnqueueEntryAction(ctx, id, syncStarAction(starred))
 	}
+	publishEntryStateEvent(starred, plugin.EventEntryStarred, plugin.EventEntryUnstarred, []int64{id}, 0, 0, false)
 	logger.Info("entry starred updated", "module", "service", "action", "update", "resource", "entry", "result", "ok", "entry_id", id, "starred", starred)
 	return nil
 }

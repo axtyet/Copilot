@@ -161,6 +161,25 @@ func TestRegistry_Contributions_PanelSurfaces(t *testing.T) {
 	require.Empty(t, surfaces[plugin.SurfaceEntryContextMenu], "按钮类 surface 带 Page 仍丢")
 }
 
+// TestRegistry_Contributions_HostPanel settings.section 的 panel 声明式面板：
+// 不需要 ui:custom；只能挂在 settings.section；带 Page 的 panel 声明冲突丢弃；无 action 丢弃。
+func TestRegistry_Contributions_HostPanel(t *testing.T) {
+	r := plugin.NewRegistry()
+	require.NoError(t, r.Register(contributionPlugin{id: "host-panel", items: []plugin.Contribution{
+		{ID: "panel", Surface: plugin.SurfaceSettingsSection, Action: "settingsPanel", Panel: true, Selection: plugin.SelectionNone},
+		// 以下都该被丢：
+		{ID: "wrong-surface", Surface: plugin.SurfaceFolderContextMenu, Action: "open", Panel: true, Label: "分享"},
+		{ID: "page-conflict", Surface: plugin.SurfaceSettingsSection, Action: "settingsPanel", Panel: true, Page: "x.html"},
+		{ID: "no-action", Surface: plugin.SurfaceSettingsSection, Panel: true, Selection: plugin.SelectionNone},
+	}}))
+	kept := r.AllContributions()[plugin.SurfaceSettingsSection]
+	require.Len(t, kept, 1)
+	require.Equal(t, "panel", kept[0].ID)
+	require.True(t, kept[0].Panel)
+	require.Equal(t, "settingsPanel", kept[0].Action)
+	require.Empty(t, r.AllContributions()[plugin.SurfaceFolderContextMenu])
+}
+
 // TestRegistry_Contributions_FeedEditSurface feed.edit 是订阅编辑弹窗的富面板挂点：
 // 只接受带 Page（且安全相对路径、声明 ui:custom）的贡献；不带 Page 的动作类贡献丢弃并留 warn。
 func TestRegistry_Contributions_FeedEditSurface(t *testing.T) {
@@ -186,6 +205,32 @@ func TestRegistry_Contributions_FeedEditSurface(t *testing.T) {
 	require.Equal(t, "feed.html", kept[0].Page)
 	require.NotEmpty(t, kept[0].Plugin, "归属插件必须由宿主注入")
 	require.Equal(t, plugin.PermissionUICustom, kept[0].Permissions[0])
+}
+
+// TestRegistry_Contributions_NewSidebarSurfaces 新增的三个挂点（add-feed.source /
+// reader.sidebar / entry.detail.sidebar）：动作类贡献保留；带 Page 的沙箱面板在声明
+// ui:custom 时保留，没声明 ui:custom 的 Page 项丢弃（动作类不受影响）。
+func TestRegistry_Contributions_NewSidebarSurfaces(t *testing.T) {
+	r := plugin.NewRegistry()
+	require.NoError(t, r.Register(panelPlugin{id: "new-panel", items: []plugin.Contribution{
+		{ID: "source-page", Surface: plugin.SurfaceAddFeedSource, Page: "source.html", Label: "来源面板"},
+		{ID: "reader-page", Surface: plugin.SurfaceReaderSidebar, Page: "reader.html", Label: "阅读器侧栏"},
+		{ID: "detail-page", Surface: plugin.SurfaceEntryDetailSidebar, Page: "detail.html", Label: "详情侧栏"},
+		{ID: "source-action", Surface: plugin.SurfaceAddFeedSource, Action: "openSource", Label: "从插件添加"},
+		{ID: "reader-action", Surface: plugin.SurfaceReaderSidebar, Action: "openReader", Label: "阅读器动作"},
+		{ID: "detail-action", Surface: plugin.SurfaceEntryDetailSidebar, Action: "openDetail", Label: "详情动作"},
+	}}))
+	// 没声明 ui:custom：三个挂点上带 Page 的贡献都丢，动作类保留。
+	require.NoError(t, r.Register(contributionPlugin{id: "new-no-custom", items: []plugin.Contribution{
+		{ID: "nc-source", Surface: plugin.SurfaceAddFeedSource, Page: "x.html", Label: "没权限"},
+		{ID: "nc-reader", Surface: plugin.SurfaceReaderSidebar, Page: "x.html", Label: "没权限"},
+		{ID: "nc-detail", Surface: plugin.SurfaceEntryDetailSidebar, Page: "x.html", Label: "没权限"},
+	}}))
+
+	surfaces := r.AllContributions()
+	require.Len(t, surfaces[plugin.SurfaceAddFeedSource], 2)
+	require.Len(t, surfaces[plugin.SurfaceReaderSidebar], 2)
+	require.Len(t, surfaces[plugin.SurfaceEntryDetailSidebar], 2)
 }
 
 // TestRegistry_Contributions_PanelNeedsUICustom 带 Page 但没声明 ui:custom 一律丢。

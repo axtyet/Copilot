@@ -15,7 +15,8 @@ import { isRefreshInProgress, refreshFeeds, type RefreshFeedResult } from "@/api
 import { FeedAvatar } from "@/components/ui/feed-avatar";
 import { MarqueeText } from "@/components/ui/marquee-text";
 import { cn } from "@/lib/utils";
-import { copyToClipboard, showToast } from "@/stores/toast-store";
+import { copyToClipboard, showToast, showKeyedToast } from "@/stores/toast-store";
+import { REFRESH_TOAST_KEY } from "@/stores/refresh-report-store";
 import {
   clearAutoRefreshHistory,
   groupRefreshFailures,
@@ -224,7 +225,7 @@ export function AutoRefreshHistorySection() {
       // 15s 轮询才出现，用户看到的就是「点了没反应」（12-10 踩过同一个坑 ——
       // 后台任务的进度 UI 必须读全局状态，各入口触发后都要立刻 invalidate）。
       void queryClient.invalidateQueries({ queryKey: ["refreshStatus"] });
-      showToast(t("entry.refreshing_n_feeds", { count: feeds.length }));
+      showKeyedToast(REFRESH_TOAST_KEY, t("entry.refreshing_n_feeds", { count: feeds.length }));
     } catch (err) {
       if (isRefreshInProgress(err)) {
         showToast(t("feeds.refresh_in_progress"));

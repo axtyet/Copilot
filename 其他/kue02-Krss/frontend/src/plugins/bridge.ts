@@ -6,18 +6,23 @@
  * 两侧唯一的通道就是 `postMessage` —— 这个文件是宿主那一半：谁能发、发来什么、能不能办、答什么。
  *
  * 协议（`docs/plugins/protocol.md` / 计划 §3.4）：
- *   host→plugin  host:init            {version, pluginId, permissions, locale, theme, entry?, feed?, view?}
+ *   host→plugin  host:init            {version, pluginId, permissions, locale, theme, entry?, feed?, view?, context?}
  *   host→plugin  host:event           {type:"theme", theme, locale}（换肤/换语言，不重跑首屏）
  *   host→plugin  host:data.result     {id, value?, error?}
  *   host→plugin  host:entries.result  {id, entry?, error?}
  *   host→plugin  host:confirm.result  {id, confirmed}
+ *   plugin→host  plugin:ui.close      {}（请求宿主关闭承载页面模态框）
  *   host→plugin  host:net.result      {id, status?, headers?, body?, error?}
  *   host→plugin  host:credentials.result {id, values?, error?}（values 是该 site 的 {field: 真值}）
+ *   plugin→host  plugin:loginVerify.createSession {id, descriptor} | plugin:loginVerify.resume {id, token}
+ *   host→plugin  host:loginVerify.result {id, session?, result?, error?}
  *   host→plugin  host:export.result   {id, error}（v2 仍不做导出）
+ *   host→plugin  host:hostEffects.result {id, result? | input?, error?}（宿主效果 apply/read 回执）
  *   plugin→host  plugin:ready | plugin:data.get|set|list|remove | plugin:settings.get|set
  *                | plugin:credentials.get {id, site} | plugin:credentials.set {id, site, values}
- *                | plugin:entries.get | plugin:ui.toast | plugin:ui.confirm | plugin:navigate
- *                | plugin:net.get | plugin:export
+ *                | plugin:entries.get | plugin:ui.toast | plugin:ui.confirm | plugin:ui.close | plugin:navigate
+ *                | plugin:net.get | plugin:export | plugin:clipboard.write | plugin:external.open | plugin:file.save
+ *                | plugin:hostEffects.apply | plugin:hostEffects.read（宿主效果通用通道）
  *
  * 三条硬规矩：
  *   1. **只认自己那个 iframe**：`event.source === frameWindow`，否则整条丢掉（连回执都不发 ——
@@ -31,17 +36,26 @@ import { getEntry, listEntries, listFeeds, listFolders } from "@/api";
 import { showToast } from "@/stores/toast-store";
 import type { ContentType, Entry, EntryListParams } from "@/types/api";
 import {
+  cancelPluginTask,
+  createPluginLoginVerifySession,
   deletePluginData,
-  fetchPluginCredentials,
+  fetchPluginCredentialBundle,
   fetchPluginData,
   fetchPluginNet,
   fetchPluginSettings,
+  fetchPluginTask,
+  fetchPluginTasks,
   listPluginData,
   putPluginData,
+  resumePluginLoginVerify,
   savePluginCredential,
+  savePluginCredentialAccount,
   savePluginSettings,
+  submitPluginTask,
 } from "./api";
+import type { PluginCredentialAccount } from "./api";
 import { fetchPluginContributions, invokePluginAction } from "./api";
+import { getHostEffect, isEffectPermitted, runHostEffects } from "./host-effects";
 import {
   matchesPanel,
   normalizeMatch,
@@ -204,6 +218,10 @@ export type PluginBridgeOptions = {
   feed?: PluginBridgeFeed;
   /** 当前插件视图（可选） */
   view?: PluginBridgeView;
+  /** 页面模态框等入口交给页面的通用上下文（可选）：原样经 host:init.context 注入 */
+  context?: Record<string, unknown>;
+  /** 插件发 `plugin:ui.close` 时回调（页面模态框的取消/完成按钮）；不传 = 忽略 */
+  onRequestClose?: () => void;
   /** 语言，缺省 zh（i18n 的 language） */
   locale?: string;
   /** 提示条；缺省用宿主既有的 toast store */
@@ -215,6 +233,15 @@ export type PluginBridgeOptions = {
   confirm?: (request: { title: string; body?: string }) => Promise<boolean>;
   /** 切视图 / 打开条目；不传 = 忽略（沙箱不能自己改宿主路由） */
   navigate?: (target: { viewId?: string; entryId?: string }) => void;
+  /**
+   * 插件调用凭证且站点有多个账号、插件尚未选过账号时，由宿主弹层让用户选择。
+   * 返回账号 id；取消返回 null（此时插件拿到 error，不会默默用默认账号）。
+   */
+  pickCredentialAccount?: (request: {
+    pluginId: string;
+    site: string;
+    accounts: PluginCredentialAccount[];
+  }) => Promise<string | null>;
   /** 请求超时（毫秒），缺省 10s */
   timeoutMs?: number;
 };
@@ -307,6 +334,16 @@ function readHeaders(value: unknown): Record<string, string> | undefined {
 }
 
 /**
+ * 宿主效果授权闸的缓存代次：授权被改后（插件页保存 grants / 重扫后重拉贡献）自增一次，
+ * 已挂载沙箱页的 bridge 在下次 `plugin:hostEffects.*` 时自动重查 grants，不再沿用旧的允许/拒绝。
+ */
+let hostEffectGrantEpoch = 0;
+
+export function invalidateHostEffectGrants(): void {
+  hostEffectGrantEpoch += 1;
+}
+
+/**
  * 建一个宿主侧 bridge。
  *
  * 纯函数 + 闭包，不碰 React 状态：SandboxFrame 只负责把 `contentWindow`、确认框、路由
@@ -320,15 +357,31 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
     entry,
     feed,
     view,
+    context,
+    onRequestClose,
     locale = "zh",
     toast = showToast,
     confirm,
     navigate,
+    pickCredentialAccount,
     timeoutMs = BRIDGE_TIMEOUT_MS,
   } = options;
 
   const granted = new Set(permissions);
   const can = (permission: string) => granted.has(permission);
+
+  // 授权闸缓存：同一个 bridge 实例内按 capability 只打一次 grants 接口。
+  // 滑杆拖动会连续触发 apply，不缓存的话每动一下都 GET /api/plugins/:id/grants。
+  // 缓存按在途 Promise 去重：两条消息同 tick 到达时复用同一个查询，而不是各自再打一次。
+  const grantCache = new Map<string, { epoch: number; promise: Promise<boolean> }>();
+  const bridgeIsPermitted = async (capability: string): Promise<boolean> => {
+    const pending = grantCache.get(capability);
+    // 授权变更（`refreshPluginAreas` → `invalidateHostEffectGrants`）后旧缓存作废，下次用到重查
+    if (pending && pending.epoch === hostEffectGrantEpoch) return pending.promise;
+    const promise = isEffectPermitted(pluginId, capability);
+    grantCache.set(capability, { epoch: hostEffectGrantEpoch, promise });
+    return promise;
+  };
   // host:init 只发一次：iframe onLoad 和插件 plugin:ready 都可能触发，
   // 重复 init 会让插件把首屏加载跑两遍（曾导致评论设置行渲染两次）。
   let initSent = false;
@@ -349,9 +402,12 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
       permissions: [...granted],
       locale,
       theme: getThemeVars(),
+      // 宿主站点源（origin）：插件据此拼自己需要的绝对地址；非浏览器环境（SSR/测试）回落空串
+      baseUrl: typeof window !== "undefined" ? window.location.origin : "",
       ...(entry ? { entry } : {}),
       ...(feed ? { feed } : {}),
       ...(view ? { view } : {}),
+      ...(context ? { context } : {}),
     });
   }
 
@@ -557,6 +613,115 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
     else if (entryId) navigate({ entryId });
   }
 
+  /** 文本写剪贴板（plugin:clipboard.write）：最多 1 MiB；navigator.clipboard 被拒时用 execCommand 回退。 */
+  async function handleClipboardWrite(
+    payload: Record<string, unknown>,
+    id: string,
+  ): Promise<void> {
+    const reply = (body: { value?: unknown; error?: string }) =>
+      post("host:data.result", { id, ...body });
+    const text = typeof payload.text === "string" ? payload.text : "";
+    if (text.length > 1024 * 1024) {
+      reply({ error: "text too large (max 1 MiB)" });
+      return;
+    }
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(text);
+          reply({ value: true });
+          return;
+        } catch {
+          // 权限被拒 / 非安全上下文：落到下面的 execCommand 回退
+        }
+      }
+      if (typeof document === "undefined") throw new Error("clipboard is not available");
+      // 回退用临时 textarea 会抢焦点：记下原焦点并在 finally 恢复，避免破坏插件/设置弹窗焦点陷阱。
+      const previousFocus =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const area = document.createElement("textarea");
+      let copied = false;
+      try {
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.top = "-1000px";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        copied = typeof document.execCommand === "function" && document.execCommand("copy");
+      } finally {
+        area.remove();
+        previousFocus?.focus({ preventScroll: true });
+      }
+      if (!copied) throw new Error("clipboard write was rejected");
+      reply({ value: true });
+    } catch (error) {
+      reply({ error: errorMessage(error) });
+    }
+  }
+
+  /** 系统浏览器打开外链（plugin:external.open）：只认 http/https，noopener,noreferrer。 */
+  function handleExternalOpen(payload: Record<string, unknown>, id: string): void {
+    const reply = (body: { value?: unknown; error?: string }) =>
+      post("host:data.result", { id, ...body });
+    const raw = str(payload.url);
+    if (!isHttpUrl(raw)) {
+      reply({ error: "invalid url: only absolute http/https url is allowed" });
+      return;
+    }
+    try {
+      // 规范：带 noopener 时 window.open 无论成功与否都返回 null，不能拿返回值判断是否被拦截
+      // （现代浏览器一律返回 null）。这里只负责发起打开，拦截与否交给浏览器 UI；
+      // 抛异常（如环境不支持）才回错误。
+      if (typeof window !== "undefined") {
+        window.open(raw, "_blank", "noopener,noreferrer");
+      }
+      reply({ value: true });
+    } catch (error) {
+      reply({ error: errorMessage(error) });
+    }
+  }
+
+  /** 文本存文件（plugin:file.save）：Blob 下载；文件名清洗限长 200，内容上限 10 MiB。 */
+  function handleFileSave(payload: Record<string, unknown>, id: string): void {
+    const reply = (body: { value?: unknown; error?: string }) =>
+      post("host:data.result", { id, ...body });
+    const rawName = typeof payload.filename === "string" ? payload.filename : "";
+    const base = (rawName.split(/[\\/]/).pop() ?? "").trim();
+    // eslint-disable-next-line no-control-regex
+    const cleaned = base.replace(/[\u0000-\u001f\u007f<>:"|?*]/g, "_").replace(/^\.+/, "");
+    const filename = cleaned.slice(0, 200) || "download.txt";
+    const content = typeof payload.content === "string" ? payload.content : "";
+    const rawMime = typeof payload.mime === "string" ? payload.mime.trim() : "";
+    const mime = /^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:\s*;.*)?$/.test(rawMime)
+      ? rawMime
+      : "text/plain;charset=utf-8";
+    try {
+      const blob = new Blob([content], { type: mime });
+      if (blob.size > 10 * 1024 * 1024) {
+        reply({ error: "file too large (max 10 MiB)" });
+        return;
+      }
+      if (typeof document === "undefined" || typeof URL === "undefined" || !URL.createObjectURL) {
+        throw new Error("file download is not available");
+      }
+      const href = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = filename;
+      link.rel = "noopener";
+      link.style.display = "none";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(href), 0);
+      reply({ value: true });
+    } catch (error) {
+      reply({ error: errorMessage(error) });
+    }
+  }
+
   /**
    * 插件读写自己的设置（plugin:settings.get/set）。
    *
@@ -603,11 +768,81 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
   }
 
   /**
+   * 后台任务通道（plugin:tasks.submit/get/cancel/list）。
+   *
+   * 复用宿主既有的插件任务接口（/api/plugins/:id/tasks），归属校验、状态轮询、错误透传都在后端；
+   * bridge 只把沙箱侧调用转成一次带插件令牌的请求。任务处理器由插件在 manifest / 代码里声明，
+   * 桥闭包里的 pluginId 宿主给定，插件传不进来。
+   * 消息形状：plugin→host `plugin:tasks.<action> {id, handler?, taskId?, input?}`；
+   * host→plugin `host:tasks.result {id, task? | tasks?, error?}`。
+   */
+  async function handleTasks(
+    action: "submit" | "get" | "cancel" | "list",
+    payload: Record<string, unknown>,
+    id: string,
+  ): Promise<void> {
+    const reply = (body: Record<string, unknown>): void =>
+      post("host:tasks.result", { id, ...body });
+    try {
+      if (action === "list") {
+        const outcome = await withTimeout(fetchPluginTasks(pluginId), timeoutMs);
+        if (!outcome.ok) {
+          reply({ error: outcome.error });
+          return;
+        }
+        reply({ tasks: outcome.value ?? [] });
+        return;
+      }
+      const taskId = str(payload.taskId);
+      if (action !== "submit" && !taskId) {
+        reply({ error: "taskId is required" });
+        return;
+      }
+      if (action === "submit") {
+        const handler = str(payload.handler);
+        if (!handler) {
+          reply({ error: "handler is required" });
+          return;
+        }
+        const outcome = await withTimeout(
+          submitPluginTask(pluginId, handler, payload.input ?? null),
+          timeoutMs,
+        );
+        if (!outcome.ok) {
+          reply({ error: outcome.error });
+          return;
+        }
+        reply({ task: outcome.value });
+        return;
+      }
+      if (action === "cancel") {
+        const outcome = await withTimeout(cancelPluginTask(pluginId, taskId), timeoutMs);
+        if (!outcome.ok) {
+          reply({ error: outcome.error });
+          return;
+        }
+        reply({ task: { id: taskId, status: "cancelled" } });
+        return;
+      }
+      const outcome = await withTimeout(fetchPluginTask(pluginId, taskId), timeoutMs);
+      if (!outcome.ok) {
+        reply({ error: outcome.error });
+        return;
+      }
+      reply({ task: outcome.value });
+    } catch (error) {
+      reply({ error: errorMessage(error) });
+    }
+  }
+
+  /**
    * 站点凭证读写（plugin:credentials.get/set）。
    *
    * 凭证按「站点」存、跨插件共享（契约 v2 §1.2）：插件读自己声明的站点拿到真值去请求站点；
    * 写只落在 `site.<site>.<field>`，宿主只允许写该插件 manifest.CredentialSites 声明的站点。
-   * 与 plugin:settings 一样要 `settings` 权限（凭证属于设置的一种），没有就回 error、不打接口。
+   * 凭证能力现在要插件声明 `credentials` 权限（旧 settings 权限不再放行），没有就回 error、不打接口。
+   * 读时若该站点在凭证库里有多个账号、插件尚未选过账号，先通过宿主选账号弹层选一个并持久化，
+   * 再返回所选账号对应的凭证真值。
    * 消息形状（与后端 / SDK owner 对齐，勿改）：
    *   plugin→host `plugin:credentials.get {id, site}` / `plugin:credentials.set {id, site, values}`；
    *   host→plugin `host:credentials.result {id, values}`（values 为该 site 的 `{field: 真值}`），失败 `{id, error}`。
@@ -622,8 +857,8 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
       error?: string;
     }) => post("host:credentials.result", { id, ...body });
 
-    if (!can("settings")) {
-      reply({ error: "permission denied: settings" });
+    if (!can("credentials")) {
+      reply({ error: "permission denied: credentials" });
       return;
     }
     // 契约 v2 §6.5：site 必须是非空字符串（数字/对象一律拒绝，不 trim 出空串再当站点用）
@@ -634,15 +869,41 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
     }
     try {
       if (action === "get") {
-        const sites = await withTimeout(
-          fetchPluginCredentials(pluginId),
+        const first = await withTimeout(
+          fetchPluginCredentialBundle(pluginId),
           timeoutMs,
         );
-        if (!sites.ok) {
-          reply({ error: sites.error });
+        if (!first.ok) {
+          reply({ error: first.error });
           return;
         }
-        reply({ values: sites.value[site] ?? {} });
+        let bundle = first.value;
+        const accounts = bundle.accounts[site] ?? [];
+        const selected = bundle.selection[site] ?? "";
+        if (accounts.length > 1 && !selected && pickCredentialAccount) {
+          const picked = await withTimeout(
+            pickCredentialAccount({ pluginId, site, accounts }),
+            BRIDGE_NET_TIMEOUT_MS,
+          );
+          if (!picked.ok) {
+            reply({ error: picked.error });
+            return;
+          }
+          if (!picked.value) {
+            reply({ error: "credential selection cancelled" });
+            return;
+          }
+          const saved = await withTimeout(
+            savePluginCredentialAccount(pluginId, site, picked.value),
+            timeoutMs,
+          );
+          if (!saved.ok) {
+            reply({ error: saved.error });
+            return;
+          }
+          bundle = saved.value;
+        }
+        reply({ values: bundle.sites[site] ?? {} });
         return;
       }
       const values: Record<string, string> = {};
@@ -667,6 +928,62 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
         pluginId,
         keys: Object.keys(values).map((field) => `site.${site}.${field}`),
       });
+    } catch (error) {
+      reply({ error: errorMessage(error) });
+    }
+  }
+
+  /**
+   * 内嵌登录安全验证（plugin:loginVerify.createSession/resume）：凭证能力的延伸。
+   * 创建短期代理会话交还插件让弹窗内嵌 iframe 加载；验证通过后续扫拿到新二维码。
+   * 两件事都要 `credentials` 权限，没有就回 error、不打接口。
+   */
+  async function handleLoginVerify(
+    action: "createSession" | "resume",
+    payload: Record<string, unknown>,
+    id: string,
+  ): Promise<void> {
+    const reply = (body: { session?: unknown; result?: unknown; error?: string }) =>
+      post("host:loginVerify.result", { id, ...body });
+    if (!can("credentials")) {
+      reply({ error: "permission denied: credentials" });
+      return;
+    }
+    try {
+      if (action === "createSession") {
+        const descriptor = payload.descriptor;
+        if (!descriptor || typeof descriptor !== "object" || Array.isArray(descriptor)) {
+          reply({ error: "descriptor is required" });
+          return;
+        }
+        const outcome = await withTimeout(
+          createPluginLoginVerifySession(pluginId, {
+            ...(descriptor as Record<string, unknown>),
+            lang: locale === "en" ? "en" : "zh",
+          }),
+          timeoutMs,
+        );
+        if (!outcome.ok) {
+          reply({ error: outcome.error });
+          return;
+        }
+        reply({ session: outcome.value });
+        return;
+      }
+      const token = str(payload.token);
+      if (!token) {
+        reply({ error: "token is required" });
+        return;
+      }
+      const outcome = await withTimeout(
+        resumePluginLoginVerify(pluginId, token),
+        BRIDGE_INVOKE_TIMEOUT_MS,
+      );
+      if (!outcome.ok) {
+        reply({ error: outcome.error });
+        return;
+      }
+      reply({ result: outcome.value });
     } catch (error) {
       reply({ error: errorMessage(error) });
     }
@@ -978,6 +1295,80 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
     }
   }
 
+  /**
+   * 宿主效果通用通道（`plugin:hostEffects.apply` / `plugin:hostEffects.read`）。
+   *
+   * 两道门：先看 manifest 声明权限 `can(capability)`，再走授权闸（bridge 实例内缓存）；
+   * 两道都过才进注册表执行器。回执统一 `host:hostEffects.result`：
+   *   apply → `{ result: { applied, skipped, failed } }`；read → `{ input }`（可空）；
+   *   失败 / 未授权 → `{ error }`（未授权 message = `permission denied: <capability>`）。
+   */
+  async function handleHostEffects(
+    action: "apply" | "read",
+    payload: Record<string, unknown>,
+    id: string,
+  ): Promise<void> {
+    const reply = (body: Record<string, unknown>): void =>
+      post("host:hostEffects.result", { id, ...body });
+
+    const effect = str(payload.effect);
+    if (!effect) {
+      reply({ error: "effect is required" });
+      return;
+    }
+    const executor = getHostEffect(effect);
+    if (!executor) {
+      reply({ error: "unknown effect" });
+      return;
+    }
+    if (!can(executor.capability)) {
+      reply({ error: `permission denied: ${executor.capability}` });
+      return;
+    }
+    const permitted = await bridgeIsPermitted(executor.capability);
+    if (!permitted) {
+      reply({ error: `permission denied: ${executor.capability}` });
+      return;
+    }
+    if (action === "read") {
+      reply({ input: executor.read ? executor.read() : null });
+      return;
+    }
+    try {
+      const outcomes = await runHostEffects(
+        [{ effect, input: payload.input ?? null }],
+        { pluginId },
+        { isPermitted: bridgeIsPermitted },
+      );
+      const outcome = outcomes[0];
+      if (!outcome) {
+        reply({ error: "effect failed" });
+        return;
+      }
+      if (outcome.type === "applied") {
+        reply({
+          result: {
+            applied: outcome.result.applied,
+            skipped: outcome.result.skipped,
+            failed: outcome.result.failed,
+          },
+        });
+        return;
+      }
+      if (outcome.type === "unknown") {
+        reply({ error: "unknown effect" });
+        return;
+      }
+      if (outcome.type === "forbidden") {
+        reply({ error: `permission denied: ${outcome.capability}` });
+        return;
+      }
+      reply({ error: "effect failed" });
+    } catch (error) {
+      reply({ error: errorMessage(error) });
+    }
+  }
+
   function pushTheme(theme?: Record<string, string>): void {
     post("host:theme", { theme: theme ?? getThemeVars() });
   }
@@ -1024,6 +1415,12 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
       case "plugin:credentials.set":
         void handleCredentials("set", payload, id);
         return;
+      case "plugin:loginVerify.createSession":
+        void handleLoginVerify("createSession", payload, id);
+        return;
+      case "plugin:loginVerify.resume":
+        void handleLoginVerify("resume", payload, id);
+        return;
       case "plugin:entries.get":
         void handleEntriesGet(payload, id);
         return;
@@ -1039,6 +1436,24 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
       case "plugin:actions.invoke":
         void handleActionInvoke(payload, id);
         return;
+      case "plugin:hostEffects.apply":
+        void handleHostEffects("apply", payload, id);
+        return;
+      case "plugin:hostEffects.read":
+        void handleHostEffects("read", payload, id);
+        return;
+      case "plugin:tasks.submit":
+        void handleTasks("submit", payload, id);
+        return;
+      case "plugin:tasks.get":
+        void handleTasks("get", payload, id);
+        return;
+      case "plugin:tasks.cancel":
+        void handleTasks("cancel", payload, id);
+        return;
+      case "plugin:tasks.list":
+        void handleTasks("list", payload, id);
+        return;
       case "plugin:net.get":
         void handleNet(payload, id);
         return;
@@ -1047,6 +1462,18 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
         return;
       case "plugin:ui.confirm":
         void handleConfirm(payload, id);
+        return;
+      case "plugin:ui.close":
+        onRequestClose?.();
+        return;
+      case "plugin:clipboard.write":
+        void handleClipboardWrite(payload, id);
+        return;
+      case "plugin:external.open":
+        handleExternalOpen(payload, id);
+        return;
+      case "plugin:file.save":
+        handleFileSave(payload, id);
         return;
       case "plugin:navigate":
         handleNavigate(payload);

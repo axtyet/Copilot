@@ -60,6 +60,10 @@ vi.mock("@/plugins/api", () => ({
 vi.mock("@/plugins/PluginPanel", () => ({
   PluginPanel: () => null,
 }));
+
+vi.mock("@/components/comments/EntryComments", () => ({
+  EntryCommentSlot: () => null,
+}));
 vi.mock("@/plugins/PluginSlot", () => ({
   PluginSlot: (props: {
     surface: Surface;

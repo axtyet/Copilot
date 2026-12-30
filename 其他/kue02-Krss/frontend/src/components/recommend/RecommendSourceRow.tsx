@@ -6,6 +6,7 @@ import { MarqueeText } from "@/components/ui/marquee-text";
 import { ContentTypeBadge } from "@/components/ui/content-type-badge";
 import { EntryRuleBadge } from "@/components/entry-list/EntryRuleBadge";
 import { useEntrySourceJump } from "@/components/entry-list/entry-source-jump";
+import { useFeedBadgeViewInStack } from "@/hooks/useFeedBadgeViewInStack";
 import { EntryReasonChips } from "@/components/entry-list/EntryReasonChips";
 import {
   EntryFeedbackButtons,
@@ -62,6 +63,12 @@ export function RecommendSourceRow({
 }: RecommendSourceRowProps) {
   const { t } = useTranslation();
   const { sourceProps } = useEntrySourceJump(feed, onSelectFeedFromEntry);
+  const viewBadgeInStack = useFeedBadgeViewInStack(
+    feed?.iconBadgeOverrides,
+    "entry",
+    showContentTypeBadge && Boolean(feed),
+  );
+  const showTextPill = showContentTypeBadge && !viewBadgeInStack;
   const displayFeedName = feed?.title || t("entry.unknown_feed");
   const hasReasonChips =
     showReasonChips && Boolean(entry.reasons && entry.reasons.length > 0);
@@ -101,7 +108,7 @@ export function RecommendSourceRow({
         {entry.muted && (
           <EntryRuleBadge kind="muted" filterId={entry.filterId} />
         )}
-        {showContentTypeBadge && (
+        {showTextPill && (
           /* 移动端只留图标（aria-label / title 补文字），桌面端仍是图标 + 文字；位置在订阅名之后、chips 之前 */
           <ContentTypeBadge
             type={feed?.type ?? "article"}

@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Krss · 插件包持久化模型草图</title>
+<style>
+  :root {
+    --bg: #ecebe8;
+    --panel: #ffffff;
+    --sidebar: #f4f4f2;
+    --line: #e6e6e3;
+    --line-strong: #d6d6d2;
+    --ink: #1c1c1a;
+    --muted: #73736e;
+    --muted-2: #9a9a94;
+    --soft: #f5f5f3;
+    --accent: #111110;
+    --accent-ink: #ffffff;
+    --danger: #d9534c;
+    --danger-soft: #fdf1f0;
+    --shadow: 0 24px 70px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.05);
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    font-family: "PingFang SC", "MiSans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: var(--ink);
+    background:
+      radial-gradient(1100px 600px at 20% -10%, rgba(255,255,255,.85), transparent 62%),
+      linear-gradient(140deg, #efeeeb 0%, #e8e7e3 100%);
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; color: inherit; }
+  .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .icon.sm { width: 14px; height: 14px; }
+  .icon.xs { width: 12px; height: 12px; }
+
+  .stage { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 28px; }
+  .settings {
+    width: min(1040px, calc(100vw - 56px));
+    height: min(820px, calc(100vh - 56px));
+    background: var(--panel);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
+    display: flex;
+    overflow: hidden;
+  }
+
+  .sidebar {
+    width: 196px;
+    flex: none;
+    background: var(--sidebar);
+    border-right: 1px solid var(--line);
+    padding: 26px 14px 18px;
+    display: flex;
+    flex-direction: column;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; padding: 0 6px 22px; font-weight: 600; font-size: 15px; letter-spacing: -0.01em; }
+  .brand-mark { width: 26px; height: 26px; border-radius: 7px; background: #f05a3d; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 15px; line-height: 1; }
+  .nav-group { margin: 10px 0 4px; padding: 0 8px; font-size: 10px; color: var(--muted-2); }
+  .nav-item { display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 9px; border-radius: 8px; font-size: 13px; color: #3d3d39; }
+  .nav-item.active { background: #e7e7e4; color: var(--ink); font-weight: 500; }
+  .nav-item .icon { color: #64645f; }
+  .nav-item.active .icon { color: var(--ink); }
+  .sidebar-foot { margin-top: auto; padding: 0 8px; font-size: 11px; color: var(--muted); line-height: 1.7; }
+
+  .main { flex: 1; min-width: 0; padding: 22px 28px 0; display: flex; flex-direction: column; }
+  .main-head { display: flex; align-items: center; justify-content: space-between; height: 42px; margin-bottom: 14px; }
+  .main-title { display: flex; align-items: center; gap: 9px; font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
+  .main-title .icon { width: 18px; height: 18px; color: #4b4b46; }
+  .icon-btn { width: 28px; height: 28px; border-radius: 7px; border: 0; background: transparent; display: inline-flex; align-items: center; justify-content: center; color: #54544f; }
+  .content-card {
+    flex: 1;
+    min-height: 0;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: #fff;
+  }
+
+  .tabs-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .tabs { display: inline-flex; background: #f3f3f1; border-radius: 10px; padding: 3px; gap: 2px; }
+  .tab { border: 0; background: transparent; border-radius: 8px; height: 30px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+  .tab .num { font-size: 11px; height: 17px; min-width: 17px; padding: 0 5px; border-radius: 99px; background: rgba(0,0,0,.07); display: inline-flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums; }
+  .tab.active { background: #fff; color: var(--ink); font-weight: 500; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; flex: 1; min-width: 0; }
+  .switch-row { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: #44443f; }
+  .switch { width: 34px; height: 20px; border-radius: 99px; background: #d9d9d5; position: relative; flex: none; }
+  .switch::after { content: ""; position: absolute; width: 16px; height: 16px; border-radius: 50%; background: #fff; top: 2px; left: 2px; box-shadow: 0 1px 2px rgba(0,0,0,.15); }
+  .switch.on { background: #171715; }
+  .switch.on::after { left: 16px; }
+  .search-wrap { position: relative; }
+  .search-wrap .icon { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--muted-2); width: 14px; height: 14px; }
+  .search-input { width: 208px; height: 32px; border: 1px solid var(--line); border-radius: 8px; background: #f7f7f5; padding: 0 10px 0 28px; font-size: 12px; color: var(--muted); display: flex; align-items: center; }
+  .btn { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: #fff; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
+  .btn.ghost { border-color: transparent; background: transparent; }
+  .btn.outline { border-color: var(--line-strong); }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 500; }
+  .btn.danger { background: var(--danger); color: #fff; border-color: var(--danger); font-weight: 500; }
+  .btn.dark { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); border-radius: 99px; height: 30px; padding: 0 13px; font-weight: 500; }
+  .btn.disabled { opacity: .42; }
+  .btn.link { border: 0; background: transparent; padding: 0; height: auto; color: var(--muted); font-size: 12px; }
+  .btn.link.danger-text { color: var(--danger); }
+
+  .list-body { flex: 1; min-height: 0; padding: 10px 12px 16px; overflow: hidden; }
+  .row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: #fff;
+    padding: 14px;
+    margin-bottom: 10px;
+    text-align: left;
+  }
+  .row:hover { background: #fcfcfa; }
+  .row-left { display: flex; align-items: flex-start; gap: 11px; min-width: 0; flex: 1; }
+  .icon-box { width: 32px; height: 32px; border-radius: 9px; background: #f2f2ef; display: flex; align-items: center; justify-content: center; color: #2f2f2b; flex: none; }
+  .icon-box .icon { width: 16px; height: 16px; }
+  .stack { width: 32px; height: 32px; border-radius: 9px; background: #f2f2ef; padding: 4px; display: grid; grid-template-columns: 1fr 1fr; gap: 2px; flex: none; }
+  .stack i { border-radius: 3px; background: #fff; border: 1px solid #deded9; display: flex; align-items: center; justify-content: center; color: #4f4f49; }
+  .stack i .icon { width: 8px; height: 8px; stroke-width: 2; }
+  .row-main { min-width: 0; flex: 1; }
+  .row-title { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 6px; min-height: 20px; }
+  .row-title h3 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -0.005em; }
+  .chip { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 5px; border: 1px solid var(--line); background: #fff; font-size: 10.5px; line-height: 1; color: #656560; white-space: nowrap; }
+  .chip.subtle { background: #f4f4f2; border-color: #e4e4e0; color: #53534e; }
+  .chip.strong { border-color: #d8d8d3; color: #2e2e2a; background: #f7f7f5; }
+  .meta-note { font-size: 11px; color: var(--muted-2); }
+  .desc { margin: 5px 0 0; font-size: 12px; line-height: 1.65; color: var(--muted); }
+  .row-side { display: flex; align-items: center; gap: 8px; flex: none; min-height: 32px; }
+  .status { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .status.done { color: #34342f; font-weight: 500; }
+  .status .icon { width: 13px; height: 13px; stroke-width: 2; }
+  .status .done-num { color: var(--ink); font-weight: 500; }
+
+  .section-head { display: flex; align-items: center; gap: 6px; padding: 8px 4px 8px; font-size: 11.5px; font-weight: 600; color: #777772; letter-spacing: .01em; }
+  .section-head .num { font-size: 10.5px; min-width: 17px; height: 17px; padding: 0 5px; border-radius: 99px; background: #f0f0ed; color: #6b6b66; display: inline-flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums; }
+  .section-head.divider { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line); border-radius: 0; }
+  .plugin-row .row-side { gap: 4px; }
+  .more { width: 28px; height: 30px; border: 0; background: transparent; display: inline-flex; align-items: center; justify-content: center; color: #777772; border-radius: 7px; }
+
+  .overlay { position: fixed; inset: 0; background: rgba(20, 20, 18, .34); backdrop-filter: blur(2px); display: flex; align-items: center; justify-content: center; padding: 24px; z-index: 20; }
+  .dialog { background: #fff; border-radius: 14px; box-shadow: var(--shadow); width: min(620px, calc(100vw - 32px)); max-height: calc(100vh - 48px); display: flex; flex-direction: column; overflow: hidden; }
+  .dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 22px 0; }
+  .dialog-title { margin: 0; font-size: 17px; font-weight: 600; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .dialog-title h2 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+  .dialog-meta { padding: 8px 22px 0; font-size: 12px; color: var(--muted); }
+  .dialog-desc { margin: 8px 22px 0; font-size: 12.5px; line-height: 1.65; color: var(--muted); }
+  .member-list { margin: 14px 22px 0; border-top: 1px solid var(--line); }
+  .member { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .member:last-child { border-bottom: 0; }
+  .member .title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .member .title strong { font-size: 13px; font-weight: 600; }
+  .member .ver { font-size: 11px; color: var(--muted-2); font-variant-numeric: tabular-nums; }
+  .member .desc { margin-top: 2px; font-size: 11.5px; }
+  .member .installed-label { padding: 4px 0; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .dialog-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 22px 18px; border-top: 1px solid var(--line); margin-top: 4px; background: #fff; }
+  .foot-left, .foot-right { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+  .foot-progress { font-size: 12px; color: var(--ink); font-variant-numeric: tabular-nums; }
+
+  .alert { width: min(470px, calc(100vw - 32px)); border-radius: 14px; padding: 0; }
+  .alert-body { padding: 12px 22px 4px; }
+  .alert-lead { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
+  .options { display: grid; gap: 8px; }
+  .option { display: flex; align-items: flex-start; gap: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; cursor: pointer; }
+  .option.selected { border-color: #bdbdb8; background: #fafaf8; box-shadow: 0 0 0 1px rgba(0,0,0,.03) inset; }
+  .radio { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid #b8b8b2; margin-top: 1px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+  .option.selected .radio { border-color: #171715; }
+  .option.selected .radio::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #171715; }
+  .opt-title { font-size: 13px; font-weight: 500; line-height: 1.45; }
+  .opt-desc { margin-top: 3px; font-size: 11.5px; line-height: 1.55; color: var(--muted); }
+  .alert .dialog-foot { border-top: 0; padding-top: 16px; justify-content: flex-end; }
+
+  /* view routing */
+  .view { display: none; }
+  .toolbar-installed, .toolbar-discover { display: none; }
+  .overlay-folder, .overlay-uninstall { display: none; }
+  body[data-view="discover"] .view-discover { display: block; }
+  body[data-view="discover"] .toolbar-discover { display: flex; }
+  body[data-view="discover"] .tab-discover { background: #fff; color: var(--ink); font-weight: 500; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  body[data-view="installed"] .view-installed,
+  body[data-view="folder"] .view-installed,
+  body[data-view="uninstall"] .view-installed { display: block; }
+  body[data-view="installed"] .toolbar-installed,
+  body[data-view="folder"] .toolbar-installed,
+  body[data-view="uninstall"] .toolbar-installed { display: flex; }
+  body[data-view="discover"] .toolbar-installed { display: none; }
+  body[data-view="installed"] .tab-installed,
+  body[data-view="folder"] .tab-installed,
+  body[data-view="uninstall"] .tab-installed { background: #fff; color: var(--ink); font-weight: 500; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  body[data-view="folder"] .overlay-folder { display: flex; }
+  body[data-view="uninstall"] .overlay-uninstall { display: flex; }
+
+  @media (max-width: 720px) {
+    .stage { padding: 0; }
+    .settings { width: 100vw; height: 100vh; border-radius: 0; box-shadow: none; }
+    .sidebar { display: none; }
+    .main { padding: 14px 12px 0; }
+    .main-head { height: 36px; margin-bottom: 10px; }
+    .main-title { font-size: 16px; }
+    .tabs-row { padding: 10px 12px; gap: 8px; }
+    .toolbar { justify-content: flex-start; width: 100%; }
+    .search-input { width: 162px; }
+    .list-body { padding: 8px 8px 14px; }
+    .row { padding: 12px; flex-wrap: wrap; gap: 8px 10px; }
+    .row-side { margin-left: 43px; width: calc(100% - 43px); justify-content: flex-start; }
+    .row-side .btn.dark { margin-left: auto; }
+    .status { margin-left: auto; }
+    .section-head { padding-left: 4px; }
+    .overlay { padding: 12px; align-items: flex-end; }
+    .dialog { width: 100%; max-height: calc(100vh - 24px); border-radius: 14px; }
+    .dialog-head { padding: 16px 16px 0; }
+    .dialog-meta, .dialog-desc { margin-left: 16px; margin-right: 16px; }
+    .member-list { margin-left: 16px; margin-right: 16px; }
+    .dialog-foot { padding: 12px 16px 14px; align-items: stretch; }
+    .foot-left, .foot-right { justify-content: space-between; }
+    .foot-right { width: 100%; }
+    .foot-right .btn { flex: 1; }
+    .alert-body { padding: 10px 16px 2px; }
+    .alert .dialog-foot { flex-direction: row; }
+    .alert .dialog-foot .btn { flex: none; }
+  }
+</style>
+</head>
+<body data-view="installed">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-package" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M4 7.5l8 4.5 8-4.5"/><path d="M12 12v9"/></symbol>
+  <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M15.5 8.5l-2.2 4.8-4.8 2.2 2.2-4.8 4.8-2.2z"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.3 6.1"/><path d="M20 5v6h-6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+  <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M3.5 7.5A2 2 0 015.5 5.5h4l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2h-13a2 2 0 01-2-2v-10z"/><path d="M12 11v5M9.5 13.5h5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="M7.5 11.5L12 16l4.5-4.5"/><path d="M5 20h14"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6.5 16.5h11l-1.3-2.1V10a4.2 4.2 0 10-8.4 0v4.4l-1.3 2.1z"/><path d="M10 19.5a2 2 0 004 0"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.8 12h16.4M12 3.5c2.6 2.6 3.8 5.4 3.8 8.5s-1.2 5.9-3.8 8.5c-2.6-2.6-3.8-5.4-3.8-8.5s1.2-5.9 3.8-8.5z"/></symbol>
+  <symbol id="i-rss" viewBox="0 0 24 24"><path d="M5 11a8 8 0 018 8"/><path d="M5 5a14 14 0 0114 14"/><circle cx="6" cy="18" r="1.3" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-comment" viewBox="0 0 24 24"><path d="M5 6.5A2 2 0 017 4.5h10a2 2 0 012 2v8a2 2 0 01-2 2h-7l-4.5 3v-3A2 2 0 015 14.5v-8z"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5l10 6.5-10 6.5v-13z"/></symbol>
+  <symbol id="i-translate" viewBox="0 0 24 24"><path d="M5 6h8M9 4v2c0 4-2 6.5-4.5 8"/><path d="M6.5 9.5c1.2 2.4 3.1 4 5.5 5"/><path d="M13 19l3.5-9 3.5 9"/><path d="M14.3 16h4.4"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.2"/><path d="M5.5 19.5c.8-3.3 3.2-5 6.5-5s5.7 1.7 6.5 5"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 4l8 4.5-8 4.5-8-4.5L12 4z"/><path d="M4 12.5l8 4.5 8-4.5"/><path d="M4 16.5l8 4.5 8-4.5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5A2 2 0 015.5 5.5h4l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2h-13a2 2 0 01-2-2v-10z"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="#fff"/><circle cx="15" cy="17" r="2" fill="#fff"/></symbol>
+</svg>
+
+<div class="stage">
+  <div class="settings">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark">K</span>Krss</div>
+      <div class="nav-group">偏好</div>
+      <div class="nav-item"><svg class="icon"><use href="#i-sliders"/></svg>外观</div>
+      <div class="nav-item"><svg class="icon"><use href="#i-sliders"/></svg>通用</div>
+      <div class="nav-item"><svg class="icon"><use href="#i-layers"/></svg>AI</div>
+      <div class="nav-group">内容</div>
+      <div class="nav-item"><svg class="icon"><use href="#i-rss"/></svg>订阅与文件夹</div>
+      <div class="nav-item"><svg class="icon"><use href="#i-refresh"/></svg>自动化</div>
+      <div class="nav-item active"><svg class="icon"><use href="#i-package"/></svg>插件</div>
+      <div class="nav-group">系统</div>
+      <div class="nav-item"><svg class="icon"><use href="#i-globe"/></svg>网络</div>
+      <div class="nav-item"><svg class="icon"><use href="#i-sliders"/></svg>高级</div>
+      <div class="nav-item"><svg class="icon"><use href="#i-package"/></svg>关于与数据</div>
+      <div class="sidebar-foot">Krss v1.4.9<br/>本地运行 · 已是最新</div>
+    </aside>
+
+    <main class="main">
+      <div class="main-head">
+        <div class="main-title"><svg class="icon"><use href="#i-package"/></svg>插件</div>
+        <button class="icon-btn" aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+      </div>
+
+      <div class="content-card">
+        <div class="tabs-row">
+          <div class="tabs">
+            <button class="tab tab-installed"><svg class="icon sm"><use href="#i-package"/></svg>已安装 <span class="num">5</span></button>
+            <button class="tab tab-discover"><svg class="icon sm"><use href="#i-compass"/></svg>发现</button>
+          </div>
+          <div class="toolbar toolbar-installed">
+            <button class="btn outline">重新扫描插件目录</button>
+            <button class="btn primary"><svg class="icon sm"><use href="#i-plus"/></svg>添加插件</button>
+          </div>
+          <div class="toolbar toolbar-discover">
+            <span class="switch-row"><span class="switch on"></span>忽略已安装</span>
+            <div class="search-wrap"><svg class="icon"><use href="#i-search"/></svg><div class="search-input">搜索插件、功能或插件包</div></div>
+            <button class="btn outline">搜索</button>
+            <button class="btn outline"><svg class="icon sm"><use href="#i-folder-plus"/></svg>导入插件包</button>
+          </div>
+        </div>
+
+        <div class="list-body">
+          <!-- 发现页 -->
+          <div class="view view-discover">
+            <div class="row">
+              <div class="row-left">
+                <div class="stack"><i><svg class="icon"><use href="#i-comment"/></svg></i><i><svg class="icon"><use href="#i-play"/></svg></i><i><svg class="icon"><use href="#i-translate"/></svg></i><i><svg class="icon"><use href="#i-rss"/></svg></i></div>
+                <div class="row-main">
+                  <div class="row-title">
+                    <h3>开箱即用</h3>
+                    <span class="chip strong">插件包</span>
+                    <span class="chip subtle">默认</span>
+                    <span class="chip">官方</span>
+                    <span class="meta-note">包含 5 个插件</span>
+                  </div>
+                  <p class="desc">常用的评论、RSSHub、翻译与 GitHub 头像插件一次装好，少走配置弯路。</p>
+                </div>
+              </div>
+              <div class="row-side"><span class="status done"><svg class="icon"><use href="#i-check"/></svg>全部已安装</span></div>
+            </div>
+
+            <div class="row">
+              <div class="row-left">
+                <div class="stack"><i><svg class="icon"><use href="#i-translate"/></svg></i><i><svg class="icon"><use href="#i-comment"/></svg></i><i><svg class="icon"><use href="#i-rss"/></svg></i><i><svg class="icon"><use href="#i-layers"/></svg></i></div>
+                <div class="row-main">
+                  <div class="row-title">
+                    <h3>写作者的效率包</h3>
+                    <span class="chip strong">插件包</span>
+                    <span class="chip">社区</span>
+                    <span class="meta-note">包含 4 个插件</span>
+                  </div>
+                  <p class="desc">翻译、RSS 抓取与评论聚合，写长文前先把常用工具备齐。</p>
+                </div>
+              </div>
+              <div class="row-side"><span class="status"><span class="done-num">已装 2/4</span></span></div>
+            </div>
+
+            <div class="row plugin-row">
+              <div class="row-left">
+                <div class="icon-box"><svg class="icon"><use href="#i-bell"/></svg></div>
+                <div class="row-main">
+                  <div class="row-title"><h3>Bark 推送</h3><span class="chip">官方</span><span class="meta-note">v0.0.2</span></div>
+                  <p class="desc">把订阅条目推送到手机（Bark）</p>
+                </div>
+              </div>
+              <div class="row-side"><button class="btn dark"><svg class="icon sm"><use href="#i-download"/></svg>安装</button></div>
+            </div>
+
+            <div class="row plugin-row">
+              <div class="row-left">
+                <div class="icon-box"><svg class="icon"><use href="#i-globe"/></svg></div>
+                <div class="row-main">
+                  <div class="row-title"><h3>Miniflux 适配</h3><span class="chip">官方</span><span class="meta-note">v0.0.2</span></div>
+                  <p class="desc">把 Miniflux 实例的订阅与条目双向同步到 Krss。</p>
+                </div>
+              </div>
+              <div class="row-side"><button class="btn dark"><svg class="icon sm"><use href="#i-download"/></svg>安装</button></div>
+            </div>
+          </div>
+
+          <!-- 已安装页 -->
+          <div class="view view-installed">
+            <div class="section-head"><span>插件包</span><span class="num">1</span></div>
+            <div class="row">
+              <div class="row-left">
+                <div class="stack"><i><svg class="icon"><use href="#i-comment"/></svg></i><i><svg class="icon"><use href="#i-play"/></svg></i><i><svg class="icon"><use href="#i-translate"/></svg></i><i><svg class="icon"><use href="#i-rss"/></svg></i></div>
+                <div class="row-main">
+                  <div class="row-title">
+                    <h3>开箱即用</h3>
+                    <span class="chip strong">插件包</span>
+                    <span class="chip subtle">默认</span>
+                    <span class="chip">官方</span>
+                    <span class="meta-note">包含 5 个插件</span>
+                  </div>
+                  <p class="desc">常用的评论、RSSHub、翻译与 GitHub 头像插件一次装好，少走配置弯路。</p>
+                </div>
+              </div>
+              <div class="row-side"><span class="status done"><svg class="icon"><use href="#i-check"/></svg>全部已安装</span></div>
+            </div>
+
+            <div class="section-head divider"><span>插件</span><span class="num">5</span></div>
+
+            <div class="row plugin-row">
+              <div class="row-left">
+                <div class="icon-box"><svg class="icon"><use href="#i-comment"/></svg></div>
+                <div class="row-main">
+                  <div class="row-title"><h3>B 站评论</h3><span class="chip">官方</span><span class="meta-note">v0.0.1</span></div>
+                  <p class="desc">在条目页展示 B 站视频评论</p>
+                </div>
+              </div>
+              <div class="row-side"><span class="switch on"></span><button class="more" aria-label="更多操作"><svg class="icon"><use href="#i-more"/></svg></button></div>
+            </div>
+
+            <div class="row plugin-row">
+              <div class="row-left">
+                <div class="icon-box"><svg class="icon"><use href="#i-play"/></svg></div>
+                <div class="row-main">
+                  <div class="row-title"><h3>YouTube 评论</h3><span class="chip">官方</span><span class="meta-note">v0.0.1</span></div>
+                  <p class="desc">在条目页展示 YouTube 视频评论</p>
+                </div>
+              </div>
+              <div class="row-side"><span class="switch on"></span><button class="more" aria-label="更多操作"><svg class="icon"><use href="#i-more"/></svg></button></div>
+            </div>
+
+            <div class="row plugin-row">
+              <div class="row-left">
+                <div class="icon-box"><svg class="icon"><use href="#i-rss"/></svg></div>
+                <div class="row-main">
+                  <div class="row-title"><h3>RSSHub 适配</h3><span class="chip">官方</span><span class="meta-note">v0.0.1</span></div>
+                  <p class="desc">用 RSSHub 路由抓取没有原生 RSS 的站点</p>
+                </div>
+              </div>
+              <div class="row-side"><span class="switch on"></span><button class="more" aria-label="更多操作"><svg class="icon"><use href="#i-more"/></svg></button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- 插件包详情弹窗 -->
+<div class="overlay overlay-folder">
+  <div class="dialog">
+    <div class="dialog-head">
+      <div class="dialog-title">
+        <h2>开箱即用</h2>
+        <span class="chip strong">插件包</span>
+        <span class="chip subtle">默认</span>
+        <span class="chip">官方</span>
+      </div>
+      <button class="icon-btn" aria-label="关闭弹窗"><svg class="icon"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="dialog-meta">Krss · 插件主页</div>
+    <p class="dialog-desc">常用的评论、RSSHub、翻译与 GitHub 头像插件一次装好，少走配置弯路。</p>
+    <div class="member-list">
+      <div class="member">
+        <div class="row-left">
+          <div class="icon-box"><svg class="icon"><use href="#i-comment"/></svg></div>
+          <div><div class="title"><strong>B 站评论</strong><span class="chip">官方</span><span class="ver">v0.0.1</span></div><p class="desc">在条目页展示 B 站视频评论</p></div>
+        </div>
+        <span class="installed-label">已安装</span>
+      </div>
+      <div class="member">
+        <div class="row-left">
+          <div class="icon-box"><svg class="icon"><use href="#i-play"/></svg></div>
+          <div><div class="title"><strong>YouTube 评论</strong><span class="chip">官方</span><span class="ver">v0.0.1</span></div><p class="desc">在条目页展示 YouTube 视频评论</p></div>
+        </div>
+        <span class="installed-label">已安装</span>
+      </div>
+      <div class="member">
+        <div class="row-left">
+          <div class="icon-box"><svg class="icon"><use href="#i-translate"/></svg></div>
+          <div><div class="title"><strong>翻译（免费）</strong><span class="chip">官方</span><span class="ver">v0.0.1</span></div><p class="desc">内置免费翻译提供商，开箱即用</p></div>
+        </div>
+        <span class="installed-label">已安装</span>
+      </div>
+      <div class="member">
+        <div class="row-left">
+          <div class="icon-box"><svg class="icon"><use href="#i-rss"/></svg></div>
+          <div><div class="title"><strong>RSSHub 适配</strong><span class="chip">官方</span><span class="ver">v0.0.1</span></div><p class="desc">用 RSSHub 路由抓取没有原生 RSS 的站点</p></div>
+        </div>
+        <span class="installed-label">已安装</span>
+      </div>
+      <div class="member">
+        <div class="row-left">
+          <div class="icon-box"><svg class="icon"><use href="#i-user"/></svg></div>
+          <div><div class="title"><strong>GitHub 头像</strong><span class="chip">官方</span><span class="ver">v0.0.1</span></div><p class="desc">用 GitHub 头像补全作者图标</p></div>
+        </div>
+        <span class="installed-label">已安装</span>
+      </div>
+    </div>
+    <div class="dialog-foot">
+      <div class="foot-left">
+        <span class="foot-progress">已装 5/5</span>
+        <button class="btn link danger-text">卸载插件包</button>
+      </div>
+      <div class="foot-right">
+        <button class="btn outline">关闭</button>
+        <button class="btn primary disabled">全部已安装</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 卸载插件包确认弹窗 -->
+<div class="overlay overlay-uninstall">
+  <div class="dialog alert">
+    <div class="dialog-head" style="padding-bottom: 10px;">
+      <div class="dialog-title"><h2>卸载插件包「开箱即用」？</h2></div>
+    </div>
+    <div class="alert-body">
+      <p class="alert-lead">选择移除方式：</p>
+      <div class="options">
+        <div class="option selected">
+          <span class="radio"></span>
+          <div>
+            <div class="opt-title">仅移除插件包</div>
+            <div class="opt-desc">已装插件保留在已安装列表中，可继续单独使用和管理。</div>
+          </div>
+        </div>
+        <div class="option">
+          <span class="radio"></span>
+          <div>
+            <div class="opt-title">同时卸载包内已装插件（5 个）</div>
+            <div class="opt-desc">将一并卸载：B 站评论、YouTube 评论、翻译（免费）、RSSHub 适配、GitHub 头像。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn ghost">取消</button>
+      <button class="btn danger">移除插件包</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const view = new URLSearchParams(location.search).get("view") || "installed";
+  document.body.dataset.view = view;
+</script>
+</body>
+</html>

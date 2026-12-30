@@ -44,7 +44,9 @@ import {
   useVideoPlayerStore,
   type VideoSourceKind,
 } from "@/stores/video-player-store";
-import { PluginPanel } from "@/plugins/PluginPanel";
+import { PluginSidebar } from "@/plugins/PluginSidebar";
+import { EntryCommentSlot } from "@/components/comments/EntryComments";
+import { BackToTopButton } from "@/components/entry-content/BackToTopButton";
 import {
   resolveOriginalSiteFrame,
   useOriginalSiteMatch,
@@ -658,9 +660,9 @@ export function VideoDetail({
               ) : null}
             </div>
 
-            {/* 评论面板完全由插件贡献（自带卡片与标题）；没有启用的评论插件时整块不渲染。 */}
-            <PluginPanel
-              surface="entry.detail.footer"
+            {/* 详情页侧栏挂点：动作入口 / 沙箱面板，位于评论面板之上；无贡献时整块不占位 */}
+            <PluginSidebar
+              surface="entry.detail.sidebar"
               entry={{
                 id: entry.id,
                 title: entry.title,
@@ -668,6 +670,19 @@ export function VideoDetail({
                 feedId: entry.feedId,
                 contentType: entry.contentType ?? undefined,
               }}
+              selection={{ entryIds: [entry.id] }}
+            />
+            {/* 评论区：优先宿主内置评论区；无匹配 provider 时回落旧 iframe 插件面板通道。 */}
+            <EntryCommentSlot
+              key={entry.id}
+              entry={{
+                id: entry.id,
+                title: entry.title,
+                url: entry.url,
+                feedId: entry.feedId,
+                contentType: entry.contentType ?? undefined,
+              }}
+              scrollNode={scrollNode}
             />
             {/* K0 · F1：详情页脚挂点；没有贡献时 AreaMount 返回 null */}
             <AreaMount
@@ -685,6 +700,9 @@ export function VideoDetail({
           />
         )}
       </div>
+      {scrollNode && pageActive && (
+        <BackToTopButton scrollNode={scrollNode} />
+      )}
       {isMobile && pageActive && !showOriginalSite && !pager?.switching && (
         <MobileEntryEdgePeek
           entryId={entryId}

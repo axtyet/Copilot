@@ -30,6 +30,7 @@ namespace wf = winrt::Windows::Foundation;
 namespace {
 
 constexpr DWORD kGatherMs = 300;       // a new track's title, artist and length arrive one by one
+constexpr DWORD kRetryMs = 1500;
 constexpr ULONGLONG kRequestMs = 8000; // one request
 constexpr int kTitleMs = 5000, kRestMs = 5000;
 
@@ -504,9 +505,39 @@ std::vector<LyricLine> ArrangeLyrics(std::vector<LyricLine> lines, const LyricsQ
     return out;
 }
 
+LyricsQuery::Change LyricsQuery::Update(LyricsQuery next)
+{
+    const bool other = title != next.title || (!artist.empty() && !next.artist.empty() && artist != next.artist) ||
+                       (!neteaseId.empty() && !next.neteaseId.empty() && neteaseId != next.neteaseId);
+    if (!other) {
+        // A missing field during a timeline refresh does not revoke a known value.
+        // Compare against the submitted duration, not the last incremental change.
+        if (next.artist.empty())
+            next.artist = artist;
+        if (next.neteaseId.empty())
+            next.neteaseId = neteaseId;
+        if (!next.lengthMs || (lengthMs && std::abs(next.lengthMs - lengthMs) < 1000))
+            next.lengthMs = lengthMs;
+        if (*this == next)
+            return Change::None;
+    }
+    *this = std::move(next);
+    return other ? Change::Track : Change::Refine;
+}
+
+namespace {
+bool TransientLyricsError(HRESULT hr)
+{
+    return hr == WININET_E_TIMEOUT || hr == WININET_E_NAME_NOT_RESOLVED || hr == WININET_E_CANNOT_CONNECT || hr == WININET_E_CONNECTION_ABORTED ||
+           hr == WININET_E_CONNECTION_RESET || hr == HTTP_E_STATUS_REQUEST_TIMEOUT || hr == HTTP_E_STATUS_SERVER_ERROR || hr == HTTP_E_STATUS_BAD_GATEWAY ||
+           hr == HTTP_E_STATUS_SERVICE_UNAVAIL || hr == HTTP_E_STATUS_GATEWAY_TIMEOUT;
+}
+} // namespace
+
 struct LyricsSource::State {
     HWND notify;
     UINT message;
+    Fetch fetch;
     winrt::handle quit{CreateEventW(nullptr, TRUE, FALSE, nullptr)}, wake{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
     std::mutex mutex;
     std::optional<LyricsQuery> asked;
@@ -520,40 +551,53 @@ struct LyricsSource::State {
         return asked.has_value() || WaitForSingleObject(quit.get(), 0) == WAIT_OBJECT_0;
     }
 
-    template<class Op> bool Wait(const Op& op)
-    {
-        const ULONGLONG start = GetTickCount64();
-        while (op.Status() == wf::AsyncStatus::Started) {
-            if (WaitForSingleObject(quit.get(), 15) == WAIT_OBJECT_0 || GetTickCount64() - start > kRequestMs || Stale()) {
-                op.Cancel();
-                return false;
-            }
-        }
-        return true;
-    }
-
     std::wstring Get(const winrt::Windows::Web::Http::HttpClient& http, const std::wstring& url)
     {
+        if (fetch)
+            return fetch(url);
         const auto op = http.GetBufferAsync(wf::Uri(url));
-        if (!Wait(op))
-            return {};
+        const ULONGLONG start = GetTickCount64();
+        while (op.Status() == wf::AsyncStatus::Started) {
+            if (WaitForSingleObject(quit.get(), 15) == WAIT_OBJECT_0 || Stale()) {
+                op.Cancel();
+                return {};
+            }
+            if (GetTickCount64() - start > kRequestMs) {
+                op.Cancel();
+                winrt::throw_hresult(WININET_E_TIMEOUT);
+            }
+        }
         const auto buffer = op.GetResults();
         return Wide({reinterpret_cast<const char*>(buffer.data()), buffer.Length()});
     }
 
-    // One source: its best lyrics for `q`; a source that fails has none.
-    template<class Find> void Try(const wchar_t* name, const LyricsQuery& q, std::shared_ptr<Lyrics>& best, Find find)
+    void Publish(const LyricsQuery& q, const std::shared_ptr<const Lyrics>& lyrics)
     {
-        if ((best && best->byWord) || Stale())
+        PostOwned(notify, message, 0, std::make_unique<LyricsResult>(LyricsResult{q, lyrics}));
+    }
+
+    struct Sources {
+        bool netease = true, kugou = true, lrclib = true;
+    };
+
+    // Leave only transient failures eligible for the second pass.
+    template<class Find> void Try(bool& pending, const wchar_t* name, const LyricsQuery& q, std::shared_ptr<const Lyrics>& best, Find find)
+    {
+        if (!pending || (best && best->byWord) || Stale())
             return;
+        pending = false;
         try {
             Lyrics found;
             found.lines = ArrangeLyrics(find(found.byWord), q);
-            if (!found.lines.empty() && (!best || found.byWord)) {
+            if (!found.lines.empty() && (!best || found.byWord) && !Stale()) {
                 Log(L"lyrics: %zu lines from %s, by %s", found.lines.size(), name, found.byWord ? L"word" : L"line");
                 best = std::make_shared<Lyrics>(std::move(found));
+                Publish(q, best);
             }
         } catch (const winrt::hresult_error& e) {
+            if (Stale())
+                return;
+            pending = TransientLyricsError(e.code());
             Log(L"lyrics: %s failed (0x%08X)", name, unsigned(e.code().value));
         }
     }
@@ -653,64 +697,83 @@ struct LyricsSource::State {
         return ParseLrc(text);
     }
 
-    std::shared_ptr<const Lyrics> Find(const LyricsQuery& q)
+    std::shared_ptr<const Lyrics> Find(const LyricsQuery& q, Sources& pending)
     {
-        winrt::Windows::Web::Http::HttpClient http;
-        http.DefaultRequestHeaders().UserAgent().TryParseAdd(L"Mozilla/5.0");
-        std::shared_ptr<Lyrics> best;
+        winrt::Windows::Web::Http::HttpClient http{nullptr};
+        if (!fetch) {
+            http = winrt::Windows::Web::Http::HttpClient();
+            http.DefaultRequestHeaders().UserAgent().TryParseAdd(L"Mozilla/5.0");
+        }
+        std::shared_ptr<const Lyrics> best;
         const auto netease = [&](bool& byWord) { return Netease(http, q, byWord); };
         if (!q.neteaseId.empty())
-            Try(L"NetEase", q, best, netease);
-        Try(L"Kugou", q, best, [&](bool& byWord) { return Kugou(http, q, byWord); });
+            Try(pending.netease, L"NetEase", q, best, netease);
+        Try(pending.kugou, L"Kugou", q, best, [&](bool& byWord) { return Kugou(http, q, byWord); });
         if (q.neteaseId.empty())
-            Try(L"NetEase", q, best, netease);
+            Try(pending.netease, L"NetEase", q, best, netease);
         if (!best)
-            Try(L"LRCLIB", q, best, [&](bool&) { return Lrclib(http, q); });
+            Try(pending.lrclib, L"LRCLIB", q, best, [&](bool&) { return Lrclib(http, q); });
         return best;
+    }
+
+    bool Lookup(const LyricsQuery& q, Sources& pending)
+    {
+        const std::wstring key = q.title + L"\n" + q.artist + L"\n" + q.neteaseId + L"\n" + std::to_wstring(q.lengthMs / 1000);
+        if (const auto it = kept.find(key); it != kept.end()) {
+            Publish(q, it->second);
+            return true;
+        }
+        auto lyrics = Find(q, pending);
+        if (Stale())
+            return true;
+        if (!lyrics)
+            return false;
+        if (kept.size() >= 64)
+            kept.clear();
+        kept[key] = std::move(lyrics);
+        return true;
     }
 
     void Run()
     {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         const HANDLE events[] = {quit.get(), wake.get()};
-        while (WaitForMultipleObjects(2, events, FALSE, INFINITE) != WAIT_OBJECT_0) {
-            DWORD more = WAIT_OBJECT_0 + 1;
-            while (more == WAIT_OBJECT_0 + 1)
-                more = WaitForMultipleObjects(2, events, FALSE, kGatherMs);
-            if (more == WAIT_OBJECT_0)
+        LyricsQuery q;
+        Sources pending;
+        DWORD wait = INFINITE;
+        for (;;) {
+            DWORD event = WaitForMultipleObjects(2, events, FALSE, wait);
+            // A new request interrupts either wait and starts its own gathering period.
+            const bool retry = event == WAIT_TIMEOUT;
+            while (event == WAIT_OBJECT_0 + 1)
+                event = WaitForMultipleObjects(2, events, FALSE, kGatherMs);
+            if (event != WAIT_TIMEOUT)
                 break;
-            LyricsQuery q;
-            {
+            wait = INFINITE;
+            if (!retry) {
                 const std::lock_guard lock(mutex);
                 if (!asked)
                     continue;
                 q = std::move(*asked);
                 asked.reset();
+                pending = {};
             }
-            if (q.title.empty())
+            if (q.title.empty() || Lookup(q, pending))
                 continue;
-            const std::wstring key = q.title + L"\n" + q.artist + L"\n" + q.neteaseId + L"\n" + std::to_wstring(q.lengthMs / 1000);
-            auto it = kept.find(key);
-            std::shared_ptr<const Lyrics> lyrics = it != kept.end() ? it->second : Find(q);
-            if (Stale())
-                continue;
-            if (lyrics) {
-                if (kept.size() >= 64)
-                    kept.clear();
-                kept[key] = lyrics;
-            } else {
+            if (!retry && (pending.netease || pending.kugou || pending.lrclib))
+                wait = kRetryMs;
+            else
                 Log(L"lyrics: none found");
-            }
-            PostOwned(notify, message, 0, std::make_unique<LyricsResult>(LyricsResult{std::move(q), std::move(lyrics)}));
         }
         winrt::uninit_apartment();
     }
 };
 
-LyricsSource::LyricsSource(HWND notify, UINT message) : state_(std::make_unique<State>())
+LyricsSource::LyricsSource(HWND notify, UINT message, Fetch fetch) : state_(std::make_unique<State>())
 {
     state_->notify = notify;
     state_->message = message;
+    state_->fetch = std::move(fetch);
     state_->thread = std::thread([s = state_.get()] { s->Run(); });
 }
 

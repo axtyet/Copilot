@@ -17,6 +17,8 @@ interface FeedAvatarProps {
   rounded?: "square" | "circle";
   className?: string;
   alt?: string;
+  /** 可选 referrer 策略（第三方头像可传 `no-referrer`，避免暴露宿主来源）。 */
+  referrerPolicy?: React.HTMLAttributeReferrerPolicy;
 }
 
 /**
@@ -33,6 +35,7 @@ export function FeedAvatar({
   rounded = "square",
   className,
   alt = "",
+  referrerPolicy,
 }: FeedAvatarProps) {
   const [failed, setFailed] = useState(false);
   /**
@@ -53,6 +56,7 @@ export function FeedAvatar({
         height={size}
         loading="lazy"
         decoding="async"
+        referrerPolicy={referrerPolicy}
         onError={() => setFailed(true)}
         data-slot="feed-avatar"
         className={cn("shrink-0 object-contain", radius, className)}

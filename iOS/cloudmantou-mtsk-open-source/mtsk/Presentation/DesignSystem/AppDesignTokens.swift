@@ -77,6 +77,10 @@ enum AppPalette {
 
     /// 品牌强调色（选中项、选中指示条）。
     static var accent: Color { XiangseStyle.accent }
+    /// 系统控件强调色：经典主题为 `nil`（保持 iOS 原生蓝按钮 + 绿开关），纸墨 / 灯下 / 夜阑取各自 `.appTint` 动态色。
+    static var controlTint: Color? { AppSkinPalette.active.optional(.appTint) }
+    /// 需显式 Color（前景文字、边框、选中胶囊等）时的交互强调色：经典回落系统蓝，其余主题取各自 `.appTint` 动态色。
+    static var interactiveAccent: Color { controlTint ?? Color(uiColor: .systemBlue) }
     /// 列表/卡片勾选与当前激活项强调色（全应用统一）。
     static var selectionAccent: Color { XiangseStyle.readerAccent }
     /// 导航栏返回与操作图标主色（简约克制的 iOS 原生主文字色，消除散装亮蓝）。

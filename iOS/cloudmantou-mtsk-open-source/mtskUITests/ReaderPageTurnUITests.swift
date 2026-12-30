@@ -55,9 +55,10 @@ final class ReaderPageTurnUITests: XCTestCase {
     }
 
     private func openReader(mode: Int, reduced: Bool, follows: Bool = true,
-                            tapAnimation: Bool = true, longChapters: Bool = true, paragraphs: Bool = false) throws -> Page {
+                            tapAnimation: Bool = true, longChapters: Bool = true, paragraphs: Bool = false,
+                            flakyParagraphs: Bool = false) throws -> Page {
         try enterReader(mode: mode, reduced: reduced, follows: follows, tapAnimation: tapAnimation,
-                        longChapters: longChapters, paragraphs: paragraphs)
+                        longChapters: longChapters, paragraphs: paragraphs, flakyParagraphs: flakyParagraphs)
         let page = try waitForPage(chapter: 0, index: 0, timeout: 20)
         XCTAssertTrue(page.text.contains("第一章正文"))
         if longChapters { XCTAssertGreaterThanOrEqual(page.count, 4) }
@@ -66,7 +67,7 @@ final class ReaderPageTurnUITests: XCTestCase {
 
     private func enterReader(mode: Int, reduced: Bool, follows: Bool, tapAnimation: Bool,
                              longChapters: Bool, paragraphs: Bool, scrollDatabase: String? = nil,
-                             jsParagraphs: Bool = false) throws {
+                             jsParagraphs: Bool = false, flakyParagraphs: Bool = false) throws {
         continueAfterFailure = false
         let layout: [String: Any] = [
             "tr_turnPageType": mode, "tr_fontSize": 22,
@@ -82,6 +83,7 @@ final class ReaderPageTurnUITests: XCTestCase {
         if longChapters { app.launchArguments.append("-ui-test-long-reader-pages") }
         if jsParagraphs { app.launchArguments.append("-ui-test-js-paragraph-fixture") }
         if paragraphs { app.launchArguments.append("-ui-test-paragraph-fixture") }
+        if flakyParagraphs { app.launchArguments.append("-ui-test-paragraph-flaky-fixture") }
         if scrollDatabase != nil { app.launchArguments.append("-ui-test-scroll-stability-fixture") }
         app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = scrollDatabase ?? "mtsk-reading-flow-\(UUID().uuidString).sqlite"
         app.launchEnvironment["MTSK_UI_READER_LAYOUT"] = String(decoding: data, as: UTF8.self)
@@ -299,6 +301,45 @@ final class ReaderPageTurnUITests: XCTestCase {
         let next = try waitForPage(chapter: 0, index: 1)
         XCTAssertEqual(next.count, page.count)
         XCTAssertFalse(bubble.exists && bubble.isHittable)
+    }
+
+    /// 回归：段评不能只在刚打开的那一章有。连续翻页进第二章后，
+    /// 气泡仍要出现，点开看到的摘录应是第二章正文。
+    func testXBSParagraphReviewAfterCrossingChapter() throws {
+        var last = try openReader(mode: 0, reduced: false, longChapters: false, paragraphs: true)
+        let bubble = app.buttons["reader.paragraph.0"].firstMatch
+        XCTAssertTrue(bubble.waitForExistence(timeout: 12))
+        for index in 1..<last.count {
+            try drag()
+            last = try waitForPage(chapter: 0, index: index)
+        }
+        try drag()
+        let second = try waitForPage(chapter: 1, index: 0, timeout: 15)
+        XCTAssertTrue(second.text.contains("第二章正文"))
+        XCTAssertTrue(bubble.waitForExistence(timeout: 12))
+        XCTAssertTrue(bubble.isHittable)
+        bubble.tap()
+        XCTAssertTrue(app.navigationBars["段评"].waitForExistence(timeout: 8))
+        let excerpt = app.descendants(matching: .any)["paragraph.excerpt"].firstMatch
+        XCTAssertTrue(excerpt.label.contains("第二章正文"))
+    }
+
+    /// 回归：下一章预查计数首次失败（模拟暂时网络错误）不能被当成功缓存；
+    /// 网络恢复后翻入第二章（正文版本不变）应重新请求并显示气泡。
+    func testXBSParagraphReviewRetriesAfterPrefetchFailure() throws {
+        var last = try openReader(mode: 0, reduced: false, longChapters: false,
+                                  paragraphs: true, flakyParagraphs: true)
+        let bubble = app.buttons["reader.paragraph.0"].firstMatch
+        XCTAssertTrue(bubble.waitForExistence(timeout: 12))
+        for index in 1..<last.count {
+            try drag()
+            last = try waitForPage(chapter: 0, index: index)
+        }
+        try drag()
+        let second = try waitForPage(chapter: 1, index: 0, timeout: 15)
+        XCTAssertTrue(second.text.contains("第二章正文"))
+        XCTAssertTrue(bubble.waitForExistence(timeout: 12))
+        XCTAssertTrue(bubble.isHittable)
     }
 
     func testXBSParagraphReviewWhileScrolling() throws {

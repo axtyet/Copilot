@@ -5,8 +5,8 @@ import { ChevronDown, ChevronUp, Star } from "lucide-react";
 import { Ripple } from "m3-ripple";
 import { Chip } from "@heroui/react";
 import { cn } from "@/lib/utils";
-import { apiUrl } from "@/lib/server-url";
-import { FeedIcon } from "@/components/ui/feed-icon";
+import { FeedIconBadges } from "@/components/feed/FeedIconBadges";
+import { useFeedBadgeViewInStack } from "@/hooks/useFeedBadgeViewInStack";
 import { useEntrySourceJump } from "./entry-source-jump";
 import {
   EntryFeedbackButtons,
@@ -158,7 +158,6 @@ const TimelineCard = memo(function TimelineCard({
   avatarAside = false,
 }: TimelineCardProps) {
   const { t } = useTranslation();
-  const [iconError, setIconError] = useState(false);
   /**
    * 卡 B：订阅组行为 —— 唯一一份实现（`useFeedMenuActions`），与第一栏/条目列表同一份。
    * folders 按这条订阅的类型过滤（与条目列表同口径）。
@@ -178,7 +177,6 @@ const TimelineCard = memo(function TimelineCard({
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const unreadStyle = useUISettingKey("unreadStyle");
   const r18 = useIsR18(entry.feedId);
-  const showIcon = feed?.iconPath && !iconError;
   const isUnread = !entry.read;
 
   const translation = useTranslationStore((state) =>
@@ -196,6 +194,11 @@ const TimelineCard = memo(function TimelineCard({
   const feedName = feed?.title || t("entry.unknown_feed");
   /* 52-4：点卡片的「源名 / 图标」→ 第一栏选中该订阅（与条目列表同一份行为） */
   const { sourceProps } = useEntrySourceJump(feed, onSelectFeedFromEntry);
+  const viewBadgeInEntryStack = useFeedBadgeViewInStack(
+    feed?.iconBadgeOverrides,
+    "entry",
+    showContentTypeBadge && Boolean(feed),
+  );
 
   // 展开态内嵌完整正文 reader（原生通知卡与推荐视图头像左列卡共用同一份实现）
   const readerNode = (
@@ -412,32 +415,20 @@ const TimelineCard = memo(function TimelineCard({
           {/* 来源行：favicon + 源名 + 计数（同桶多条时）+ 静音/星标 */}
           <div className="relative flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
             <UnreadIndicator unread={isUnread} count={feedUnreadCount}>
-              {showIcon ? (
-                <img
-                  src={apiUrl(`/icons/${feed?.iconPath}`)}
-                  alt=""
-                  width={18}
-                  height={18}
-                  loading="lazy"
-                  decoding="async"
-                  {...sourceProps}
-                  className={cn(
-                    "size-[18px] shrink-0 rounded-[var(--ui-icon-radius,3px)] object-contain",
-                    sourceProps?.className,
-                  )}
-                  onError={() => setIconError(true)}
-                />
-              ) : (
-                <span
-                  {...sourceProps}
-                  className={cn(
-                    "flex size-[18px] shrink-0 items-center justify-center",
-                    sourceProps?.className,
-                  )}
-                >
-                  <FeedIcon className="size-[18px] text-muted-foreground/50" />
-                </span>
-              )}
+              <FeedIconBadges
+                feed={feed}
+                placement="entry"
+                size={18}
+                contentType={feed?.type ?? "notification"}
+                showViewBadge={showContentTypeBadge}
+                avatarTitle={sourceProps?.title}
+                onAvatarClick={
+                  feed && onSelectFeedFromEntry
+                    ? () => onSelectFeedFromEntry(feed.id)
+                    : undefined
+                }
+                className={sourceProps?.className}
+              />
             </UnreadIndicator>
             <span
               {...sourceProps}
@@ -487,7 +478,7 @@ const TimelineCard = memo(function TimelineCard({
           {(showContentTypeBadge ||
             (showReasonChips && entry.reasons && entry.reasons.length > 0)) && (
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              {showContentTypeBadge && (
+              {showContentTypeBadge && !viewBadgeInEntryStack && (
                 <ContentTypeBadge type={feed?.type ?? "notification"} />
               )}
               {showReasonChips && <EntryReasonChips reasons={entry.reasons} />}

@@ -169,7 +169,7 @@ struct ReadingStatsPage: View {
         .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(InkPaper.surface)
+                .fill(InkPaper.cardSurface)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -344,7 +344,7 @@ struct ReadingStatsPage: View {
         .padding(16)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(InkPaper.surface)
+                .fill(InkPaper.cardSurface)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -431,7 +431,7 @@ struct ReadingStatsPage: View {
         .padding(16)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(InkPaper.surface)
+                .fill(InkPaper.cardSurface)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)

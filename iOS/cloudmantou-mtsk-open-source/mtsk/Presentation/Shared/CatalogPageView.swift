@@ -526,6 +526,7 @@ struct CatalogPageView: View {
                 } label: {
                     CatalogReaderQuickActionLabel(
                         systemImage: "doc.text.magnifyingglass",
+                        title: String(localized: "识别"),
                         foreground: actionForeground
                     )
                 }
@@ -564,6 +565,7 @@ struct CatalogPageView: View {
                 } label: {
                     CatalogReaderQuickActionLabel(
                         systemImage: "scope",
+                        title: String(localized: "定位"),
                         foreground: actionForeground,
                         isDisabled: locateDisabled
                     )
@@ -580,6 +582,7 @@ struct CatalogPageView: View {
             ) { goesToTop in
                 CatalogReaderQuickActionLabel(
                     systemImage: goesToTop ? "arrow.up.to.line" : "arrow.down.to.line",
+                    title: goesToTop ? String(localized: "顶部") : String(localized: "底部"),
                     foreground: actionForeground,
                     isDisabled: edgeDisabled
                 )

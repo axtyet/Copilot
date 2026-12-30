@@ -24,6 +24,10 @@ import {
 } from "@/services/content-translation-inflight";
 import { showToast } from "@/stores/toast-store";
 import type { Entry } from "@/types/api";
+import {
+  buildBilingualBlocks,
+  normalizedHtmlText,
+} from "@/lib/translation-blocks";
 
 /**
  * 自动翻译失败后最多自动尝试的次数（同一 `条目id|是否可读模式`）。
@@ -69,6 +73,8 @@ interface UseAITranslationOptions {
   readableContent: string | null | undefined;
   autoTranslate: boolean;
   targetLanguage: string;
+  /** 双语对照（issue #31）：译文下方/上方按块配原文，一段原文一段译文。 */
+  bilingual?: boolean;
 }
 
 interface UseAITranslationReturn {
@@ -79,7 +85,12 @@ interface UseAITranslationReturn {
   translationDisabled: boolean;
   displayTitle: string | null;
   translatedContent: string | null;
-  translatedContentBlocks: Array<{ key: string; html: string }> | null;
+  translatedContentBlocks: Array<{
+    key: string;
+    html: string;
+    /** 双语对照模式：该块对应的原文 HTML（未翻译 / 与译文相同则省略）。 */
+    originalHtml?: string;
+  }> | null;
   combinedTranslatedContent: string | null;
   /** REQ3：最近一次翻译失败的可见原因（无失败 = null）。 */
   translationError: string | null;
@@ -92,6 +103,7 @@ export function useAITranslation({
   readableContent,
   autoTranslate,
   targetLanguage,
+  bilingual = false,
 }: UseAITranslationOptions): UseAITranslationReturn {
   const { t } = useTranslation();
   const [translatedContent, setTranslatedContent] = useState<string | null>(
@@ -279,10 +291,36 @@ export function useAITranslation({
     translatedBlocks,
   ]);
 
+  const rawContent = isReadableActive
+    ? (readableContent ?? entry?.content ?? "")
+    : (entry?.content ?? "");
+
   const translatedContentBlocks = useMemo(() => {
+    if (!entry || !isTranslationForCurrentMode) return null;
+    if (bilingual) {
+      // 缓存命中 / 预载：只有一整段译文，浏览器侧按块规则重拆后与原文配对。
+      if (translatedContentForCurrentMode) {
+        return buildBilingualBlocks(
+          entry.id,
+          rawContent,
+          translatedContentForCurrentMode,
+        );
+      }
+      if (originalBlocks.length === 0) return null;
+      return originalBlocks.map((block) => {
+        const translated = translatedBlocks.get(block.index);
+        const html = translated ?? block.html;
+        const showOriginal =
+          !!translated &&
+          block.needTranslate &&
+          normalizedHtmlText(block.html) !== normalizedHtmlText(translated) &&
+          normalizedHtmlText(block.html).length > 0;
+        return showOriginal
+          ? { key: `${entry.id}-${block.index}`, html, originalHtml: block.html }
+          : { key: `${entry.id}-${block.index}`, html };
+      });
+    }
     if (
-      !entry ||
-      !isTranslationForCurrentMode ||
       translatedContentForCurrentMode ||
       originalBlocks.length === 0
     ) {
@@ -295,6 +333,8 @@ export function useAITranslation({
   }, [
     entry,
     isTranslationForCurrentMode,
+    bilingual,
+    rawContent,
     translatedContentForCurrentMode,
     originalBlocks,
     translatedBlocks,

@@ -78,42 +78,38 @@ struct AppSearchBar: View {
         .padding(.trailing, text.isEmpty ? inset : 0)
         .frame(minHeight: AppControlMetrics.minimumTouchTarget)
         .background {
-            if AppSkinLayout.active.searchBar.isInk {
-                inkFieldBackground
+            let variant = AppSkinLayout.active.searchBar
+            if variant.isDengxia {
+                // 灯下画布叠有淡墨山水，使用纸面卡片底色与细描边与底图拉开层级。
+                fieldBackground(fill: InkPaper.surface, stroke: InkPaper.outline, lineWidth: 0.6)
+            } else if variant.isInk {
+                fieldBackground(fill: InkPaper.fill)
             } else {
-                classicFieldBackground
+                fieldBackground(fill: AppPalette.searchFieldBackground, stroke: AppPalette.hairline, lineWidth: 0.5)
             }
         }
     }
 
-    /// 新版：无描边的纸色填充，靠底色与页面区分。
     @ViewBuilder
-    private var inkFieldBackground: some View {
-        switch style {
-        case .capsule:
-            Capsule(style: .continuous).fill(InkPaper.fill)
-        case .compact:
-            RoundedRectangle(cornerRadius: AppRadius.medium, style: .continuous).fill(InkPaper.fill)
-        }
-    }
-
-    @ViewBuilder
-    private var classicFieldBackground: some View {
+    private func fieldBackground(fill: Color, stroke: Color? = nil, lineWidth: CGFloat = 0.5) -> some View {
         switch style {
         case .capsule:
             Capsule(style: .continuous)
-                .fill(AppPalette.searchFieldBackground)
-                .overlay(
-                    Capsule(style: .continuous)
-                        .stroke(AppPalette.hairline, lineWidth: 0.5)
-                )
+                .fill(fill)
+                .overlay {
+                    if let stroke {
+                        Capsule(style: .continuous).strokeBorder(stroke, lineWidth: lineWidth)
+                    }
+                }
         case .compact:
             RoundedRectangle(cornerRadius: AppRadius.medium, style: .continuous)
-                .fill(AppPalette.searchFieldBackground)
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppRadius.medium, style: .continuous)
-                        .stroke(AppPalette.hairline, lineWidth: 0.5)
-                )
+                .fill(fill)
+                .overlay {
+                    if let stroke {
+                        RoundedRectangle(cornerRadius: AppRadius.medium, style: .continuous)
+                            .strokeBorder(stroke, lineWidth: lineWidth)
+                    }
+                }
         }
     }
 }

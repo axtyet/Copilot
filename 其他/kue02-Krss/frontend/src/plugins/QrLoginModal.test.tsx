@@ -7,6 +7,8 @@ import { QrLoginModal } from "./QrLoginModal";
 const mocks = vi.hoisted(() => ({
   invokePluginAction: vi.fn(),
   savePluginCredential: vi.fn(),
+  createPluginLoginVerifySession: vi.fn(),
+  resumePluginLoginVerify: vi.fn(),
 }));
 
 vi.mock("react-i18next", () => ({
@@ -37,6 +39,8 @@ vi.mock("@heroui/react", () => {
 vi.mock("./api", () => ({
   invokePluginAction: mocks.invokePluginAction,
   savePluginCredential: mocks.savePluginCredential,
+  createPluginLoginVerifySession: mocks.createPluginLoginVerifySession,
+  resumePluginLoginVerify: mocks.resumePluginLoginVerify,
 }));
 
 const POLL: QrPoll = { actionId: "login.poll", params: { qrcodeKey: "key-1" }, intervalMs: 1000 };
@@ -78,7 +82,22 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.invokePluginAction.mockResolvedValue({});
   mocks.savePluginCredential.mockResolvedValue({});
+  mocks.createPluginLoginVerifySession.mockResolvedValue({
+    token: "tok-1",
+    url: "/api/plugin-login-verify/tok-1",
+    expiresAt: "2027-01-01T00:00:00Z",
+  });
+  mocks.resumePluginLoginVerify.mockResolvedValue({});
 });
+
+async function drain() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
 
 afterEach(() => {
   cleanup();
@@ -142,36 +161,177 @@ describe("QrLoginModal（通用扫码弹窗 §4.4）", () => {
     expect(mocks.invokePluginAction).toHaveBeenCalledTimes(1);
   });
 
-  it("风控状态：显示文案与「打开安全验证」链接，不显示重试且继续轮询", async () => {
+  it("风控带 verify：暂停轮询、创建内嵌验证会话并渲染 sandbox iframe（不打开新标签页）", async () => {
     mocks.invokePluginAction.mockResolvedValue({
-      payload: { status: "risk_control", redirect: "https://www.zhihu.com/account/unhuman?x=1" },
+      payload: {
+        status: "risk_control",
+        message: "触发风控，请完成安全验证后继续扫码",
+        verify: {
+          actionId: "login.verify",
+          resumeActionId: "login.resume",
+          params: { qrcodeKey: "key-1" },
+          origin: "https://www.zhihu.com",
+          entryPath: "/account/unhuman?type=S6E3V1",
+          allowedOrigins: ["https://captcha.zhihu.com"],
+          allowedPathPrefixes: ["/account/", "/api/"],
+          successTexts: ["验证成功"],
+        },
+      },
     });
     renderModal();
 
     await advancePoll();
+    await drain();
 
-    expect(screen.getByText("plugins.schema_qr_risk_control")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "plugins.schema_qr_open_verify" }).getAttribute("href")).toBe(
-      "https://www.zhihu.com/account/unhuman?x=1",
-    );
+    expect(mocks.createPluginLoginVerifySession).toHaveBeenCalledWith("bilicomments", {
+      actionId: "login.verify",
+      resumeActionId: "login.resume",
+      params: { qrcodeKey: "key-1" },
+      origin: "https://www.zhihu.com",
+      entryPath: "/account/unhuman?type=S6E3V1",
+      allowedOrigins: ["https://captcha.zhihu.com"],
+      allowedPathPrefixes: ["/account/", "/api/"],
+      successTexts: ["验证成功"],
+      lang: "zh",
+    });
+    const frame = document.querySelector("iframe");
+    expect(frame).toBeTruthy();
+    expect(frame?.getAttribute("src")).toBe("/api/plugin-login-verify/tok-1");
+    const sandbox = frame?.getAttribute("sandbox") ?? "";
+    expect(sandbox).toContain("allow-scripts");
+    expect(sandbox).toContain("allow-forms");
+    expect(sandbox).toContain("allow-popups");
+    expect(sandbox).not.toContain("allow-same-origin");
+    expect(document.querySelector('a[target="_blank"]')).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
     expect(screen.queryByText("plugins.schema_qr_retry")).toBeNull();
-    expect(mocks.invokePluginAction).toHaveBeenCalledTimes(1);
+    expect(
+      (screen.getByText("plugins.schema_qr_verify_continue") as HTMLButtonElement).disabled,
+    ).toBe(false);
 
-    // 风控不是终态：完成安全验证后继续轮询同一二维码。
+    // 验证期间不继续轮询旧二维码
     await advancePoll();
-    expect(mocks.invokePluginAction).toHaveBeenCalledTimes(2);
+    expect(mocks.invokePluginAction).toHaveBeenCalledTimes(1);
   });
 
-  it("风控跳转是脚本协议时不渲染链接（K0 收口）", async () => {
+  it("验证通过 postMessage（只认自己 iframe 且 token 匹配）后自动续扫新二维码并重启轮询", async () => {
+    mocks.invokePluginAction.mockResolvedValue({
+      payload: {
+        status: "risk_control",
+        verify: {
+          actionId: "login.verify",
+          resumeActionId: "login.resume",
+          params: { qrcodeKey: "key-1" },
+          origin: "https://www.zhihu.com",
+        },
+      },
+    });
+    mocks.resumePluginLoginVerify.mockResolvedValue({
+      kind: "qr",
+      payload: {
+        image: "data:image/png;base64,BBBB",
+        poll: { actionId: "login.poll", params: { qrcodeKey: "key-2" }, intervalMs: 1000 },
+      },
+    });
+    renderModal();
+    await advancePoll();
+    await drain();
+
+    const frame = document.querySelector("iframe") as HTMLIFrameElement;
+    // 伪造的 source / 错误 token 一律忽略
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "krss-login-verified", token: "tok-1" },
+        source: window,
+      }),
+    );
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "krss-login-verified", token: "wrong-token" },
+        source: frame.contentWindow,
+      }),
+    );
+    await drain();
+    expect(mocks.resumePluginLoginVerify).not.toHaveBeenCalled();
+
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "krss-login-verified", token: "tok-1" },
+        source: frame.contentWindow,
+      }),
+    );
+    await drain();
+
+    expect(mocks.resumePluginLoginVerify).toHaveBeenCalledWith("bilicomments", "tok-1");
+    expect(document.querySelector("iframe")).toBeNull();
+    const qrImg = document.querySelector("img");
+    expect(qrImg?.getAttribute("src")).toBe("data:image/png;base64,BBBB");
+
+    // 续扫拿到新二维码后按新 poll.params 继续轮询
+    mocks.invokePluginAction.mockClear();
+    mocks.invokePluginAction.mockResolvedValue({ payload: { status: "success" } });
+    await advancePoll();
+    expect(mocks.invokePluginAction).toHaveBeenCalledWith("bilicomments", "login.poll", {
+      surface: "settings.section",
+      selection: {},
+      params: { qrcodeKey: "key-2" },
+    });
+  });
+
+  it("手动点「我已完成验证，继续扫码」也能续扫；续扫失败给出错误且可再试", async () => {
+    mocks.invokePluginAction.mockResolvedValue({
+      payload: {
+        status: "risk_control",
+        verify: {
+          actionId: "login.verify",
+          resumeActionId: "login.resume",
+          params: { qrcodeKey: "key-1" },
+          origin: "https://www.zhihu.com",
+        },
+      },
+    });
+    mocks.resumePluginLoginVerify.mockRejectedValueOnce(new Error("upstream timeout"));
+    renderModal();
+    await advancePoll();
+    await drain();
+
+    fireEvent.click(screen.getByText("plugins.schema_qr_verify_continue"));
+    await drain();
+    expect(mocks.resumePluginLoginVerify).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("upstream timeout")).toBeTruthy();
+    // 失败后按钮仍可用，继续可重试并成功
+    mocks.resumePluginLoginVerify.mockResolvedValueOnce({
+      kind: "qr",
+      payload: {
+        image: "data:image/png;base64,CCCC",
+        poll: { actionId: "login.poll", params: { qrcodeKey: "key-3" } },
+      },
+    });
+    fireEvent.click(screen.getByText("plugins.schema_qr_verify_continue"));
+    await drain();
+    expect(mocks.resumePluginLoginVerify).toHaveBeenCalledTimes(2);
+    expect(document.querySelector("iframe")).toBeNull();
+    expect(document.querySelector("img")?.getAttribute("src")).toBe(
+      "data:image/png;base64,CCCC",
+    );
+  });
+
+  it("风控不带 verify（旧插件）：不渲染外链、停止轮询并给重试", async () => {
     mocks.invokePluginAction.mockResolvedValue({
       payload: { status: "risk_control", redirect: "javascript:alert(1)" },
     });
     renderModal();
 
     await advancePoll();
+    await drain();
 
-    expect(screen.getByText("plugins.schema_qr_risk_control")).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "plugins.schema_qr_open_verify" })).toBeNull();
+    expect(screen.getByText("plugins.schema_qr_verify_unsupported")).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(document.querySelector('a[target="_blank"]')).toBeNull();
+    expect(screen.getByText("plugins.schema_qr_retry")).toBeTruthy();
+    await advancePoll();
+    expect(mocks.invokePluginAction).toHaveBeenCalledTimes(1);
+    expect(mocks.createPluginLoginVerifySession).not.toHaveBeenCalled();
   });
 
   it("二维码图片不是宿主相对路径 / data:image 时不渲染 <img>（K0 收口）", () => {

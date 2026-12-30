@@ -1,5 +1,6 @@
 #include "render/paint.h"
 
+#include "render/bar_text.h"
 #include "render/ui_font.h"
 
 #include <winrt/base.h>
@@ -44,7 +45,7 @@ D2D1_RECT_F BadgeRect(D2D1_RECT_F iconArea, float width, float height, std::opti
 }
 
 void DrawCountBadge(ID2D1DeviceContext* d2d, IDWriteFactory* dwrite, IDWriteTextFormat* format, ID2D1SolidColorBrush* brush, D2D1_RECT_F iconArea,
-                    float iconSize, float scale, int count, D2D1_COLOR_F fill, float opacity, D2D1_RECT_F bounds)
+                    float iconSize, float scale, int count, D2D1_COLOR_F fill, float opacity, D2D1_RECT_F bounds, BarText& labels)
 {
     if (!d2d || !dwrite || !format || !brush || count <= 0 || opacity <= 0.005f)
         return;
@@ -83,7 +84,7 @@ void DrawCountBadge(ID2D1DeviceContext* d2d, IDWriteFactory* dwrite, IDWriteText
     brush->SetColor(Alpha(fill, opacity));
     d2d->FillRoundedRectangle(rr, brush);
     brush->SetColor(D2D1::ColorF(1, 1, 1, opacity));
-    DrawUiText(d2d, dwrite, text, format, badge, brush);
+    labels.Draw(d2d, dwrite, text, format, badge, brush);
 }
 
 } // namespace atrium::kit

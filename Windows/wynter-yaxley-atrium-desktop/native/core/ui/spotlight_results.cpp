@@ -28,7 +28,7 @@ std::pair<std::wstring, std::wstring> SplitPath(const std::wstring& path)
     return {path.substr(slash + 1), path.substr(0, slash == 2 ? 3 : slash)}; // "C:\\" keeps its slash
 }
 
-std::wstring KeyOf(std::span<const Result> results, std::span<const Row> rows, int row)
+std::wstring_view KeyOf(std::span<const Result> results, std::span<const Row> rows, int row)
 {
     if (row < 0 || row >= int(rows.size()) || rows[size_t(row)].header)
         return {};
@@ -193,7 +193,7 @@ Source Results::EffectiveSource() const
 
 bool Results::OnlyWsl() const { return (scope_ == Scope::Files || scope_ == Scope::All) && EffectiveSource() == Source::Wsl; }
 
-std::wstring Results::RowKey(int row) const { return KeyOf(results_, rows_, row); }
+std::wstring Results::RowKey(int row) const { return std::wstring(KeyOf(results_, rows_, row)); }
 
 void Results::Select(int row)
 {
@@ -231,7 +231,7 @@ size_t Results::ShownCount() const
 void Results::MatchApps(std::span<const CatalogApp> catalog)
 {
     apps_.clear();
-    if (OnlyWsl()) {
+    if (scope_ == Scope::Files || OnlyWsl()) {
         answers_.clear();
         return;
     }

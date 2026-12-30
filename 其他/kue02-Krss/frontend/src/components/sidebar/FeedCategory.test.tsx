@@ -25,6 +25,22 @@ vi.mock("@/stores/filter-editor-store", () => ({
   openFilterEditorForFolder: vi.fn(),
 }));
 
+// 插件插槽打桩：记录传入的 surface / selection，验证挂点与上下文透传
+const { pluginSlotCalls } = vi.hoisted(() => ({
+  pluginSlotCalls: [] as Array<{ surface: string; variant: string; selection: Record<string, unknown> }>,
+}));
+
+vi.mock("@/plugins/PluginSlot", () => ({
+  PluginSlot: (props: {
+    surface: string;
+    variant: string;
+    selection: Record<string, unknown>;
+  }) => {
+    pluginSlotCalls.push(props);
+    return <div data-testid="plugin-slot" data-surface={props.surface} />;
+  },
+}));
+
 // 用真实 setState 复刻 useCategoryState 的展开开关（跳过 localStorage / 服务端同步）
 vi.mock("@/hooks/useCategoryState", async () => {
   const React = await import("react");
@@ -39,13 +55,21 @@ vi.mock("@/hooks/useCategoryState", async () => {
 // context-menu 只做包裹，避免在 jsdom 里拉起 Radix 的 portal / 菜单内容
 vi.mock("@/components/ui/context-menu", () => {
   const Fragment = ({ children }: { children?: ReactNode }) => <>{children}</>;
+  const Item = ({
+    children,
+    ...props
+  }: { children?: ReactNode } & Record<string, unknown>) => (
+    <div role="menuitem" {...props}>
+      {children}
+    </div>
+  );
   return {
     ContextMenu: Fragment,
     ContextMenuTrigger: Fragment,
     ContextMenuContent: Fragment,
     ContextMenuSub: Fragment,
     ContextMenuSubContent: Fragment,
-    ContextMenuItem: Fragment,
+    ContextMenuItem: Item,
     ContextMenuLabel: Fragment,
     ContextMenuSubTrigger: Fragment,
     ContextMenuSeparator: () => null,
@@ -79,6 +103,7 @@ function renderCategory(
 
 afterEach(() => {
   cleanup();
+  pluginSlotCalls.length = 0;
 });
 
 describe("FeedCategory", () => {
@@ -102,6 +127,19 @@ describe("FeedCategory", () => {
 
     expect(onSelect).not.toHaveBeenCalled();
     expect(await screen.findByTestId("folder-child")).toBeTruthy();
+  });
+
+  it("插件插槽挂到 folder.contextmenu，并把 folderId 带进 selection；无宿主分享项", () => {
+    renderCategory({ name: "周刊" });
+
+    expect(pluginSlotCalls).toHaveLength(1);
+    expect(pluginSlotCalls[0]).toMatchObject({
+      surface: "folder.contextmenu",
+      variant: "menu",
+      selection: { folderId: "folder-1" },
+    });
+    // 旧宿主分享入口已移除
+    expect(screen.queryByText("actions.share")).toBeNull();
   });
 
   it("点行内空白处（外层行）切换选中，触发 onSelect 且不展开", () => {

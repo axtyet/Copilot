@@ -1530,6 +1530,46 @@ func runMigrations(db *sql.DB) error {
 		return fmt.Errorf("add plugin_sync_state.last_feeds_error column: %w", err)
 	}
 
+	// Migration 88: feeds.article_mode 三态正文打开方式（NULL 跟随全局 / reader 阅读模式 / rss 显示原文 / site 原文网站）。
+	// 旧列 reader_mode 保留兼容并回填：1→reader，0→rss；之后由仓储与服务保持两列同步。
+	if err := addColumnIfMissing(db, "feeds", "article_mode", `ALTER TABLE feeds ADD COLUMN article_mode TEXT`); err != nil {
+		return fmt.Errorf("add feeds.article_mode column: %w", err)
+	}
+	if _, err := db.Exec(`UPDATE feeds SET article_mode = CASE WHEN reader_mode = 1 THEN 'reader' WHEN reader_mode = 0 THEN 'rss' END WHERE article_mode IS NULL AND reader_mode IS NOT NULL`); err != nil {
+		return fmt.Errorf("backfill feeds.article_mode: %w", err)
+	}
+
+	// Migration 89: feeds.icon_badge_path 订阅图标右下角小徽标文件名。
+	// 由实现 FeedIconWithBadgeProvider 的插件（如 GitHub 头像）同时提供主图标与徽标 URL，宿主下载保存；
+	// 旧行 NULL = 无小徽标。幂等。
+	if err := addColumnIfMissing(db, "feeds", "icon_badge_path", `ALTER TABLE feeds ADD COLUMN icon_badge_path TEXT`); err != nil {
+		return fmt.Errorf("add feeds.icon_badge_path column: %w", err)
+	}
+
+	// Migration 90: 宿主只读分享拆为官方插件后清理旧的 share_links 表（幂等）。
+	// 说明：旧 #26 分支曾在本地 migrations 里占用过 88（share_links）；合入 main 后 88 归 feeds.article_mode，
+	// 89 归 feeds.icon_badge_path，旧库无论停在旧 88 还是新 88，都由本迁移统一清理 share_links（历史表不保留）。
+	if _, err := db.Exec(`DROP TABLE IF EXISTS share_links`); err != nil {
+		return fmt.Errorf("drop legacy share_links table: %w", err)
+	}
+
+	// Migration 91: 订阅图标角标的通用化与订阅级覆盖（SDK 0.1.9）。
+	// - feeds.icon_badge_overrides：订阅级覆盖 JSON（{enabled?,scope?,visibility?}），NULL = 跟随全局；
+	// - feeds.plugin_badges：通用 FeedBadgeProvider 给这条订阅命中的 manifest.badges 徽标键 JSON 数组
+	//   （"<pluginId>:<badgeId>"）。两列都幂等追加，旧行保持 NULL。
+	if err := addColumnIfMissing(db, "feeds", "icon_badge_overrides", `ALTER TABLE feeds ADD COLUMN icon_badge_overrides TEXT`); err != nil {
+		return fmt.Errorf("add feeds.icon_badge_overrides column: %w", err)
+	}
+	if err := addColumnIfMissing(db, "feeds", "plugin_badges", `ALTER TABLE feeds ADD COLUMN plugin_badges TEXT`); err != nil {
+		return fmt.Errorf("add feeds.plugin_badges column: %w", err)
+	}
+
+	// Migration 92: feeds.badge_states 动态徽标状态 JSON（徽标键 → {label?,description?,revision?,changedAt?}）。
+	// 插件返回的动态文案 / 版本与宿主观测到的最近变化时间；同时容纳同步源新条目触发的 sync:<pluginId> 变化时间。
+	if err := addColumnIfMissing(db, "feeds", "badge_states", `ALTER TABLE feeds ADD COLUMN badge_states TEXT`); err != nil {
+		return fmt.Errorf("add feeds.badge_states column: %w", err)
+	}
+
 	return nil
 }
 

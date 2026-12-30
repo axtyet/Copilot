@@ -279,6 +279,21 @@ struct RootTabView: View {
             if restrictsHomeFeedLayoutToAdaptiveGrid != nextValue.restrictsHomeFeedLayoutToAdaptiveGrid {
                 restrictsHomeFeedLayoutToAdaptiveGrid = nextValue.restrictsHomeFeedLayoutToAdaptiveGrid
             }
+            let widthInt = Int(activeSize.width.rounded())
+            let heightInt = Int(activeSize.height.rounded())
+            if widthInt > 0 && heightInt > 0 {
+                let displayModeLabel: String
+                if nextValue.isDuoUnfoldedInnerDisplay {
+                    displayModeLabel = "Duo展开内屏 \(widthInt)×\(heightInt)"
+                } else if nextValue.isDuoFoldedCoverDisplay {
+                    displayModeLabel = "Duo合盖外屏 \(widthInt)×\(heightInt)"
+                } else if activeIdiom == .pad {
+                    displayModeLabel = "iPad \(widthInt)×\(heightInt)"
+                } else {
+                    displayModeLabel = "iPhone \(widthInt)×\(heightInt)"
+                }
+                StabilityDiagnosticsCoordinator.shared.updateDisplayMode(displayModeLabel)
+            }
             if didChangeDuoDisplayMode || didChangeDuoCoverMode
                 || (!nextValue.isDuoUnfoldedInnerDisplay && nextValue.isLandscape
                     && AppOrientationLock.supportedOrientations == .portrait)
@@ -401,11 +416,13 @@ struct RootTabView: View {
                 if count == 0 {
                     repairSelectedTabIfNeeded(visibleTabs: visibleRootTabs)
                     hostedRootTabs = visibleRootTabs
+                    StabilityDiagnosticsCoordinator.shared.updateActiveRoute("标签:\(selectedTab.title)")
                 }
             }.onChange(of: selectedTab) { oldTab, tab in
                 homePortraitFeedOpenGate.cancel()
                 dependencies.libraryStore.syncDynamicFeedLayoutModeOnTabSelectionChange(
                     from: oldTab, to: tab, isDynamicDetailPresented: !dynamicNavigationPath.isEmpty)
+                StabilityDiagnosticsCoordinator.shared.updateActiveRoute("标签:\(tab.title)")
             }
             .onChange(of: runtimeSettings.appIconStyle) { _, style in AppIconController.apply(style) }
             .onChange(of: scenePhase) { _, phase in
@@ -437,7 +454,8 @@ struct RootTabView: View {
             prewarmVideoRoute: beginPlaybackPreload,
             openPgcSeasonRoute: openPgcSeasonRoute,
             openVideoOwnerRoute: openVideoOwnerRoute,
-            openAppURL: openAppURL
+            openAppURL: openAppURL,
+            openSearchKeyword: openSearchKeyword
         )
     }
 
@@ -908,11 +926,18 @@ struct RootTabView: View {
         case .liveRoom(let room): openLiveRoomFromLink(room)
         case .user(let owner): openVideoOwnerRoute(owner)
         case .article(let route): pushRootRoute(route)
+        case .topic(let route): pushRootRoute(route)
+        case .music(let route): pushRootRoute(route)
         case .browser(let url): inAppBrowserItem = InAppBrowserItem(url: url)
         }
     }
     func openPgcSeasonRoute(_ route: PgcSeasonRoute) { pushRootRoute(route) }
     func openVideoOwnerRoute(_ owner: VideoOwner) { if owner.mid > 0 { pushRootRoute(owner) } }
+    func openSearchKeyword(_ keyword: String) {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        pushRootRoute(SearchKeywordRoute(keyword: trimmed))
+    }
     private func pushRootRoute<Route: Hashable>(_ route: Route) {
         AppOrientationLock.restorePortrait()
         withAnimation(.smooth(duration: 0.30)) { appendActiveRootRoute(route) }
@@ -939,6 +964,7 @@ struct RootTabView: View {
         }
     }
     func openLiveRoom(_ room: LiveRoom) {
+        StabilityDiagnosticsCoordinator.shared.updateActiveRoute("直播间 \(room.id)")
         AppOrientationLock.restorePortrait()
         SystemMiniPlayerCoordinator.shared.prepareForOpeningLiveRoom(room)
         beginLiveRoomPreload(room)

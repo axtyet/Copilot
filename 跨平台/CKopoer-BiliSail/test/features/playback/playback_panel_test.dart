@@ -2201,7 +2201,7 @@ void main() {
   );
   for (final mode in WorkspaceNavigationMode.values) {
     testWidgets(
-      'iOS playback navigation stays reachable and fullscreen Back preserves ${mode.name}',
+      'mobile playback navigation stays reachable and fullscreen Back preserves ${mode.name}',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(390, 844);
@@ -2250,27 +2250,39 @@ void main() {
         await session.seek(const Duration(seconds: 45));
         await _pumpFrames(tester);
         expect(find.byKey(const ValueKey('player-controls')), findsNothing);
-        final inPlayer = mode == WorkspaceNavigationMode.multipleTabs;
-        final home = find.byKey(
-          ValueKey(inPlayer ? 'player-home' : 'workspace-playback-home'),
+        final home = find.byKey(const ValueKey('player-home'));
+        final back = find.byKey(const ValueKey('player-back'));
+        final close = findMaterialTooltip('关闭播放');
+        expect(
+          find.byKey(const ValueKey('workspace-playback-header')),
+          findsNothing,
         );
-        if (!inPlayer) {
-          expect(home.hitTestable(), findsOneWidget);
-          expect(tester.getTopLeft(home).dy, greaterThanOrEqualTo(47));
+        if (mode != WorkspaceNavigationMode.multipleTabs) {
+          final surface = find.byKey(
+            const ValueKey('player-surface-tap-target'),
+          );
+          expect(tester.getTopLeft(surface).dy, 47);
         }
+        expect(home.hitTestable(), findsNothing);
+        expect(back.hitTestable(), findsNothing);
+        expect(close.hitTestable(), findsNothing);
         await _showControls(tester);
         expect(home.hitTestable(), findsOneWidget);
+        expect(back.hitTestable(), findsOneWidget);
+        expect(tester.getTopLeft(back).dy, greaterThanOrEqualTo(47));
         expect(
-          find.byKey(const ValueKey('player-back')),
-          inPlayer ? findsOneWidget : findsNothing,
+          close.hitTestable(),
+          mode == WorkspaceNavigationMode.dualTabs
+              ? findsOneWidget
+              : findsNothing,
         );
         expect(findMaterialTooltip('回到主页'), findsOneWidget);
         final opens = engine.opens;
         final generation = session.sourceGeneration;
         await tester.tap(findMaterialTooltip('全屏（F）'));
         await _pumpFrames(tester);
-        final back = find.byKey(const ValueKey('player-back'));
         expect(back.hitTestable(), findsOneWidget);
+        expect(close.hitTestable(), findsNothing);
         expect(tester.getTopLeft(back).dy, greaterThanOrEqualTo(47));
         tester.view.physicalSize = const Size(844, 390);
         tester.view.padding = const FakeViewPadding(
@@ -2303,7 +2315,8 @@ void main() {
         Navigator.of(fullScreenContext).pop();
         await _pumpFrames(tester);
         expect(window.fullScreen, isTrue);
-        if (mode == WorkspaceNavigationMode.singlePage) {
+        if (mode == WorkspaceNavigationMode.singlePage ||
+            defaultTargetPlatform == TargetPlatform.android) {
           await tester.tap(back);
         } else {
           await tester.flingFrom(
@@ -2323,11 +2336,29 @@ void main() {
         expect(engine.maxSurfaces, 1);
         expect(engine.currentSnapshot.position, const Duration(seconds: 45));
         expect(engine.currentSnapshot.desiredPlaying, isFalse);
+        if (mode == WorkspaceNavigationMode.dualTabs) {
+          tester.view.physicalSize = const Size(320, 640);
+          tester.view.padding = const FakeViewPadding(top: 20);
+          await session.setAudioOnly(true);
+          await _pumpFrames(tester);
+          expect(back.hitTestable(), findsOneWidget);
+          expect(home.hitTestable(), findsOneWidget);
+          expect(close.hitTestable(), findsOneWidget);
+          await tester.tap(close);
+          await tester.pumpAndSettle();
+          expect(router.routeInformationProvider.value.uri.path, '/');
+          expect(find.byType(PlaybackPanel, skipOffstage: false), findsNothing);
+          expect(findMaterialTooltip('返回播放'), findsNothing);
+        }
         await tester.pumpWidget(const SizedBox());
         await _pumpFrames(tester);
         expect(tester.takeException(), isNull);
       },
-      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      variant: TargetPlatformVariant({
+        TargetPlatform.iOS,
+        if (mode != WorkspaceNavigationMode.multipleTabs)
+          TargetPlatform.android,
+      }),
     );
   }
   for (final fullScreen in [false, true]) {
@@ -5096,10 +5127,11 @@ void main() {
   );
 
   testWidgets(
-    'macOS playback window keeps navigation while loading and after failed detail',
+    'detail failure groups mobile actions and keeps detached window controls',
     (tester) async {
       final pending = Completer<VideoDetail>();
       final id = _detail.summary.id;
+      final detached = defaultTargetPlatform == TargetPlatform.macOS;
       var backs = 0, homes = 0;
       await tester.pumpWidget(
         ProviderScope(
@@ -5114,7 +5146,8 @@ void main() {
           child: InputTestApp(
             home: Scaffold(
               body: PlaybackNavigation(
-                replacesWindowButtons: true,
+                replacesWindowButtons: detached,
+                mobilePlayback: !detached,
                 onBack: () => backs++,
                 onHome: () => homes++,
                 child: VideoScreen(
@@ -5126,23 +5159,62 @@ void main() {
           ),
         ),
       );
-      final back = find.byKey(const ValueKey('player-back'));
-      final home = find.byKey(const ValueKey('player-home'));
+      final back = detached
+          ? find.byKey(const ValueKey('player-back'))
+          : find.text('返回');
+      final home = detached
+          ? find.byKey(const ValueKey('player-home'))
+          : find.text('回到主页');
       expect(find.text('正在加载视频详情…'), findsOneWidget);
-      await tester.tap(home);
-      expect(homes, 1);
+      expect(back, detached ? findsOneWidget : findsNothing);
+      expect(home, detached ? findsOneWidget : findsNothing);
+      if (!detached) {
+        expect(find.byType(PlaybackNavigationButtons), findsNothing);
+      }
       pending.completeError(StateError('offline'));
       await tester.pumpAndSettle();
       expect(find.text('视频详情加载失败'), findsOneWidget);
+      if (!detached) {
+        expect(find.byType(PlaybackNavigationButtons), findsNothing);
+        final retry = tester.getCenter(find.text('重试'));
+        expect(tester.getCenter(back).dy, retry.dy);
+        expect(tester.getCenter(home).dy, retry.dy);
+        expect(tester.getCenter(back).dx, lessThan(retry.dx));
+        expect(tester.getCenter(home).dx, greaterThan(retry.dx));
+        // A short split pane and large text must leave every action reachable.
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(260, 180);
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getCenter(home).dy,
+          greaterThan(tester.getCenter(back).dy),
+        );
+        await tester.ensureVisible(home);
+      }
+      await tester.tap(home);
+      expect(homes, 1);
+      if (!detached) await tester.ensureVisible(back);
       await tester.tap(back);
       expect(backs, 1);
+      if (!detached) {
+        tester.view.reset();
+        tester.platformDispatcher.clearTextScaleFactorTestValue();
+        await tester.pumpAndSettle();
+      }
       await tester.tap(find.text('重试'));
       await tester.pumpAndSettle();
       expect(find.text('ready'), findsOneWidget);
       expect(back, findsNothing);
       expect(home, findsNothing);
     },
-    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    variant: const TargetPlatformVariant({
+      TargetPlatform.macOS,
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
   );
 
   for (final casting in [false, true]) {
@@ -13860,6 +13932,61 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await _pumpFrames(tester);
   });
+  for (final (target, hint, scale)
+      in <(ContentPlaybackTarget?, String?, double)>[
+        (null, '切换视频编码或视频输出方式', 1),
+        (null, '切换视频编码或视频输出方式', 2),
+        (const OfflinePlaybackTarget('local-task'), '切换视频输出方式', 1),
+        (const LivePlaybackTarget('12'), null, 1),
+      ]) {
+    testWidgets(
+      'compact video playback error guidance for ${target?.key ?? "video"} at $scale',
+      (tester) async {
+        final engine = _FakeEngine();
+        final session = _session(engine);
+        addTearDown(session.close);
+        await tester.pumpWidget(
+          _app(
+            session,
+            _FakeWindowService(desktop: false),
+            const AppSettings.defaults(),
+            width: 320,
+            textScale: scale,
+            target: target,
+          ),
+        );
+        await _pumpFrames(tester);
+        engine._failures.add(
+          PlayerFailure(
+            PlayerFailureKind.nativePlayback,
+            '音视频播放失败，请重新加载或切换线路',
+            engine.currentSnapshot.generation,
+          ),
+        );
+        await _pumpFrames(tester);
+        expect(findMaterialTooltip('播放错误选项').hitTestable(), findsOneWidget);
+        if (hint == null) {
+          expect(find.textContaining('画质与声音'), findsNothing);
+        } else {
+          final guidance = find.text('可在「设置 → 画质与声音」$hint');
+          expect(guidance, findsOneWidget);
+          expect(
+            tester.getBottomLeft(guidance).dy,
+            lessThanOrEqualTo(
+              tester
+                  .getTopLeft(find.byKey(const ValueKey('player-controls')))
+                  .dy,
+            ),
+          );
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        await _pumpFrames(tester);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
   testWidgets(
     'failed playback reloads from its overflow menu and keeps pause',
     (tester) async {
@@ -13890,6 +14017,8 @@ void main() {
       );
       await _pumpFrames(tester);
       expect(find.byKey(const ValueKey('player-controls')), findsOneWidget);
+      expect(find.text('测试播放错误'), findsOneWidget);
+      expect(find.textContaining('切换视频编码或视频输出方式'), findsOneWidget);
       expect(findMaterialTooltip('音量').hitTestable(), findsOneWidget);
       expect(find.byKey(const ValueKey('player-back')), findsNothing);
       expect(find.byKey(const ValueKey('player-home')), findsNothing);
@@ -13900,6 +14029,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('重新加载'));
       await _pumpFrames(tester);
+      expect(find.textContaining('切换视频编码或视频输出方式'), findsNothing);
       expect(engine.opens, 2);
       expect(engine.currentSnapshot.position, const Duration(seconds: 12));
       expect(engine.currentSnapshot.phase, isNot(PlaybackPhase.playing));
@@ -14454,6 +14584,7 @@ void main() {
           interrupt();
           await tester.pump();
           expectLoading();
+          expect(find.textContaining('切换视频编码或视频输出方式'), findsNothing);
           await tester.pump(const Duration(milliseconds: 2999));
           expect(engine.opens, 1);
           engine.nextPlay = playing;
@@ -14476,6 +14607,7 @@ void main() {
           interrupt(PlayerFailureKind.nativePlayback);
           await tester.pump();
           expect(session.error, 'fixture stream interrupted');
+          expect(find.textContaining('切换视频编码或视频输出方式'), findsOneWidget);
           expect(message, findsNothing);
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox());

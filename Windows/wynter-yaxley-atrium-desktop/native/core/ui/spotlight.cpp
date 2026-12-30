@@ -6,8 +6,6 @@
 #include "localization.h"
 #include "log.h"
 #include "shell/keyboard_hook.h"
-#include "shell/recent_files.h"
-#include "shell/shell_icon.h"
 #include "shell/shell_launch.h"
 #include "shell/shell_taskbar.h"
 
@@ -82,15 +80,6 @@ std::wstring FriendlyFolder(const std::wstring& folder)
     for (const std::wstring& p : parts)
         out += (out.empty() ? L"" : L" › ") + p;
     return out;
-}
-
-void Reveal(const std::wstring& path)
-{
-    PIDLIST_ABSOLUTE item = nullptr;
-    if (SUCCEEDED(SHParseDisplayName(path.c_str(), nullptr, &item, 0, nullptr)) && item) {
-        SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
-        CoTaskMemFree(item);
-    }
 }
 
 } // namespace
@@ -319,7 +308,7 @@ void Spotlight::QueryChanged(Scope scope, Source source)
     ResultsChanged();
     field_.SetPlaceholder(Tr(scope == Scope::All ? L"Spotlight Search" : kScopeHints[size_t(scope) - 1]), false);
     KillTimer(surface_.Hwnd(), kQueryTimer);
-    if (fileSearch_ && !query.empty())
+    if (fileSearch_ && results_.WantsFiles())
         SetTimer(surface_.Hwnd(), kQueryTimer, kQueryDelayMs, nullptr);
     surface_.Invalidate();
     field_.PlaceIme();
@@ -673,58 +662,6 @@ void Spotlight::OnIconsReady()
     }
     if (updated)
         surface_.Invalidate();
-}
-
-void Spotlight::IconWorker(HWND ui)
-{
-    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    for (;;) {
-        std::wstring revealPath;
-        std::wstring recentAddPath;
-        IconJob job;
-        bool hasReveal = false;
-        bool hasRecentAdd = false;
-        {
-            std::unique_lock lock(iconMu_);
-            iconCv_.wait(lock, [this] { return iconStop_ || !revealJobs_.empty() || !recentAddJobs_.empty() || !iconJobs_.empty(); });
-            if (iconStop_)
-                break;
-            if (!revealJobs_.empty()) {
-                revealPath = std::move(revealJobs_.front());
-                revealJobs_.pop_front();
-                hasReveal = true;
-            } else if (!recentAddJobs_.empty()) {
-                recentAddPath = std::move(recentAddJobs_.front());
-                recentAddJobs_.pop_front();
-                hasRecentAdd = true;
-            } else {
-                job = std::move(iconJobs_.front());
-                iconJobs_.pop_front();
-            }
-        }
-        if (hasReveal) {
-            Reveal(revealPath);
-            continue;
-        }
-        if (hasRecentAdd) {
-            recent::Add(recentAddPath);
-            continue;
-        }
-        IconRead read{std::move(job.path), job.px, {}};
-        LoadShellImage(read.path, std::max(16, read.px), read.image);
-        bool postWake = false;
-        {
-            std::lock_guard lock(iconMu_);
-            if (iconStop_)
-                break;
-            postWake = iconResults_.empty();
-            iconResults_.push_back(std::move(read));
-        }
-        if (postWake)
-            PostMessageW(ui, kIconMsg, 0, 0);
-    }
-    if (SUCCEEDED(com))
-        CoUninitialize();
 }
 
 } // namespace atrium

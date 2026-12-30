@@ -73,6 +73,82 @@ func retryAfterFromHeader(resp *http.Response) time.Duration {
 	return 0
 }
 
+// PluginTranslateChannelPrefix 插件翻译通道的字符串前缀：plugin:<pluginId>.<providerId>。
+const PluginTranslateChannelPrefix = "plugin:"
+
+// ParsePluginTranslateChannel 解析插件翻译通道引用；格式不对 / 有空段返回 ok=false。
+// 约定 pluginId 与 providerId 都不含 "."（插件包 id 由校验正则约束，provider id 同源）。
+func ParsePluginTranslateChannel(channel string) (pluginID, providerID string, ok bool) {
+	channel = strings.TrimSpace(channel)
+	if !strings.HasPrefix(channel, PluginTranslateChannelPrefix) {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(channel, PluginTranslateChannelPrefix)
+	dot := strings.Index(rest, ".")
+	if dot <= 0 || dot >= len(rest)-1 {
+		return "", "", false
+	}
+	pluginID = strings.TrimSpace(rest[:dot])
+	providerID = strings.TrimSpace(rest[dot+1:])
+	if pluginID == "" || providerID == "" || strings.Contains(providerID, ".") {
+		return "", "", false
+	}
+	return pluginID, providerID, true
+}
+
+// MakePluginTranslateChannel 拼一个插件翻译通道引用。
+func MakePluginTranslateChannel(pluginID, providerID string) string {
+	return PluginTranslateChannelPrefix + strings.TrimSpace(pluginID) + "." + strings.TrimSpace(providerID)
+}
+
+// IsPluginTranslateChannel 判断通道名是不是合法的插件翻译通道引用。
+func IsPluginTranslateChannel(channel string) bool {
+	_, _, ok := ParsePluginTranslateChannel(channel)
+	return ok
+}
+
+// IsTranslateChannel 判断某个通道名是不是受支持的翻译通道（内置免 key 或 插件通道）。
+func IsTranslateChannel(channel string) bool {
+	return IsFreeTranslateChannel(strings.TrimSpace(channel)) || IsPluginTranslateChannel(channel)
+}
+
+// NormalizeTranslateChannels 归一翻译通道列表：内置免 key 通道与插件通道都接受，
+// 过滤未知 / 空项并去重，保持原有顺序。
+func NormalizeTranslateChannels(channels []string) []string {
+	if len(channels) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(channels))
+	out := make([]string, 0, len(channels))
+	for _, c := range channels {
+		c = strings.TrimSpace(c)
+		if !IsTranslateChannel(c) {
+			continue
+		}
+		if _, ok := seen[c]; ok {
+			continue
+		}
+		seen[c] = struct{}{}
+		out = append(out, c)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// EffectiveTranslateChannels 与 EffectiveFreeTranslateChannels 同口径，但额外接受插件通道。
+func EffectiveTranslateChannels(configured []string, legacy string) []string {
+	if normalized := NormalizeTranslateChannels(configured); len(normalized) > 0 {
+		return normalized
+	}
+	legacy = strings.TrimSpace(legacy)
+	if IsTranslateChannel(legacy) {
+		return []string{legacy}
+	}
+	return nil
+}
+
 // IsFreeTranslateChannel 判断某个通道名是不是免 key 通道。
 func IsFreeTranslateChannel(channel string) bool {
 	for _, c := range FreeTranslateChannels {

@@ -7,8 +7,15 @@ import {
   moveFeedToFolder,
   updateFeedAI,
   updateFeedProxy,
+  updateFeedIconBadgeOverrides,
 } from "@/api";
-import type { ContentType, ProxyMode } from "@/types/api";
+import type {
+  ContentType,
+  Feed,
+  FeedArticleMode,
+  FeedIconBadgeOverrides,
+  ProxyMode,
+} from "@/types/api";
 import { PROXY_SOURCES_QUERY_KEY } from "@/hooks/useProxySources";
 
 export function useFeeds() {
@@ -131,13 +138,15 @@ export function useUpdateFeedsOverrides() {
       autoSummary?: boolean | null;
       /** null = 跟随全局；true / false = 覆盖 */
       qualityAutoScore?: boolean | null;
-      readerMode?: boolean | null;
+      articleMode?: FeedArticleMode | null;
       /** undefined = 不修改（请求里不带该字段，后端保持原值） */
       isR18?: boolean;
       /** undefined = 不修改（不调用代理接口） */
       proxyMode?: "inherit" | "proxy" | "direct";
       /** 插件字段逐订阅局部 PUT；只传本订阅真实变化的字段，保留其它字段不动 */
       pluginUpdates?: BulkOverridePluginUpdate[];
+      /** 订阅图标角标覆盖逐订阅局部 PATCH；只传真实变化的订阅 */
+      badgeUpdates?: { id: string; overrides: FeedIconBadgeOverrides | null }[];
     }): Promise<BulkOverridesResult> => {
       // 每个订阅先写 AI 覆盖，代理非「不修改」时再写代理；单条失败不中断其余，
       // 用逐项捕获统计成功/失败条数，避免「改了一半却报整体失败」。
@@ -149,16 +158,23 @@ export function useUpdateFeedsOverrides() {
         payload.autoTranslate !== undefined ||
         payload.autoSummary !== undefined ||
         payload.qualityAutoScore !== undefined ||
-        payload.readerMode !== undefined ||
+        payload.articleMode !== undefined ||
         payload.isR18 !== undefined;
       const pluginUpdateById = new Map(
         (payload.pluginUpdates ?? []).map((update) => [update.id, update]),
+      );
+      const badgeUpdateById = new Map(
+        (payload.badgeUpdates ?? []).map((update) => [update.id, update]),
       );
       // feedIds 可能包含只改插件字段的订阅；pluginUpdates 里也可能有只改插件字段、
       // 不在 feedIds 里的订阅：按订阅 id 合并成唯一任务列表。
       const standardIds = new Set(payload.feedIds);
       const taskIds = [
-        ...new Set([...payload.feedIds, ...(payload.pluginUpdates ?? []).map((u) => u.id)]),
+        ...new Set([
+          ...payload.feedIds,
+          ...(payload.pluginUpdates ?? []).map((u) => u.id),
+          ...(payload.badgeUpdates ?? []).map((u) => u.id),
+        ]),
       ];
       let succeeded = 0;
       const runFeed = async (id: string) => {
@@ -169,7 +185,7 @@ export function useUpdateFeedsOverrides() {
               autoTranslate: payload.autoTranslate,
               autoSummary: payload.autoSummary,
               qualityAutoScore: payload.qualityAutoScore,
-              readerMode: payload.readerMode,
+              articleMode: payload.articleMode,
               isR18: payload.isR18,
             });
           } catch {
@@ -197,6 +213,14 @@ export function useUpdateFeedsOverrides() {
             failed = true;
           }
         }
+        const badgeUpdate = badgeUpdateById.get(id);
+        if (badgeUpdate) {
+          try {
+            await updateFeedIconBadgeOverrides(id, badgeUpdate.overrides);
+          } catch {
+            failed = true;
+          }
+        }
         if (!failed) succeeded += 1;
       };
       await runWithConcurrency(taskIds, 4, runFeed);
@@ -214,6 +238,23 @@ export function useUpdateFeedsOverrides() {
   });
 }
 
+/** 编辑订阅：即时保存订阅级图标角标覆盖（null = 跟随全局） */
+export function useUpdateFeedIconBadgeOverrides() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: {
+      id: string;
+      overrides: FeedIconBadgeOverrides | null;
+    }) => updateFeedIconBadgeOverrides(payload.id, payload.overrides),
+    onSuccess: (feed) => {
+      queryClient.setQueryData<Feed[]>(["feeds"], (old) =>
+        old?.map((item) => (item.id === feed.id ? { ...item, ...feed } : item)),
+      );
+      queryClient.invalidateQueries({ queryKey: ["feeds"] });
+    },
+  });
+}
+
 export function useUpdateFeedAI() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -222,14 +263,14 @@ export function useUpdateFeedAI() {
       autoTranslate?: boolean | null;
       autoSummary?: boolean | null;
       qualityAutoScore?: boolean | null;
-      readerMode?: boolean | null;
+      articleMode?: FeedArticleMode | null;
       isR18?: boolean | null;
     }) =>
       updateFeedAI(payload.id, {
         autoTranslate: payload.autoTranslate,
         autoSummary: payload.autoSummary,
         qualityAutoScore: payload.qualityAutoScore,
-        readerMode: payload.readerMode,
+        articleMode: payload.articleMode,
         isR18: payload.isR18,
       }),
     onSuccess: () => {

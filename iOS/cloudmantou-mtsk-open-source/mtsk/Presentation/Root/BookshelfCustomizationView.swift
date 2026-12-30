@@ -107,7 +107,7 @@ private struct ShelfLayoutEditorView: View {
                 .appCanvasBackgroundCompat(ShelfCustomizationTheme.canvas)
             }
         }
-        .tint(ShelfCustomizationTheme.accent)
+        .appThemeTint()
         .navigationTitle("书架自定义")
         .navigationBarTitleDisplayMode(.inline)
         .immersiveNavigationBarCompat()

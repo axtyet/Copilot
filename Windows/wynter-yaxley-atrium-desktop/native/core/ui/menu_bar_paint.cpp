@@ -36,7 +36,7 @@ bool SameTraySlotBinding(const TrayIcon* a, const TrayIcon* b)
 
 std::wstring Degrees(float t) { return std::to_wstring(int(std::lround(t))) + L"°"; }
 
-std::wstring Percent(const SystemStatus& s) { return s.batteryPercent < 0 ? std::wstring() : std::to_wstring(s.batteryPercent) + L"%"; }
+std::wstring Percent(const MenuBarStatus& s) { return s.batteryPercent < 0 ? std::wstring() : std::to_wstring(s.batteryPercent) + L"%"; }
 
 std::wstring FormatNetRate(double bps)
 {
@@ -426,8 +426,12 @@ void MenuBar::LayoutStatusEntries(float& r)
         PlaceEntry(r, L"#control", kControlInk);
     if (Shows(L"spotlight"))
         PlaceEntry(r, L"#spotlight", InkWidth(Icon::Search));
-    if (Shows(L"network"))
-        PlaceEntry(r, L"#network", status_.airplane ? InkWidth(Icon::Plane) : status_.connected && !status_.wifi ? InkWidth(Icon::Ethernet) : kFanInk);
+    if (Shows(L"network")) {
+        const float width = status_.network == MenuBarStatus::Network::Airplane ? InkWidth(Icon::Plane) :
+                            status_.network == MenuBarStatus::Network::Ethernet ? InkWidth(Icon::Ethernet) :
+                                                                                  kFanInk;
+        PlaceEntry(r, L"#network", width);
+    }
     if (status_.battery && Shows(L"battery")) { // the charge, then the symbol
         const float level = TextWidth(Percent(status_), false);
         PlaceEntry(r, L"#battery", (level > 0 ? level + kPairGap : 0) + design::kIconWideWidth, level);
@@ -1052,12 +1056,12 @@ void MenuBar::PaintEntry(Canvas& c, const Item& it, D2D1_COLOR_F ink)
         PaintWeatherSymbol(c, weather_.code, weather_.day, left + kWeatherInk / 2, kMid, kWeatherInk, ink);
         text(Degrees(weather_.temp), left + kWeatherInk + kPairGap, it.text, ink);
     } else if (it.key == L"#network") {
-        if (status_.airplane)
+        if (status_.network == MenuBarStatus::Network::Airplane)
             PaintIcon(c, Icon::Plane, cx, ink);
-        else if (status_.connected && !status_.wifi)
+        else if (status_.network == MenuBarStatus::Network::Ethernet)
             PaintIcon(c, Icon::Ethernet, cx, ink);
         else // the fan is as tall as its radius: the landscape keyline's height
-            c.WifiFan(cx, kMid - 0.01425f * design::kIconSmShort, design::kIconSmShort, status_.connected ? WifiSteps(status_.signal) : 0, ink);
+            c.WifiFan(cx, kMid - 0.01425f * design::kIconSmShort, design::kIconSmShort, status_.wifiSteps, ink);
     } else if (it.key == L"#battery") {
         // As macOS with its percentage shown: "68%", then the symbol filling the wide keyline.
         const float h = design::kIconWideHeight;
@@ -1166,15 +1170,35 @@ void MenuBar::UpdateHoverTip()
     ShowHoverTip();
 }
 
+MenuBarStatus MenuBarStatus::From(const SystemStatus& status)
+{
+    MenuBarStatus result;
+    if (status.airplane)
+        result.network = Network::Airplane;
+    else if (status.connected && !status.wifi)
+        result.network = Network::Ethernet;
+    else if (status.connected)
+        result.wifiSteps = WifiSteps(status.signal);
+    if (status.battery) {
+        result.battery = true;
+        result.batteryPercent = status.batteryPercent;
+        result.charging = status.charging;
+    }
+    return result;
+}
+
 void MenuBar::SetStatus(const SystemStatus& status)
 {
-    if (status == status_)
+    const auto next = MenuBarStatus::From(status);
+    if (next == status_)
         return;
-    status_ = status;
-    if (on_) {
+    const bool layout = next.network != status_.network || next.battery != status_.battery || next.batteryPercent != status_.batteryPercent;
+    status_ = next;
+    if (!on_)
+        return;
+    if (layout)
         Layout();
-        surface_.Invalidate();
-    }
+    surface_.Invalidate();
 }
 
 void MenuBar::SetIme(const std::wstring& glyph)

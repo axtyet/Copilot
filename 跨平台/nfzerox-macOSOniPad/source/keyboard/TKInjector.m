@@ -1,5 +1,86 @@
 #import "TKInjector.h"
+#import <dlfcn.h>
+#import <mach/mach_time.h>
 #import <unistd.h>
+
+typedef uint32_t (*fn_SLSMainConnectionID)(void);
+typedef int (*fn_SLSKeyEventUpdateCharacterTranslation)(CGEventRef);
+typedef CFTypeRef (*fn_IOHIDEventSystemClientCreate)(CFAllocatorRef);
+typedef CFTypeRef (*fn_IOHIDEventCreateKeyboardEvent)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, Boolean, uint32_t);
+typedef void (*fn_IOHIDEventSystemClientDispatchEvent)(CFTypeRef, CFTypeRef);
+
+static fn_SLSMainConnectionID pInjSLSMainConnectionID;
+static fn_SLSKeyEventUpdateCharacterTranslation pInjSLSKeyEventUpdateCharTrans;
+static fn_IOHIDEventSystemClientCreate pIOHIDEventSystemClientCreate;
+static fn_IOHIDEventCreateKeyboardEvent pIOHIDEventCreateKeyboardEvent;
+static fn_IOHIDEventSystemClientDispatchEvent pIOHIDEventSystemClientDispatchEvent;
+
+static void init_injector_private_symbols(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *sl = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+        if (sl) {
+            pInjSLSMainConnectionID        = (fn_SLSMainConnectionID)dlsym(sl, "SLSMainConnectionID");
+            pInjSLSKeyEventUpdateCharTrans = (fn_SLSKeyEventUpdateCharacterTranslation)dlsym(sl, "SLSKeyEventUpdateCharacterTranslation");
+        }
+        void *iok = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+        if (iok) {
+            pIOHIDEventSystemClientCreate        = (fn_IOHIDEventSystemClientCreate)dlsym(iok, "IOHIDEventSystemClientCreate");
+            pIOHIDEventCreateKeyboardEvent       = (fn_IOHIDEventCreateKeyboardEvent)dlsym(iok, "IOHIDEventCreateKeyboardEvent");
+            pIOHIDEventSystemClientDispatchEvent = (fn_IOHIDEventSystemClientDispatchEvent)dlsym(iok, "IOHIDEventSystemClientDispatchEvent");
+        }
+    });
+}
+
+static CFTypeRef sharedHIDEventClient(void) {
+    static CFTypeRef s_client = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        init_injector_private_symbols();
+        if (pIOHIDEventSystemClientCreate) {
+            s_client = pIOHIDEventSystemClientCreate(kCFAllocatorDefault);
+        }
+    });
+    return s_client;
+}
+
+// Map macOS ANSI virtual keycode -> USB HID Usage Page 0x07 usage ID (for fallback IOHIDEvent dispatch
+// ONLY if WindowServer CG connection is unavailable, preventing any double-typing when CGEventPost works).
+static uint32_t macKeyCodeToUSBHIDUsage(CGKeyCode vk) {
+    static const uint8_t map[128] = {
+        [0]=0x04,  [1]=0x16,  [2]=0x07,  [3]=0x09,  [4]=0x0B,  [5]=0x0A,  [6]=0x1D,  [7]=0x1B,
+        [8]=0x06,  [9]=0x19,  [11]=0x05, [12]=0x14, [13]=0x1A, [14]=0x08, [15]=0x15, [16]=0x1C,
+        [17]=0x17, [18]=0x1E, [19]=0x1F, [20]=0x20, [21]=0x21, [22]=0x23, [23]=0x22, [24]=0x2E,
+        [25]=0x26, [26]=0x24, [27]=0x2D, [28]=0x25, [29]=0x27, [30]=0x30, [31]=0x12, [32]=0x18,
+        [33]=0x2F, [34]=0x0C, [35]=0x13, [36]=0x28, [37]=0x0F, [38]=0x0D, [39]=0x34, [40]=0x0E,
+        [41]=0x33, [42]=0x31, [43]=0x36, [44]=0x38, [45]=0x11, [46]=0x10, [47]=0x37, [48]=0x2B,
+        [49]=0x2C, [50]=0x35, [51]=0x2A, [53]=0x29, [55]=0xE3, [56]=0xE1, [58]=0xE2, [59]=0xE0,
+        [123]=0x50,[124]=0x4F,[125]=0x51,[126]=0x52,
+    };
+    return (vk < 128) ? map[vk] : 0;
+}
+
+static BOOL shouldUseFallbackIOHIDDispatch(void) {
+    init_injector_private_symbols();
+    if (pInjSLSMainConnectionID && pInjSLSMainConnectionID() == 0) {
+        return YES;
+    }
+    return NO;
+}
+
+static void dispatchFallbackIOHIDKey(CGKeyCode keyCode, Boolean down) {
+    CFTypeRef client = sharedHIDEventClient();
+    uint32_t usage = macKeyCodeToUSBHIDUsage(keyCode);
+    if (!client || !usage || !pIOHIDEventCreateKeyboardEvent || !pIOHIDEventSystemClientDispatchEvent) {
+        return;
+    }
+    CFTypeRef ev = pIOHIDEventCreateKeyboardEvent(kCFAllocatorDefault, mach_absolute_time(),
+                                                  0x07 /* kHIDPage_KeyboardOrKeypad */, usage, down, 0);
+    if (ev) {
+        pIOHIDEventSystemClientDispatchEvent(client, ev);
+        CFRelease(ev);
+    }
+}
 
 enum {
     kTKKeyA = 0,
@@ -42,6 +123,15 @@ static CGEventFlags withDeviceModifierBits(CGEventFlags flags) {
 }
 
 static void postFlagsChanged(CGKeyCode modKeyCode, CGEventFlags newModFlags) {
+    if (shouldUseFallbackIOHIDDispatch()) {
+        Boolean isDown = false;
+        if (modKeyCode == kTKKeyControl) isDown = (newModFlags & kCGEventFlagMaskControl) != 0;
+        else if (modKeyCode == kTKKeyOption) isDown = (newModFlags & kCGEventFlagMaskAlternate) != 0;
+        else if (modKeyCode == kTKKeyShift) isDown = (newModFlags & kCGEventFlagMaskShift) != 0;
+        else if (modKeyCode == kTKKeyCommand) isDown = (newModFlags & kCGEventFlagMaskCommand) != 0;
+        dispatchFallbackIOHIDKey(modKeyCode, isDown);
+        return;
+    }
     CGEventRef ev = CGEventCreateKeyboardEvent(sharedEventSource(), modKeyCode, false);
     if (!ev) return;
     CGEventSetType(ev, kCGEventFlagsChanged);
@@ -115,6 +205,7 @@ static BOOL asciiToVirtualKey(unichar ch, CGKeyCode *outCode, BOOL *outShift) {
 }
 
 static void postKeyPair(CGKeyCode keyCode, CGEventFlags flags) {
+    init_injector_private_symbols();
     CGEventFlags targetMods = (flags & kTKTrackedModMask) | g_heldModifiers;
     BOOL needTempTransition = (targetMods != g_heldModifiers);
 
@@ -123,21 +214,34 @@ static void postKeyPair(CGKeyCode keyCode, CGEventFlags flags) {
         usleep(4000);
     }
 
-    CGEventFlags eventFlags = withDeviceModifierBits(targetMods);
-    CGEventSourceRef src = sharedEventSource();
-    CGEventRef down = CGEventCreateKeyboardEvent(src, keyCode, true);
-    CGEventRef up   = CGEventCreateKeyboardEvent(src, keyCode, false);
-    if (down && up) {
-        CGEventSetIntegerValueField(down, kCGEventSourceUserData, kTKInjectedEventMagic);
-        CGEventSetIntegerValueField(up, kCGEventSourceUserData, kTKInjectedEventMagic);
-        CGEventSetFlags(down, eventFlags);
-        CGEventSetFlags(up, eventFlags);
-        CGEventPost(kCGHIDEventTap, down);
+    if (shouldUseFallbackIOHIDDispatch()) {
+        dispatchFallbackIOHIDKey(keyCode, true);
         usleep(3000);
-        CGEventPost(kCGHIDEventTap, up);
+        dispatchFallbackIOHIDKey(keyCode, false);
+    } else {
+        CGEventFlags eventFlags = withDeviceModifierBits(targetMods);
+        CGEventSourceRef src = sharedEventSource();
+        CGEventRef down = CGEventCreateKeyboardEvent(src, keyCode, true);
+        CGEventRef up   = CGEventCreateKeyboardEvent(src, keyCode, false);
+        if (down && up) {
+            CGEventSetIntegerValueField(down, kCGEventSourceUserData, kTKInjectedEventMagic);
+            CGEventSetIntegerValueField(up, kCGEventSourceUserData, kTKInjectedEventMagic);
+            CGEventSetFlags(down, eventFlags);
+            CGEventSetFlags(up, eventFlags);
+            // Re-translate SLSEventRecord character payload with exact Shift/modifier flags
+            // (matching Apple's Assistive Control.app so loginwindow SecureEventInput receives
+            // shifted uppercase & symbol password characters reliably).
+            if (pInjSLSKeyEventUpdateCharTrans) {
+                pInjSLSKeyEventUpdateCharTrans(down);
+                pInjSLSKeyEventUpdateCharTrans(up);
+            }
+            CGEventPost(kCGHIDEventTap, down);
+            usleep(3000);
+            CGEventPost(kCGHIDEventTap, up);
+        }
+        if (down) CFRelease(down);
+        if (up) CFRelease(up);
     }
-    if (down) CFRelease(down);
-    if (up) CFRelease(up);
 
     if (needTempTransition) {
         // Give WindowServer / Dock / loginwindow a brief window to observe held flags

@@ -172,7 +172,7 @@ extension SQLiteCacheRepository {
 
     /// Split using known source and chapter boundaries, not every "::": both
     /// aliases and URLs can contain that delimiter. Never infer scope for a legacy unscoped ID.
-    private static func legacyBookURL(cacheID: String, sourceID: String, chapterURL: String) -> String? {
+    static func legacyBookURL(cacheID: String, sourceID: String, chapterURL: String) -> String? {
         guard cacheID != ChapterCacheEntry.id(sourceID: sourceID, chapterURL: chapterURL),
               cacheID != "\(sourceID)::\(chapterURL)" else { return nil }
         let prefix = "\(sourceID)::"
@@ -205,7 +205,7 @@ extension SQLiteCacheRepository {
         let candidateIDs = normalizedID == legacyID ? [normalizedID] : [normalizedID, legacyID]
         let placeholders = Array(repeating: "?", count: candidateIDs.count).joined(separator: ",")
         let previousRows = try await database.query(
-            "SELECT file_path FROM chapter_cache WHERE id IN (\(placeholders));",
+            "SELECT file_path, fingerprint, download_origin FROM chapter_cache WHERE id IN (\(placeholders));",
             bindings: candidateIDs.map(SQLiteValue.text)
         )
         // 旧行可能还是绝对路径：按同一种形式比较，否则会把刚写入的同一文件当旧文件删掉。
@@ -213,8 +213,16 @@ extension SQLiteCacheRepository {
             previousRows.map { fileStore.canonicalKey($0.string("file_path")) }.filter { !$0.isEmpty }
         )
         let fileRecord = try fileStore.write(entry)
+        // 同一份正文重新落库时保留显式离线标记（SQL 子查询在 REPLACE 前是否还看得到旧行并无保证）。
+        let keepOffline = previousRows.contains {
+            $0.string("fingerprint") == fileRecord.fingerprint
+                && $0.integer("download_origin") == DownloadProvenance.offline.rawValue
+        }
         let now = Date().timeIntervalSince1970
-        let statements = makeSaveStatements(for: entry, fileRecord: fileRecord, now: now)
+        let statements = makeSaveStatements(
+            for: entry, fileRecord: fileRecord, now: now,
+            provenance: keepOffline ? .offline : .temporary
+        )
         do {
             try await database.executeTransaction(statements)
         } catch {
@@ -231,7 +239,8 @@ extension SQLiteCacheRepository {
     private func makeSaveStatements(
         for entry: ChapterCacheEntry,
         fileRecord: ChapterContentFileRecord,
-        now: TimeInterval
+        now: TimeInterval,
+        provenance: DownloadProvenance
     ) -> [SQLiteStatement] {
         let normalizedID = entry.id
         let legacyID = "\(entry.sourceID)::\(entry.chapterURL)"
@@ -240,8 +249,8 @@ extension SQLiteCacheRepository {
                 """
                 INSERT OR REPLACE INTO chapter_cache (
                     id, source_id, chapter_url, title, raw_content, clean_content, fetched_at,
-                    file_path, fingerprint, byte_count, last_access_at, schema_version, book_url
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    file_path, fingerprint, byte_count, last_access_at, schema_version, book_url, download_origin
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 bindings: [
                     .text(normalizedID),
@@ -256,7 +265,8 @@ extension SQLiteCacheRepository {
                     .integer(Int64(fileRecord.byteCount)),
                     .double(now),
                     .integer(2),
-                    entry.bookURL.map(SQLiteValue.text) ?? .null
+                    entry.bookURL.map(SQLiteValue.text) ?? .null,
+                    .integer(provenance.rawValue)
                 ]
             )
         ]
@@ -408,8 +418,12 @@ extension SQLiteCacheRepository {
     }
 
     func removeLocked(ids: [String]) async throws {
+        _ = try await removeLocked(ids: ids, reportFileErrors: false)
+    }
+
+    func removeLocked(ids: [String], reportFileErrors: Bool) async throws -> Int {
         let uniqueIDs = Array(Set(ids.filter { !$0.isEmpty }))
-        guard !uniqueIDs.isEmpty else { return }
+        guard !uniqueIDs.isEmpty else { return 0 }
 
         // SQLite 绑定参数上限 999，分块取 500 并在单事务内批量删除。
         let chunkSize = 500
@@ -438,7 +452,13 @@ extension SQLiteCacheRepository {
         try await database.executeTransaction(statements)
 
         if existingRowCount > 0 { notifyChapterContentChange() }
-        try await removeUnreferencedPayloadsLocked(filePaths)
+        do {
+            try await removeUnreferencedPayloadsLocked(filePaths)
+            return 0
+        } catch {
+            if !reportFileErrors { throw error }
+            return 1
+        }
     }
 
     /// Called under the shared cache gate, after the SQL mutation. Payloads are

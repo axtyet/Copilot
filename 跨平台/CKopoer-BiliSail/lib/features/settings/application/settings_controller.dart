@@ -223,8 +223,21 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(closeTabOnDoubleClick: value));
   Future<void> setNavigationBarMode(NavigationBarMode value) =>
       update((current) => current.copyWith(navigationBarMode: value));
-  Future<void> setShowFeaturedNavigation(bool value) =>
-      update((current) => current.copyWith(showFeaturedNavigation: value));
+  Future<void> setHomeTabs(HomeTabChanges changes) => update((current) {
+    final hidden = current.hiddenHomeTabs.toSet();
+    for (final MapEntry(key: tab, value: visible)
+        in changes.visibility.entries) {
+      if (visible) {
+        hidden.remove(tab);
+      } else {
+        hidden.add(tab);
+      }
+    }
+    return current.copyWith(
+      hiddenHomeTabs: hidden,
+      homeTabOrder: current.homeTabOrder.updated(changes.orders),
+    );
+  });
   Future<void> setShowSidebarInPlaybackTabs(bool value) =>
       update((current) => current.copyWith(showSidebarInPlaybackTabs: value));
   Future<void> setFullTextTooltips(bool value) =>
@@ -431,6 +444,9 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
   );
   Future<void> setAndroidVideoOutput(AndroidVideoOutputPreference value) =>
       update((current) => current.copyWith(androidVideoOutput: value));
+
+  Future<void> setNativeVideoLayer(bool value) =>
+      update((current) => current.copyWith(nativeVideoLayer: value));
   Future<void> setDefaultPlaybackRate(double value) =>
       update((current) => current.copyWith(defaultPlaybackRate: value));
   Future<void> setPlaybackRates(List<double> values) => update(

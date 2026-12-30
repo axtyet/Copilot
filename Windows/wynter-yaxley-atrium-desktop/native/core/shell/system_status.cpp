@@ -204,7 +204,7 @@ void ReadNlm(bool needGlobalNet, bool& online, bool& connected, std::wstring& gl
     }
 }
 
-void QueryNetwork(SystemStatus& s)
+void QueryNetwork(SystemStatus& s, WifiConnectionReader& reader)
 {
     std::vector<GUID> guids;
     PMIB_IF_TABLE2 ifTable = nullptr;
@@ -220,8 +220,7 @@ void QueryNetwork(SystemStatus& s)
     } else if (err != NO_ERROR) {
         Log(L"status: GetIfTable2 failed (%lu)", err);
     }
-    const auto wifi = QueryConnectedWifi();
-    const auto metrics = DefaultRouteMetrics();
+    const auto wifi = reader.Read();
     for (const WifiConnection& w : wifi) {
         bool matched = false;
         for (size_t i = 0; i < s.links.size(); ++i) {
@@ -245,6 +244,8 @@ void QueryNetwork(SystemStatus& s)
         DeriveNetworkStatus(s, online, connected, globalNet, QueryWifi());
         return;
     }
+    // Metrics only break ties between competing links.
+    const auto metrics = s.links.size() > 1 ? DefaultRouteMetrics() : std::unordered_map<uint64_t, uint64_t>{};
     std::vector<LinkRouteInfo> routes;
     for (size_t i = 0; i < s.links.size(); ++i) {
         NetworkLink& l = s.links[i];
@@ -305,10 +306,8 @@ void SystemStatusReader::UnwatchVolume()
     watchedEndpointId_.clear();
 }
 
-void SystemStatusReader::WatchVolume()
+void SystemStatusReader::WatchVolume(winrt::com_ptr<IAudioEndpointVolume> volume, std::wstring endpointId)
 {
-    std::wstring endpointId;
-    winrt::com_ptr<IAudioEndpointVolume> volume = DefaultVolume(nullptr, &endpointId);
     if (!volume || endpointId.empty()) {
         UnwatchVolume();
         return;
@@ -345,31 +344,17 @@ SystemStatusReader::~SystemStatusReader()
     CloseHandle(quit_);
 }
 
-void SystemStatusReader::Refresh() { SetEvent(wake_); }
-
-void SystemStatusReader::Run()
+void SystemStatusReader::Refresh()
 {
-    SetThreadDescription(GetCurrentThread(), L"Atrium system status");
-    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (FAILED(com) && com != RPC_E_CHANGED_MODE) {
-        Log(L"status: CoInitializeEx failed (0x%08X)", unsigned(com));
-        return;
-    }
-    HANDLE events[] = {quit_, wake_};
-    while (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
-        auto status = std::make_unique<SystemStatus>(QuerySystemStatus());
-        WatchVolume();
-        if (WaitForSingleObject(quit_, 0) == WAIT_OBJECT_0)
-            break;
-        PostOwned(notify_, readyMessage_, 0, std::move(status));
-    }
-    UnwatchVolume();
-    callback_ = nullptr;
-    if (SUCCEEDED(com))
-        CoUninitialize();
+    refreshAll_.store(true);
+    SetEvent(wake_);
 }
 
-SystemStatus QuerySystemStatus()
+void SystemStatusReader::RefreshVolume() { SetEvent(wake_); }
+
+namespace {
+
+SystemStatus ReadBaseStatus(WifiConnectionReader& reader)
 {
     SystemStatus s;
     SYSTEM_POWER_STATUS ps{};
@@ -383,10 +368,47 @@ SystemStatus QuerySystemStatus()
         Log(L"status: GetSystemPowerStatus failed (%lu)", GetLastError());
     }
     s.airplane = ReadAirplaneModeFast();
-    QueryNetwork(s);
+    QueryNetwork(s, reader);
+    return s;
+}
+
+} // namespace
+
+void SystemStatusReader::Run()
+{
+    SetThreadDescription(GetCurrentThread(), L"Atrium system status");
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(com) && com != RPC_E_CHANGED_MODE) {
+        Log(L"status: CoInitializeEx failed (0x%08X)", unsigned(com));
+        return;
+    }
+    HANDLE events[] = {quit_, wake_};
+    WifiConnectionReader reader;
+    SystemStatus base;
+    while (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+        // A volume callback need not poll WLAN and the route tables. The first
+        // wake and any coalesced full request always refresh the whole snapshot.
+        if (refreshAll_.exchange(false))
+            base = ReadBaseStatus(reader);
+        auto status = std::make_unique<SystemStatus>(base);
+        ReadVolume(*status);
+        if (WaitForSingleObject(quit_, 0) == WAIT_OBJECT_0)
+            break;
+        PostOwned(notify_, readyMessage_, 0, std::move(status));
+    }
+    UnwatchVolume();
+    callback_ = nullptr;
+    if (SUCCEEDED(com))
+        CoUninitialize();
+}
+
+void SystemStatusReader::ReadVolume(SystemStatus& s)
+{
     // Read interactive volume last: a slower network query must not
     // deliver a volume value captured before the user's latest input.
-    if (auto v = DefaultVolume(&s.audioDevice)) {
+    std::wstring endpointId;
+    auto v = DefaultVolume(&s.audioDevice, &endpointId);
+    if (v) {
         float level = 0;
         BOOL mute = FALSE;
         const HRESULT levelHr = v->GetMasterVolumeLevelScalar(&level);
@@ -401,7 +423,7 @@ SystemStatus QuerySystemStatus()
             s.muted = SUCCEEDED(muteHr) && mute != FALSE;
         }
     }
-    return s;
+    WatchVolume(std::move(v), std::move(endpointId));
 }
 
 int AdjustVolume(int delta)

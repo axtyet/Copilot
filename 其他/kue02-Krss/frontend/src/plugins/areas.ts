@@ -80,6 +80,16 @@ export interface ModalSpec {
   footer?: ComponentNode[];
 }
 
+/** 页面模态框规格（动作返回 `kind: "pageModal"` 的 payload）。 */
+export interface PageModalSpec {
+  title: string;
+  /** 插件 ui 目录下的相对页面路径（禁止绝对路径 / 穿越 / 协议） */
+  page: string;
+  size?: ModalSize;
+  /** 通用上下文对象，宿主原样经 host:init.context 注入页面 */
+  context?: Record<string, unknown>;
+}
+
 /** 数据源行怎么画（area.go 的 `ItemSpec`，目前只有 `list-item`）。 */
 export interface ItemSpec {
   component: string;
@@ -386,6 +396,34 @@ export function parseModalSpec(
   if (container) spec.container = container;
   const footer = parseNodes(record.footer);
   if (footer.length > 0) spec.footer = footer;
+  return spec;
+}
+
+/**
+ * 页面相对路径校验（与后端 `safePanelPage` 同口径，宁可更严）：
+ * 必须相对路径、不许协议/反斜杠/编码穿越、不许 `..` / `.` 段与查询锚点。
+ */
+export function isSafePluginPage(page: string): boolean {
+  const p = page.trim();
+  if (!p) return false;
+  if (p.startsWith("/") || p.startsWith("\\") || p.startsWith("~")) return false;
+  if (p.includes("\\") || p.includes("://") || p.includes("?") || p.includes("#")) return false;
+  const lower = p.toLowerCase();
+  if (lower.includes("%2e") || lower.includes("%2f") || lower.includes("%5c")) return false;
+  return p.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+
+/** 读一个 `PageModalSpec`：`{title, page, size?, context?}`；形状不对回 null。 */
+export function parsePageModalSpec(raw: unknown): PageModalSpec | null {
+  const record = asRecord(raw);
+  if (!record) return null;
+  const page = asString(record.page);
+  if (!page || !isSafePluginPage(page)) return null;
+  const spec: PageModalSpec = { title: asString(record.title) ?? "", page: page.trim() };
+  const size = asString(record.size);
+  if (size === "sm" || size === "md" || size === "lg") spec.size = size;
+  const context = asRecord(record.context);
+  if (context) spec.context = context;
   return spec;
 }
 

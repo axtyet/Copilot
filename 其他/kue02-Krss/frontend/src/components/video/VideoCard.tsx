@@ -2,13 +2,12 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Play } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { apiUrl } from "@/lib/server-url";
 import { useAuthedImageUrl } from "@/lib/use-authed-image";
 import { getProxiedImageUrl, toAbsoluteUrl } from "@/lib/image-proxy";
 import { formatRelativeTime } from "@/lib/date-utils";
 import { isDirectVideoUrl } from "@/lib/video-embed";
-import { FeedIcon } from "@/components/ui/feed-icon";
 import { VideoIcon } from "@/components/ui/icons";
+import { FeedIconBadges } from "@/components/feed/FeedIconBadges";
 import {
   ContextMenu,
   ContextMenuTrigger,
@@ -16,6 +15,7 @@ import {
 import { useFeedMenuActions } from "@/hooks/useFeedMenuActions";
 import { EntryContextMenuContent } from "@/components/entry-list/EntryListItem";
 import { useEntrySourceJump } from "@/components/entry-list/entry-source-jump";
+import { useFeedBadgeViewInStack } from "@/hooks/useFeedBadgeViewInStack";
 import { useIsR18 } from "@/hooks/useIsR18";
 import { R18Blur } from "@/components/r18/R18Blur";
 import { useMobileLongPress } from "@/hooks/useMobileLongPress";
@@ -169,11 +169,15 @@ export const VideoCard = memo(function VideoCard({
     setPreviewing(false);
   }, []);
 
-  const [iconError, setIconError] = useState(false);
   const [thumbError, setThumbError] = useState(false);
-  const iconPath = feed?.iconPath;
-  const showIcon = Boolean(iconPath) && !iconError;
   const { sourceProps } = useEntrySourceJump(feed, onSelectFeedFromEntry);
+  const avatarJump =
+    feed && onSelectFeedFromEntry ? () => onSelectFeedFromEntry(feed.id) : undefined;
+  const viewBadgeInEntryStack = useFeedBadgeViewInStack(
+    feed?.iconBadgeOverrides,
+    "entry",
+    showContentTypeBadge && Boolean(feed),
+  );
 
   const publishedAt = entry.publishedAt
     ? formatRelativeTime(entry.publishedAt, t)
@@ -424,20 +428,16 @@ export const VideoCard = memo(function VideoCard({
                   entry.read && "mr-0 w-0",
                 )}
               />
-              {showIcon ? (
-                <img
-                  src={apiUrl(`/icons/${iconPath}`)}
-                  alt=""
-                  {...sourceProps}
-                  className={cn(
-                    "mr-1.5 size-4 shrink-0 rounded-[var(--ui-icon-radius,4px)] object-contain",
-                    sourceProps?.className,
-                  )}
-                  onError={() => setIconError(true)}
-                />
-              ) : (
-                <FeedIcon className="mr-1.5 size-4 shrink-0 text-muted-foreground/50" />
-              )}
+              <FeedIconBadges
+                feed={feed}
+                placement="entry"
+                size={16}
+                contentType={feed?.type ?? "video"}
+                showViewBadge={showContentTypeBadge}
+                avatarTitle={sourceProps?.title}
+                onAvatarClick={avatarJump}
+                className={cn("mr-1.5 shrink-0", sourceProps?.className)}
+              />
               {/* 源名缩短时不抢占整行：紧跟图标/作者，时间紧随其后贴在一起；
                   反馈按钮 shrink-0 排在时间之后。不要改回 flex-1，否则时间会被顶到行尾。 */}
               <span
@@ -469,7 +469,7 @@ export const VideoCard = memo(function VideoCard({
                   !isList && "px-2.5 pb-2",
                 )}
               >
-                {showContentTypeBadge && (
+                {showContentTypeBadge && !viewBadgeInEntryStack && (
                   <ContentTypeBadge type={feed?.type ?? "video"} />
                 )}
                 <EntryReasonChips reasons={entry.reasons} />

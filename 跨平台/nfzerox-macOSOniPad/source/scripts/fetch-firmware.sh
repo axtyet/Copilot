@@ -33,8 +33,10 @@ iboot_tags = sorted({b.iboot_tag for b in siblings})
 dt_tags = sorted({b.dt_tag for b in siblings})
 
 paired_fam = fam.get("kernel_from_family", "")
-paired_build = paired_ver = paired_url = paired_fw_subdir = paired_dec_subdir = ""
+paired_build = paired_ver = paired_url = paired_fw_subdir = paired_dec_subdir = kernel_fw = ""
 if paired_fam:
+    # Coprocessor firmware that belongs to the kernelcache (see resolve_paths in patcher/boards.py)
+    kernel_fw = " ".join(f for f in (spec.gfx_fw, spec.sio_fw, spec.ave_fw, spec.ane_fw) if f)
     p_cfg = profile["families"][paired_fam]
     paired_build = p_cfg["build"]
     paired_ver = p_cfg["version"]
@@ -59,10 +61,22 @@ for k, v in [
     ("PAIRED_URL", paired_url),
     ("PAIRED_FW_SUBDIR", paired_fw_subdir),
     ("PAIRED_DEC_SUBDIR", paired_dec_subdir),
+    ("KERNEL_FW", kernel_fw),
+    ("BOARD_ID", spec.board),
 ]:
     print(f"{k}={shlex.quote(v)}")
 PY
 )"
+
+if [ -n "$PAIRED_FAM" ]; then
+    # Single files out of the remote iPadOS file system need `ipsw extract --ranged` (v3.1.750, November 2026)
+    IPSW_HELP="$("$IPSW" extract --help 2>&1 || true)"
+    if [[ "$IPSW_HELP" != *"--ranged"* ]]; then
+        echo "Error: $IPSW is too old for ${BOARD_ID}: it lacks 'extract --ranged' (needs v3.1.750 or newer)." >&2
+        echo "       Update it with: brew upgrade blacktop/tap/ipsw" >&2
+        exit 1
+    fi
+fi
 
 mkdir -p "$FW/$FW_SUBDIR" "$FW/mac_${MB}" "$FW/dec/$DEC_SUBDIR" "$FW/dec/mac_${MB}"
 
@@ -116,20 +130,58 @@ for dt in $DT_TAGS; do
         "$IPSW" img4 im4p extract "$IPAD_DIR/Firmware/all_flash/DeviceTree.${dt}.im4p" -o "$DEC_IPAD/DeviceTree.${dt}.bin"
 done
 
-# If this family pairs its kernelcache from another family (e.g. A12X -> A12Z), ensure that kernelcache is ready too
+# A family that boots the kernelcache of another one (A12X -> A12Z) also needs the coprocessor firmware
+# matching that kernelcache and the trustcaches of that release, because the binaries that
+# stage-rootfs.sh transplants come from there.
 if [ -n "$PAIRED_FAM" ]; then
     mkdir -p "$FW/$PAIRED_FW_SUBDIR" "$FW/dec/$PAIRED_DEC_SUBDIR"
-    if ! ls "$FW/dec/$PAIRED_DEC_SUBDIR"/kernelcache.release.*.decompressed >/dev/null 2>&1; then
-        echo "[*] Fetching paired ${PAIRED_FAM} (${PAIRED_VER} ${PAIRED_BUILD}) kernelcache for ${BOARD}..."
-        "$IPSW" extract --remote --pattern "^(BuildManifest\\.plist|kernelcache\\.release\\.[^/]+)\$" \
-            -o "$FW/$PAIRED_FW_SUBDIR" "$PAIRED_URL"
+    paired_ready() {
+        local f
         P_DIR="$(find "$FW/$PAIRED_FW_SUBDIR" -maxdepth 1 -mindepth 1 -type d -name "${PAIRED_BUILD}__*" ! -name '._*' | head -n 1)"
-        if [ -n "$P_DIR" ]; then
-            for kc in "$P_DIR"/kernelcache.release.*; do
-                [ -f "$kc" ] || continue
-                "$IPSW" kernel dec "$kc" -o "$FW/dec/$PAIRED_DEC_SUBDIR"
-            done
+        [ -n "$P_DIR" ] || return 1
+        ls "$P_DIR"/kernelcache.release.* "$P_DIR"/Firmware/*.trustcache >/dev/null 2>&1 || return 1
+        for f in $KERNEL_FW; do
+            [ -s "$P_DIR/$f" ] || return 1
+        done
+    }
+    if ! paired_ready; then
+        if [ -f "${IPAD_IPSW:-}" ] && [[ "$(basename "$IPAD_IPSW")" == *"_${PAIRED_BUILD}_"* ]]; then
+            echo "[*] Extracting paired iPadOS ${PAIRED_VER} (${PAIRED_BUILD}, ${PAIRED_FAM}) firmware for ${BOARD_ID} from local IPSW..."
+            "$IPSW" extract --pattern "$IPAD_PAT" -o "$FW/$PAIRED_FW_SUBDIR" "$IPAD_IPSW"
+        else
+            echo "[*] Extracting paired iPadOS ${PAIRED_VER} (${PAIRED_BUILD}, ${PAIRED_FAM}) firmware for ${BOARD_ID} remotely..."
+            "$IPSW" extract --remote --pattern "$IPAD_PAT" -o "$FW/$PAIRED_FW_SUBDIR" "$PAIRED_URL"
         fi
+        if ! paired_ready; then
+            echo "Error: paired ${PAIRED_BUILD} firmware under $FW/$PAIRED_FW_SUBDIR is incomplete" >&2
+            exit 1
+        fi
+    fi
+    for kc in "$P_DIR"/kernelcache.release.*; do
+        [ -s "$FW/dec/$PAIRED_DEC_SUBDIR/$(basename "$kc").decompressed" ] || \
+            "$IPSW" kernel dec "$kc" -o "$FW/dec/$PAIRED_DEC_SUBDIR"
+    done
+
+    # Wi-Fi and Bluetooth firmware, audio tuning and camera setup of this board. The file system of the
+    # paired release holds them for its own boards only, so read them out of this family's IPSW
+    # (~50 MB of ranges, not the whole image). They land next to Firmware/ in $IPAD_DIR, where
+    # stage-rootfs.sh picks them up.
+    BOARD_FILES_OK="$IPAD_DIR/.board-files-${BOARD_ID}"
+    if [ ! -e "$BOARD_FILES_OK" ]; then
+        BD="J${BOARD_ID#j}"  # j320x -> J320x, as the directories are called on iPadOS
+        echo "[*] Reading ${BD} files from the iPadOS ${FAM_VER} (${FAM_BUILD}) file system remotely..."
+        BOARD_PAT="System/Library/DriverExtensions/com\\.apple\\.DriverKit-AppleBCMWLAN\\.dext/(Firmware|PlatformConfig)"
+        BOARD_PAT+="|usr/share/firmware/bluetooth"
+        BOARD_PAT+="|(System/)?Library/Audio/Tunings/(IRs/)?${BD}"
+        BOARD_PAT+="|System/Library/PrivateFrameworks/CMCapture\\.framework/${BD}"
+        BOARD_PAT+="|System/Library/Isp/afpp/${BOARD_ID}"
+        "$IPSW" extract --remote --files --ranged -o "$FW/$FW_SUBDIR" --pattern "^/(${BOARD_PAT})/" "$FAM_URL"
+        for f in System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/Firmware \
+            usr/share/firmware/bluetooth "Library/Audio/Tunings/$BD/VAD" \
+            "System/Library/PrivateFrameworks/CMCapture.framework/$BD"; do
+            [ -d "$IPAD_DIR/$f" ] || { echo "Error: $f is missing in $IPAD_DIR" >&2; exit 1; }
+        done
+        touch "$BOARD_FILES_OK"
     fi
 fi
 

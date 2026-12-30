@@ -26,6 +26,8 @@ type EntryListFilter struct {
 	// ContentTypes 多选内容类型（内容类型视图/插件声明式视图可能映射多个类型）；非空时按 f.type IN (...) 过滤。
 	ContentTypes []string
 	UnreadOnly   bool
+	// ReadOnly 仅取已读条目（与 UnreadOnly 互斥；两者同时为 true 时取已读口径）。
+	ReadOnly     bool
 	StarredOnly  bool
 	HasThumbnail bool
 	// 默认（两个都为 false）= 隐藏被规则静音的条目
@@ -42,7 +44,23 @@ type EntryListFilter struct {
 	// OnlyQualityAutoScore 仅取 quality_auto_score=1（订阅级自动质量打分开启）的订阅条目。
 	// 用于「给最近 N 篇打分」时按已启用自动质量打分的订阅筛选；NULL（未设置/跟随全局）与 0 都天然排除。
 	OnlyQualityAutoScore bool
+	// PublishedBefore 只取发布时间（缺失时回落到 created_at）早于该时刻的条目。
+	PublishedBefore *time.Time
+	// PublishedAfter 只取发布时间晚于该时刻的条目（与 PublishedBefore 组成区间）。
+	PublishedAfter *time.Time
+	// BeforeID / AfterID 按条目自增 ID 范围过滤（e.id < / e.id >）。
+	BeforeID *int64
+	AfterID  *int64
+	// Order 排序："" = published_at DESC, id DESC（默认）；id_asc / id_desc 按条目 ID 排序。
+	Order string
 }
+
+// 条目列表排序取值（EntryListFilter.Order）。
+const (
+	EntryOrderDefault = ""
+	EntryOrderIDAsc   = "id_asc"
+	EntryOrderIDDesc  = "id_desc"
+)
 
 // ListContentTruncate 列表/搜索默认的 content 截断字符数：卡片只需要开头一点正文，全文细读走 GetByID。
 const ListContentTruncate = 2000
@@ -150,7 +168,11 @@ type FeedbackSample struct {
 
 type EntryRepository interface {
 	GetByID(ctx context.Context, id int64) (model.Entry, error)
+	// GetByIDs 按 id 批量取条目（全文列），返回存在的条目并保持请求顺序。
+	GetByIDs(ctx context.Context, ids []int64) ([]model.Entry, error)
 	List(ctx context.Context, filter EntryListFilter) ([]model.Entry, error)
+	// ListIDs 与 List 同口径的条目 ID 列表（e.id 升序），供按状态批量操作圈定目标。
+	ListIDs(ctx context.Context, filter EntryListFilter) ([]int64, error)
 	// Count 与 List 完全同一套筛选条件，只返回命中总数（不分页，供视图/列表的「共 N 条」标识）。
 	Count(ctx context.Context, filter EntryListFilter) (int, error)
 	// Search 用 FTS5 检索条目（标题/正文/作者/链接）
@@ -161,6 +183,7 @@ type EntryRepository interface {
 	UpdateReadStatus(ctx context.Context, id int64, read bool) error
 	UpdateManyReadStatus(ctx context.Context, ids []int64, read bool) error
 	UpdateStarredStatus(ctx context.Context, id int64, starred bool) error
+	UpdateManyStarredStatus(ctx context.Context, ids []int64, starred bool) error
 	// MarkOpened 累加打开次数并刷新最近打开时间；返回更新后的 open_count 与 opened_at（幂等语义：每次调用累加）。
 	MarkOpened(ctx context.Context, id int64) (openCount int, openedAt time.Time, err error)
 	// MarkReadComplete 置读完标记（同时标已读，幂等）。
@@ -246,6 +269,55 @@ func (r *entryRepository) GetByID(ctx context.Context, id int64) (model.Entry, e
 		id,
 	)
 	return scanEntry(row)
+}
+
+// GetByIDs 按 id 批量取条目（全文列），返回存在的条目并保持请求顺序。
+func (r *entryRepository) GetByIDs(ctx context.Context, ids []int64) ([]model.Entry, error) {
+	if len(ids) == 0 {
+		return []model.Entry{}, nil
+	}
+	unique := make([]int64, 0, len(ids))
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if _, ok := seen[id]; ok || id <= 0 {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return []model.Entry{}, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(unique)), ",")
+	args := make([]interface{}, 0, len(unique))
+	for _, id := range unique {
+		args = append(args, id)
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, feed_id, hash, title, url, content, readable_content, thumbnail_url, author, published_at, read, starred, muted, folded, filter_id, auto_translate, auto_summary, created_at, updated_at, enclosure_url, enclosure_type, duration_seconds, interested, not_interested, read_completed, opened_at, open_count
+		 FROM entries WHERE id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byID := make(map[int64]model.Entry, len(unique))
+	for rows.Next() {
+		entry, err := scanEntry(rows)
+		if err != nil {
+			return nil, err
+		}
+		byID[entry.ID] = entry
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]model.Entry, 0, len(byID))
+	for _, id := range ids {
+		if entry, ok := byID[id]; ok {
+			out = append(out, entry)
+		}
+	}
+	return out, nil
 }
 
 // Search 关键词检索条目（标题/正文/作者/链接）。
@@ -373,104 +445,21 @@ func escapeLikePattern(input string) string {
 }
 
 func (r *entryRepository) List(ctx context.Context, filter EntryListFilter) ([]model.Entry, error) {
-	var args []interface{}
-	// content 按 filter.ContentTruncate 截断（0=全文）；readable_content 一律不选（NULL 占位保 scan 列数）。
+	join, where, args := buildEntryListWhere(filter)
 	query := `
 		SELECT e.id, e.feed_id, e.hash, e.title, e.url, ` + listContentExpr(filter.ContentTruncate) + `, NULL, e.thumbnail_url, e.author,
 		       e.published_at, e.read, e.starred, e.muted, e.folded, e.filter_id, e.auto_translate, e.auto_summary, e.created_at, e.updated_at, e.enclosure_url, e.enclosure_type, e.duration_seconds,
 		       e.interested, e.not_interested, e.read_completed, e.opened_at, e.open_count,
 		       EXISTS(SELECT 1 FROM podcast_transcript_sources ts WHERE ts.entry_id = e.id) AS has_transcript
-		FROM entries e
-	`
-
-	var conditions []string
-	needFeedsJoin := filter.FolderID != nil || len(filter.FolderIDs) > 0 || filter.ContentType != nil || len(filter.ContentTypes) > 0 || filter.OnlyQualityAutoScore
-
-	if needFeedsJoin {
-		query += " INNER JOIN feeds f ON e.feed_id = f.id"
-	}
-
-	if len(filter.FolderIDs) > 0 {
-		// 多选文件夹同样按整棵子树展开：过滤器/视图编辑器保存的范围走 FolderIDs，
-		// 若这里只做直接匹配，会与单选文件夹（子树）语义分叉。
-		conditions = append(conditions, "f.folder_id IN ("+folderSubtreeSQLFor(len(filter.FolderIDs))+")")
-		for _, id := range filter.FolderIDs {
-			args = append(args, id)
-		}
-	} else if filter.FolderID != nil {
-		// 选中一个文件夹时，条目应包含其所有后代（多级子文件夹）里的订阅，
-		// 而非只有直接挂在当前文件夹下的订阅。用递归 CTE 展开整棵子树。
-		conditions = append(conditions, "f.folder_id IN ("+folderSubtreeSQLFor(1)+")")
-		args = append(args, *filter.FolderID)
-	}
-
-	if filter.ContentType != nil {
-		conditions = append(conditions, "f.type = ?")
-		args = append(args, *filter.ContentType)
-	}
-	if len(filter.ContentTypes) > 0 {
-		placeholders := strings.Repeat("?,", len(filter.ContentTypes))
-		placeholders = placeholders[:len(placeholders)-1]
-		conditions = append(conditions, "f.type IN ("+placeholders+")")
-		for _, t := range filter.ContentTypes {
-			args = append(args, t)
-		}
-	}
-
-	if filter.OnlyQualityAutoScore {
-		// quality_auto_score 为 NULL（未设置/跟随全局）时 = 1 为假，天然排除，只有 =1 才算已启用。
-		conditions = append(conditions, "f.quality_auto_score = 1")
-	}
-
-	if len(filter.FeedIDs) > 0 {
-		placeholders := strings.Repeat("?,", len(filter.FeedIDs))
-		placeholders = placeholders[:len(placeholders)-1]
-		conditions = append(conditions, "e.feed_id IN ("+placeholders+")")
-		for _, id := range filter.FeedIDs {
-			args = append(args, id)
-		}
-	} else if filter.FeedID != nil {
-		conditions = append(conditions, "e.feed_id = ?")
-		args = append(args, *filter.FeedID)
-	}
-
-	if filter.UnreadOnly {
-		conditions = append(conditions, "e.read = 0")
-	}
-
-	if filter.StarredOnly {
-		conditions = append(conditions, "e.starred = 1")
-	}
-
-	if filter.HasThumbnail {
-		conditions = append(conditions, "e.thumbnail_url IS NOT NULL AND e.thumbnail_url != ''")
-	}
-
-	// 被规则静音的条目默认不出现在列表里；「已静音」视图里才单独看
-	if filter.MutedOnly {
-		conditions = append(conditions, "e.muted = 1")
-	} else if !filter.IncludeMuted {
-		conditions = append(conditions, "e.muted = 0")
-	}
-	// 被规则折叠的条目默认不出现在列表里；「查看折叠」才按 FoldedOnly 单独取
-	if filter.FoldedOnly {
-		conditions = append(conditions, "e.folded = 1")
-	} else if !filter.IncludeFolded {
-		conditions = append(conditions, "e.folded = 0")
-	}
-
-	if len(conditions) > 0 {
-		query += " WHERE " + strings.Join(conditions, " AND ")
-	}
-
-	query += " ORDER BY e.published_at DESC, e.id DESC"
+		FROM entries e` + join + where + `
+		ORDER BY ` + entryListOrderBy(filter.Order)
 
 	if filter.Limit > 0 {
-		query += " LIMIT ?"
+		query += ` LIMIT ?`
 		args = append(args, filter.Limit)
 	}
 	if filter.Offset > 0 {
-		query += " OFFSET ?"
+		query += ` OFFSET ?`
 		args = append(args, filter.Offset)
 	}
 
@@ -499,21 +488,59 @@ func (r *entryRepository) List(ctx context.Context, filter EntryListFilter) ([]m
 }
 
 // Count 返回与 List 同口径（同样的 joins / conditions）的命中总数。
-// 只用于「共 N 条」这种标识，不分页；分页参数 Limit/Offset 被忽略。
+// 只用于「共 N 条」这种标识，不分页；分页参数 Limit/Offset 与排序被忽略。
 func (r *entryRepository) Count(ctx context.Context, filter EntryListFilter) (int, error) {
+	join, where, args := buildEntryListWhere(filter)
+	query := `SELECT COUNT(*) FROM entries e` + join + where
+	var total int
+	if err := r.db.QueryRowContext(ctx, query, args...).Scan(&total); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// ListIDs 返回与 List 同口径的条目 ID 列表（按 e.id 升序），供按状态批量操作圈定目标。
+func (r *entryRepository) ListIDs(ctx context.Context, filter EntryListFilter) ([]int64, error) {
+	join, where, args := buildEntryListWhere(filter)
+	query := `SELECT e.id FROM entries e` + join + where + ` ORDER BY e.id ASC`
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// buildEntryListWhere 构造 List / Count / ListIDs 共用的 JOIN 与 WHERE（避免三种查询口径漂移）。
+func buildEntryListWhere(filter EntryListFilter) (string, string, []interface{}) {
 	var args []interface{}
-	query := `SELECT COUNT(*) FROM entries e`
+	var join string
 	var conditions []string
 	needFeedsJoin := filter.FolderID != nil || len(filter.FolderIDs) > 0 || filter.ContentType != nil || len(filter.ContentTypes) > 0 || filter.OnlyQualityAutoScore
 	if needFeedsJoin {
-		query += " INNER JOIN feeds f ON e.feed_id = f.id"
+		join = " INNER JOIN feeds f ON e.feed_id = f.id"
 	}
 	if len(filter.FolderIDs) > 0 {
+		// 多选文件夹同样按整棵子树展开：过滤器/视图编辑器保存的范围走 FolderIDs，
+		// 若这里只做直接匹配，会与单选文件夹（子树）语义分叉。
 		conditions = append(conditions, "f.folder_id IN ("+folderSubtreeSQLFor(len(filter.FolderIDs))+")")
 		for _, id := range filter.FolderIDs {
 			args = append(args, id)
 		}
 	} else if filter.FolderID != nil {
+		// 选中一个文件夹时，条目应包含其所有后代（多级子文件夹）里的订阅，
+		// 而非只有直接挂在当前文件夹下的订阅。用递归 CTE 展开整棵子树。
 		conditions = append(conditions, "f.folder_id IN ("+folderSubtreeSQLFor(1)+")")
 		args = append(args, *filter.FolderID)
 	}
@@ -529,7 +556,6 @@ func (r *entryRepository) Count(ctx context.Context, filter EntryListFilter) (in
 			args = append(args, t)
 		}
 	}
-
 	if filter.OnlyQualityAutoScore {
 		// quality_auto_score 为 NULL（未设置/跟随全局）时 = 1 为假，天然排除，只有 =1 才算已启用。
 		conditions = append(conditions, "f.quality_auto_score = 1")
@@ -547,6 +573,8 @@ func (r *entryRepository) Count(ctx context.Context, filter EntryListFilter) (in
 	}
 	if filter.UnreadOnly {
 		conditions = append(conditions, "e.read = 0")
+	} else if filter.ReadOnly {
+		conditions = append(conditions, "e.read = 1")
 	}
 	if filter.StarredOnly {
 		conditions = append(conditions, "e.starred = 1")
@@ -554,6 +582,7 @@ func (r *entryRepository) Count(ctx context.Context, filter EntryListFilter) (in
 	if filter.HasThumbnail {
 		conditions = append(conditions, "e.thumbnail_url IS NOT NULL AND e.thumbnail_url != ''")
 	}
+	// 被规则静音的条目默认不出现在列表里；「已静音」视图里才单独看
 	if filter.MutedOnly {
 		conditions = append(conditions, "e.muted = 1")
 	} else if !filter.IncludeMuted {
@@ -565,14 +594,38 @@ func (r *entryRepository) Count(ctx context.Context, filter EntryListFilter) (in
 	} else if !filter.IncludeFolded {
 		conditions = append(conditions, "e.folded = 0")
 	}
+	if filter.PublishedBefore != nil {
+		conditions = append(conditions, "COALESCE(e.published_at, e.created_at) < ?")
+		args = append(args, formatTime(*filter.PublishedBefore))
+	}
+	if filter.PublishedAfter != nil {
+		conditions = append(conditions, "COALESCE(e.published_at, e.created_at) > ?")
+		args = append(args, formatTime(*filter.PublishedAfter))
+	}
+	if filter.BeforeID != nil {
+		conditions = append(conditions, "e.id < ?")
+		args = append(args, *filter.BeforeID)
+	}
+	if filter.AfterID != nil {
+		conditions = append(conditions, "e.id > ?")
+		args = append(args, *filter.AfterID)
+	}
+	where := ""
 	if len(conditions) > 0 {
-		query += " WHERE " + strings.Join(conditions, " AND ")
+		where = " WHERE " + strings.Join(conditions, " AND ")
 	}
-	var total int
-	if err := r.db.QueryRowContext(ctx, query, args...).Scan(&total); err != nil {
-		return 0, err
+	return join, where, args
+}
+
+func entryListOrderBy(order string) string {
+	switch order {
+	case EntryOrderIDAsc:
+		return "e.id ASC"
+	case EntryOrderIDDesc:
+		return "e.id DESC"
+	default:
+		return "e.published_at DESC, e.id DESC"
 	}
-	return total, nil
 }
 
 // GetIDsByHashes 按 feed 内 hash 批量取条目 ID（规则引擎在入库后定位刚写进去的那批条目）。
@@ -794,6 +847,10 @@ func (r *entryRepository) MarkAllAsReadScoped(ctx context.Context, filter EntryL
 	}
 	if !filter.IncludeFolded {
 		query += ` AND folded = 0`
+	}
+	if filter.PublishedBefore != nil {
+		query += ` AND COALESCE(published_at, created_at) < ?`
+		args = append(args, formatTime(*filter.PublishedBefore))
 	}
 	_, err := r.db.ExecContext(ctx, query, args...)
 	return err
@@ -1361,6 +1418,29 @@ func (r *entryRepository) UpdateReadableContent(ctx context.Context, id int64, c
 		searchText,
 		formatTime(time.Now()),
 		id,
+	)
+	return err
+}
+
+func (r *entryRepository) UpdateManyStarredStatus(ctx context.Context, ids []int64, starred bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	starredInt := 0
+	if starred {
+		starredInt = 1
+	}
+	args := make([]interface{}, 0, len(ids)+2)
+	args = append(args, starredInt, formatTime(time.Now()))
+	placeholders := make([]string, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+	_, err := r.db.ExecContext(
+		ctx,
+		`UPDATE entries SET starred = ?, updated_at = ? WHERE id IN (`+strings.Join(placeholders, ",")+")",
+		args...,
 	)
 	return err
 }

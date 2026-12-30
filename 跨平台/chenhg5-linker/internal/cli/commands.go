@@ -3195,7 +3195,7 @@ func init() {
 			Human: humanChange,
 		},
 		{
-			Noun: "profile", Verb: "compile", Summary: "print the sing-box config the profile compiles to (contains secrets); load-balance groups use Linker's own outbound type linker-load-balance, which only Linker's embedded core runs",
+			Noun: "profile", Verb: "compile", Summary: "print the sing-box config the profile compiles to (contains secrets); load-balance groups use Linker's own outbound type linker-load-balance, which only Linker's embedded core runs, as is fallback_url on automatic groups",
 			Run: func(ctx context.Context, e *Env) (any, error) {
 				return do[json.RawMessage](ctx, e, http.MethodGet, "/v1/profile/compiled", nil)
 			},

@@ -413,8 +413,8 @@ enum ReaderChromeAppearanceKind: Equatable {
     var pressedOpacity: Double { self == .dengxia ? 0.5 : 0.7 }
 
     /// 底部面板的上圆角与投影。
-    var panelCornerRadius: CGFloat { self == .dengxia ? 16 : 20 }
-    var panelShadowOpacity: Double { self == .dengxia ? 0.05 : 0.08 }
+    var panelCornerRadius: CGFloat { 26 }
+    var panelShadowOpacity: Double { self == .dengxia ? 0.10 : 0.12 }
 
     /// 底栏图标字号、字重（灯下更细）。
     var barIconSize: CGFloat { self == .dengxia ? 20 : 21 }
@@ -425,5 +425,5 @@ enum ReaderChromeAppearanceKind: Equatable {
 
     // MARK: 正文背景
 
-    var themePanelHeight: CGFloat { 420 }
+    var themePanelHeight: CGFloat { 456 }
 }

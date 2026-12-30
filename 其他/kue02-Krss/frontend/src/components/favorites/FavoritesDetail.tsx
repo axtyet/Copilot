@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { useFavorite, useRemoveFavorite, useUpdateFavoriteKind } from "@/hooks/useFavorites";
 import { useUISettingKey } from "@/hooks/useUISettings";
 import { showToast } from "@/stores/toast-store";
+import { BackToTopButton } from "@/components/entry-content/BackToTopButton";
 import { BackIcon, BookmarkIcon } from "@/components/ui/icons";
 import { Select } from "@/components/ui/select";
 import type { FavoriteKind } from "@/types/favorites";
@@ -13,7 +14,7 @@ import {
   FAVORITE_KIND_ORDER,
   favoriteKindBadgeClass,
   favoriteKindIcons,
-  favoriteSourceMeta,
+  getFavoriteSourceMeta,
   formatFavoriteDate,
 } from "./favorites-meta";
 import {
@@ -55,6 +56,7 @@ export function FavoritesDetail({
   const removeMutation = useRemoveFavorite();
   const kindMutation = useUpdateFavoriteKind();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null);
   const contentPanelBackground = useUISettingKey("contentPanelBackground") ?? true;
   const panelBgClass = contentPanelBackground ? "bg-card" : "bg-background";
 
@@ -129,7 +131,7 @@ export function FavoritesDetail({
     );
   }
 
-  const meta = favoriteSourceMeta[item.source];
+  const meta = getFavoriteSourceMeta(item.source);
   const savedLabel = formatFavoriteDate(item.savedAt);
   const publishedLabel = formatFavoriteDate(item.publishedAt);
   const kind: FavoriteKind = item.kind ?? "other";
@@ -153,13 +155,13 @@ export function FavoritesDetail({
 
   const kindView =
     kind === "video" ? (
-      <FavoriteVideoView item={item} />
+      <FavoriteVideoView item={item} scrollNode={scrollNode} />
     ) : kind === "podcast" ? (
-      <FavoritePodcastView item={item} />
+      <FavoritePodcastView item={item} scrollNode={scrollNode} />
     ) : kind === "article" ? (
-      <FavoriteArticleView item={item} />
+      <FavoriteArticleView item={item} scrollNode={scrollNode} />
     ) : (
-      <FavoriteOtherView item={item} />
+      <FavoriteOtherView item={item} scrollNode={scrollNode} />
     );
 
   return (
@@ -211,7 +213,7 @@ export function FavoritesDetail({
         </Button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={setScrollNode} className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-3xl px-5 pt-5 sm:px-7">
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             <span className={cn("rounded px-1.5 py-0.5 font-medium", meta.badgeClass)}>
@@ -259,6 +261,8 @@ export function FavoritesDetail({
 
         {kindView}
       </div>
+
+      {scrollNode && <BackToTopButton scrollNode={scrollNode} />}
 
       <AlertDialog>
         <Button className="hidden" aria-hidden />

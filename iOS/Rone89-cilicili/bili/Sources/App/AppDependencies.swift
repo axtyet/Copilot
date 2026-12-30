@@ -67,6 +67,14 @@ import UIKit
                 await VideoPreloadCenter.shared.clearPlayURLCache()
             }
         }.store(in: &sessionCancellables)
+        libraryStore.$anonymous1080PEnabled.removeDuplicates().dropFirst().sink { [weak self] _ in
+            VideoPlaybackStandbyPool.shared.clear(reason: "anonymous1080PChanged")
+            Task {
+                await PlayURLCache.shared.clearMemoryCache()
+                await VideoPreloadCenter.shared.clearPlayURLCache()
+                await self?.api.resetPlaybackAuthorizationState()
+            }
+        }.store(in: &sessionCancellables)
         NotificationCenter.default.publisher(for: .biliPlaybackNetworkClassDidChange).sink { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.playbackNetworkRefreshCoordinator.submit { [weak self] in
@@ -85,6 +93,7 @@ import UIKit
             VideoDetailLaunchPreheater.shared.clear(reason: "background")
             LiveRoomPreloadCenter.shared.reset()
             LocalHLSBridge.handleAppDidEnterBackground()
+            StabilityDiagnosticsCoordinator.shared.handleDidEnterBackground()
             Task(priority: .utility) {
                 await PlayerDiagnosticsFileWriter.shared.flushNow()
                 await LocalHLSBridge.flushSourcePreferencesForBackground()
@@ -92,6 +101,10 @@ import UIKit
         }.store(in: &sessionCancellables)
         NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification).sink { _ in
             LocalHLSBridge.handleAppWillEnterForeground()
+            StabilityDiagnosticsCoordinator.shared.handleWillEnterForeground()
+        }.store(in: &sessionCancellables)
+        NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification).sink { _ in
+            StabilityDiagnosticsCoordinator.shared.handleWillTerminate()
         }.store(in: &sessionCancellables)
         NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).sink { _ in
             Task(priority: .utility) { await RemoteImageCache.shared.applyAdaptiveBudget() }
@@ -100,6 +113,7 @@ import UIKit
             Task(priority: .utility) { await RemoteImageCache.shared.applyAdaptiveBudget() }
         }.store(in: &sessionCancellables)
         NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification).sink { _ in
+            StabilityDiagnosticsCoordinator.shared.handleMemoryWarning()
             VideoPlaybackStandbyPool.shared.clear(reason: "memoryWarning")
             VideoDetailLaunchPreheater.shared.clear(reason: "memoryWarning")
             LiveRoomPreloadCenter.shared.reset()

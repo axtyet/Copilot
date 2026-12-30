@@ -5,7 +5,7 @@
 // 自限。这里把宿主自己的可执行文件作为极轻量包装进程再 exec 一次：
 //
 //	宿主 spawn [包装二进制, --krss-plugin-wrap, <插件二进制>]
-//	  包装进程识别 KRSS_PLUGIN_WRAP=1 ⇒ 先 applyHostProcessLimits() 收紧本进程 rlimit，
+//	  包装进程识别 KRSS_PLUGIN_WRAP=1 ⇒ 先 applyHostProcessLimits(remoteAccess) 收紧本进程 rlimit，
 //	  再 syscall.Exec 替换成插件二进制；rlimit / 进程组 / stdio / env / cwd 跨 exec 保留，
 //	  不残留额外父进程（Unix 语义下包装进程即插件进程本身）。
 //
@@ -24,9 +24,17 @@ const (
 	envPluginWrap = "KRSS_PLUGIN_WRAP"
 	// envPluginTarget 包装进程要替换成的插件二进制绝对路径（也可从标记后第一个参数取）。
 	envPluginTarget = "KRSS_PLUGIN_TARGET"
+	// envPluginRemoteAccess = 1 ⇒ 远程访问隧道插件：包装进程跳过 CPU / 地址空间自限（与 SDK 口径一致）。
+	envPluginRemoteAccess = "KRSS_PLUGIN_REMOTE_ACCESS"
 	// wrapFlag 包装进程在 argv 里的标记（位置固定，便于肉眼排障）。
 	wrapFlag = "--krss-plugin-wrap"
 )
+
+// remoteAccessFromEnv 判断当前包装进程是否被标记为远程访问插件（长驻隧道进程）。
+// 口径与 SDK serve.go 一致：去空白后等于 "1"。
+func remoteAccessFromEnv() bool {
+	return strings.TrimSpace(os.Getenv(envPluginRemoteAccess)) == "1"
+}
 
 // wrapperEnabled 判断当前进程是否被宿主当作包装进程拉起。
 func wrapperEnabled() bool {

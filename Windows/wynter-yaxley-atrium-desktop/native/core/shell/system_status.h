@@ -11,6 +11,7 @@
 
 #include <winrt/base.h>
 
+#include <atomic>
 #include <optional>
 #include <string>
 #include <thread>
@@ -30,7 +31,6 @@ struct LinkRouteInfo {
 int PickPrimaryLink(const std::vector<LinkRouteInfo>& candidates);
 void DeriveNetworkStatus(SystemStatus& status, bool globalOnline, bool globalConnected, const std::wstring& globalNetwork, const WifiState& fallbackWifi);
 
-SystemStatus QuerySystemStatus();
 // One background reader shared by the bar and its panels. A refresh never
 // waits on Core Audio, Network List Manager or WLAN on the UI thread.
 class SystemStatusReader {
@@ -40,14 +40,17 @@ public:
     SystemStatusReader(const SystemStatusReader&) = delete;
     SystemStatusReader& operator=(const SystemStatusReader&) = delete;
     void Refresh();
+    void RefreshVolume();
 
 private:
     void Run();
-    void WatchVolume();
+    void ReadVolume(SystemStatus& s);
+    void WatchVolume(winrt::com_ptr<IAudioEndpointVolume> volume, std::wstring endpointId);
     void UnwatchVolume();
     HWND notify_;
     UINT readyMessage_, volumeMessage_;
     HANDLE quit_, wake_;
+    std::atomic_bool refreshAll_{true};
     winrt::com_ptr<IAudioEndpointVolume> watched_;
     winrt::com_ptr<IAudioEndpointVolumeCallback> callback_;
     std::wstring watchedEndpointId_;

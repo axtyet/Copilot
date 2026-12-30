@@ -1,6 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { showToast } from "@/stores/toast-store";
 import { exportPluginFiles, invokePluginAction } from "./api";
+import { openAreaView } from "./areaHostStore";
+import type { PageModalSpec } from "./areas";
+import { parseFormModalSpec, parseLinkResultSpec } from "./declarative";
+import { parseActionResult } from "./action-result";
 import type {
   PluginContribution,
   PluginInvokeResult,
@@ -61,12 +65,70 @@ export function useInvokePluginAction(contribution: PluginContribution) {
   return useMutation<PluginInvokeResult, Error, InvokePluginActionInput>({
     mutationFn: ({ selection, config, params, query, payload }) =>
       invokePluginAction(plugin, action, { surface, selection, config, params, query, payload }),
-    onSuccess: (result) => {
+    onSuccess: (result, { selection }) => {
       const hostErrors = hostOpsErrors(result);
       const message = result.message ?? "";
       // hostOps 失败时后端回执里带逐条 errors；优先播报失败原因，避免同时弹插件成功文案。
       if (hostErrors.length > 0) {
         showToast(hostErrors.join("；"));
+      } else if (result.kind === "pageModal") {
+        // 插件返回富页面模态框（如右键菜单点开配置页）：菜单一点就卸载，模态框必须挂在
+        // App 顶层 AreaHost 容器（PluginModal + SandboxFrame），才不会随触发菜单消失。
+        const parsed = parseActionResult(result);
+        if (parsed.kind === "pageModal") {
+          const spec: PageModalSpec = {
+            title: parsed.title,
+            page: parsed.page,
+            ...(parsed.size ? { size: parsed.size } : {}),
+            ...(parsed.context ? { context: parsed.context } : {}),
+          };
+          openAreaView({
+            kind: "pageModal",
+            plugin,
+            spec,
+            ...(contribution.permissions ? { permissions: contribution.permissions } : {}),
+          });
+        } else {
+          openAreaView({ kind: "result", plugin, response: parsed });
+        }
+      } else if (result.kind === "formModal") {
+        // 动态表单模态框：插件只交 FormSpec，宿主用原生控件画并挂在 App 顶层。
+        const spec = parseFormModalSpec(result.payload);
+        if (spec) {
+          openAreaView({
+            kind: "formModal",
+            plugin,
+            spec,
+            surface,
+            selection,
+          });
+        } else {
+          openAreaView({
+            kind: "result",
+            plugin,
+            response: parseActionResult(result),
+          });
+        }
+      } else if (result.kind === "linkResult") {
+        // 链接结果模态框：label + 只读 URL + 复制/安全打开，宿主统一渲染。
+        const spec = parseLinkResultSpec(result.payload);
+        if (spec) {
+          openAreaView({ kind: "linkResult", plugin, spec });
+        } else {
+          openAreaView({
+            kind: "result",
+            plugin,
+            response: parseActionResult(result),
+          });
+        }
+      } else if (result.kind === "dialog") {
+        // 旧轨右键 / 工具栏动作返回 dialog：菜单一点就卸载，挂在触发方身上的弹窗会跟着消失。
+        // 压进全局结果模态框（App 顶层 AreaHost 容器），结果页不会随菜单一起卸载。
+        openAreaView({
+          kind: "result",
+          plugin,
+          response: parseActionResult(result),
+        });
       } else if (message) {
         showToast(message);
       }

@@ -437,11 +437,6 @@ final class AudioBookPlayerViewModel: ObservableObject {
 
     private func updateNowPlayingInfo() {
         guard !hasLeftPlayer, playbackOwnership.current == playbackClaim else { return }
-        if #available(iOS 16.1, *), playbackOwnership === PlaybackOwnership.shared {
-            ListeningActivityController.shared.update(owner: playbackClaim, bookID: bookID, title: bookTitle,
-                state: .init(chapter: currentChapter.title, playing: isPlaying, elapsed: currentTime,
-                             duration: nowPlayingDuration, rate: Double(playbackRate)))
-        }
         loadNowPlayingArtworkIfNeeded()
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: currentChapter.title,
@@ -715,9 +710,6 @@ final class AudioBookPlayerViewModel: ObservableObject {
         case .listEndStop:
             guard let next = nextChapter() else {
                 pausePlayback()
-                if #available(iOS 16.1, *), playbackOwnership === PlaybackOwnership.shared {
-                    ListeningActivityController.shared.finish(owner: playbackClaim)
-                }
                 return
             }
             selectChapter(next)

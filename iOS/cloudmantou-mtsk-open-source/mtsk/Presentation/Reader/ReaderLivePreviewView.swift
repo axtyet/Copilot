@@ -5,26 +5,12 @@
 //  Side-effect-free live typography preview canvas & fullscreen preview overlay.
 //  Reuses MTSKReaderTypesettingPipeline, MTSKTextReadTV, MTSKChapterTitleBlock,
 //  ReaderViewportLayout, and ReaderScrollPageInfoOverlay against a fixed reference
-//  viewport so actual-size, fit-page, and fullscreen previews match real reading 1:1.
+//  viewport so both inline 1:1 editing and full-page inspection match real reading 1:1.
 //
 
 import CoreText
 import SwiftUI
 import UIKit
-
-enum ReaderLivePreviewMode: String, CaseIterable, Identifiable {
-    case actualSize
-    case fitPage
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .actualSize: return "原大"
-        case .fitPage: return "整页"
-        }
-    }
-}
 
 struct ReaderLivePreviewContext: Equatable {
     var chapterTitle: String
@@ -450,7 +436,6 @@ struct ReaderLivePreviewView: View {
     let context: ReaderLivePreviewContext
     let draft: ReaderLayoutPreferences
     let activeSection: ReaderTypographySection
-    let mode: ReaderLivePreviewMode
     let activeGuide: ReaderPreviewGuideKind?
     let appearanceLibrary: ReaderAppearanceLibrary
     var isFullscreen: Bool = false
@@ -565,25 +550,12 @@ struct ReaderLivePreviewView: View {
         return (spacings.top, 0, spacings.bottom, 0)
     }
 
+    /// 预览画布呈现契约：编辑态与看整页均保持 1:1 真实尺寸（无缩放、无外框留白），
+    /// 仅在非整页编辑态启用自动聚焦当前编辑区的平移。
     static func canvasPresentation(
-        isFullscreen: Bool,
-        mode: ReaderLivePreviewMode,
-        containerSize: CGSize,
-        referenceSize: CGSize
+        isFullscreen: Bool
     ) -> (scale: CGFloat, padding: CGFloat, cornerRadius: CGFloat, usesAutoFocusPan: Bool) {
-        if isFullscreen {
-            return (scale: 1, padding: 0, cornerRadius: 0, usesAutoFocusPan: false)
-        }
-        switch mode {
-        case .fitPage:
-            let pad: CGFloat = 12
-            let availW = max(1, containerSize.width - pad * 2)
-            let availH = max(1, containerSize.height - pad * 2)
-            let scale = min(availW / max(1, referenceSize.width), availH / max(1, referenceSize.height))
-            return (scale: scale, padding: pad, cornerRadius: 10, usesAutoFocusPan: false)
-        case .actualSize:
-            return (scale: 1, padding: 0, cornerRadius: 0, usesAutoFocusPan: true)
-        }
+        (scale: 1, padding: 0, cornerRadius: 0, usesAutoFocusPan: !isFullscreen)
     }
 
     private var referenceSize: CGSize {
@@ -637,28 +609,9 @@ struct ReaderLivePreviewView: View {
                     )
                     .frame(width: referenceSize.width, height: referenceSize.height)
 
-                    let presentation = Self.canvasPresentation(
-                        isFullscreen: isFullscreen,
-                        mode: mode,
-                        containerSize: containerSize,
-                        referenceSize: referenceSize
-                    )
                     if isFullscreen {
                         canvas
                             .frame(width: containerSize.width, height: containerSize.height, alignment: .topLeading)
-                    } else if mode == .fitPage {
-                        canvas
-                            .scaleEffect(presentation.scale, anchor: .center)
-                            .frame(
-                                width: referenceSize.width * presentation.scale,
-                                height: referenceSize.height * presentation.scale
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: presentation.cornerRadius, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: presentation.cornerRadius, style: .continuous)
-                                    .stroke(Color.primary.opacity(0.14), lineWidth: 1)
-                            )
-                            .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
                     } else {
                         let baseOffset = computeActualSizeOffset(
                             containerSize: containerSize,
@@ -765,9 +718,6 @@ struct ReaderLivePreviewView: View {
         .onChangeCompat(of: activeGuide) { _ in
             userPanOffset = .zero
         }
-        .onChangeCompat(of: mode) { _ in
-            userPanOffset = .zero
-        }
         .onDisappear {
             renderTask?.cancel()
             renderTask = nil
@@ -779,13 +729,7 @@ struct ReaderLivePreviewView: View {
     }
 
     private var previewBackdrop: some View {
-        Group {
-            if !isFullscreen && mode == .fitPage {
-                Color.black.opacity(context.theme.isDark ? 0.35 : 0.10)
-            } else {
-                context.theme.fallbackBackgroundColor
-            }
-        }
+        context.theme.fallbackBackgroundColor
     }
 
     private func handleInputChange() {
@@ -1107,14 +1051,56 @@ struct ReaderFullscreenPreviewOverlay: View {
     let activeSection: ReaderTypographySection
     let appearanceLibrary: ReaderAppearanceLibrary
     let onDismiss: () -> Void
+    let onCommit: () -> Void
+
+    @Environment(\.windowMetrics) private var windowMetrics
+    @State private var pillOffsetY: CGFloat = 0
+    @GestureState private var pillDragTranslationY: CGFloat = 0
+    @State private var suppressTapUntil: TimeInterval = 0
+
+    private var usesInkChrome: Bool {
+        ReaderChromeAppearanceKind.active.usesInkLayout
+    }
+
+    private var pillTextColor: Color {
+        usesInkChrome ? InkReader.text : ReadingChromeStyle.onChrome(0.92)
+    }
+
+    private var pillSecondaryColor: Color {
+        usesInkChrome ? InkReader.secondary : ReadingChromeStyle.onChrome(0.58)
+    }
+
+    private var pillAccentColor: Color {
+        usesInkChrome ? InkReader.accent : ReaderSettingsStyle.accent
+    }
+
+    private var pillHairlineColor: Color {
+        usesInkChrome ? InkReader.hairline : ReadingChromeStyle.onChrome(0.14)
+    }
+
+    private var pillFallbackSurface: Color {
+        usesInkChrome ? InkChrome.paperBar : ReaderSettingsStyle.panelBackground
+    }
+
+    private var forcesOpaquePill: Bool {
+        !usesInkChrome || ReaderChromeAppearanceKind.active.usesOpaquePaperGlass
+    }
+
+    private var canTriggerTap: Bool {
+        ProcessInfo.processInfo.systemUptime >= suppressTapUntil
+    }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        let viewportHeight = max(windowMetrics.size.height, context.referenceViewportSize.height, 400)
+        let maxShift = max(80, viewportHeight * 0.32)
+        let baseCenterOffset = viewportHeight * 0.04
+        let effectiveOffsetY = min(max(pillOffsetY + pillDragTranslationY, -maxShift), maxShift)
+
+        ZStack {
             ReaderLivePreviewView(
                 context: context,
                 draft: draft,
                 activeSection: activeSection,
-                mode: .actualSize,
                 activeGuide: nil,
                 appearanceLibrary: appearanceLibrary,
                 isFullscreen: true
@@ -1123,39 +1109,92 @@ struct ReaderFullscreenPreviewOverlay: View {
             .background(context.theme.fallbackBackgroundColor)
             .contentShape(Rectangle())
             .onTapGesture {
+                guard canTriggerTap else { return }
+                AppHaptics.light()
                 onDismiss()
             }
             .ignoresSafeArea(.all)
 
+            centeredActionPill(maxShift: maxShift)
+                .offset(y: baseCenterOffset + effectiveOffsetY)
+        }
+        .transition(.opacity)
+    }
+
+    private func centeredActionPill(maxShift: CGFloat) -> some View {
+        HStack(spacing: 2) {
+            Capsule(style: .continuous)
+                .fill(pillSecondaryColor.opacity(0.35))
+                .frame(width: 3, height: 14)
+                .padding(.leading, 8)
+                .padding(.trailing, 2)
+                .accessibilityHidden(true)
+
             Button {
+                guard canTriggerTap else { return }
                 AppHaptics.light()
                 onDismiss()
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.down.right.and.arrow.up.left")
-                        .appChromeFont(size: 12, weight: .semibold)
-                    Text("返回编辑")
-                        .appChromeFont(size: 14, weight: .semibold)
+                HStack(spacing: 4) {
+                    Text("继续编辑")
+                        .appChromeFont(size: 13.5, weight: .medium)
+                        .foregroundStyle(pillTextColor)
+                    Image(systemName: "chevron.up")
+                        .appChromeFont(size: 11, weight: .semibold)
+                        .foregroundStyle(pillSecondaryColor)
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
+                .padding(.leading, 8)
+                .padding(.trailing, 11)
                 .frame(minHeight: 44)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(Color.black.opacity(0.68))
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .stroke(Color.white.opacity(0.22), lineWidth: 0.8)
-                )
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .padding(.top, 12)
-            .padding(.trailing, 16)
-            .accessibilityLabel("返回编辑")
+            .buttonStyle(InkReaderPressStyle())
+            .accessibilityLabel("继续编辑")
+            .accessibilityHint("返回排版细调，上下拖动胶囊可调整位置，或轻点书页空白处返回")
             .accessibilityIdentifier("reader.preview.fullscreenDismiss")
+
+            Rectangle()
+                .fill(pillHairlineColor)
+                .frame(width: 0.5, height: 16)
+
+            Button {
+                guard canTriggerTap else { return }
+                onCommit()
+            } label: {
+                Text("完成")
+                    .appChromeFont(size: 13.5, weight: .semibold)
+                    .foregroundStyle(pillAccentColor)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(InkReaderPressStyle())
+            .accessibilityLabel("完成")
+            .accessibilityIdentifier("reader.preview.fullscreenDone")
         }
-        .transition(.opacity)
+        .padding(.trailing, 4)
+        .appGlass(
+            in: Capsule(style: .continuous),
+            fallback: pillFallbackSurface,
+            opaqueFallback: pillFallbackSurface,
+            forceOpaque: forcesOpaquePill
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(pillHairlineColor, lineWidth: 0.6)
+                .allowsHitTesting(false)
+        )
+        .shadow(color: Color.black.opacity(context.theme.isDark ? 0.34 : 0.14), radius: 14, x: 0, y: 5)
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                .updating($pillDragTranslationY) { value, state, _ in
+                    state = value.translation.height
+                }
+                .onEnded { value in
+                    pillOffsetY = min(max(pillOffsetY + value.translation.height, -maxShift), maxShift)
+                    suppressTapUntil = ProcessInfo.processInfo.systemUptime + 0.22
+                }
+        )
     }
 }
 

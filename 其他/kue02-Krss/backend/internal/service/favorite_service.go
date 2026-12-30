@@ -65,7 +65,11 @@ type FavoriteAccountInfo struct {
 }
 
 type FavoriteSourceStatus struct {
-	Source         string                `json:"source"`
+	Source string `json:"source"`
+	// PluginID / SourceID 仅插件收藏来源有值：前端据此识别插件来源（来源键是
+	// `<pluginId>.<sourceId>`，pluginId 自身可能含点号，不能靠切字符串猜）。
+	PluginID       string                `json:"pluginId,omitempty"`
+	SourceID       string                `json:"sourceId,omitempty"`
 	Name           string                `json:"name"`
 	Configured     bool                  `json:"configured"`
 	Count          int64                 `json:"count"`
@@ -120,14 +124,20 @@ type FavoriteService interface {
 	DeletePublicAccount(ctx context.Context, accountID string) error
 	// DeleteAccountData 立即清理某个账号名下的收藏数据（删除账号/退出登录时调用）。
 	DeleteAccountData(ctx context.Context, source, accountKey string) (int64, error)
-	// GetCredentialView 收藏弹窗用的站点登录账号视图（账号列表/主账号标记等归收藏模型）。
+	// GetCredentialView 收藏弹窗用的站点登录账号视图（收藏弹窗 / 评论插件 / 播放器共用同一份凭证库）。
 	GetCredentialView(ctx context.Context, site string) (FavoriteCredentialView, error)
-	// SaveSiteCookie 保存/更新一个收藏登录账号（同值去重；新账号成为主账号）。
+	// SaveSiteCookie 保存/更新一个站点账号（同值去重；新账号成为该站点默认账号）。
 	SaveSiteCookie(ctx context.Context, site, label, cookie string) (FavoriteCookieAccount, error)
-	// DeleteSiteCookieAccount 删除指定收藏账号；主账号顺延到下一个账号。
+	// DeleteSiteCookieAccount 删除指定站点账号；默认账号顺延到下一个账号。
 	DeleteSiteCookieAccount(ctx context.Context, site, accountID string) error
-	// LogoutSiteCookieAccounts 退出某站点全部收藏登录账号并清掉名下收藏数据。
+	// LogoutSiteCookieAccounts 退出某站点全部登录账号并清掉名下收藏数据。
 	LogoutSiteCookieAccounts(ctx context.Context, site string) error
+	// ListCredentialLibrary 设置 → 凭证库页的站点分组视图。
+	ListCredentialLibrary(ctx context.Context) (CredentialLibraryView, error)
+	// SetPrimaryCredentialAccount 切换某站点默认账号（共享 cookie 跟随切换）。
+	SetPrimaryCredentialAccount(ctx context.Context, site, accountID string) error
+	// UpdateSiteCredentialAccountFields 凭证库页替换/清除某账号的字段（空值清除；不发明文）。
+	UpdateSiteCredentialAccountFields(ctx context.Context, site, accountID string, values map[string]string) (FavoriteCookieAccount, error)
 }
 
 type favoriteSourceDef struct {
@@ -542,11 +552,17 @@ func (s *favoriteService) Status(ctx context.Context) ([]FavoriteSourceStatus, e
 			Accounts:       accounts,
 		})
 	}
+	// 插件来源（favorites.sync / favorites.write）：与内置来源并列追加，未装配 / 无授权时为空。
+	result = append(result, s.pluginExtStatus(ctx, counts)...)
 	return result, nil
 }
 
 func (s *favoriteService) Sync(ctx context.Context, source string) ([]FavoriteSyncResult, error) {
 	source = strings.TrimSpace(source)
+	// 插件来源（`<pluginId>.<sourceId>`）走桥接，不进 cookie 账号引擎。
+	if isPluginFavoriteSource(source) {
+		return []FavoriteSyncResult{s.syncPluginSource(ctx, source)}, nil
+	}
 	if source != "" {
 		if _, ok := s.adapters[source]; !ok {
 			return nil, ErrFavoriteSourceUnknown
@@ -573,6 +589,10 @@ func (s *favoriteService) Sync(ctx context.Context, source string) ([]FavoriteSy
 	results := make([]FavoriteSyncResult, 0, len(sources))
 	for _, src := range sources {
 		results = append(results, s.syncOne(ctx, src))
+	}
+	// 全部同步：一并跑已授权的插件来源。
+	for _, entry := range s.pluginExtFavoriteSources(ctx) {
+		results = append(results, s.syncPluginSource(ctx, pluginFavoriteSourceKey(entry.PluginID, entry.Desc.ID)))
 	}
 	return results, nil
 }
@@ -1018,6 +1038,10 @@ func (s *favoriteService) Remove(ctx context.Context, favoriteID int64) error {
 			return ErrFavoriteNotFound
 		}
 		return err
+	}
+	// 插件来源收藏：经桥接取消，成功后删本地；不进 cookie 账号引擎。
+	if isPluginFavoriteSource(fav.Source) {
+		return s.removePluginFavorite(ctx, fav)
 	}
 	adapter, ok := s.adapters[fav.Source]
 	if !ok {

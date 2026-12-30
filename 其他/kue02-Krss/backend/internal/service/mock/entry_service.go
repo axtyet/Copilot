@@ -105,6 +105,21 @@ func (mr *MockEntryServiceMockRecorder) GetByID(ctx, id any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByID", reflect.TypeOf((*MockEntryService)(nil).GetByID), ctx, id)
 }
 
+// GetByIDs mocks base method.
+func (m *MockEntryService) GetByIDs(ctx context.Context, ids []int64) ([]model.Entry, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetByIDs", ctx, ids)
+	ret0, _ := ret[0].([]model.Entry)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetByIDs indicates an expected call of GetByIDs.
+func (mr *MockEntryServiceMockRecorder) GetByIDs(ctx, ids any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByIDs", reflect.TypeOf((*MockEntryService)(nil).GetByIDs), ctx, ids)
+}
+
 // GetStarredCount mocks base method.
 func (m *MockEntryService) GetStarredCount(ctx context.Context, contentType string) (int, error) {
 	m.ctrl.T.Helper()
@@ -148,6 +163,21 @@ func (m *MockEntryService) List(ctx context.Context, params service.EntryListPar
 func (mr *MockEntryServiceMockRecorder) List(ctx, params any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "List", reflect.TypeOf((*MockEntryService)(nil).List), ctx, params)
+}
+
+// ListIDs mocks base method.
+func (m *MockEntryService) ListIDs(ctx context.Context, params service.EntryListParams) ([]int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListIDs", ctx, params)
+	ret0, _ := ret[0].([]int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListIDs indicates an expected call of ListIDs.
+func (mr *MockEntryServiceMockRecorder) ListIDs(ctx, params any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListIDs", reflect.TypeOf((*MockEntryService)(nil).ListIDs), ctx, params)
 }
 
 // ListPodcastProgress mocks base method.
@@ -262,6 +292,20 @@ func (m *MockEntryService) MarkManyAsRead(ctx context.Context, ids []int64, read
 func (mr *MockEntryServiceMockRecorder) MarkManyAsRead(ctx, ids, read any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkManyAsRead", reflect.TypeOf((*MockEntryService)(nil).MarkManyAsRead), ctx, ids, read)
+}
+
+// MarkManyAsStarred mocks base method.
+func (m *MockEntryService) MarkManyAsStarred(ctx context.Context, ids []int64, starred bool) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkManyAsStarred", ctx, ids, starred)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MarkManyAsStarred indicates an expected call of MarkManyAsStarred.
+func (mr *MockEntryServiceMockRecorder) MarkManyAsStarred(ctx, ids, starred any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkManyAsStarred", reflect.TypeOf((*MockEntryService)(nil).MarkManyAsStarred), ctx, ids, starred)
 }
 
 // MarkNotInterested mocks base method.

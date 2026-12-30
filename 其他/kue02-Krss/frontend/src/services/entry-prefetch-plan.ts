@@ -15,6 +15,7 @@ import type { Entry, Feed } from "@/types/api";
 import { needsTranslation } from "@/lib/language-detect-async";
 import { stripHtml } from "@/lib/html-utils";
 import { resolveEntryAutoTranslate } from "@/lib/auto-translate";
+import { resolveFeedArticleMode } from "@/lib/article-mode";
 import type { PrefetchTask } from "@/services/prefetch-queue";
 
 /** 三态的生效上下文（取自 useGeneralSettings / useAISettings） */
@@ -37,7 +38,7 @@ export interface PrefetchPlan {
 
 /**
  * 一条条目最终生效的三态。**口径照抄正文页**（`EntryContent.tsx:91-107`）：
- * - 阅读模式：订阅级 `readerMode` 覆盖 > 全局 `autoReadability`
+ * - 阅读模式：订阅级 `articleMode` 覆盖 > 全局 `autoReadability`（site/rss 都不预载全文）
  * - 摘要：条目级 `autoSummary`（规则动作 summarize 打的）最大 > 订阅级 > AI 全局
  * - 翻译：条目级 `autoTranslate` > 订阅级 > AI 全局（与摘要同一口径，
  *   走 `lib/auto-translate.ts` 唯一一份解析器 —— 订阅级 2026-10-10 起也管正文了，
@@ -45,20 +46,27 @@ export interface PrefetchPlan {
  */
 export function resolvePrefetchPlan(
   entry: Pick<Entry, "autoSummary" | "autoTranslate">,
-  feed: Pick<Feed, "readerMode" | "autoSummary" | "autoTranslate"> | undefined,
+  feed: Pick<Feed, "articleMode" | "readerMode" | "autoSummary" | "autoTranslate"> | undefined,
   context: PrefetchContext,
 ): PrefetchPlan {
+  const articleMode = resolveFeedArticleMode(feed, context.autoReadability);
+  const isSite = articleMode === "site";
   return {
-    readerMode: feed?.readerMode ?? context.autoReadability,
-    autoSummary: entry.autoSummary
-      ? true
-      : (feed?.autoSummary ?? context.autoSummary),
+    readerMode: articleMode === "reader",
+    // 「原文网站」打开后正文栏直接内嵌原站：后台不再自动翻译/摘要，避免不可见请求与模型额度消耗
+    autoSummary: isSite
+      ? false
+      : entry.autoSummary
+        ? true
+        : (feed?.autoSummary ?? context.autoSummary),
     // 翻译与摘要同一口径（条目级 > 订阅级 > 全局），走唯一一份解析器
-    autoTranslate: resolveEntryAutoTranslate({
-      entry,
-      feed,
-      aiSettings: context,
-    }),
+    autoTranslate: isSite
+      ? false
+      : resolveEntryAutoTranslate({
+          entry,
+          feed,
+          aiSettings: context,
+        }),
   };
 }
 
@@ -76,7 +84,7 @@ export function hasAnyPrefetch(plan: PrefetchPlan): boolean {
  */
 export function buildPrefetchTask(options: {
   entry: Entry;
-  feed: Pick<Feed, "readerMode" | "autoSummary" | "autoTranslate"> | undefined;
+  feed: Pick<Feed, "articleMode" | "readerMode" | "autoSummary" | "autoTranslate"> | undefined;
   context: PrefetchContext;
   run: (args: {
     entry: Entry;

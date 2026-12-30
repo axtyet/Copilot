@@ -5,7 +5,6 @@ import WidgetKit
 struct ReadingWidgets: WidgetBundle {
     var body: some Widget {
         ContinueReadingWidget()
-        if #available(iOSApplicationExtension 16.1, *) { ListeningLiveActivity() }
     }
 }
 

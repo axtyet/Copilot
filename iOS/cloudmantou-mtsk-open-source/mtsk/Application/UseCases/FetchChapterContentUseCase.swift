@@ -73,7 +73,7 @@ struct FetchChapterContentUseCase {
         self.inFlightStore = inFlightStore
     }
 
-    func cachedChapterIDs(for requests: [ReaderChapterCacheRequest]) async -> Set<String> {
+    func markExistingOfflineChapters(for requests: [ReaderChapterCacheRequest]) async -> Set<String> {
         struct Scope: Hashable {
             let sourceID: String
             let bookURL: String?
@@ -83,7 +83,7 @@ struct FetchChapterContentUseCase {
         }
         var cached: Set<String> = []
         for (scope, requests) in groups where !Task.isCancelled {
-            let ids = try? await cacheRepository.cachedChapterIDs(
+            let ids = try? await cacheRepository.markChaptersDownloaded(
                 sourceID: scope.sourceID, chapters: requests.map(\.chapter), fallbackBookURL: scope.bookURL
             )
             if let ids { cached.formUnion(ids) }
@@ -100,6 +100,12 @@ struct FetchChapterContentUseCase {
             prepareDisplayRichText: false
         )
         guard chapter.nextPageUrl == nil else { throw ReaderError.storageFailure("章节正文尚未取完整。") }
+        let marked = try await cacheRepository.markChaptersDownloaded(
+            sourceID: request.chapter.sourceID, chapters: [request.chapter], fallbackBookURL: request.bookContext["bookUrl"]
+        )
+        guard marked.contains(request.chapter.id) else {
+            throw ReaderError.storageFailure("章节正文未能保存到磁盘。")
+        }
         return report.runtimeEngine == "cache"
     }
 

@@ -14,6 +14,8 @@ import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .boards import BOARDS
+
 ADT_PROP_NAME_LEN = 32
 ADT_PROP_TEMPLATE_BIT = 0x80000000
 
@@ -128,6 +130,16 @@ def serialize_adt(node: AdtNode) -> bytes:
     return bytes(out)
 
 
+def max_vnodes(product: str) -> int:
+    """kern.maxvnodes: 131072, but on iPads with 4 GB or less what macOS picks for that much RAM.
+
+    A full vnode table is wired memory (about 1 KB per file), so 131072 would cost a 4 GB iPad
+    twice as much as it costs a Mac with 4 GB.
+    """
+    ram_gb = next((s.ram_gb for s in BOARDS.values() if s.product == product), 6)
+    return 131072 if ram_gb > 4 else (ram_gb << 30) // 65536 + 1024
+
+
 def patch_devicetree_for_macos(
     in_path: str | Path,
     out_path: str | Path,
@@ -175,11 +187,13 @@ def patch_devicetree_for_macos(
     # desktop macOS workloads also saturate 65,536 vnodes and 1,024 fsevents rapidly).
     defaults = root.resolve("/defaults")
     if defaults is not None:
+        model = root.get_prop("model")
+        vnodes = max_vnodes(model.value.rstrip(b"\x00").decode("ascii", "replace") if model else "")
         defaults.set_prop("kern.vm_compressor", struct.pack("<I", 4))
         defaults.set_prop("kern.swap_all_apps", struct.pack("<I", 1))
         defaults.set_prop("kern.memstat_reaper_enabled", struct.pack("<I", 0))
         defaults.set_prop("kern.max_task_pmem", struct.pack("<I", 0))
-        defaults.set_prop("kern.maxvnodes", struct.pack("<I", 131072))
+        defaults.set_prop("kern.maxvnodes", struct.pack("<I", vnodes))
         defaults.set_prop("kern.maxkfsevents", struct.pack("<I", 4096))
         defaults.set_prop("kern.ipc.maxsockbuf", struct.pack("<I", 8388608))
         # Match real Apple Silicon macOS (j293ap) 16-bit ASID pool (default iPadOS 0x800 = 2048
@@ -195,7 +209,7 @@ def patch_devicetree_for_macos(
         changes.append(
             "/defaults: kern.vm_compressor = 4, kern.swap_all_apps = 1, "
             "kern.memstat_reaper_enabled = 0, kern.max_task_pmem = 0, "
-            "kern.maxvnodes = 131072, kern.maxkfsevents = 4096, kern.ipc.maxsockbuf = 8388608, "
+            f"kern.maxvnodes = {vnodes}, kern.maxkfsevents = 4096, kern.ipc.maxsockbuf = 8388608, "
             "pmap-max-asids = 16384, trm-enabled = 0, hidrm-enabled = 0, usb-storage-workaround = 1"
         )
 

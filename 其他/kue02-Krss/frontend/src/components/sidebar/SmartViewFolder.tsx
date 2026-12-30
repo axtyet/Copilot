@@ -23,6 +23,7 @@ import type { FilterRule, ViewMatchedFeed } from "@/types/filters";
 import type { ContentType, Feed, FeedSyncSource, Folder } from "@/types/api";
 import { FeedItem } from "./FeedItem";
 import { feedItemStyles, sidebarItemIconStyles } from "./styles";
+import { PluginSlot } from "@/plugins/PluginSlot";
 
 /**
  * 把后端返回的「匹配订阅」合并进侧栏已有的 Feed 元数据（标题/地址/图标等）。
@@ -35,6 +36,10 @@ export interface ResolvedMatchedFeed {
   feedUrl?: string;
   siteUrl?: string;
   iconPath?: string;
+  iconBadgePath?: string;
+  pluginBadges?: string[];
+  badgeStates?: Feed["badgeStates"];
+  iconBadgeOverrides?: Feed["iconBadgeOverrides"];
   folderId?: string;
   contentType?: ContentType;
   sourceType?: Feed["sourceType"];
@@ -56,6 +61,10 @@ export function resolveMatchedFeeds(
       feedUrl: feed?.url,
       siteUrl: feed?.siteUrl,
       iconPath: feed?.iconPath,
+      iconBadgePath: feed?.iconBadgePath,
+      pluginBadges: feed?.pluginBadges,
+      badgeStates: feed?.badgeStates,
+      iconBadgeOverrides: feed?.iconBadgeOverrides,
       folderId: feed?.folderId,
       contentType: feed?.type,
       sourceType: feed?.sourceType,
@@ -183,6 +192,13 @@ export function SmartViewFolder({
             <Pencil className="size-4 shrink-0 text-muted-foreground" />
             {t("actions.edit")}
           </ContextMenuItem>
+          {/* 插件贡献项：挂在删除组之上；宿主不再内置分享入口 */}
+          <PluginSlot
+            surface="filter.contextmenu"
+            variant="menu"
+            selection={{ filterId: view.id }}
+          />
+          <ContextMenuSeparator />
           <ContextMenuItem
             className="text-destructive focus:text-destructive"
             onClick={onDelete}
@@ -237,6 +253,10 @@ export function SmartViewFolder({
                       feedUrl={match.feedUrl}
                       siteUrl={match.siteUrl}
                       iconPath={match.iconPath}
+                      iconBadgePath={match.iconBadgePath}
+                      pluginBadges={match.pluginBadges}
+                      badgeStates={match.badgeStates}
+                      iconBadgeOverrides={match.iconBadgeOverrides}
                       // 这里复用的是「视图内该订阅的命中条数」，不是未读数；仅为视觉对齐沿用 unreadCount 位置
                       unreadCount={match.count}
                       isActive={isFeedSelected(match.feedId)}
@@ -259,6 +279,10 @@ export function SmartViewFolder({
                     feedUrl={match.feedUrl}
                     siteUrl={match.siteUrl}
                     iconPath={match.iconPath}
+                    iconBadgePath={match.iconBadgePath}
+                      pluginBadges={match.pluginBadges}
+                      badgeStates={match.badgeStates}
+                      iconBadgeOverrides={match.iconBadgeOverrides}
                     // 这里复用的是「视图内该订阅的命中条数」，不是未读数；仅为视觉对齐沿用 unreadCount 位置
                     unreadCount={match.count}
                     isActive={isFeedSelected(match.feedId)}

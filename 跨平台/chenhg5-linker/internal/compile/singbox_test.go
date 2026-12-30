@@ -440,6 +440,22 @@ rules:
 	if tun == nil || tun["auto_redirect"] != true || tun["stack"] != "system" || tun["strict_route"] != nil {
 		t.Fatalf("tun %v", tun)
 	}
+	// core/singbox/oneway.go marks connections with the second.
+	for name, want := range map[string]string{"input": "0x04000000", "output": "0x08000000", "reset": "0x10000000"} {
+		if got := tun["auto_redirect_"+name+"_mark"]; got != want {
+			t.Errorf("%s mark %v, want %s", name, got, want)
+		}
+	}
+	old := build(t, "mode: rule\ngateway: {enabled: true}\nrules: [\"MATCH,DIRECT\"]\n", Options{NoRedirectMarks: true})
+	if s := fmt.Sprint(old["inbounds"]); strings.Contains(s, "_mark") || !strings.Contains(s, "auto_redirect") {
+		t.Errorf("for an older Helper: %s", s)
+	}
+	if m, ok := tun["dns_mode"]; ok {
+		// Its DNS hijack answers devices whose DNS server is the router's
+		// own address (scripts/gateway-e2e); the host's lookups are kept
+		// off the TUN by core/singbox/resolved.go (#632).
+		t.Errorf("dns_mode is %v, want sing-tun's default (hijack)", m)
+	}
 	if fmt.Sprint(tun["include_interface"]) != "[br-lan wlan0]" {
 		t.Fatalf("tun interfaces %v", tun)
 	}
@@ -954,5 +970,41 @@ func TestIPv6OffOlderHelper(t *testing.T) {
 	}
 	if n != 2 {
 		t.Fatalf("%d IPv6 refusals", n)
+	}
+}
+
+// An automatic group with a test URL of its own gets the profile's too,
+// for when every member fails its own; one that uses the profile's needs
+// none, and an older Helper gets none.
+func TestAutoGroupFallbackURL(t *testing.T) {
+	y := `mode: rule
+test_url: https://test.example/204
+proxies:
+  - {name: A, type: socks, server: 10.0.0.1, port: 1080}
+groups:
+  - {name: Proxy, type: select, proxies: [Own, Same, Unset, Smart, Down]}
+  - {name: Own, type: url-test, proxies: [A], url: "http://own.example/204"}
+  - {name: Same, type: url-test, proxies: [A], url: "https://test.example/204"}
+  - {name: Unset, type: url-test, proxies: [A]}
+  - {name: Smart, type: smart, proxies: [A], url: "http://own.example/204"}
+  - {name: Down, type: fallback, proxies: [A], url: "http://own.example/204"}
+rules: ["MATCH,Proxy"]
+`
+	for _, no := range []bool{false, true} {
+		m := build(t, y, Options{NoURLFallback: no})
+		got := map[string]any{}
+		for _, o := range m["outbounds"].([]any) {
+			ob := o.(map[string]any)
+			if u, ok := ob["fallback_url"]; ok {
+				got[ob["tag"].(string)] = u
+			}
+		}
+		want := map[string]any{"Own": "https://test.example/204", "Smart": "https://test.example/204"}
+		if no {
+			want = map[string]any{}
+		}
+		if len(got) != len(want) || got["Own"] != want["Own"] || got["Smart"] != want["Smart"] {
+			t.Fatalf("NoURLFallback %v: %v, want %v", no, got, want)
+		}
 	}
 }

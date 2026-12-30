@@ -185,7 +185,11 @@ enum C15ReadingFlowFixture {
 
         if ProcessInfo.processInfo.arguments.contains("-ui-test-paragraph-fixture"),
            var content = source["chapterContent"] as? [String: Any] {
-            content["段评·计数请求"] = "@js: return {response:{indices:'0,2'}};"
+            // flaky 变体：第二章（chapterIndex=1）计数首次抛错、之后恢复，
+            // 验证预查失败不被当成功缓存，翻入该章后能重试出气泡。
+            content["段评·计数请求"] = ProcessInfo.processInfo.arguments.contains("-ui-test-paragraph-flaky-fixture")
+                ? "@js: if('%@chapterIndex' === '1' && !java.getCache('uiTestFlakyParagraphCount')) { java.setCache('uiTestFlakyParagraphCount', '1'); throw new Error('flaky paragraph count'); } return {response:{indices:'0,2'}};"
+                : "@js: return {response:{indices:'0,2'}};"
             content["段评·计数解析"] = "$.indices"
             content["段评·请求信息"] = """
             @js: return {response:{reviews:[{body:'读到这里，刚好下起了雨。',name:'纸上春天',likes:12,replies:2,time:1735603200}]}};

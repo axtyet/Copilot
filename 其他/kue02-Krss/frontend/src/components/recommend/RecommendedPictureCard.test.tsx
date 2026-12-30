@@ -94,14 +94,12 @@ describe("RecommendedPictureCard · 类型标签/画像行/一句话摘要", () 
     const { container } = render(
       <RecommendedPictureCard entry={entry} feed={feed} onSelect={() => undefined} />,
     );
-    const badge = container.querySelector('[data-content-type-badge="picture"]');
+    // 默认 both：视图标签收进头像角标摞，名称旁的文字药丸隐藏
+    expect(container.querySelector('[data-content-type-badge="picture"]')).toBeNull();
+    expect(container.querySelector('[data-slot="feed-icon-badges"]')).not.toBeNull();
     const chips = container.querySelector('[data-testid="entry-reason-chips"]');
-    expect(badge).not.toBeNull();
     expect(chips).not.toBeNull();
-    // 顶行两组：标签与理由都在左组 [data-entry-source-main]（移动端标签在订阅名后、只留图标）
-    expect(badge!.parentElement).toBe(
-      container.querySelector("[data-entry-source-main]"),
-    );
+    // 理由在左组 [data-entry-source-main]
     expect(chips!.parentElement).toBe(
       container.querySelector("[data-entry-source-main]"),
     );
@@ -136,20 +134,18 @@ describe("RecommendedPictureCard · 类型标签/画像行/一句话摘要", () 
     expect(
       contentCol!.querySelector('[data-testid="recommend-picture-title"]')?.textContent,
     ).toBe("推荐图片");
-    // 类型徽标 / 理由 / 反馈在顶行（时间之前），内容区不再重复
-    const badge = sourceRow.querySelector('[data-content-type-badge="picture"]');
+    // 类型徽标收进头像列角标摞，顶行文字药丸隐藏；理由 / 反馈在顶行（时间之前）
+    expect(avatarCol!.querySelector('[data-slot="feed-icon-badges"]')).not.toBeNull();
+    expect(sourceRow.querySelector('[data-content-type-badge="picture"]')).toBeNull();
     const feedback = sourceRow.querySelector('[data-testid="entry-feedback-actions"]');
     const time = sourceRow.querySelector("[data-entry-time]");
-    expect(badge).not.toBeNull();
     expect(feedback).not.toBeNull();
-    // 移动端分组：左组 = 订阅名 + 标签图标，右组 = 只有反馈 + 时间（桌面与移动端一致贴右、时间最右）
+    // 移动端分组：左组 = 订阅名（+ 理由 chips），右组 = 只有反馈 + 时间（桌面与移动端一致贴右、时间最右）
     const main = sourceRow.querySelector("[data-entry-source-main]")!;
     const meta = sourceRow.querySelector("[data-entry-source-meta]")!;
     expect(meta.className).toContain("ml-auto");
     expect(meta.className).not.toContain("sm:contents");
-    expect(main.contains(badge!)).toBe(true);
     expect(main.contains(feedback!)).toBe(false);
-    expect(meta.contains(badge!)).toBe(false);
     expect(meta.contains(feedback!)).toBe(true);
     expect(meta.contains(time!)).toBe(true);
     expect(
@@ -175,9 +171,7 @@ describe("RecommendedPictureCard · 类型标签/画像行/一句话摘要", () 
       print.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(contentCol!.querySelectorAll("[data-entry-brief]")).toHaveLength(1);
-    expect(badge!.getAttribute("aria-label")).not.toBeNull();
-    expect(badge!.querySelector("span")!.className).toContain("hidden");
-    expect(contentCol!.querySelectorAll('[data-content-type-badge="picture"]')).toHaveLength(1);
+    expect(contentCol!.querySelectorAll('[data-content-type-badge="picture"]')).toHaveLength(0);
     expect(contentCol!.querySelectorAll('[data-testid="entry-feedback-actions"]')).toHaveLength(1);
     // 说明行不再重复源名 / 时间（已上移到顶行）
     const caption = contentCol!.querySelector('[data-testid="recommend-picture-caption"]')!;

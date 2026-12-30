@@ -122,3 +122,31 @@ func TestElevatedCorePassesOptionalInterfaces(t *testing.T) {
 		t.Fatalf("the core was asked %q, want %q", got, want)
 	}
 }
+
+type loggingCore struct {
+	fakeCore
+	sink  func(core.LogLine)
+	level string
+}
+
+func (c *loggingCore) SetLogSink(fn func(core.LogLine)) { c.sink = fn }
+func (c *loggingCore) SetLogLevel(level string)         { c.level = level }
+
+// The elevated core's log lines reach the daemon's sink, at its level.
+func TestElevatedCorePassesItsLogOn(t *testing.T) {
+	old := NewCore
+	defer func() { NewCore = old }()
+	lc := &loggingCore{}
+	NewCore = func() core.Core { return lc }
+	d := dual.New(fakeCore{}, platformRemoteFor(true))
+	var got []string
+	d.SetLogLevel("warn")
+	d.SetLogSink(func(l core.LogLine) { got = append(got, l.Text) })
+	if lc.sink == nil {
+		t.Fatal("the elevated core has no log sink")
+	}
+	lc.sink(core.LogLine{Level: "warn", Text: "a warning"})
+	if len(got) != 1 || got[0] != "a warning" || lc.level != "warn" {
+		t.Fatalf("got %v at level %q", got, lc.level)
+	}
+}

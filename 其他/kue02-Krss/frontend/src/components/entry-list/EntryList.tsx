@@ -33,7 +33,8 @@ import {
   syncEntriesHeadOnActivate,
 } from "@/lib/entries-head-sync";
 import { getRefreshStatus, isRefreshInProgress, refreshAllFeeds, refreshFeeds } from "@/api";
-import { showToast } from "@/stores/toast-store";
+import { showToast, showKeyedToast } from "@/stores/toast-store";
+import { REFRESH_TOAST_KEY } from "@/stores/refresh-report-store";
 import { useFolders } from "@/hooks/useFolders";
 import { useAISettings } from "@/hooks/useAISettings";
 import { useSwipeGesture } from "@/hooks/useSwipeGesture";
@@ -1546,21 +1547,13 @@ export function EntryList({
       queryClient.invalidateQueries({ queryKey: ["feeds"] });
       queryClient.invalidateQueries({ queryKey: ["entries", "count"] });
       /**
-       * 58-3：手动刷新也先等「新增 N 条」—— 这条是用户明确要的「刷新完告诉我加了多少」。
-       * 这里先把记账标成「刷新已完成」，entries 一回来就能弹条数 Toast；
-       * 如果确实一条新增都没有，2.5 秒后再补那条泛泛的「刷新完成」。
+       * 58-3：手动刷新也先等「新增 N 条」；issue #31 起完成反馈统一由 useRefreshReportWatcher
+       * 用同一条 keyed Toast 收口（正在刷新 → 刷新完成 / 失败），这里只负责让列表记账
+       * 继续跑，好在有新条目时更新顶部「+N」浮标。
        */
       const watch = refreshWatchRef.current;
       watch.active = true;
-      watch.finished = true;
       if (watch.trigger === null) watch.trigger = "manual";
-      if (manualDoneToastTimerRef.current !== null) {
-        window.clearTimeout(manualDoneToastTimerRef.current);
-      }
-      manualDoneToastTimerRef.current = window.setTimeout(() => {
-        manualDoneToastTimerRef.current = null;
-        showToast(t("entry.refresh_done"));
-      }, 2500);
     };
 
     const pollRefreshStatus = () => {
@@ -1589,11 +1582,14 @@ export function EntryList({
     pollRefreshStatus();
     refreshPollRef.current = window.setInterval(pollRefreshStatus, 400);
 
-    showToast(
+    showKeyedToast(
+      REFRESH_TOAST_KEY,
       ids.length > 0
         ? t("entry.refreshing_n_feeds", { count: ids.length })
         : t("entry.refreshing_all"),
     );
+    // 立刻拉一次状态，让 watcher 进入 2 秒快轮询，完成时底部 Toast 不用等空闲 5 秒
+    queryClient.invalidateQueries({ queryKey: ["refreshStatus"] });
 
     try {
       if (ids.length > 0) {
@@ -1611,7 +1607,9 @@ export function EntryList({
       stopRefreshPolling();
       setIsRefreshing(false);
       setRefreshProgress(null);
-      showToast(t("entry.refresh_failed"));
+      showKeyedToast(REFRESH_TOAST_KEY, t("entry.refresh_failed"), {
+        tone: "danger",
+      });
     }
   }, [
     contentType,
@@ -1649,24 +1647,19 @@ export function EntryList({
   const prevRefreshedAtRef = useRef<string | undefined | null>(null);
   /** DEV 诊断去重：状态签名没变就不打 */
   const refreshStatusLogSigRef = useRef("");
-  /** 手动刷新如果没拉到新条目，延迟落一条「刷新完成」；有新增则被条数 Toast 顶掉 */
-  const manualDoneToastTimerRef = useRef<number | null>(null);
 
   const showRefreshAddedToast = useCallback(() => {
     const watch = refreshWatchRef.current;
     watch.timer = null;
-    // 有「新增 N 条」就不再补那条泛泛的「刷新完成」
-    if (manualDoneToastTimerRef.current !== null) {
-      window.clearTimeout(manualDoneToastTimerRef.current);
-      manualDoneToastTimerRef.current = null;
-    }
     const count = watch.ids.size;
+    const trigger = watch.trigger;
     // 出过这一条就重新开始记：同一轮里后面的重拉不会把同一条再算一次
     watch.ids.clear();
     watch.active = false;
     watch.finished = false;
     watch.trigger = null;
-    if (count <= 0) return;
+    // 手动刷新的反馈由 useRefreshReportWatcher 统一用底部单条 Toast 收口，不重复弹
+    if (trigger !== "auto" || count <= 0) return;
     showToast(
       t("entry.refresh_new_entries", { count }),
       3000,
@@ -1678,8 +1671,8 @@ export function EntryList({
 
   const scheduleRefreshAddedToast = useCallback(() => {
     const watch = refreshWatchRef.current;
-    // 手动刷新也报条数（用户 2026-10-29：刷新完没提示，他以为新条目没进来）
-    if (watch.ids.size === 0) return;
+    // 只给自动刷新弹「新增 N 条」：手动刷新统一走 watcher 的单条结果 Toast
+    if (watch.trigger !== "auto" || watch.ids.size === 0) return;
     if (watch.timer !== null) window.clearTimeout(watch.timer);
     // 等最后一次重拉落定（刷新中每刷完一个源都会并一次 entries）再报总数
     watch.timer = window.setTimeout(showRefreshAddedToast, 800);
@@ -1780,19 +1773,12 @@ export function EntryList({
       window.clearTimeout(watch.timer);
       watch.timer = null;
     }
-    if (manualDoneToastTimerRef.current !== null) {
-      window.clearTimeout(manualDoneToastTimerRef.current);
-      manualDoneToastTimerRef.current = null;
-    }
   }, [scrollKey, effectiveUnreadOnly]);
 
   useEffect(
     () => () => {
       const watch = refreshWatchRef.current;
       if (watch.timer !== null) window.clearTimeout(watch.timer);
-      if (manualDoneToastTimerRef.current !== null) {
-        window.clearTimeout(manualDoneToastTimerRef.current);
-      }
     },
     [],
   );

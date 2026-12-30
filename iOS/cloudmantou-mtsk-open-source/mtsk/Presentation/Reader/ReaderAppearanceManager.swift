@@ -94,26 +94,32 @@ enum ReaderAppearanceManagerMode: String, Identifiable {
 struct ReaderAppearanceManager: View {
     @Binding var fontName: String
     let preferences: ReaderPreferencesStore
-    /// 当前生效明暗：导入 / 选择纯色主题时按它分流（同色调写入对应模式主题槽，另一明暗作为日夜共用的纯色壁纸）。
+    /// 管理页打开时所编辑的时段，导入和选用仅更新该时段。
     let isDark: Bool
     var mode: ReaderAppearanceManagerMode = .fonts
     @ObservedObject private var library = ReaderAppearanceLibrary.shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     private enum ActiveSheet: Identifiable {
         case filePicker(ReaderAppearanceImportTarget)
         case photoPicker
         case wifiFontTransfer
+        case nameImport(id: UUID, data: Data, defaultTitle: String)
+        case renameTheme(ReaderImportedTheme)
 
         var id: String {
             switch self {
             case .filePicker(let target): return "filePicker.\(target.rawValue)"
             case .photoPicker: return "photoPicker"
             case .wifiFontTransfer: return "wifiFontTransfer"
+            case .nameImport(let id, _, _): return "nameImport.\(id.uuidString)"
+            case .renameTheme(let theme): return "renameTheme.\(theme.id.uuidString)"
             }
         }
     }
 
     @State private var activeSheet: ActiveSheet?
+    @State private var pendingSheet: ActiveSheet?
     @State private var isDismissingSheet = false
     @State private var pickedPhoto: Result<Data, Error>?
     @State private var busy = false
@@ -124,6 +130,7 @@ struct ReaderAppearanceManager: View {
     @State private var exportName = "阅读主题"
     @State private var exporting = false
     @State private var paywallFeature: PremiumFeature?
+    @State private var allowsWallpaper = PremiumGate.current?.allows(.readerWallpaper) ?? true
     @State private var pendingDeleteTheme: ReaderImportedTheme?
     @State private var pendingDeleteReport: ReaderThemeReferenceReport?
 
@@ -137,7 +144,7 @@ struct ReaderAppearanceManager: View {
                         Button("完成") { dismiss() }
                             .buttonStyle(AppPressableButtonStyle())
                             .appChromeFont(size: 16, weight: .medium)
-                            .foregroundStyle(XiangseStyle.accent)
+                            .foregroundStyle(AppPalette.interactiveAccent)
                             .frame(minWidth: 44, minHeight: AppControlMetrics.minimumTouchTarget)
                             .accessibilityIdentifier("reader.appearance.done")
                     }
@@ -158,12 +165,12 @@ struct ReaderAppearanceManager: View {
                         customBackgroundSections
                     }
                 }
-                .listStyle(.plain)
-                .tint(XiangseStyle.accent)
+                .listStyle(.insetGrouped)
+                .appSettingsSurface()
                 .disabled(busy)
                 .premiumPaywallSheet(feature: $paywallFeature)
             }
-            .background(Color(.systemBackground).ignoresSafeArea())
+            .appCanvasBackgroundCompat(InkPaper.groupedCanvas)
             .hidesNavigationBarCompat(isNavigationRoot: true)
             // Keep exporter on the inner container so it never collides with the outer activeSheet or paywall sheet.
             .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .readerTheme, defaultFilename: exportName) { result in
@@ -230,12 +237,38 @@ struct ReaderAppearanceManager: View {
                     },
                     presentsAsSheet: true
                 )
+            case .nameImport(_, let data, let defaultTitle):
+                ReaderBackgroundNameSheet(
+                    title: String(localized: "命名导入的背景"),
+                    initialName: defaultTitle,
+                    saveTitle: String(localized: "导入")
+                ) { chosenTitle in
+                    try await importBackground(data, title: chosenTitle)
+                }
+                .preferredColorScheme(colorScheme)
+            case .renameTheme(let theme):
+                ReaderBackgroundNameSheet(
+                    title: String(localized: "重命名背景"),
+                    initialName: theme.title
+                ) { chosenTitle in
+                    try library.renameTheme(theme, to: chosenTitle)
+                }
+                .preferredColorScheme(colorScheme)
             }
         }
         .alert(mode.title, isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("确定", role: .cancel) { message = nil }
         } message: { Text(message ?? "") }
         .onDisappear { premiumActionTask?.cancel() }
+        .onReceive(PremiumGate.observedAccess(for: .readerWallpaper)) { allowsWallpaper = $0 }
+    }
+
+    private func presentSheet(_ sheet: ActiveSheet) {
+        if isDismissingSheet || activeSheet != nil {
+            pendingSheet = sheet
+        } else {
+            activeSheet = sheet
+        }
     }
 
     private func presentMessage(_ text: String) {
@@ -251,6 +284,11 @@ struct ReaderAppearanceManager: View {
         if let pending = pendingMessage {
             pendingMessage = nil
             message = pending
+        }
+        if let next = pendingSheet {
+            pendingSheet = nil
+            activeSheet = next
+            return
         }
         preparePickedPhoto()
     }
@@ -272,7 +310,9 @@ struct ReaderAppearanceManager: View {
                 try await applyImportedTheme(theme)
             case .image:
                 let data = try await Task.detached { try ReaderAppearanceLibrary.readFile(url) }.value
-                try await importBackground(data, title: url.deletingPathExtension().lastPathComponent)
+                let rawTitle = url.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+                let defaultTitle = rawTitle.isEmpty ? library.nextImportedBackgroundTitle() : String(rawTitle.prefix(40))
+                presentSheet(.nameImport(id: UUID(), data: data, defaultTitle: defaultTitle))
             }
         }
     }
@@ -317,15 +357,18 @@ struct ReaderAppearanceManager: View {
     private func preparePickedPhoto() {
         guard let result = pickedPhoto else { return }
         pickedPhoto = nil
-        performAppearanceAction { try await importBackground(result.get()) }
+        do {
+            let data = try result.get()
+            presentSheet(.nameImport(id: UUID(), data: data, defaultTitle: library.nextImportedBackgroundTitle()))
+        } catch {
+            presentMessage(error.localizedDescription)
+        }
     }
 
-    private func importBackground(_ data: Data, title: String = "") async throws {
-        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let theme = try await library.addTheme(
-            title: name.isEmpty ? String(localized: "导入的背景") : String(name.prefix(40)),
-            imageData: data
-        )
+    private func importBackground(_ data: Data, title: String) async throws {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = trimmed.isEmpty ? library.nextImportedBackgroundTitle() : trimmed
+        let theme = try await library.addTheme(title: resolvedTitle, imageData: data)
         try await applyImportedTheme(theme)
     }
 
@@ -341,7 +384,7 @@ struct ReaderAppearanceManager: View {
 
     private func isThemeSelected(_ storageIndex: Int) -> Bool {
         let selection = preferences.activeAppearanceSelection
-        if selection.hasExplicitWallpaper, selection.wallpaperIndex == storageIndex { return true }
+        if selection.hasExplicitWallpaper, selection.wallpaperIndex(for: isDark) == storageIndex { return true }
         return activePaletteIndex == storageIndex
     }
 
@@ -414,7 +457,7 @@ struct ReaderAppearanceManager: View {
                     HStack {
                         appearanceActionLabel("从文件导入字体", systemImage: "square.and.arrow.down")
                         Spacer()
-                        if PremiumGate.current?.isEnforced == true { PremiumFeatureBadge() }
+                        PremiumLockedBadge(.customFonts)
                     }
                 }
                     .accessibilityIdentifier("reader.appearance.importFont")
@@ -428,16 +471,18 @@ struct ReaderAppearanceManager: View {
                     HStack {
                         appearanceActionLabel("WiFi 传字体", systemImage: "wifi")
                         Spacer()
-                        if PremiumGate.current?.isEnforced == true { PremiumFeatureBadge() }
+                        PremiumLockedBadge(.customFonts)
                     }
                 }
                     .accessibilityIdentifier("reader.appearance.wifiImportFont")
             } footer: { sectionFootnote("支持 TTF、OTF、TTC。导入成功后立即用于正文，重启后保留。") }
+            .inkListRowSurface()
             Section {
                 ForEach(availableFontOptions) { option in
                     fontRow(option, available: true)
                 }
             } header: { sectionHeading("可选字体") }
+            .inkListRowSurface()
             if !unavailableFontOptions.isEmpty {
                 Section {
                     ForEach(unavailableFontOptions) { option in
@@ -448,6 +493,7 @@ struct ReaderAppearanceManager: View {
                 } footer: {
                     sectionFootnote("这些已导入的字体当前无法加载，可以删除记录后重新导入。")
                 }
+                .inkListRowSurface()
             }
         }
     }
@@ -467,11 +513,14 @@ struct ReaderAppearanceManager: View {
                     appearanceActionLabel("导入 XMS 主题", systemImage: "square.and.arrow.down")
                 }
                 .accessibilityIdentifier("reader.appearance.importTheme")
+            } header: {
+                Text(isDark ? "应用到夜间背景" : "应用到日间背景")
             } footer: {
-                if PremiumGate.current?.isEnforced == true {
+                if !allowsWallpaper {
                     sectionFootnote("含图片的 XMS 主题需要 Pro。")
                 }
             }
+            .inkListRowSurface()
             Section {
                 if library.themes.isEmpty {
                     Text("还没有自定义背景或 XMS 主题，可从上方导入。内置纸张与纯色可在「主题与背景」中选择。")
@@ -493,7 +542,7 @@ struct ReaderAppearanceManager: View {
                                     .frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: 6))
                                 Text(option.title)
                                 Spacer()
-                                ReaderWallpaperBadge(isRequired: option.requiresProWallpaper)
+                                PremiumLockedBadge(.readerWallpaper, isRequired: option.requiresProWallpaper)
                                 if selected { Image(systemName: "checkmark").foregroundStyle(XiangseStyle.accent) }
                             }
                         }
@@ -504,8 +553,17 @@ struct ReaderAppearanceManager: View {
                             Button("删除", role: .destructive) {
                                 requestDeleteTheme(theme)
                             }
+                            Button("重命名") {
+                                presentSheet(.renameTheme(theme))
+                            }
+                            .tint(AppPalette.interactiveAccent)
                         }
                         .contextMenu {
+                            Button {
+                                presentSheet(.renameTheme(theme))
+                            } label: {
+                                Label("重命名", systemImage: "pencil")
+                            }
                             Button("导出 XMS 主题") {
                                 do {
                                     exportDocument = ReaderThemeDocument(data: try library.exportTheme(theme))
@@ -520,6 +578,7 @@ struct ReaderAppearanceManager: View {
                     }
                 }
             } header: { sectionHeading("已导入的背景与主题") }
+            .inkListRowSurface()
         }
     }
 
@@ -527,7 +586,7 @@ struct ReaderAppearanceManager: View {
         HStack {
             appearanceActionLabel(title, systemImage: systemImage)
             Spacer()
-            ReaderWallpaperBadge()
+            PremiumLockedBadge(.readerWallpaper)
         }
     }
 
@@ -553,6 +612,90 @@ struct ReaderAppearanceManager: View {
             try library.deleteThemeClearingReferences(themeToDelete)
         } catch {
             message = error.localizedDescription
+        }
+    }
+}
+
+/// 导入自定义背景图片与重命名已导入背景共用的轻量命名表单（兼容 iOS 15–26 与深色模式）。
+struct ReaderBackgroundNameSheet: View {
+    let title: String
+    let saveTitle: String
+    let onSubmit: (String) async throws -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var errorMessage: String?
+    @State private var isSaving = false
+
+    init(
+        title: String,
+        initialName: String,
+        saveTitle: String = String(localized: "保存"),
+        onSubmit: @escaping (String) async throws -> Void
+    ) {
+        self.title = title
+        self.saveTitle = saveTitle
+        self.onSubmit = onSubmit
+        _name = State(initialValue: initialName)
+    }
+
+    private var trimmedName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        CompatibleNavigationRoot {
+            Form {
+                Section {
+                    TextField("背景名称（1–40 字）", text: $name)
+                        .submitLabel(.done)
+                        .onSubmit { submit() }
+                        .accessibilityIdentifier("reader.appearance.backgroundName.input")
+                    if let errorMessage {
+                        Text(verbatim: errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                } footer: {
+                    Text("名称将显示在阅读器「我的图片」与自定义背景列表中。")
+                }
+                .inkListRowSurface()
+            }
+            .appSettingsSurface()
+            .disabled(isSaving)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(saveTitle) { submit() }
+                        .disabled(trimmedName.isEmpty || isSaving)
+                        .accessibilityIdentifier("reader.appearance.backgroundName.save")
+                }
+            }
+        }
+        .interactiveDismissDisabled(isSaving)
+        .readerNativeSheetPresentation(.half)
+    }
+
+    private func submit() {
+        let candidate = trimmedName
+        guard !candidate.isEmpty, !isSaving else { return }
+        isSaving = true
+        errorMessage = nil
+        Task {
+            do {
+                try await onSubmit(candidate)
+                dismiss()
+            } catch is CancellationError {
+                isSaving = false
+            } catch {
+                errorMessage = error.localizedDescription
+                isSaving = false
+            }
         }
     }
 }

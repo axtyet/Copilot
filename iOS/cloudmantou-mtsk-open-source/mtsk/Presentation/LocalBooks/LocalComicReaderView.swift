@@ -4,7 +4,7 @@ import UIKit
 
 /// 纯图片 EPUB（漫画）的识别与页面列表。只读本书目录内的章节文件，不解码图片。
 enum LocalComicPages {
-    struct Page: Identifiable, Hashable {
+    struct Page: Identifiable, Hashable, Sendable {
         let id: Int
         let chapterIndex: Int
         let url: URL
@@ -164,7 +164,6 @@ struct LocalComicReaderView: View {
     @State private var isReaderVisible = false
     @State private var didRequestReaderExit = false
     @State private var swipeGestureFeedback = ReaderSwipeGestureFeedbackState()
-    @AppStorage(ReaderPopGestureMode.comicPopGestureKey) private var popGestureType = ReaderPopGestureMode.guarded.rawValue
     @State private var viewportSafeAreaInsets = EdgeInsets()
     @StateObject private var readerPreferences = ReaderPreferencesStore()
     @AppStorage(ReaderTimedKeepScreenOn.storageKey) private var keepScreenOnMinutes = 0
@@ -202,13 +201,19 @@ struct LocalComicReaderView: View {
     private var readerChromeAnimation: Animation { ReaderChromePolicy.animation(reduceMotion: reduceMotion) }
     private var capabilities: ReaderCapabilities { .localComic }
 
-    private var allowsReaderBackGesture: Bool {
-        ReaderChromePolicy.allowsComicBackGesture(
-            mode: ReaderPopGestureMode(rawValue: popGestureType) ?? .guarded,
-            isChromeVisible: chromeVisible,
-            isBlockedByPanel: activePanel != nil || renderedPanel != nil,
-            isExiting: didRequestReaderExit
-        )
+    private var allowsCustomSwipeGestures: Bool {
+        !chromeVisible
+            && activePanel == nil
+            && renderedPanel == nil
+            && !didRequestReaderExit
+            && !isLoading
+            && !pages.isEmpty
+    }
+
+    private var canHandleChromeExitSwipe: Bool {
+        activePanel == nil
+            && renderedPanel == nil
+            && !didRequestReaderExit
     }
 
     /// 经典皮肤下保持深色 chrome；其余主题随 App 外观，App 跟随系统时按真实设备明暗切换。
@@ -221,6 +226,16 @@ struct LocalComicReaderView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             contentLayer
+            if chromeVisible && activePanel == nil && renderedPanel == nil && !pages.isEmpty {
+                TextReaderChromeSurface(
+                    allowsRightSwipeExit: canHandleChromeExitSwipe,
+                    onHideChrome: hideChrome,
+                    onSwipeHintChange: { swipeGestureFeedback.updateHint($0) },
+                    onExitReader: handleChromeRightSwipeExit
+                )
+                .transition(.opacity)
+                .zIndex(1)
+            }
             chromeBars
                 .zIndex(20)
             let showsPanelBackdrop = renderedPanel != nil
@@ -264,22 +279,7 @@ struct LocalComicReaderView: View {
         .environment(\.colorScheme, panelColorScheme)
         .readerPersistentOverlaysHidden(readerPreferences.autoHideHomeIndicator && !chromeVisible && activePanel == nil)
         .readerKeepScreenOn(readerPreferences.keepScreenOn, minutes: keepScreenOnMinutes)
-        .hidesNavigationBarCompat(
-            allowsBackGesture: allowsReaderBackGesture,
-            onEdgeBackDismiss: finish,
-            onBackSwipeProgress: { progress in
-                swipeGestureFeedback.updateHint(
-                    progress.map {
-                        ReaderSwipeGestureHintState(
-                            direction: .right,
-                            action: .exitReader,
-                            progress: $0.progress,
-                            isArmed: $0.isArmed
-                        )
-                    }
-                )
-            }
-        )
+        .hidesNavigationBarCompat(allowsBackGesture: false)
         .onAppear {
             didRequestReaderExit = false
             isReaderVisible = true
@@ -351,7 +351,12 @@ struct LocalComicReaderView: View {
                                     })
                             }
                         }
-                        .background(LocalComicOffsetRestorer(adjustment: restoreAdjustment) {
+                        .background(LocalComicOffsetRestorer(
+                            adjustment: restoreAdjustment,
+                            allowsCustomSwipeGestures: allowsCustomSwipeGestures,
+                            onSwipeHintChange: { swipeGestureFeedback.updateHint($0) },
+                            onCustomSwipeGesture: handleCustomSwipeGesture
+                        ) {
                             pendingRestorePage = nil
                             restoreAdjustment = nil
                             confirmActualComicReadingIfCurrentDisplayed()
@@ -387,8 +392,6 @@ struct LocalComicReaderView: View {
                     .simultaneousGesture(DragGesture().onChanged { _ in
                         pendingRestorePage = nil
                         restoreAdjustment = nil
-                        // 菜单显示时滑动：先收起菜单，滚动照常进行。
-                        if chromeVisible, activePanel == nil, renderedPanel == nil { hideChrome() }
                     })
                     .task {
                         guard !restored else { return }
@@ -597,7 +600,7 @@ struct LocalComicReaderView: View {
         return ReaderPanelShell(
             title: panel.title,
             onClose: { closeActivePanel() },
-            idealContentHeight: panel == .catalog ? 420 : 56,
+            idealContentHeight: panel == .catalog ? 420 : 320,
             fitsContentHeight: panel == .settings,
             isVisible: isRenderedPanelVisible,
             reduceMotion: reduceMotion,
@@ -620,14 +623,28 @@ struct LocalComicReaderView: View {
         case .catalog:
             catalogPanelContent
         case .settings:
-            VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                ReaderSwipeGestureSettingsSection(
+                    scope: .comic,
+                    style: .readerChrome,
+                    title: "四向手势",
+                    availableActions: ComicReaderSettings.localSwipeActions,
+                    conflictNotice: { config in
+                        ReaderSwipeGesturePolicy.comicPagingConflictNotice(
+                            configuration: config,
+                            supportedActions: ReaderSwipeGestureConfiguration.comicLocalSupportedActions,
+                            isScrollMode: true
+                        )
+                    }
+                )
+                ReaderSettingsDivider()
                 ReaderToolbarTextButton(title: "常亮", isSelected: readerPreferences.keepScreenOn) {
                     readerPreferences.keepScreenOn.toggle()
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 10)
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(ReaderSettingsStyle.panelBackground)
         }
     }
@@ -700,15 +717,42 @@ struct LocalComicReaderView: View {
         )
     }
 
-    private func toggleChrome() {
+    private func toggleChrome(emitHaptic: Bool = true) {
         guard activePanel == nil, renderedPanel == nil else { return }
-        AppHaptics.light()
+        if emitHaptic { AppHaptics.light() }
         withAnimation(readerChromeAnimation) { chromeVisible.toggle() }
     }
 
     private func hideChrome() {
         guard activePanel == nil, renderedPanel == nil else { return }
         withAnimation(readerChromeAnimation) { chromeVisible = false }
+    }
+
+    private func handleChromeRightSwipeExit() {
+        guard let decision = swipeGestureFeedback.resolveChromeRightSwipeExit(
+            isAllowed: chromeVisible && canHandleChromeExitSwipe
+        ) else { return }
+        if decision.shouldEmitHaptic { AppHaptics.light() }
+        finish()
+    }
+
+    private func handleCustomSwipeGesture(_ direction: ReaderSwipeDirection, action: ReaderSwipeGestureAction) {
+        guard let decision = swipeGestureFeedback.resolveExecution(
+            action: action,
+            isAllowed: allowsCustomSwipeGestures,
+            supportedActions: ReaderSwipeGestureConfiguration.comicLocalSupportedActions
+        ) else { return }
+        if decision.shouldEmitHaptic { AppHaptics.light() }
+        switch decision.action {
+        case .exitReader:
+            finish()
+        case .openCatalog:
+            openPanel(.catalog)
+        case .toggleMenu:
+            toggleChrome(emitHaptic: false)
+        case .none, .toggleBookmark, .openSourceSwitch, .toggleNightMode, .toggleReadAloud:
+            break
+        }
     }
 
     private func finish() {
@@ -830,15 +874,24 @@ private struct LocalComicPageFrames: PreferenceKey {
     }
 }
 
-/// iOS 15-compatible one-shot correction after ScrollViewReader has materialized the saved page.
+/// iOS 15-compatible one-shot correction after ScrollViewReader has materialized the saved page,
+/// and shared UIKit 4-direction custom swipe gesture attachment on the enclosing scroll view.
 /// Like BookshelfVerticalBounceProbe, only touches this view's enclosing scroll view.
 private struct LocalComicOffsetRestorer: UIViewRepresentable {
     let adjustment: CGFloat?
+    let allowsCustomSwipeGestures: Bool
+    let onSwipeHintChange: (ReaderSwipeGestureHintState?) -> Void
+    let onCustomSwipeGesture: (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void
     let completion: () -> Void
     func makeUIView(context: Context) -> Probe { Probe() }
     func updateUIView(_ view: Probe, context: Context) {
         view.adjustment = adjustment
         view.completion = completion
+        view.updateCustomSwipe(
+            isEnabled: allowsCustomSwipeGestures,
+            onHintChange: onSwipeHintChange,
+            onTrigger: onCustomSwipeGesture
+        )
         view.applyWhenAttached()
     }
     final class Probe: UIView {
@@ -847,13 +900,60 @@ private struct LocalComicOffsetRestorer: UIViewRepresentable {
         private var applied = false
         private var displayLink: CADisplayLink?
         private weak var scrollView: UIScrollView?
+        private weak var gestureScrollView: UIScrollView?
+        private let customSwipeController = ReaderCustomSwipeGestureController(scope: .comic)
         private var targetY: CGFloat = 0
         private var stableFrames = 0
         private var remainingFrames = 60
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window == nil { stop() } else { applyWhenAttached() }
+            if window == nil {
+                stop()
+                customSwipeController.detach()
+                gestureScrollView = nil
+            } else {
+                attachCustomSwipeIfNeeded()
+                applyWhenAttached()
+            }
+        }
+
+        func updateCustomSwipe(
+            isEnabled: Bool,
+            onHintChange: @escaping (ReaderSwipeGestureHintState?) -> Void,
+            onTrigger: @escaping (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void
+        ) {
+            customSwipeController.supportedActions = ReaderSwipeGestureConfiguration.comicLocalSupportedActions
+            customSwipeController.isEnabled = isEnabled
+            customSwipeController.onHintChange = onHintChange
+            customSwipeController.onTrigger = onTrigger
+            attachCustomSwipeIfNeeded()
+        }
+
+        private func enclosingScrollView() -> UIScrollView? {
+            var candidate = superview
+            while let view = candidate {
+                if let scroll = view as? UIScrollView { return scroll }
+                candidate = view.superview
+            }
+            return nil
+        }
+
+        private func attachCustomSwipeIfNeeded() {
+            guard window != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, let scroll = self.enclosingScrollView() else { return }
+                guard self.gestureScrollView !== scroll else { return }
+                self.gestureScrollView = scroll
+                self.customSwipeController.shouldReceiveTouch = { touch in
+                    !ReaderCustomSwipeGestureController.isControlTouch(touch)
+                }
+                self.customSwipeController.shouldRequireFailureOfOther = { [weak scroll] other in
+                    guard let scroll else { return false }
+                    return other === scroll.panGestureRecognizer
+                }
+                self.customSwipeController.attach(to: scroll)
+            }
         }
 
         private func stop() { displayLink?.invalidate(); displayLink = nil }
@@ -868,20 +968,15 @@ private struct LocalComicOffsetRestorer: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.applied, self.displayLink == nil,
                       let delta = self.adjustment, self.window != nil else { return }
-                var candidate = self.superview
-                while let view = candidate {
-                    if let scroll = view as? UIScrollView {
-                        guard !scroll.isDragging, !scroll.isTracking, !scroll.isDecelerating else { self.finish(); return }
-                        self.scrollView = scroll
-                        self.targetY = scroll.contentOffset.y + delta
-                        self.stableFrames = 0
-                        self.remainingFrames = 60
-                        let link = CADisplayLink(target: self, selector: #selector(self.settlePosition))
-                        self.displayLink = link
-                        link.add(to: .main, forMode: .common)
-                        return
-                    }
-                    candidate = view.superview
+                if let scroll = self.enclosingScrollView() {
+                    guard !scroll.isDragging, !scroll.isTracking, !scroll.isDecelerating else { self.finish(); return }
+                    self.scrollView = scroll
+                    self.targetY = scroll.contentOffset.y + delta
+                    self.stableFrames = 0
+                    self.remainingFrames = 60
+                    let link = CADisplayLink(target: self, selector: #selector(self.settlePosition))
+                    self.displayLink = link
+                    link.add(to: .main, forMode: .common)
                 }
             }
         }

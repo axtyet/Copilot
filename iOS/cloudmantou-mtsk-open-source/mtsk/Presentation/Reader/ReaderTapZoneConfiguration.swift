@@ -85,7 +85,7 @@ struct ReaderTapZoneEditor: View {
                         } label: {
                             Text(configuration.actions[index].title)
                                 .frame(maxWidth: .infinity, minHeight: 90)
-                                .background(configuration.actions[index] == .menu ? Color.orange.opacity(0.25) : Color.accentColor.opacity(0.12))
+                                .background(configuration.actions[index] == .menu ? Color.orange.opacity(0.25) : AppPalette.interactiveAccent.opacity(0.14))
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
                         .accessibilityLabel("第\(index / 3 + 1)行第\(index % 3 + 1)列，\(configuration.actions[index].title)")
@@ -96,6 +96,9 @@ struct ReaderTapZoneEditor: View {
                 Spacer()
             }
             .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .appCanvasBackgroundCompat(InkPaper.groupedCanvas)
+            .appThemeTint()
             .navigationTitle("翻页区域")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -108,7 +111,7 @@ struct ReaderTapZoneEditor: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "chevron.backward")
                                     .font(.system(size: 15, weight: .semibold))
-                                Text("交互")
+                                Text("手势")
                             }
                         }
                         .accessibilityIdentifier("reader.tapZone.backToInteraction")

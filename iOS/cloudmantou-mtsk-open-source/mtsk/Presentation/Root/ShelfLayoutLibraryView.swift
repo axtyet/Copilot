@@ -93,7 +93,7 @@ struct ShelfLayoutLibraryView: View {
             }
         }
         .navigationViewStyle(.stack)
-        .tint(ShelfCustomizationTheme.accent)
+        .appThemeTint()
         .modifier(ShelfStyleSheetHeight())
     }
 

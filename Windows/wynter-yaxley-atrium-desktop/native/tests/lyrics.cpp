@@ -1,8 +1,13 @@
+#include "posted.h"
 #include "shell/lyrics.h"
 #include "ui/lyric_stage.h"
 
 #include <gtest/gtest.h>
+#include <winrt/base.h>
 
+#include <atomic>
+#include <chrono>
+#include <semaphore>
 #include <string>
 #include <vector>
 
@@ -11,6 +16,121 @@ using namespace atrium;
 namespace {
 
 using Kind = LyricLine::Kind;
+
+TEST(LyricsTest, LateMetadataRefinesTheQueryWithoutRestartingOnTimelineJitter)
+{
+    using Change = LyricsQuery::Change;
+    LyricsQuery current;
+    EXPECT_EQ(current.Update({L"Track", L"", L"", 0}), Change::Track);
+    EXPECT_EQ(current.Update({L"Track", L"Artist", L"42", 179999}), Change::Refine);
+    EXPECT_EQ(current.Update({L"Track", L"Artist", L"42", 180001}), Change::None);
+    EXPECT_EQ(current.Update({L"Track", L"", L"", 0}), Change::None);
+    EXPECT_EQ(current, (LyricsQuery{L"Track", L"Artist", L"42", 179999}));
+    EXPECT_EQ(current.Update({L"Track", L"Artist", L"42", 182000}), Change::Refine);
+    EXPECT_EQ(current.Update({L"Track", L"Artist", L"43", 182000}), Change::Track);
+    EXPECT_EQ(current.Update({L"Track", L"Other", L"", 0}), Change::Track);
+    EXPECT_TRUE(current.neteaseId.empty());
+    EXPECT_EQ(current.Update({}), Change::Track);
+    EXPECT_EQ(current.Update({}), Change::None);
+}
+
+class LyricsSourceTest : public testing::Test {
+protected:
+    static constexpr UINT kReady = WM_APP + 1;
+    HWND window_ = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+
+    void SetUp() override { ASSERT_NE(window_, nullptr); }
+
+    std::unique_ptr<LyricsResult> Next(DWORD timeoutMs = 6000) const
+    {
+        const auto deadline = GetTickCount64() + timeoutMs;
+        for (;;) {
+            MSG message{};
+            if (PeekMessageW(&message, window_, kReady, kReady, PM_REMOVE))
+                return TakePosted<LyricsResult>(message.lParam);
+            if (GetTickCount64() >= deadline)
+                return {};
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 25, QS_POSTMESSAGE);
+        }
+    }
+
+    void TearDown() override
+    {
+        if (window_) {
+            while (Next(0)) {}
+            DestroyWindow(window_);
+        }
+    }
+};
+
+TEST_F(LyricsSourceTest, PublishesAvailableLinesWhileWaitingForWordTiming)
+{
+    std::binary_semaphore resume(0);
+    LyricsSource source(window_, kReady, [&](const std::wstring& url) {
+        if (url.find(L"music.163.com") != std::wstring::npos)
+            return LR"({"lrc":{"lyric":"[00:01.00]Marker"}})";
+        if (url.find(L"krcs.kugou.com") != std::wstring::npos) {
+            if (!resume.try_acquire_for(std::chrono::seconds(10)))
+                return L"{}";
+            return LR"({"candidates":[{"song":"Track","singer":"Artist","duration":30000,"id":"1","accesskey":"key"}]})";
+        }
+        // Synthetic KRC record "[1200,500]<0,500,0>Marker".
+        return LR"({"content":"a3JjMTjb6kFqAESXYAMBpXvTPVNGMd/+G+vdAg02fv7Iog=="})";
+    });
+    const LyricsQuery query{L"Track", L"Artist", L"42", 30000};
+    source.Request(query);
+    const auto line = Next();
+    resume.release();
+    ASSERT_TRUE(line && line->lyrics);
+    EXPECT_EQ(line->query, query);
+    EXPECT_FALSE(line->lyrics->byWord);
+    const auto word = Next();
+    ASSERT_TRUE(word && word->lyrics);
+    EXPECT_EQ(word->query, query);
+    EXPECT_TRUE(word->lyrics->byWord);
+}
+
+TEST_F(LyricsSourceTest, RetriesOnlyAnUnavailableSourceWithoutPostingAnEmptyResult)
+{
+    std::atomic<int> attempts{0}, misses{0};
+    LyricsSource source(window_, kReady, [&](const std::wstring& url) {
+        if (url.find(L"music.163.com") != std::wstring::npos) {
+            if (++attempts == 1)
+                winrt::throw_hresult(WININET_E_TIMEOUT);
+            return LR"({"yrc":{"lyric":"[1000,500](1000,500,0)Marker"}})";
+        }
+        ++misses;
+        return url.find(L"kugou.com") != std::wstring::npos ? L"{}" : L"[]";
+    });
+    source.Request({L"Track", L"Artist", L"42", 30000});
+    const auto found = Next();
+    ASSERT_TRUE(found && found->lyrics);
+    EXPECT_TRUE(found->lyrics->byWord);
+    EXPECT_EQ(attempts.load(), 2);
+    EXPECT_EQ(misses.load(), 2);
+}
+
+TEST_F(LyricsSourceTest, SwitchDuringFetchDiscardsTheObsoleteResult)
+{
+    std::binary_semaphore started(0), resume(0);
+    LyricsSource source(window_, kReady, [&](const std::wstring& url) {
+        if (url.ends_with(L"&id=1")) {
+            started.release();
+            if (!resume.try_acquire_for(std::chrono::seconds(10)))
+                return L"{}";
+        }
+        return LR"({"yrc":{"lyric":"[1000,500](1000,500,0)Marker"}})";
+    });
+    source.Request({L"First", L"Artist", L"1", 30000});
+    const bool fetching = started.try_acquire_for(std::chrono::seconds(6));
+    const LyricsQuery second{L"Second", L"Artist", L"2", 30000};
+    source.Request(second);
+    resume.release();
+    ASSERT_TRUE(fetching);
+    const auto found = Next();
+    ASSERT_TRUE(found && found->lyrics);
+    EXPECT_EQ(found->query, second);
+}
 
 TEST(LyricsTest, WordTimedFormatsKeepEachWordsTimes)
 {

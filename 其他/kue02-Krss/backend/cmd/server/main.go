@@ -175,6 +175,10 @@ func main() {
 	decisionScorer := service.NewReadingDecisionScorer(aiService, decisionRepo, entryRepo, settingsService, entryRepo)
 	// P4-5 流水线编排器：两条入库路径（feedService / refreshService）共用同一个。
 	pipelineRunner := service.NewPipelineRunner(pluginRegistry)
+	// 宿主事件总线（entry.created / refresh.done / filter.matched）：异步投递、超时隔离。
+	eventBus := service.NewPluginEventBus(pluginRegistry)
+	eventBus.Start()
+	service.SetPluginEventBus(eventBus)
 	// P4-3 异步任务调度器 + P4-4 Provider 注册表宿主侧。
 	taskManager := service.NewTaskManager(pluginRegistry, pluginTaskRepo)
 	// §2.6 周期任务调度器：按插件自报 TaskSchedule 自动提交后台任务。
@@ -198,7 +202,9 @@ func main() {
 		WithAIQuality(aiQualityRepo)
 	readabilityService := service.NewReadabilityService(entryRepo, clientFactory, anubisSolver).
 		// 55-24：阅读模式正文抽取先问插件（由插件接管的站点）。
-		WithPlugins(pluginRegistry)
+		WithPlugins(pluginRegistry).
+		// P4-5：extract 阶段插件清洗 / 改写阅读模式正文。
+		WithPipeline(pipelineRunner)
 	domainRateLimitService := service.NewDomainRateLimitService(domainRateLimitRepo)
 	refreshService := service.NewRefreshService(feedRepo, entryRepo, settingsService, iconService, clientFactory, anubisSolver, domainRateLimitService, filterService, mcpService).
 		// 55-17：抓取失败分类走插件链（RSSHub 错误页归类在 rsshub 插件里）。
@@ -241,7 +247,8 @@ func main() {
 	authHandler := handler.NewAuthHandler(authService)
 	domainRateLimitHandler := handler.NewDomainRateLimitHandler(domainRateLimitService)
 	filterHandler := handler.NewFilterHandler(filterService)
-	mcpOutboundService := service.NewMCPOutboundService(settingsRepo, entryService, feedRepo, folderRepo)
+	mcpOutboundService := service.NewMCPOutboundService(settingsRepo, entryService, feedRepo, folderRepo).
+		WithWriteDependencies(feedService, refreshService, filterService, aiService)
 	mcpHandler := handler.NewMCPHandler(mcpService, mcpOutboundService)
 	mcpEndpointHandler := handler.NewMCPEndpointHandler(mcpOutboundService)
 
@@ -250,13 +257,17 @@ func main() {
 	// 外部插件宿主（55-7b）：$KRSS_DATA_DIR/plugins/<id>/ = manifest + 可执行，不重启即装即用。
 	pluginHost := service.NewPluginHost(pluginRegistry, pluginRepo, filepath.Join(cfg.DataDir, "plugins"),
 		service.WithPluginAPIBase(pluginAPIBase(cfg.Addr)),
-		service.WithPluginDataDir(cfg.DataDir))
+		service.WithPluginDataDir(cfg.DataDir),
+		// remote.access 等权限词的 spawn 前门禁：未授权的远程访问插件不走放松沙箱 / rlimit。
+		service.WithHostGrantRepo(pluginGrantRepo))
 	// 每 5s 扫一次插件目录（不上 fsnotify）：丢个文件夹进去，5s 内就发现并拉起。
 	pluginWatchCtx, pluginWatchCancel := context.WithCancel(context.Background())
 	pluginHost.Watch(pluginWatchCtx, 5*time.Second)
 	// 站点共享凭证由下方与收藏视图一起装配（需要 pluginHost/pluginService，而插件服务又要读它），
 	// 用闭包延迟取，破初始化环。
 	var siteCredentialService service.SiteCredentialService
+	// 收藏仓储先于插件服务创建：收藏详情评论目标（favorite:<id>）按收藏原站 URL 匹配评论来源。
+	favoriteRepo := repository.NewFavoriteRepository(dbConn)
 	pluginService := service.NewPluginService(pluginRegistry, pluginRepo, settingsRepo,
 		service.WithPluginHost(pluginHost),
 		// 界面直调（56-5）要按选择补条目/订阅/规则明细；只读 GetByID，走现成仓储。
@@ -277,8 +288,58 @@ func main() {
 		service.WithPipelineRunner(pipelineRunner),
 		// 评论插件代抓复用统一出网客户端：按条目所属订阅解析代理（订阅→文件夹→全局，含智能档）。
 		service.WithPluginNetOutboundClient(clientFactory),
+		// 收藏详情评论区：favorite:<id> 解析收藏原站 URL（与条目共用同一套 provider 匹配）。
+		service.WithFavoriteCommentReader(favoriteRepo),
 		// 站点共享凭证（契约 v2）：/plugins/:id/credentials 按 manifest.credentialSites 出参。
-		service.WithSiteCredentialsProvider(func() service.SiteCredentialService { return siteCredentialService }))
+		service.WithSiteCredentialsProvider(func() service.SiteCredentialService { return siteCredentialService }),
+		// 插件设置保存后，若该插件是已启用的 FeedIconProvider（如 GitHub 头像主头像切换），
+		// 立即重算被认领订阅的主图标 / 小徽标，保存返回时前端刷新订阅就能看到新头像。
+		service.WithPluginSettingsChanged(func(ctx context.Context, pluginID string) {
+			isIconProvider := false
+			for _, np := range pluginRegistry.FeedIconProviders() {
+				if np.PluginID == pluginID {
+					isIconProvider = true
+					break
+				}
+			}
+			if !isIconProvider {
+				return
+			}
+			// 刷新不应被保存请求的取消信号打断；给 30 秒预算覆盖首次下载 / 多订阅回填，
+			// 单张图标下载超时（10s）由 iconService 自行兜底，不再出现「文件已落盘但 DB 写不进」。
+			hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			_ = iconService.RefreshProviderIcons(hctx)
+		}),
+		// 通用宿主只读数据 API（/api/plugins/:id/host/*）：feeds/folders/filters/entries。
+		service.WithPluginHostData(service.PluginHostDataDeps{
+			Entries:   entryService,
+			Folders:   folderRepo,
+			Feeds:     feedRepo,
+			Filters:   filterRepo,
+			Recommend: recommendService,
+		}),
+		// 通用宿主写 API（/api/plugins/:id/host/*）：条目状态 / 订阅 / 文件夹 / 规则，复用现成业务服务。
+		service.WithPluginHostWrite(service.PluginHostWriteDeps{
+			Entries:    entryService,
+			Feeds:      feedService,
+			Folders:    folderService,
+			FolderRepo: folderRepo,
+			Filters:    filterService,
+		}))
+	// 扩展点桥接（收藏来源 / MCP 工具 / 搜索来源）：收藏服务、MCP 出站、条目搜索懒取本桥接。
+	// 未实现这些接口的插件不出现在枚举里；桥接未装配时消费方保持旧行为（零回归）。
+	if extBridge, ok := pluginService.(service.PluginExtensionBridge); ok {
+		service.SetPluginExtensionBridge(extBridge)
+	}
+	// 插件翻译通道（translate.text）：AI 设置里的插件翻译 Provider（如 DeepL）经通用能力派发调用。
+	if invoker, ok := pluginService.(interface {
+		InvokeCapability(ctx context.Context, pluginID, key string, payload json.RawMessage) (plugin.CapabilityResult, error)
+	}); ok {
+		service.SetPluginTextTranslator(service.NewPluginCapabilityTextTranslator(invoker.InvokeCapability))
+		// P4-4 扩展类别：summary / quality / classify / asr / theme / notify 选中 Provider 通用派发。
+		service.SetProviderInvoker(service.NewProviderInvoker(providerService, invoker.InvokeCapability))
+	}
 	// P4-1 级联：条目批量删除 / 合并订阅删掉重复条目后，清掉残留的条目级插件数据。
 	entryService.WithPluginDataCleaner(pluginService)
 	feedService.WithPluginDataCleaner(pluginService)
@@ -332,7 +393,6 @@ func main() {
 	}); ok {
 		go migrator.MigrateLegacyExternal(context.Background())
 	}
-
 	// Backfill icons for existing feeds (run in background)。
 	// 必须放到插件注册表建好、Catalog 装载完启用状态之后再起：否则 GitHub 头像等 FeedIconProvider
 	// 还没就绪，回填会先按通用 favicon 落盘，头像要等下一轮才补上。
@@ -372,14 +432,30 @@ func main() {
 	}
 	podcastTranscriptHandler := handler.NewPodcastTranscriptHandler(transcriptService)
 
-	// 统一站点凭证层（site → 字段，供插件/播放器/收藏同步共享）+ 收藏视图：
-	// 账号列表、主账号标记、昵称头像等收藏模型归收藏模块自有存储。
+	// 统一站点凭证库（站点一对多账号 + site → 字段，供收藏同步/评论插件/播放器/设置凭证库共享）。
 	siteCredentialService = service.NewSiteCredentialService(settingsRepo,
 		service.WithSiteCredentialPluginHost(pluginHost),
 		service.WithSiteCredentialPluginWriter(pluginService),
+		service.WithSiteCredentialProfileResolver(service.NewHTTPSiteProfileResolver(clientFactory)),
+		// 账号库变更（凭证库页替换/清除、切换默认账号、插件保存凭证）后，按插件当前选择
+		// 回写插件设置里的 secret 字段；只影响映射到该站点、且没有单独选别的账号的插件。
+		service.WithSiteCredentialAccountsChanged(func(ctx context.Context, site string) {
+			if syncer, ok := pluginService.(interface {
+				SyncPluginSettingsFromSiteCredentials(context.Context, string)
+			}); ok {
+				syncer.SyncPluginSettingsFromSiteCredentials(ctx, site)
+			}
+		}),
+		// 打开凭证库前补扫现有插件设置：老用户升级后无需重新保存一次 API Key 就能在库里看到。
+		service.WithSiteCredentialBeforeLibraryList(func(ctx context.Context) {
+			if reconciler, ok := pluginService.(interface {
+				ReconcilePluginCredentials(context.Context)
+			}); ok {
+				reconciler.ReconcilePluginCredentials(ctx)
+			}
+		}),
 	)
 	bilibiliPlayService.SetSiteCredential(siteCredentialService)
-	favoriteRepo := repository.NewFavoriteRepository(dbConn)
 	favoriteService := service.FavoriteService(service.NewFavoriteService(favoriteRepo, settingsRepo, siteCredentialService, clientFactory).
 		WithReadability(readabilityService).
 		WithAudioResolver(bilibiliPlayService).
@@ -416,6 +492,7 @@ func main() {
 		defer cancel()
 
 		sched.Stop()
+		eventBus.Close()
 		readabilityService.Close()
 		proxyService.Close()
 		// 外部插件子进程要跟着走（SIGTERM → 5s 宽限 → SIGKILL），不留孤儿进程。

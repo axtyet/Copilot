@@ -1,4 +1,4 @@
-# Only the established absolute time budgets can fail a build. Recheck slow samples in new
+# Timings outside the established budgets are advisory. Recheck slow samples in new
 # processes and use the median per workload. Hardware-matched main history is advisory.
 [CmdletBinding()]
 param(
@@ -72,6 +72,7 @@ Invoke-Workload atrium_search_benchmark @() @(
     'catalog_1000_ms', 'spotlight_results_layout_ms', 'clipboard_load_1000_ms', 'clipboard_filter_1000_ms',
     'clipboard_thumbnail_1080p_ms', 'icon_cache_600_ms', 'stage_occlusion_40_ms', 'stage_large_4k_ms', 'stage_card_4k_ms'
 )
+Invoke-Workload atrium_hover_benchmark @() @('hover_1000_frames_ms', 'hover_1000_frames_allocations')
 Invoke-Workload atrium_index_bench @('--check-synthetic') @(
     'index_build_ms', 'index_bytes_per_file', 'index_private_mib', 'index_kernel32_ms',
     'index_dll_ms', 'index_unicode_ms', 'index_path_ms', 'index_png_ms'

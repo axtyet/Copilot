@@ -66,12 +66,15 @@ const (
 type pluginManifest struct {
 	ID           string   `json:"id"`
 	Name         string   `json:"name"`
+	Description  string   `json:"description,omitempty"`
 	Version      string   `json:"version"`
 	Icon         string   `json:"icon,omitempty"`
 	Transport    string   `json:"transport"`
 	Entrypoint   string   `json:"entrypoint"`
 	Autostart    bool     `json:"autostart"`
 	Capabilities []string `json:"capabilities"`
+	// Badges 通用订阅图标角标声明（SDK 0.1.9）：每项含 id/label/icon；读取时把 icon 解析成公开图标地址。
+	Badges []plugin.FeedBadgeSpec `json:"badges,omitempty"`
 	// 56-31：界面贡献 / 视图 / 权限以 manifest 为准（宿主信任边界在磁盘文件上，
 	// 不信插件进程自报的 /meta）；内置轨用代码声明，外部轨用这份声明。
 	Permissions []string `json:"permissions"`
@@ -82,8 +85,15 @@ type pluginManifest struct {
 	Views         []plugin.View         `json:"views"`
 	// Network 出网策略（inherit/direct/proxy/smart）；未知值按 inherit 处理。
 	Network *plugin.NetworkConfig `json:"network,omitempty"`
-	// CredentialSites 该插件使用哪些站点的共享凭证（如 ["bilibili"]）。
+	// CredentialSites 显式凭证站点声明（如 ["cloudflare.com"]、["bilibili"]）；
+	// 声明后只使用这里列出的站点，不再从 network.hosts 自动推导。
 	CredentialSites []string `json:"credentialSites,omitempty"`
+	// CredentialSiteFrom 自托管插件填写实例地址的设置项 key（如 "serverUrl"）。
+	CredentialSiteFrom string `json:"credentialSiteFrom,omitempty"`
+	// PublicRoutes 匿名公开只读路由前缀（声明后仍需 public:http 授权；宿主会校验合法性/保留前缀/冲突）。
+	PublicRoutes []plugin.PublicRoute `json:"publicRoutes,omitempty"`
+	// APIRoutes 需鉴权的对外 API 路由前缀（声明后仍需 api:http 授权；宿主会校验合法性/保留前缀/冲突）。
+	APIRoutes []plugin.APIRoute `json:"apiRoutes,omitempty"`
 	// Sections 设置弹窗里渲染的设置分区（label/options 等 UI 文案以此为准，
 	// 不信插件进程 /meta 自报，避免插件往宿主设置界面注入任意字段）。
 	Sections []plugin.SettingsSection `json:"sections,omitempty"`
@@ -96,6 +106,8 @@ type pluginManifest struct {
 	// Sync 同步源通用订阅能力声明（manifest "sync" 段）：订阅写操作、额外字段、文件夹约束、
 	// 新增订阅路由。宿主只按声明通用路由/渲染/校验，不解释字段语义。
 	Sync *plugin.SyncCapabilities `json:"sync,omitempty"`
+	// Events 插件订阅的宿主事件名（events.go）；缺省 = 不订阅，向后兼容。
+	Events []string `json:"events,omitempty"`
 	// I18n 插件自带字典：lang → key → 文案（K0 · F1）。宿主下发，贡献里用 {"$t":"key"} 引用。
 	I18n map[string]map[string]string `json:"i18n,omitempty"`
 	// Title 插件卡片标题的可选文本引用（审查 P2-10）：`{"$t":"key"}` 或普通字符串。
@@ -105,6 +117,8 @@ type pluginManifest struct {
 	// 显式声明后安装时由 checkPluginCompat 校验。
 	SDKVersion     string `json:"sdkVersion,omitempty"`
 	MinHostVersion string `json:"minHostVersion,omitempty"`
+	// Dependencies 插件声明的依赖（manifest "dependencies"）：宿主据此做启用/停用/卸载门禁与启动排序。
+	Dependencies []plugin.PluginDependency `json:"dependencies,omitempty"`
 }
 
 // PluginHostState 一个外部插件的运行时状态（排障 / 测试 / 未来 UI 用）。
@@ -162,6 +176,8 @@ type PluginHost struct {
 
 	// wrapperBin 包装进程二进制路径（测试注入；默认 os.Executable()）。
 	wrapperBin string
+	// grants 授权仓储（K0 · F3 声明 ≠ 授权）；nil 时沿用「声明即放行」既有口径。
+	grants repository.PluginGrantRepository
 	// dataDir 宿主数据目录（沙箱 profile 拒绝清单用；缺省取插件根目录上级）。
 	dataDir string
 	// memoryWatchdogBytes RSS watchdog 阈值（字节）；0 = 关闭。Darwin 专用，其它平台由 rlimit / Job 承接。
@@ -216,6 +232,12 @@ func WithPluginWrapperBinary(path string) PluginHostOption {
 // WithPluginDataDir 宿主数据目录（沙箱 profile 拒绝清单用；缺省取插件根目录的上级）。
 func WithPluginDataDir(dir string) PluginHostOption {
 	return func(h *PluginHost) { h.dataDir = strings.TrimSpace(dir) }
+}
+
+// WithHostGrantRepo 接入授权仓储：remote.access 等权限词的「声明 ≠ 授权」门禁在 spawn
+// 前再过一道，未授权的远程访问插件不会以放松后的沙箱 / rlimit 启动。nil 沿用旧口径。
+func WithHostGrantRepo(grants repository.PluginGrantRepository) PluginHostOption {
+	return func(h *PluginHost) { h.grants = grants }
 }
 
 // WithPluginMemoryWatchdog 配置内存 RSS 采样 watchdog（阈值字节、采样间隔）；≤0 关闭。
@@ -337,24 +359,28 @@ func (h *PluginHost) syncLocked(ctx context.Context) error {
 			"module", "service", "action", "discover", "resource", "plugin", "result", "ok",
 			"plugin_id", id)
 	}
-	// 拉起：只拉 DB 说启用的、且还没在跑/没判死的；DB 说停用的正在跑也要收走（收敛到库里的样子）。
+	// 停用态：收走正在跑的进程，并注册 manifest 空壳（无扩展点），保证清单里看得见、勾得回来。
 	for id, manifest := range manifests {
-		if !enabled[id] {
-			if _, running := h.procs[id]; running {
-				h.stopLocked(id)
-			}
-			// 停用 ≠ 消失：注册一个 manifest 空壳（无扩展点），保证清单里看得见、勾得回来。
-			// 真身（/meta 拿到的名字/动作/字段）在启用时由 registerLocked 摘壳换上。
-			// 壳没有动作 ⇒ 规则编辑器不会列出它的动作（停用的插件本就不该被引用）。
-			if _, ok := h.registry.Meta(id); !ok {
-				if err := h.registry.Register(newShellPlugin(manifest)); err != nil {
-					logger.Warn("register disabled plugin shell failed",
-						"module", "service", "action", "register", "resource", "plugin", "result", "failed",
-						"plugin_id", id, "error", err)
-				}
-			}
+		if enabled[id] {
 			continue
 		}
+		if _, running := h.procs[id]; running {
+			h.stopLocked(id)
+		}
+		// 停用 ≠ 消失：注册一个 manifest 空壳（无扩展点），保证清单里看得见、勾得回来。
+		// 真身（/meta 拿到的名字/动作/字段）在启用时由 registerLocked 摘壳换上。
+		// 壳没有动作 ⇒ 规则编辑器不会列出它的动作（停用的插件本就不该被引用）。
+		if _, ok := h.registry.Meta(id); !ok {
+			if err := h.registry.Register(newShellPlugin(manifest)); err != nil {
+				logger.Warn("register disabled plugin shell failed",
+					"module", "service", "action", "register", "resource", "plugin", "result", "failed",
+					"plugin_id", id, "error", err)
+			}
+		}
+	}
+	// 启用态：按依赖拓扑序启动（依赖先启），只拉还没在跑/没判死的；成环/缺依赖时按 id 兜底。
+	for _, id := range orderManifestIDsByDependencies(manifests, enabled) {
+		manifest := manifests[id]
 		if p, running := h.procs[id]; running {
 			_ = p // 在跑或已判死（crashed）都交给看护/人工，别在这儿反复拉
 			continue
@@ -426,13 +452,139 @@ func (h *PluginHost) readManifestLocked(dirName string) (pluginManifest, error) 
 		return pluginManifest{}, fmt.Errorf("插件 %s 的 transport=%q 不支持（v1 只有 http）", manifest.ID, manifest.Transport)
 	}
 	manifest.Network = plugin.NormalizeNetworkConfig(manifest.Network)
-	if icon := strings.TrimSpace(manifest.Icon); icon != "" {
-		manifest.Icon = icon
-		if !plugin.IsIconName(icon) {
-			return pluginManifest{}, fmt.Errorf("插件 %s 的 icon=%q 不在宿主图标白名单内", manifest.ID, icon)
+	// 图标是插件作者声明的资源：manifest.icon 可为包内相对路径或外部 https 网址，
+	// 都解析成宿主公开图标地址；没写 / 来源非法 ⇒ 空图标，前端统一渲染默认图标（绝不因图标跳过插件）。
+	rawIcon := strings.TrimSpace(manifest.Icon)
+	manifest.Icon = ""
+	if _, extOK := pluginIconExternalURL(rawIcon); extOK {
+		manifest.Icon = pluginIconURL(dirName)
+	} else if _, err := pluginIconAssetPath(filepath.Join(h.dir, dirName), rawIcon); err == nil {
+		manifest.Icon = pluginIconURL(dirName)
+	}
+	// 通用订阅图标角标（SDK 0.1.9）：id 非法/重复视为 manifest 错误；图标文件缺失按空图标回落插件自身图标。
+	normalizedBadges, err := normalizePluginBadges(dirName, filepath.Join(h.dir, dirName), manifest.Badges)
+	if err != nil {
+		return pluginManifest{}, fmt.Errorf("插件 %s 的 badges 无效: %w", manifest.ID, err)
+	}
+	manifest.Badges = normalizedBadges
+	for i := range manifest.PublicRoutes {
+		prefix, err := plugin.NormalizePublicPrefix(manifest.PublicRoutes[i].Prefix)
+		if err != nil {
+			return pluginManifest{}, fmt.Errorf("插件 %s 的 publicRoutes 无效: %w", manifest.ID, err)
+		}
+		manifest.PublicRoutes[i].Prefix = prefix
+	}
+	if err := plugin.ValidatePublicRoutes(manifest.PublicRoutes); err != nil {
+		return pluginManifest{}, fmt.Errorf("插件 %s 的 publicRoutes 无效: %w", manifest.ID, err)
+	}
+	if len(manifest.PublicRoutes) > 0 && !manifestHasPermission(manifest.Permissions, plugin.PermissionPublicHTTP) {
+		return pluginManifest{}, fmt.Errorf("插件 %s 的 publicRoutes 无效: 声明 publicRoutes 必须同时声明 public:http 权限", manifest.ID)
+	}
+	for i := range manifest.APIRoutes {
+		prefix, err := plugin.NormalizeAPIPrefix(manifest.APIRoutes[i].Prefix)
+		if err != nil {
+			return pluginManifest{}, fmt.Errorf("插件 %s 的 apiRoutes 无效: %w", manifest.ID, err)
+		}
+		manifest.APIRoutes[i].Prefix = prefix
+	}
+	if err := plugin.ValidateAPIRoutes(manifest.APIRoutes); err != nil {
+		return pluginManifest{}, fmt.Errorf("插件 %s 的 apiRoutes 无效: %w", manifest.ID, err)
+	}
+	if len(manifest.APIRoutes) > 0 && !manifestHasPermission(manifest.Permissions, plugin.PermissionAPIHTTP) {
+		return pluginManifest{}, fmt.Errorf("插件 %s 的 apiRoutes 无效: 声明 apiRoutes 必须同时声明 api:http 权限", manifest.ID)
+	}
+	if err := plugin.ValidatePublicAPIRouteSet(
+		map[string][]plugin.PublicRoute{manifest.ID: manifest.PublicRoutes},
+		map[string][]plugin.APIRoute{manifest.ID: manifest.APIRoutes},
+	); err != nil {
+		return pluginManifest{}, fmt.Errorf("插件 %s 的路由声明无效: %w", manifest.ID, err)
+	}
+	deps, err := NormalizePluginDependencies(manifest.ID, manifest.Dependencies)
+	if err != nil {
+		return pluginManifest{}, fmt.Errorf("插件 %s 的 dependencies 无效: %w", manifest.ID, err)
+	}
+	manifest.Dependencies = deps
+	return manifest, nil
+}
+
+func manifestHasPermission(perms []string, want string) bool {
+	for _, perm := range perms {
+		if strings.TrimSpace(perm) == want {
+			return true
 		}
 	}
-	return manifest, nil
+	return false
+}
+
+// orderManifestIDsByDependencies 返回启用集合的启动顺序：被依赖的插件先启（Kahn 拓扑）。
+// 只考虑必选依赖；依赖不在启用集合 / 不存在的当作无约束；成环的剩余部分按 id 升序兜底（不阻断启动）。
+func orderManifestIDsByDependencies(manifests map[string]pluginManifest, enabled map[string]bool) []string {
+	ids := make([]string, 0, len(manifests))
+	for id := range manifests {
+		if enabled[id] {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	inSet := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		inSet[id] = true
+	}
+	inDegree := make(map[string]int, len(ids))
+	dependents := make(map[string][]string, len(ids))
+	for _, id := range ids {
+		for _, dep := range manifests[id].Dependencies {
+			if dep.Optional || !inSet[dep.ID] || dep.ID == id {
+				continue
+			}
+			inDegree[id]++
+			dependents[dep.ID] = append(dependents[dep.ID], id)
+		}
+	}
+	ready := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if inDegree[id] == 0 {
+			ready = append(ready, id)
+		}
+	}
+	out := make([]string, 0, len(ids))
+	for len(ready) > 0 {
+		id := ready[0]
+		ready = ready[1:]
+		out = append(out, id)
+		for _, child := range dependents[id] {
+			inDegree[child]--
+			if inDegree[child] == 0 {
+				ready = append(ready, child)
+			}
+		}
+	}
+	if len(out) < len(ids) {
+		done := make(map[string]bool, len(out))
+		for _, id := range out {
+			done[id] = true
+		}
+		for _, id := range ids {
+			if !done[id] {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
+// DataDir 插件持久数据目录：<dataDir>/plugin-data/<id>/。
+// 位于插件安装目录之外 —— 市场更新会归档重装安装目录，数据目录原样保留；卸载时由服务层清理。
+// id 不合法 / 宿主未配目录时返回空串（调用方不得拼路径）。
+func (h *PluginHost) DataDir(id string) string {
+	if h == nil || !pluginPackageIDPattern.MatchString(id) {
+		return ""
+	}
+	base := h.dataDir
+	if base == "" {
+		base = filepath.Dir(h.dir)
+	}
+	return filepath.Join(base, "plugin-data", id)
 }
 
 // DeclaredManifests 磁盘上全部外部插件的 manifest（不管启停、不管进程在不在），按 id 升序。
@@ -523,17 +675,32 @@ func newShellPlugin(manifest pluginManifest) plugin.Plugin {
 	if name == "" {
 		name = manifest.ID
 	}
+	description := strings.TrimSpace(manifest.Description)
+	if description == "" {
+		description = "外部插件（已停用）——启用后才加载它的能力。"
+	}
 	return shellPlugin{meta: plugin.Meta{
-		ID:          manifest.ID,
-		Name:        name,
-		Description: "外部插件（已停用）——启用后才加载它的能力。",
-		Version:     manifest.Version,
-		Icon:        manifest.Icon,
-		Builtin:     false,
-		Transport:   plugin.TransportHTTP,
-		Permissions: manifest.Permissions,
-		Network:     manifest.Network,
-		Sync:        manifest.Sync,
+		ID:             manifest.ID,
+		Name:           name,
+		Description:    description,
+		Version:        manifest.Version,
+		Icon:           manifest.Icon,
+		SDKVersion:     manifest.SDKVersion,
+		MinHostVersion: manifest.MinHostVersion,
+		Builtin:        false,
+		Transport:      plugin.TransportHTTP,
+		Permissions:    manifest.Permissions,
+		Network:        manifest.Network,
+		// 停用壳也带 manifest 里的设置 schema / 字典 / 标题：停用态下设置页仍能渲染表单
+		// （勾回来之前先填好配置，比如远程访问插件的 token），而不是整块消失。
+		Settings:     manifest.Settings,
+		I18n:         manifest.I18n,
+		Title:        manifest.Title,
+		Sync:         manifest.Sync,
+		Badges:       manifest.Badges,
+		PublicRoutes: manifest.PublicRoutes,
+		Dependencies: manifest.Dependencies,
+		APIRoutes:    manifest.APIRoutes,
 	}}
 }
 
@@ -558,7 +725,7 @@ func (h *PluginHost) startLocked(ctx context.Context, manifest pluginManifest) e
 	}
 	p.client = plugin.NewRemoteClient(p.socketPath, p.token)
 
-	err := h.spawnLocked(p)
+	err := h.spawnLocked(ctx, p)
 	if err == nil {
 		err = h.registerLocked(p)
 	}
@@ -604,7 +771,7 @@ var pluginLogMaxBytes int64 = 5 << 20
 //
 // 文件系统隔离（可移植缓解）：HOME / TMPDIR / TMP / TEMP / XDG_* 一律指到插件专属目录
 // （0700），不继承真实用户 HOME，避免插件凭环境变量定位到用户配置 / 缓存目录。
-func pluginChildEnv(pluginDir, socketPath, token, id, apiBase string) []string {
+func pluginChildEnv(pluginDir, socketPath, token, id, apiBase string, remoteAccess bool, pluginDataDir string) []string {
 	homeDir := filepath.Join(pluginDir, ".home")
 	tmpDir := filepath.Join(pluginDir, "tmp")
 	_ = os.MkdirAll(filepath.Join(homeDir, ".config"), 0o700)
@@ -616,6 +783,9 @@ func pluginChildEnv(pluginDir, socketPath, token, id, apiBase string) []string {
 		"SSL_CERT_FILE", "SSL_CERT_DIR",
 		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
 		"http_proxy", "https_proxy", "no_proxy", "all_proxy",
+		// 评论插件的本地调试上游（仅本地预览 / 端到端测试用；默认不设置，设置后插件直连
+		// 该 base 替代官方地址，不改变正常链路由宿主 /net 代抓）。
+		"KRSS_BILICOMMENTS_API_BASE", "KRSS_ZHIHUCOMMENTS_API_BASE", "KRSS_YOUTUBECOMMENTS_API_BASE",
 	}
 	proxyKeys := map[string]bool{
 		"HTTP_PROXY": true, "HTTPS_PROXY": true, "ALL_PROXY": true,
@@ -646,7 +816,54 @@ func pluginChildEnv(pluginDir, socketPath, token, id, apiBase string) []string {
 		"KRSS_PLUGIN_ID="+id,
 		"KRSS_PLUGIN_API="+apiBase,
 	)
+	// 持久数据目录（跨更新保留；卸载时宿主清理）。目录不可用时省略变量，插件用 plugin.DataDir() 判空回落。
+	if pluginDataDir != "" {
+		env = append(env, plugin.DataDirEnv+"="+pluginDataDir)
+	}
+	// 远程访问插件（已授权）：长驻隧道进程，SDK 据此跳过 CPU / 地址空间自限；
+	// 与沙箱 profile 放宽同一份门禁判断（declared && granted）。未授权不注入。
+	if remoteAccess {
+		env = append(env, "KRSS_PLUGIN_REMOTE_ACCESS=1")
+	}
 	return env
+}
+
+// declaresPermission 判断权限切片是否含某权限（去空白规范化、大小写敏感；口径同
+// plugin.DeclaresPermission）。空权限词返回 false。
+func declaresPermission(permissions []string, want string) bool {
+	want = strings.TrimSpace(want)
+	if want == "" {
+		return false
+	}
+	for _, item := range permissions {
+		if strings.TrimSpace(item) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// remoteAccessGranted 判断该外部插件是否已获 remote.access 授权：
+//   - 无授权仓储（h.grants == nil）：沿用既有「声明即放行」口径，返回 true；
+//   - 仓储在读：plugin_grants 里有 capability=remote.access 授权行才算已授权；
+//     读仓储失败按未授权保守处理（不放松沙箱 / rlimit）。
+func (h *PluginHost) remoteAccessGranted(ctx context.Context, pluginID string) bool {
+	if h.grants == nil {
+		return true
+	}
+	rows, err := h.grants.List(ctx, pluginID)
+	if err != nil {
+		logger.Warn("读插件授权失败，remote.access 按未授权保守处理",
+			"module", "service", "action", "spawn", "resource", "plugin", "plugin_id", pluginID, "error", err)
+		return false
+	}
+	for _, row := range rows {
+		if row.Kind == repository.PluginGrantKindCapability &&
+			strings.TrimSpace(row.Value) == plugin.PermissionRemoteAccess {
+			return true
+		}
+	}
+	return false
 }
 
 // stripProxyUserinfo 剥掉代理 URL 里内嵌的账号口令（user:pass@host），避免把宿主代理
@@ -696,17 +913,27 @@ func resolvePluginEntry(dir, entrypoint, id string) (string, error) {
 }
 
 // spawnLocked 起进程 + 轮询 /ready（进程先退出算一次崩溃，不用等满超时）。
-func (h *PluginHost) spawnLocked(p *externalPluginProcess) error {
+// remoteAccess = 声明了 remote.access 且已获授权：放松沙箱 profile、注入放宽 rlimit 的环境变量。
+func (h *PluginHost) spawnLocked(ctx context.Context, p *externalPluginProcess) error {
 	entry, err := resolvePluginEntry(p.dir, p.manifest.Entrypoint, p.id)
 	if err != nil {
 		return err
 	}
-	cmd, err := h.buildPluginCommand(p, entry)
+	remoteAccess := declaresPermission(p.manifest.Permissions, plugin.PermissionRemoteAccess) &&
+		h.remoteAccessGranted(ctx, p.id)
+	// 持久数据目录（跨更新保留）：先建好（0700）再生成沙箱 profile / 注入环境变量。
+	pluginDataDir := h.DataDir(p.id)
+	if pluginDataDir != "" {
+		if err := os.MkdirAll(pluginDataDir, 0o700); err != nil {
+			return fmt.Errorf("创建插件数据目录失败: %w", err)
+		}
+	}
+	cmd, err := h.buildPluginCommand(p, entry, remoteAccess)
 	if err != nil {
 		return err
 	}
 	cmd.Dir = p.dir
-	env := pluginChildEnv(p.dir, p.socketPath, p.token, p.id, h.apiBase)
+	env := pluginChildEnv(p.dir, p.socketPath, p.token, p.id, h.apiBase, remoteAccess, pluginDataDir)
 	// 走包装进程时打上标记 + 目标路径；包装进程据此先收紧 rlimit 再 exec 成插件。
 	if wrapper := h.resolveWrapperBinary(); wrapper != "" {
 		env = append(env, envPluginWrap+"=1", envPluginTarget+"="+entry)
@@ -791,10 +1018,16 @@ func (h *PluginHost) registerLocked(p *externalPluginProcess) error {
 		return fmt.Errorf("%w：需要 v%d，插件报 v%d（插件需用新 SDK 重新编译）", ErrPluginProtocolIncompatible, plugin.ProtocolVersion, got)
 	}
 	remote = plugin.AttachManifest(remote, p.manifest.Contributions, p.manifest.Views, p.manifest.Permissions, p.manifest.Network, p.manifest.CredentialSites, p.manifest.Sections, p.manifest.Settings)
+	remote = plugin.AttachCredentialSiteFrom(remote, p.manifest.CredentialSiteFrom)
 	remote = plugin.AttachSyncManifest(remote, p.manifest.Sync)
 	remote = plugin.AttachAreaManifest(remote, p.manifest.Areas, p.manifest.I18n)
 	remote = plugin.AttachTitle(remote, p.manifest.Title)
 	remote = plugin.AttachIcon(remote, p.manifest.Icon)
+	remote = plugin.AttachPublicRoutes(remote, p.manifest.PublicRoutes)
+	remote = plugin.AttachAPIRoutes(remote, p.manifest.APIRoutes)
+	remote = plugin.AttachEvents(remote, p.manifest.Events)
+	remote = plugin.AttachDependencies(remote, p.manifest.Dependencies)
+	remote = plugin.AttachBadges(remote, p.manifest.Badges)
 	h.registry.Unregister(p.id) // 幂等：换一份适配器（旧 client 可能已死）
 	if err := h.registry.Register(remote); err != nil {
 		return fmt.Errorf("注册外部插件失败: %w", err)
@@ -841,7 +1074,7 @@ func (h *PluginHost) supervise(p *externalPluginProcess, initialErr error) {
 
 		h.mu.Lock()
 		h.killLocked(p) // 收拾上一轮残留（/meta 失败那种：进程可能还在）
-		spawnErr := h.spawnLocked(p)
+		spawnErr := h.spawnLocked(context.Background(), p)
 		if spawnErr == nil {
 			spawnErr = h.registerLocked(p)
 		}
@@ -1122,9 +1355,15 @@ func (h *PluginHost) InstallPackage(ctx context.Context, filename string, r io.R
 	if manifest.Name == "" || manifest.Version == "" {
 		return "", fmt.Errorf("%w：plugin.json 的 name/version 不能为空", ErrPluginPackageInvalid)
 	}
+	if err := ValidateStrictSemVer(manifest.Version); err != nil {
+		return "", fmt.Errorf("%w: version %v", ErrPluginPackageInvalid, err)
+	}
+	// 图标不做白名单/路径校验拒收：icon 可为包内相对路径或外部 https 网址，安装后由
+	// host 解析；没提供或来源非法时前端统一显示默认图标，不影响安装。
 	manifest.Icon = strings.TrimSpace(manifest.Icon)
-	if manifest.Icon != "" && !plugin.IsIconName(manifest.Icon) {
-		return "", fmt.Errorf("%w：未知图标名 %q", ErrPluginPackageInvalid, manifest.Icon)
+	// 通用角标声明：只校验 id 合法且不重复；图标文件缺失在加载时回落插件图标，不阻塞安装。
+	if err := validatePluginBadges(manifest.Badges); err != nil {
+		return "", fmt.Errorf("%w：badges 无效：%v", ErrPluginPackageInvalid, err)
 	}
 	if manifest.Transport == "" {
 		manifest.Transport = plugin.TransportHTTP
@@ -1132,21 +1371,58 @@ func (h *PluginHost) InstallPackage(ctx context.Context, filename string, r io.R
 	if manifest.Transport != plugin.TransportHTTP {
 		return "", fmt.Errorf("%w：transport=%q 不支持（v1 只有 http）", ErrPluginPackageInvalid, manifest.Transport)
 	}
+	// 兼容声明形状校验：sdkVersion / minHostVersion 必须是严格 SemVer（缺省放行旧插件）；
+	// 非法形状在安装前就拒收并给出明确错误，而不是静默通过或走到分段比较时崩。
+	if err := ValidateStrictSemVer(manifest.SDKVersion); err != nil {
+		return "", fmt.Errorf("%w: sdkVersion %v", ErrPluginPackageInvalid, err)
+	}
+	if err := ValidateStrictSemVer(manifest.MinHostVersion); err != nil {
+		return "", fmt.Errorf("%w: minHostVersion %v", ErrPluginPackageInvalid, err)
+	}
 	// 兼容校验：SDK 版本 / 最低宿主版本不满足直接拒收（字段缺省的旧插件放行）。
 	if err := checkPluginCompat(manifest.SDKVersion, manifest.MinHostVersion); err != nil {
 		return "", err
 	}
-	// 权限词校验：内部词 settings 允许（插件读写自身设置用，不是可授予能力）；其余必须在 SDK 词表内，
-	// 未知词直接拒收。磁盘上已有的存量插件走 readManifestLocked，不在这里拦，保持存量不动。
-	for _, perm := range manifest.Permissions {
-		perm = strings.TrimSpace(perm)
-		if perm == "" || perm == plugin.PermissionSettings {
-			continue
+	// 权限词不再作为安装门槛：未知词可能是新宿主的能力词，旧宿主放行安装后由授权链路
+	// （declaredPluginGrants）归类到 UnknownCapabilities 并禁止授权，不绕过任何能力门控。
+	// publicRoutes 是匿名公开路由声明，仍须校验前缀合法且同时声明 public:http 权限。
+	for i := range manifest.PublicRoutes {
+		prefix, err := plugin.NormalizePublicPrefix(manifest.PublicRoutes[i].Prefix)
+		if err != nil {
+			return "", fmt.Errorf("%w：publicRoutes 无效：%v", ErrPluginPackageInvalid, err)
 		}
-		if !plugin.IsValidPermission(perm) {
-			return "", fmt.Errorf("%w：未知权限词 %q", ErrPluginPackageInvalid, perm)
-		}
+		manifest.PublicRoutes[i].Prefix = prefix
 	}
+	if err := plugin.ValidatePublicRoutes(manifest.PublicRoutes); err != nil {
+		return "", fmt.Errorf("%w：publicRoutes 无效：%v", ErrPluginPackageInvalid, err)
+	}
+	if len(manifest.PublicRoutes) > 0 && !manifestHasPermission(manifest.Permissions, plugin.PermissionPublicHTTP) {
+		return "", fmt.Errorf("%w：声明 publicRoutes 必须同时声明 public:http 权限", ErrPluginPackageInvalid)
+	}
+	for i := range manifest.APIRoutes {
+		prefix, err := plugin.NormalizeAPIPrefix(manifest.APIRoutes[i].Prefix)
+		if err != nil {
+			return "", fmt.Errorf("%w：apiRoutes 无效：%v", ErrPluginPackageInvalid, err)
+		}
+		manifest.APIRoutes[i].Prefix = prefix
+	}
+	if err := plugin.ValidateAPIRoutes(manifest.APIRoutes); err != nil {
+		return "", fmt.Errorf("%w：apiRoutes 无效：%v", ErrPluginPackageInvalid, err)
+	}
+	if len(manifest.APIRoutes) > 0 && !manifestHasPermission(manifest.Permissions, plugin.PermissionAPIHTTP) {
+		return "", fmt.Errorf("%w：声明 apiRoutes 必须同时声明 api:http 权限", ErrPluginPackageInvalid)
+	}
+	if err := plugin.ValidatePublicAPIRouteSet(
+		map[string][]plugin.PublicRoute{manifest.ID: manifest.PublicRoutes},
+		map[string][]plugin.APIRoute{manifest.ID: manifest.APIRoutes},
+	); err != nil {
+		return "", fmt.Errorf("%w：%v", ErrPluginPackageInvalid, err)
+	}
+	deps, depErr := NormalizePluginDependencies(manifest.ID, manifest.Dependencies)
+	if depErr != nil {
+		return "", fmt.Errorf("%w：dependencies 无效：%v", ErrPluginPackageInvalid, depErr)
+	}
+	manifest.Dependencies = deps
 	if meta, ok := h.registry.Meta(manifest.ID); ok && meta.Builtin {
 		return "", fmt.Errorf("%w：id %s 是内置插件，不能覆盖", ErrPluginPackageExists, manifest.ID)
 	}
@@ -1171,6 +1447,25 @@ func (h *PluginHost) InstallPackage(ctx context.Context, filename string, r io.R
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	targetDir := filepath.Join(h.dir, manifest.ID)
+	if manifests, err := h.scanLocked(); err == nil {
+		existingRoutes := make(map[string][]plugin.PublicRoute, len(manifests))
+		existingAPIRoutes := make(map[string][]plugin.APIRoute, len(manifests))
+		for id, existing := range manifests {
+			if id != manifest.ID {
+				existingRoutes[id] = existing.PublicRoutes
+				existingAPIRoutes[id] = existing.APIRoutes
+			}
+		}
+		if err := plugin.PublicRouteConflictWith(manifest.ID, existingRoutes, manifest.PublicRoutes); err != nil {
+			return "", fmt.Errorf("%w：%v", ErrPluginPackageInvalid, err)
+		}
+		if err := plugin.APIRouteConflictWith(manifest.ID, existingAPIRoutes, manifest.APIRoutes); err != nil {
+			return "", fmt.Errorf("%w：%v", ErrPluginPackageInvalid, err)
+		}
+		if err := plugin.APIRouteCrossConflictWith(manifest.ID, existingRoutes, existingAPIRoutes, manifest.PublicRoutes, manifest.APIRoutes); err != nil {
+			return "", fmt.Errorf("%w：%v", ErrPluginPackageInvalid, err)
+		}
+	}
 	if _, err := os.Stat(targetDir); err == nil {
 		return "", fmt.Errorf("%w：%s 已存在，请先卸载旧版本", ErrPluginPackageExists, manifest.ID)
 	} else if !os.IsNotExist(err) {
@@ -1255,16 +1550,27 @@ type placeholderPlugin struct {
 
 func (p placeholderPlugin) Meta() plugin.Meta {
 	return plugin.Meta{
-		ID:              p.manifest.ID,
-		Name:            p.manifest.Name,
-		Description:     "外部插件（未能启动，详见 lastError）",
-		Version:         p.manifest.Version,
-		Icon:            p.manifest.Icon,
-		Builtin:         false,
-		Transport:       plugin.TransportHTTP,
-		Permissions:     p.manifest.Permissions,
-		Network:         p.manifest.Network,
-		CredentialSites: p.manifest.CredentialSites,
+		ID:                 p.manifest.ID,
+		Name:               p.manifest.Name,
+		Description:        "外部插件（未能启动，详见 lastError）",
+		Version:            p.manifest.Version,
+		Icon:               p.manifest.Icon,
+		SDKVersion:         p.manifest.SDKVersion,
+		MinHostVersion:     p.manifest.MinHostVersion,
+		Builtin:            false,
+		Transport:          plugin.TransportHTTP,
+		Permissions:        p.manifest.Permissions,
+		Network:            p.manifest.Network,
+		CredentialSites:    p.manifest.CredentialSites,
+		CredentialSiteFrom: p.manifest.CredentialSiteFrom,
+		// 与停用壳同理：起不来的插件也保留 manifest 设置 schema，排障时能看到并修改配置。
+		Settings:     p.manifest.Settings,
+		I18n:         p.manifest.I18n,
+		Title:        p.manifest.Title,
+		Badges:       p.manifest.Badges,
+		PublicRoutes: p.manifest.PublicRoutes,
+		Dependencies: p.manifest.Dependencies,
+		APIRoutes:    p.manifest.APIRoutes,
 	}
 }
 func (placeholderPlugin) Actions() []plugin.Action                   { return nil }
@@ -1289,7 +1595,7 @@ func (h *PluginHost) killLocked(p *externalPluginProcess) {
 	cleanupPluginProc(p)
 }
 
-// Decorate 把运行时故障填进清单（Catalog 末尾调；crashed/起不来的插件因此对 UI 可见）。
+// Decorate 把运行时故障与磁盘 manifest 的兼容声明填进清单（Catalog 末尾调；crashed/起不来的插件因此对 UI 可见）。
 func (h *PluginHost) Decorate(items []plugin.CatalogItem) {
 	if h == nil || len(items) == 0 {
 		return
@@ -1297,6 +1603,18 @@ func (h *PluginHost) Decorate(items []plugin.CatalogItem) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for i := range items {
+		// 兼容声明以磁盘 manifest 为信任边界：运行中的插件 /meta 可能来自旧 SDK，不能拿来判版本。
+		if !items[i].Builtin {
+			if manifest, err := h.readManifestLocked(items[i].ID); err == nil {
+				items[i].SDKVersion = manifest.SDKVersion
+				items[i].MinHostVersion = manifest.MinHostVersion
+				// 版本号同属信任边界：依赖门禁 / 诊断 / upgrade 生命周期统一以磁盘 manifest 为准，
+				// 不采信运行中进程 /meta 自报（可能来自旧二进制或与磁盘不一致）。
+				if v := strings.TrimSpace(manifest.Version); v != "" {
+					items[i].Version = v
+				}
+			}
+		}
 		p, ok := h.procs[items[i].ID]
 		if !ok || p.lastError == "" {
 			continue
@@ -1354,6 +1672,28 @@ func (h *PluginHost) PutSettings(ctx context.Context, id string, values map[stri
 		return nil, err
 	}
 	return client.PutSettings(ctx, values)
+}
+
+// writeSettingsFile 在插件进程不可用/未启动时直接落盘 settings.json（原子替换）。
+// 仅宿主内部的凭证反向同步使用；正常设置保存仍走插件 RPC，让插件进程自己感知变更。
+func (h *PluginHost) writeSettingsFile(id string, values map[string]string) error {
+	if h == nil || strings.TrimSpace(id) == "" {
+		return errors.New("plugin host unavailable")
+	}
+	dir := filepath.Join(h.dir, id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(values, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "settings.json")
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // TestAction 让外部插件的动作自己发一条测试。

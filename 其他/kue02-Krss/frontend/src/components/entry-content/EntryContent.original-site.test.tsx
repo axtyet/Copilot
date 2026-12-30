@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Entry } from "@/types/api";
 
@@ -8,6 +8,14 @@ import type { Entry } from "@/types/api";
 const state = vi.hoisted(() => ({
   match: undefined as { matched: boolean; pluginId?: string } | undefined,
   pending: false,
+  feedMode: null as "reader" | "rss" | "site" | null,
+  entryUrl: undefined as string | undefined,
+  resolveAutoTranslate: false,
+}));
+
+const aiHookArgs = vi.hoisted(() => ({
+  translation: [] as Array<{ autoTranslate?: boolean; bilingual?: boolean }>,
+  summary: [] as Array<{ autoSummary?: boolean }>,
 }));
 
 const viewProps = vi.hoisted(
@@ -33,7 +41,9 @@ vi.mock("./EntryContentHeader", () => ({
     <button onClick={props.onToggleOriginalSite}>toggle-original-site</button>
   ),
 }));
-vi.mock("./EntryContentBody", () => ({ EntryContentBody: () => <div /> }));
+vi.mock("./EntryContentBody", () => ({
+  EntryContentBody: () => <div data-testid="entry-body" />,
+}));
 vi.mock("./EntryToc", () => ({ EntryToc: () => null }));
 vi.mock("./ReadingProgressBar", () => ({ ReadingProgressBar: () => null }));
 vi.mock("./OriginalSiteView", () => ({
@@ -71,13 +81,26 @@ vi.mock("@/lib/entry-cache", () => ({
   findCachedListEntry: () => undefined,
 }));
 vi.mock("@/hooks/useEntries", () => ({
-  useEntry: () => ({ data: entry, isLoading: false, isError: false, refetch: vi.fn() }),
+  useEntry: () => ({
+    data: state.entryUrl ? { ...entry, url: state.entryUrl } : entry,
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn(),
+  }),
   useMarkAsRead: () => ({ mutate: vi.fn() }),
   useMarkAsStarred: () => ({ mutate: vi.fn() }),
 }));
-vi.mock("@/hooks/useAISettings", () => ({ useAISettings: () => ({ data: {} }) }));
+vi.mock("@/hooks/useAISettings", () => ({
+  useAISettings: () => ({ data: { autoSummary: true } }),
+}));
 vi.mock("@/hooks/useGeneralSettings", () => ({ useGeneralSettings: () => ({ data: {} }) }));
-vi.mock("@/hooks/useFeeds", () => ({ useFeeds: () => ({ data: [] }) }));
+vi.mock("@/hooks/useFeeds", () => ({
+  useFeeds: () => ({
+    data: state.feedMode
+      ? [{ id: "feed-1", articleMode: state.feedMode }]
+      : [],
+  }),
+}));
 vi.mock("@/hooks/useEntryContentScroll", () => ({
   useEntryContentScroll: () => ({ scrollRef: { current: null }, isAtTop: true, scrollNode: null }),
 }));
@@ -93,19 +116,25 @@ vi.mock("@/hooks/useReadability", () => ({
   }),
 }));
 vi.mock("@/hooks/useAISummary", () => ({
-  useAISummary: () => ({ aiSummary: null, isLoadingSummary: false, summaryError: null, handleToggleSummary: vi.fn() }),
+  useAISummary: (args: { autoSummary?: boolean }) => {
+    aiHookArgs.summary.push(args);
+    return { aiSummary: null, isLoadingSummary: false, summaryError: null, handleToggleSummary: vi.fn() };
+  },
 }));
 vi.mock("@/hooks/useAITranslation", () => ({
-  useAITranslation: () => ({
-    isTranslating: false,
-    hasTranslation: false,
-    translationDisabled: false,
-    displayTitle: undefined,
-    translatedContentBlocks: null,
-    combinedTranslatedContent: null,
-    translationError: null,
-    handleToggleTranslation: vi.fn(),
-  }),
+  useAITranslation: (args: { autoTranslate?: boolean; bilingual?: boolean }) => {
+    aiHookArgs.translation.push(args);
+    return {
+      isTranslating: false,
+      hasTranslation: false,
+      translationDisabled: false,
+      displayTitle: undefined,
+      translatedContentBlocks: null,
+      combinedTranslatedContent: null,
+      translationError: null,
+      handleToggleTranslation: vi.fn(),
+    };
+  },
 }));
 vi.mock("@/stores/translation-store", () => ({
   useTranslationStore: () => undefined,
@@ -114,7 +143,7 @@ vi.mock("@/components/entry-list/deferred-removal", () => ({
   deferUnreadRemovals: vi.fn(),
 }));
 vi.mock("@/lib/auto-translate", () => ({
-  resolveEntryAutoTranslate: () => false,
+  resolveEntryAutoTranslate: () => state.resolveAutoTranslate,
 }));
 vi.mock("@/hooks/useUISettings", () => ({
   useUISettingKey: (key: string) =>
@@ -124,13 +153,18 @@ vi.mock("@/hooks/useUISettings", () => ({
 
 async function renderContent() {
   const { EntryContent } = await import("./EntryContent");
-  render(<EntryContent entryId="entry-1" />);
+  return render(<EntryContent entryId="entry-1" />);
 }
 
 beforeEach(() => {
   state.match = undefined;
   state.pending = false;
+  state.feedMode = null;
+  state.entryUrl = undefined;
+  state.resolveAutoTranslate = false;
   viewProps.length = 0;
+  aiHookArgs.translation.length = 0;
+  aiHookArgs.summary.length = 0;
 });
 
 afterEach(() => cleanup());
@@ -192,5 +226,65 @@ describe("EntryContent 查看原文入口接管判定", () => {
     expect(last?.url).toBe("https://example.com/post/1");
     expect(last?.frameSrc).toBeUndefined();
     expect(last?.pending).toBe(false);
+  });
+});
+
+describe("EntryContent 订阅级正文打开方式三态", () => {
+  it("articleMode=site 打开即自动加载原文网站，再点工具栏可回到正文", async () => {
+    state.feedMode = "site";
+    await renderContent();
+
+    await screen.findByTestId("original-site");
+    expect(screen.queryByTestId("entry-body")).toBeNull();
+
+    screen.getByText("toggle-original-site").click();
+    await screen.findByTestId("entry-body");
+    expect(screen.queryByTestId("original-site")).toBeNull();
+  });
+
+  it("原文网站模式下不把自动翻译/自动摘要传给 AI hooks", async () => {
+    state.feedMode = "site";
+    state.resolveAutoTranslate = true;
+    await renderContent();
+
+    await screen.findByTestId("original-site");
+    expect(aiHookArgs.translation.length).toBeGreaterThan(0);
+    expect(aiHookArgs.translation.at(-1)?.autoTranslate).toBe(false);
+    expect(aiHookArgs.summary.length).toBeGreaterThan(0);
+    expect(aiHookArgs.summary.at(-1)?.autoSummary).toBe(false);
+  });
+
+  it("entry.url 为非 http(s) 协议时，订阅设为原文网站也不自动挂原站 iframe", async () => {
+    state.feedMode = "site";
+    state.entryUrl = "javascript:alert(1)";
+    await renderContent();
+
+    await screen.findByTestId("entry-body");
+    expect(screen.queryByTestId("original-site")).toBeNull();
+  });
+
+  it("手动点过返回正文后，订阅切到别的模式再切回原文网站会重新按默认值加载", async () => {
+    state.feedMode = "site";
+    const view = await renderContent();
+    await screen.findByTestId("original-site");
+    await act(async () => {
+      screen.getByText("toggle-original-site").click();
+    });
+    await screen.findByTestId("entry-body");
+
+    const { EntryContent } = await import("./EntryContent");
+    state.feedMode = "reader";
+    view.rerender(<EntryContent entryId="entry-1" />);
+    state.feedMode = "site";
+    view.rerender(<EntryContent entryId="entry-1" />);
+    await screen.findByTestId("original-site");
+  });
+
+  it("articleMode=rss 默认显示正文，不自动加载原文网站", async () => {
+    state.feedMode = "rss";
+    await renderContent();
+
+    await screen.findByTestId("entry-body");
+    expect(screen.queryByTestId("original-site")).toBeNull();
   });
 });

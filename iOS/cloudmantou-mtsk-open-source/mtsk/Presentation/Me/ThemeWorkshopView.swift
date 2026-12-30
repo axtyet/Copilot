@@ -222,8 +222,8 @@ struct ThemeWorkshopView: View {
                     } footer: {
                         Text("浅色与深色配色示意。具体排版与按钮以实际页面为准。")
                     }
-                    colorSection(preview)
-                    layoutSection(preview)
+                    colorSection(preview).inkListRowSurface()
+                    layoutSection(preview).inkListRowSurface()
                 }
                 Section("作品信息") {
                     TextField("名称（最多 40 字）", text: metadata("name"))
@@ -233,6 +233,7 @@ struct ThemeWorkshopView: View {
                     TextField("简介（选填）", text: metadata("description"))
                     Text(draft.id).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                 }
+                .inkListRowSurface()
                 Section {
                     Button {
                         do {
@@ -246,6 +247,7 @@ struct ThemeWorkshopView: View {
                 } footer: {
                     Text("复制后可在电脑上粘贴给 AI。修改后将 JSON 存为 UTF-8 文件，传回手机导入。更换 id 可保留原件。")
                 }
+                .inkListRowSurface()
             }
             .appSettingsSurface()
             .navigationTitle(draft.originalID == nil ? "创作主题" : "编辑主题")

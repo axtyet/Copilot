@@ -17,6 +17,7 @@ from .config import get_scratch_dir
 from .devicetree_patch import patch_devicetree_for_macos
 from .iboot_patch import patch_iboot
 from .kernel_patches import apply_all_kernel_patches
+from .kext_donor import MAX98728_AMP
 
 SCRATCH = get_scratch_dir()
 
@@ -32,8 +33,8 @@ def main() -> int:
     passed = 0
     failed: list[tuple[str, str]] = []
     try:
-        verified_kcs: dict[Path, int] = {}
-        failed_kcs: dict[Path, str] = {}
+        verified_kcs: dict[tuple[Path, Path | None], tuple[int, bool]] = {}  # -> patches, has the speaker driver
+        failed_kcs: dict[tuple[Path, Path | None], str] = {}
         for key, spec in BOARDS.items():
             if want_soc and spec.soc.lower() != want_soc:
                 continue
@@ -64,15 +65,16 @@ def main() -> int:
             )
             assert any("PROLED XDR DirectTouch" in c for c in dt_ch), f"{key}: missing DirectTouch patch"
 
-            kc_p = p["kernel"]
+            kc_p = (p["kernel"], p.get("kext_donor"))
             if kc_p in failed_kcs:
                 failed.append((key, failed_kcs[kc_p]))
                 continue
             if kc_p not in verified_kcs:
                 try:
-                    fk = apply_all_kernel_patches(kc_p, tmp / f"kc_{len(verified_kcs)}.raw", single_volume=False)
+                    out_kc = tmp / f"kc_{len(verified_kcs)}.raw"
+                    fk = apply_all_kernel_patches(kc_p[0], out_kc, single_volume=False, donor_kc=kc_p[1])
                     assert fk.verify_corecrypto_fips(), f"{key}: corecrypto FIPS failed"
-                    verified_kcs[kc_p] = len(fk.patches)
+                    verified_kcs[kc_p] = len(fk.patches), MAX98728_AMP.bundle_id in fk.entries
                 except Exception as exc:
                     msg = f"{type(exc).__name__}: {exc}"
                     failed_kcs[kc_p] = msg
@@ -81,10 +83,11 @@ def main() -> int:
                     continue
 
             passed += 1
+            n_patches, has_amps = verified_kcs[kc_p]
             print(
                 f"  [OK] {key:6s} {spec.soc:4s} {spec.product:8s} ({spec.connector:9s}, {spec.ram_gb}GB) | "
                 f"iBSS={r_ibss.img4_cb_off:#x} iBEC={r_ibec.bootargs_site_off:#x} "
-                f"DT={len(dt_ch)} KC={verified_kcs[kc_p]} FIPS=True"
+                f"DT={len(dt_ch)} KC={n_patches} FIPS=True" + (f" AMPS={has_amps}" if kc_p[1] else "")
             )
         print(
             f"\nVerified {passed}/{passed + len(failed)} board(s) & {len(verified_kcs)} distinct kernelcache(s)."

@@ -76,8 +76,8 @@ func TestFavoriteAccounts_DeletePrimaryDoesNotFlipOtherSite(t *testing.T) {
 	require.True(t, view.Accounts[0].Primary)
 }
 
-// TestFavoriteAccounts_DeleteFallsBackPrimaryAndKeepsUnified 删账号：主账号顺延到下一个；
-// 只在收藏模型内操作，不回写统一凭证的主账号语义；该账号名下收藏数据被清理。
+// TestFavoriteAccounts_DeleteFallsBackPrimaryAndKeepsUnified 删账号：默认账号顺延到同站点下一个，
+// 共享 cookie 跟随新默认账号；删掉最后一个账号后共享 cookie 清空。
 func TestFavoriteAccounts_DeleteFallsBackPrimaryAndKeepsUnified(t *testing.T) {
 	ctx := context.Background()
 	fav, _, creds := newFavoriteAccountService(t)
@@ -95,14 +95,73 @@ func TestFavoriteAccounts_DeleteFallsBackPrimaryAndKeepsUnified(t *testing.T) {
 	require.Equal(t, first.ID, view.Accounts[0].ID, "主账号顺延到剩下的账号")
 	require.True(t, view.Accounts[0].Primary)
 
-	// 统一凭证层不被删账号动作改写主账号语义；共享 cookie 仍为写入时的值。
-	require.Equal(t, "SESSDATA=two", creds.GetCookie(ctx, "bilibili"))
+	// 共享 cookie 跟随新默认账号，评论插件/播放器/收藏同步拿到的是同一个登录态。
+	require.Equal(t, "SESSDATA=one", creds.GetCookie(ctx, "bilibili"))
 
-	// 删掉最后一个账号 → 模型清空。
+	// 删掉最后一个账号 → 账号清空、共享 cookie 一并清空。
 	require.NoError(t, fav.DeleteSiteCookieAccount(ctx, "bilibili", first.ID))
 	view, err = fav.GetCredentialView(ctx, "bilibili")
 	require.NoError(t, err)
 	require.Empty(t, view.Accounts)
+	require.Empty(t, creds.GetCookie(ctx, "bilibili"))
+}
+
+// TestFavoriteAccounts_SetPrimarySyncsSharedCookie 切换默认账号后共享 cookie 立刻跟随；
+// 其它站点的默认账号与共享 cookie 不受影响。
+func TestFavoriteAccounts_SetPrimarySyncsSharedCookie(t *testing.T) {
+	ctx := context.Background()
+	fav, _, creds := newFavoriteAccountService(t)
+
+	first, err := fav.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=one")
+	require.NoError(t, err)
+	second, err := fav.SaveSiteCookie(ctx, "bilibili", "小号", "SESSDATA=two")
+	require.NoError(t, err)
+	zhihu, err := fav.SaveSiteCookie(ctx, "zhihu", "知乎号", "z_c0=zhihu")
+	require.NoError(t, err)
+	require.True(t, zhihu.Primary)
+
+	require.NoError(t, fav.SetPrimaryCredentialAccount(ctx, "bilibili", first.ID))
+	view, err := fav.GetCredentialView(ctx, "bilibili")
+	require.NoError(t, err)
+	require.Equal(t, first.ID, view.Accounts[0].ID)
+	require.True(t, view.Accounts[0].Primary)
+	require.False(t, view.Accounts[1].Primary)
+	require.Equal(t, second.ID, view.Accounts[1].ID)
+	require.Equal(t, "SESSDATA=one", creds.GetCookie(ctx, "bilibili"))
+
+	// 其它站点默认账号不受影响。
+	zhihuView, err := fav.GetCredentialView(ctx, "zhihu")
+	require.NoError(t, err)
+	require.Len(t, zhihuView.Accounts, 1)
+	require.True(t, zhihuView.Accounts[0].Primary)
+	require.Equal(t, "z_c0=zhihu", creds.GetCookie(ctx, "zhihu"))
+}
+
+// TestFavoriteAccounts_LibraryViewGroupsBySite 凭证库页视图：固定包含 B站/知乎/X 分区；
+// 其它站点按字母序追加；账号不含明文 cookie。
+func TestFavoriteAccounts_LibraryViewGroupsBySite(t *testing.T) {
+	ctx := context.Background()
+	fav, _, creds := newFavoriteAccountService(t)
+
+	_, err := fav.SaveSiteCookie(ctx, "bilibili", "主号", "SESSDATA=one")
+	require.NoError(t, err)
+	_, err = fav.SaveSiteCookie(ctx, "custom-site", "自定义", "token=abc")
+	require.NoError(t, err)
+	// 非 cookie 字段不创建账号，也不应产生额外分区。
+	require.NoError(t, creds.SetField(ctx, "weibo", "extra", "x"))
+
+	lib, err := fav.ListCredentialLibrary(ctx)
+	require.NoError(t, err)
+	require.Len(t, lib.Sites, 4)
+	require.Equal(t, "bilibili", lib.Sites[0].Site)
+	require.Len(t, lib.Sites[0].Accounts, 1)
+	require.Equal(t, "主号", lib.Sites[0].Accounts[0].Label)
+	require.Equal(t, "bilibili", lib.Sites[0].Accounts[0].Site)
+	require.Equal(t, "zhihu", lib.Sites[1].Site)
+	require.Empty(t, lib.Sites[1].Accounts)
+	require.Equal(t, "x", lib.Sites[2].Site)
+	require.Equal(t, "custom-site", lib.Sites[3].Site)
+	require.Len(t, lib.Sites[3].Accounts, 1)
 }
 
 // TestFavoriteAccounts_LogoutClearsModelAndUnified 退出全部登录：清空收藏模型账号与统一凭证 cookie。

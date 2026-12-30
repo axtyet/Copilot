@@ -13,63 +13,11 @@
 import Foundation
 
 enum JSSourceExecution {
-    private static let queue = DispatchQueue(label: "mtsk.js.source.execution", attributes: .concurrent)
-
     static func run<T>(timeout: TimeInterval, work: @escaping () throws -> T) async throws -> T {
-        let completion = Completion<T>()
-        let seconds = timeout.isFinite ? min(max(timeout, 0.1), 3600) : 3.0
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
-                completion.install(continuation)
-                queue.async {
-                    do {
-                        completion.finish(.success(try work()))
-                    } catch {
-                        completion.finish(.failure(error))
-                    }
-                }
-                DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
-                    completion.finish(.failure(ReaderError.jsTimeout("\(seconds)s")))
-                }
-            }
-        } onCancel: {
-            completion.finish(.failure(CancellationError()))
-        }
-    }
-
-    /// 取消可能早于续体安装，所以结果要能先存下来。
-    private final class Completion<T>: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<T, Error>?
-        private var outcome: Result<T, Error>?
-        private var finished = false
-
-        func install(_ continuation: CheckedContinuation<T, Error>) {
-            lock.lock()
-            if let outcome {
-                lock.unlock()
-                continuation.resume(with: outcome)
-                return
-            }
-            self.continuation = continuation
-            lock.unlock()
-        }
-
-        func finish(_ result: Result<T, Error>) {
-            lock.lock()
-            guard !finished else {
-                lock.unlock()
-                return
-            }
-            finished = true
-            if let continuation {
-                self.continuation = nil
-                lock.unlock()
-                continuation.resume(with: result)
-            } else {
-                outcome = result
-                lock.unlock()
-            }
-        }
+        try await ScriptWorkerPool.shared.run(
+            timeout: timeout,
+            makeTimeoutError: { ReaderError.jsTimeout("\($0)s") },
+            work: work
+        )
     }
 }

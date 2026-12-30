@@ -32,6 +32,7 @@ struct TTSProfileStoreUnknownKindTests {
     private func makeStore(defaults: UserDefaults, credentials: InMemoryCredentialStore) -> TTSProfileStore {
         let consentStore = CloudTTSConsentStore(defaults: defaults)
         let session = ReadAloudSessionStore(
+            providerFactory: { profile in TTSProviderFactory.makeProvider(for: profile, environment: .current) },
             officialServiceConfiguredProvider: { false },
             profilesProvider: { [] },
             secureStore: credentials,

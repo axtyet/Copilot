@@ -28,6 +28,34 @@ struct ReaderParagraphSource {
     let context: any ParagraphReviewProviding
 }
 
+/// 段评预查与缓存策略：只查可见章和下一可读章，上一章靠缓存；
+/// 气泡层按最近使用保留有限章数，翻回去不重复请求。
+enum ReaderParagraphPrefetchPolicy {
+    static let cacheLimit = 8
+
+    /// 从页面窗口候选下标里选目标：可见章 + 下一可读章（跳过卷等不可读下标）。
+    /// 可见章不在候选里时（目录跳章后可见状态还没更新）以打开时的当前章为准。
+    static func targetChapterIndexes(visibleIndex: Int, currentIndex: Int, candidateIndexes: [Int]) -> [Int] {
+        let base = candidateIndexes.contains(visibleIndex) ? visibleIndex : currentIndex
+        var result: [Int] = []
+        if candidateIndexes.contains(base) { result.append(base) }
+        if let next = candidateIndexes.filter({ $0 > base }).min() { result.append(next) }
+        return result
+    }
+
+    /// 把本次用到的章节移到最近使用末尾，淘汰超出上限的最旧章节。
+    /// 返回淘汰后的顺序（旧 → 新）；keeping 里的章节永不淘汰。
+    static func updatedOrder(_ order: [String], touching: [String], keeping: Set<String>,
+                             limit: Int = cacheLimit) -> [String] {
+        var result = order.filter { !touching.contains($0) }
+        result.append(contentsOf: touching)
+        while result.count > limit, let victim = result.firstIndex(where: { !keeping.contains($0) }) {
+            result.remove(at: victim)
+        }
+        return result
+    }
+}
+
 struct ReaderParagraphSelection: Identifiable {
     let id = UUID()
     let context: any ParagraphReviewProviding

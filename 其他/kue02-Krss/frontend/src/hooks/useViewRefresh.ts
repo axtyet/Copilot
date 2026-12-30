@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { getRefreshStatus, isRefreshInProgress, refreshAllFeeds, refreshFeeds } from "@/api";
 import { useFeeds } from "@/hooks/useFeeds";
 import { useFolders } from "@/hooks/useFolders";
-import { showToast } from "@/stores/toast-store";
+import { showToast, showKeyedToast } from "@/stores/toast-store";
+import { REFRESH_TOAST_KEY } from "@/stores/refresh-report-store";
 import { collectDescendantFolderIds } from "@/lib/folder-tree";
 import { isStarredAll, type SelectionType } from "@/hooks/useSelection";
 import type { ContentType } from "@/types/api";
@@ -21,6 +23,7 @@ const MAX_WAIT_MS = 5 * 60 * 1000;
  */
 export function useViewRefresh(selection: SelectionType, contentType: ContentType) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const { data: feeds = [] } = useFeeds();
   const { data: folders = [] } = useFolders();
   const [localRefreshing, setLocalRefreshing] = useState(false);
@@ -87,7 +90,8 @@ export function useViewRefresh(selection: SelectionType, contentType: ContentTyp
         });
     }, 500);
 
-    showToast(
+    showKeyedToast(
+      REFRESH_TOAST_KEY,
       ids.length > 0
         ? t("entry.refreshing_n_feeds", { count: ids.length })
         : t("entry.refreshing_all"),
@@ -96,6 +100,8 @@ export function useViewRefresh(selection: SelectionType, contentType: ContentTyp
     try {
       if (ids.length > 0) await refreshFeeds(ids);
       else await refreshAllFeeds();
+      // 让 watcher 立刻进入快轮询，完成反馈不用等空闲 5 秒
+      queryClient.invalidateQueries({ queryKey: ["refreshStatus"] });
     } catch (err) {
       if (isRefreshInProgress(err)) {
         // 已有一轮在跑：进度轮询继续跟着它显示，不当作失败、也别清本地状态
@@ -114,6 +120,7 @@ export function useViewRefresh(selection: SelectionType, contentType: ContentTyp
     selection,
     stopPolling,
     t,
+    queryClient,
   ]);
 
   return {

@@ -78,7 +78,7 @@ LRESULT CALLBACK ExtrasHost::Proc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     if (m == WM_LYRICS) {
         auto found = TakePosted<LyricsResult>(l);
-        if (self && self->lyricsSource_ && found->query == self->lyricsQuery_)
+        if (self && self->lyricsSource_ && found->query == self->lyricsQuery_ && (!self->lyrics_ || !self->lyrics_->byWord || found->lyrics->byWord))
             self->ShowLyrics(std::move(found->lyrics));
         return 0;
     }
@@ -393,14 +393,13 @@ void ExtrasHost::UpdateLyrics()
         if (last_.timeline.Seekable())
             query.lengthMs = int((last_.timeline.endUs - last_.timeline.startUs) / 1000);
     }
-    if (query != lyricsQuery_) {
-        const bool other = query.title != lyricsQuery_.title || query.artist != lyricsQuery_.artist;
-        lyricsQuery_ = query;
-        if (other) {
+    const auto change = lyricsQuery_.Update(std::move(query));
+    if (change != LyricsQuery::Change::None) {
+        if (change == LyricsQuery::Change::Track) {
             lyrics_.reset();
             desktopLyrics_.SetLyrics(nullptr);
         }
-        lyricsSource_->Request(std::move(query));
+        lyricsSource_->Request(lyricsQuery_);
     }
     desktopLyrics_.SetMedia(last_, music);
     if (menuLyrics_)

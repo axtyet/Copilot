@@ -174,6 +174,8 @@ void ScanStoreRange(const VolumeStore& store, uint32_t volumeIndex, size_t begin
         int32_t nameTierScore = kScoreSubstring;
         if (!EvaluateNonPathTerms(store, rec, foldedName, query, state, nameTierScore))
             continue;
+        if (query.hasPathTerms && !EvaluatePathTerms(store, rec, foldedName, query, state))
+            continue;
 
         const DirCacheEntry dirInfo = LookupDirInfo(store, rec.parentIndex, ctx, state);
         if ((dirInfo.flags & kDirFlagReachable) == 0)
@@ -182,9 +184,6 @@ void ScanStoreRange(const VolumeStore& store, uint32_t volumeIndex, size_t begin
         const uint16_t finalFlags = RefineFlagsForChild(store, rec.parentIndex, dirInfo.flags, foldedName, (rec.flags & kFlagAscii) != 0, isFolder, ctx,
                                                         state.scratchOrig, state.scratchFolded);
         if (ctx.enforcePrivacy && (finalFlags & kDirFlagBlocked) != 0)
-            continue;
-
-        if (query.hasPathTerms && !EvaluatePathTerms(store, rec, foldedName, query, state))
             continue;
 
         ++state.totalMatches;
@@ -239,6 +238,8 @@ void ScanStoreRangeTypo(const VolumeStore& store, uint32_t volumeIndex, size_t b
         const uint64_t key = (static_cast<uint64_t>(volumeIndex) << 32u) | static_cast<uint32_t>(i);
         if (std::ranges::find(excludeKeys, key) != excludeKeys.end())
             continue;
+        if (query.hasPathTerms && !EvaluatePathTerms(store, rec, foldedName, query, state))
+            continue;
 
         const DirCacheEntry dirInfo = LookupDirInfo(store, rec.parentIndex, ctx, state);
         if ((dirInfo.flags & kDirFlagReachable) == 0)
@@ -247,9 +248,6 @@ void ScanStoreRangeTypo(const VolumeStore& store, uint32_t volumeIndex, size_t b
         const uint16_t finalFlags = RefineFlagsForChild(store, rec.parentIndex, dirInfo.flags, foldedName, (rec.flags & kFlagAscii) != 0, isFolder, ctx,
                                                         state.scratchOrig, state.scratchFolded);
         if (ctx.enforcePrivacy && (finalFlags & kDirFlagBlocked) != 0)
-            continue;
-
-        if (query.hasPathTerms && !EvaluatePathTerms(store, rec, foldedName, query, state))
             continue;
 
         ++state.totalMatches;

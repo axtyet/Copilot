@@ -414,9 +414,9 @@ struct FileSearch::Impl {
                 atrium::index::ReceivePipeMessage(servicePipe.handle, ov, stopEvent.handle, kPipeQueryTimeoutMs, replyBytes) &&
                 atrium::index::DecodeQueryReply(replyBytes.data(), replyBytes.size(), reply)) {
                 out.reserve(reply.items.size());
-                for (const atrium::index::QueryReplyItem& item : reply.items) {
+                for (atrium::index::QueryReplyItem& item : reply.items) {
                     Result r;
-                    r.path = item.fullPath;
+                    r.path = std::move(item.fullPath);
                     r.folder = (item.flags & atrium::index::kItemFlagFolder) != 0;
                     r.size = item.size;
                     r.modified = UnpackFileTime(item.lastWrite);
@@ -483,12 +483,12 @@ struct FileSearch::Impl {
         if (stores.empty())
             return;
 
-        const atrium::index::SearchResult sr = atrium::index::ExecuteQuery(stores, parsed, ctx);
+        atrium::index::SearchResult sr = atrium::index::ExecuteQuery(stores, parsed, ctx);
         totalMatchesOut = std::max<uint64_t>(sr.totalMatches, sr.items.size());
         out.reserve(sr.items.size());
-        for (const atrium::index::SearchHit& hit : sr.items) {
+        for (atrium::index::SearchHit& hit : sr.items) {
             Result r;
-            r.path = hit.path;
+            r.path = std::move(hit.path);
             r.folder = hit.folder;
             r.size = hit.size;
             r.modified = UnpackFileTime(hit.lastWrite);

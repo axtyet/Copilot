@@ -425,6 +425,8 @@ jobs:
             ${{ runner.temp }}/gateway-e2e/*.json
             ${{ runner.temp }}/gateway-e2e/*.txt
             ${{ runner.temp }}/gateway-e2e/desktop/*.log
+            ${{ runner.temp }}/gateway-e2e/portforward/*.log
+            ${{ runner.temp }}/gateway-e2e/portforward/*.txt
           if-no-files-found: ignore
 
   linux-server-e2e:

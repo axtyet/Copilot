@@ -18,6 +18,8 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <dlfcn.h>
+#import <stdbool.h>
 #import <stdio.h>
 
 #import "TKInjector.h"
@@ -57,6 +59,179 @@ static BOOL system_is_dark_mode(void) {
         CFRelease(val);
     }
     return isDark;
+}
+
+static BOOL session_is_locked(void) {
+    CFDictionaryRef dict = CGSessionCopyCurrentDictionary();
+    if (!dict) return NO;
+    BOOL locked = NO;
+    CFTypeRef val = CFDictionaryGetValue(dict, CFSTR("CGSSessionScreenIsLocked"));
+    if (val) {
+        if (CFGetTypeID(val) == CFBooleanGetTypeID()) {
+            locked = CFBooleanGetValue((CFBooleanRef)val) ? YES : NO;
+        } else if (CFGetTypeID(val) == CFNumberGetTypeID()) {
+            int n = 0;
+            if (CFNumberGetValue((CFNumberRef)val, kCFNumberIntType, &n)) {
+                locked = (n != 0);
+            }
+        }
+    }
+    if (!locked) {
+        /* Pre-login LoginWindow session has no logged-in console user */
+        CFTypeRef user = CFDictionaryGetValue(dict, kCGSessionUserNameKey);
+        if (!user || (CFGetTypeID(user) == CFStringGetTypeID() &&
+                      CFStringGetLength((CFStringRef)user) == 0)) {
+            locked = YES;
+        }
+    }
+    CFRelease(dict);
+    return locked;
+}
+
+static NSInteger lock_screen_keyboard_level(void) {
+    int64_t maxLvl = (int64_t)CGWindowLevelForKey(kCGMaximumWindowLevelKey);
+    int64_t ssPlus2 = (int64_t)CGWindowLevelForKey(kCGScreenSaverWindowLevelKey) + 2;
+    int64_t shieldPlus1 = (int64_t)CGShieldingWindowLevel() + 1;
+    int64_t lvl = (shieldPlus1 > ssPlus2) ? shieldPlus1 : ssPlus2;
+    /* Keep 1 level below kCGMaximumWindowLevel so the floating toggle sits at lvl + 1. */
+    if (lvl > maxLvl - 1) lvl = maxLvl - 1;
+    return (NSInteger)lvl;
+}
+
+// ---------------------------------------------------------------------------
+// Tahoe LockScreenUI & LoginWindow Space Penetration
+// (AccessibilityVisuals AXVWindowSpace + SkyLight Window Trust & Spaces)
+// ---------------------------------------------------------------------------
+// Disassembly-verified SkyLight signatures on macOS Tahoe (27.3.1):
+//   uint32_t SLSMainConnectionID(void);
+//   int      SLSWindowSetTrustedForObscuring(uint32_t wid, bool trusted); // 2 args (uses main connection port internally)
+//   CFArrayRef SLSCopySpaces(uint32_t cid, int mask);                     // +1 retained CFArrayRef of NSNumber space IDs
+//   void     SLSAddWindowsToSpaces(uint32_t cid, CFArrayRef windows, CFArrayRef spaces);
+//   void     SLSRemoveWindowsFromSpaces(uint32_t cid, CFArrayRef windows, CFArrayRef spaces);
+
+typedef uint32_t (*fn_TK_SLSMainConnectionID)(void);
+typedef int (*fn_TK_SLSWindowSetTrustedForObscuring)(uint32_t wid, bool trusted);
+typedef CFArrayRef (*fn_TK_SLSCopySpaces)(uint32_t cid, int mask);
+typedef void (*fn_TK_SLSAddWindowsToSpaces)(uint32_t cid, CFArrayRef windows, CFArrayRef spaces);
+typedef void (*fn_TK_SLSRemoveWindowsFromSpaces)(uint32_t cid, CFArrayRef windows, CFArrayRef spaces);
+
+static fn_TK_SLSMainConnectionID pTKSLSMainConnectionID = NULL;
+static fn_TK_SLSWindowSetTrustedForObscuring pTKSLSWindowSetTrustedForObscuring = NULL;
+static fn_TK_SLSCopySpaces pTKSLSCopySpaces = NULL;
+static fn_TK_SLSAddWindowsToSpaces pTKSLSAddWindowsToSpaces = NULL;
+static fn_TK_SLSRemoveWindowsFromSpaces pTKSLSRemoveWindowsFromSpaces = NULL;
+
+static void tk_init_lockscreen_space_apis(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *sl = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+        if (sl) {
+            pTKSLSMainConnectionID             = (fn_TK_SLSMainConnectionID)dlsym(sl, "SLSMainConnectionID");
+            pTKSLSWindowSetTrustedForObscuring = (fn_TK_SLSWindowSetTrustedForObscuring)dlsym(sl, "SLSWindowSetTrustedForObscuring");
+            pTKSLSCopySpaces                   = (fn_TK_SLSCopySpaces)dlsym(sl, "SLSCopySpaces");
+            pTKSLSAddWindowsToSpaces           = (fn_TK_SLSAddWindowsToSpaces)dlsym(sl, "SLSAddWindowsToSpaces");
+            pTKSLSRemoveWindowsFromSpaces      = (fn_TK_SLSRemoveWindowsFromSpaces)dlsym(sl, "SLSRemoveWindowsFromSpaces");
+        }
+        void *axv = dlopen("/System/Library/PrivateFrameworks/AccessibilitySupport.framework/Versions/A/Frameworks/AccessibilityVisuals.framework/AccessibilityVisuals", RTLD_LAZY);
+        if (!axv) {
+            fprintf(stderr, "[TK] WARN: dlopen AccessibilityVisuals failed: %s\n", dlerror());
+        }
+    });
+}
+
+static id tk_shared_axv_lock_space(void) {
+    tk_init_lockscreen_space_apis();
+    Class axvCls = objc_getClass("AXVWindowSpace");
+    if (!axvCls) return nil;
+    id lockSpace = nil;
+    @try {
+        SEL voSel = sel_registerName("sharedSpaceAtVoiceOverLevel");
+        if ([axvCls respondsToSelector:voSel]) {
+            lockSpace = ((id (*)(id, SEL))objc_msgSend)(axvCls, voSel);
+        }
+        if (!lockSpace) {
+            SEL defSel = sel_registerName("sharedSpaceAtDefaultLevel");
+            if ([axvCls respondsToSelector:defSel]) {
+                lockSpace = ((id (*)(id, SEL))objc_msgSend)(axvCls, defSel);
+            }
+        }
+    } @catch (NSException *ex) {
+        (void)ex;
+    }
+    return lockSpace;
+}
+
+static uint32_t tk_panel_window_number(id panel) {
+    if (!panel) return 0;
+    NSInteger wn = ((NSInteger (*)(id, SEL))objc_msgSend)(panel, sel_registerName("windowNumber"));
+    return (wn > 0) ? (uint32_t)wn : 0;
+}
+
+static void tk_elevate_panel_for_lock_screen(id panel) {
+    if (!panel) return;
+    tk_init_lockscreen_space_apis();
+    @try {
+        if ([panel respondsToSelector:sel_registerName("setCanBecomeVisibleWithoutLogin:")]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(panel, sel_registerName("setCanBecomeVisibleWithoutLogin:"), YES);
+        }
+        if ([panel respondsToSelector:sel_registerName("setAxvFloatsOverSpaces:")]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(panel, sel_registerName("setAxvFloatsOverSpaces:"), YES);
+        }
+
+        uint32_t winNum = tk_panel_window_number(panel);
+        if (winNum == 0) return;
+
+        id lockSpace = tk_shared_axv_lock_space();
+        if (lockSpace) {
+            if ([lockSpace respondsToSelector:sel_registerName("addWindow:")]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(lockSpace, sel_registerName("addWindow:"), panel);
+            }
+            if ([lockSpace respondsToSelector:sel_registerName("show")]) {
+                ((void (*)(id, SEL))objc_msgSend)(lockSpace, sel_registerName("show"));
+            }
+        }
+
+        if (pTKSLSWindowSetTrustedForObscuring) {
+            pTKSLSWindowSetTrustedForObscuring(winNum, true);
+        }
+
+        uint32_t cid = pTKSLSMainConnectionID ? pTKSLSMainConnectionID() : 0;
+        if (cid != 0 && pTKSLSCopySpaces && pTKSLSAddWindowsToSpaces) {
+            CFArrayRef allSpaces = pTKSLSCopySpaces(cid, 7);
+            if (allSpaces) {
+                if (CFArrayGetCount(allSpaces) > 0) {
+                    NSArray *winList = @[ @(winNum) ];
+                    pTKSLSAddWindowsToSpaces(cid, (__bridge CFArrayRef)winList, allSpaces);
+                }
+                CFRelease(allSpaces);
+            }
+        }
+    } @catch (NSException *ex) {
+        (void)ex;
+    }
+}
+
+static void tk_demote_panel_from_lock_screen(id panel) {
+    if (!panel) return;
+    tk_init_lockscreen_space_apis();
+    @try {
+        uint32_t winNum = tk_panel_window_number(panel);
+        id lockSpace = tk_shared_axv_lock_space();
+        if (lockSpace && winNum > 0) {
+            if ([lockSpace respondsToSelector:sel_registerName("removeWindow:")]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(lockSpace, sel_registerName("removeWindow:"), panel);
+            }
+        }
+        if ([panel respondsToSelector:sel_registerName("setAxvFloatsOverSpaces:")]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(panel, sel_registerName("setAxvFloatsOverSpaces:"), NO);
+        }
+        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(panel, sel_registerName("setCollectionBehavior:"), (1 | 16 | 64 | 256));
+        if (winNum > 0 && pTKSLSWindowSetTrustedForObscuring) {
+            pTKSLSWindowSetTrustedForObscuring(winNum, false);
+        }
+    } @catch (NSException *ex) {
+        (void)ex;
+    }
 }
 
 static BOOL ret_NO(id self, SEL _cmd) { (void)self; (void)_cmd; return NO; }
@@ -120,6 +295,10 @@ static Class get_or_register_keyboard_panel_class(void) {
 @property (nonatomic, assign) BOOL manuallyPinned;
 @property (nonatomic, assign) BOOL fullWidth;
 @property (nonatomic, assign) BOOL panelReady;
+@property (nonatomic, assign) BOOL screenLocked;
+@property (nonatomic, assign) BOOL lockStateInitialized;
+@property (nonatomic, assign) BOOL autoShownForLockScreen;
+@property (nonatomic, strong, nullable) NSTimer *lockPollTimer;
 @property (nonatomic, assign) uint64_t animGeneration;
 @property (nonatomic, assign) CGRect currentKeyboardRect;
 
@@ -127,6 +306,8 @@ static Class get_or_register_keyboard_panel_class(void) {
 - (void)onScreenParametersChanged;
 - (void)onSystemInputSourceChanged;
 - (void)onEnabledInputSourcesChanged;
+- (void)onScreenLockedNotification;
+- (void)onScreenUnlockedNotification;
 - (void)handleAppReopen;
 - (void)handleReopenAppleEvent:(id)event withReplyEvent:(id)reply;
 @end
@@ -232,7 +413,29 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
             dnc, sel_registerName("addObserver:selector:name:object:"),
             self, sel_registerName("onEnabledInputSourcesChanged"),
             @"com.apple.Carbon.TISNotifyEnabledKeyboardInputSourcesChanged", nil);
+        ((void (*)(id, SEL, id, SEL, id, id))objc_msgSend)(
+            dnc, sel_registerName("addObserver:selector:name:object:"),
+            self, sel_registerName("onScreenLockedNotification"),
+            @"com.apple.screenIsLocked", nil);
+        ((void (*)(id, SEL, id, SEL, id, id))objc_msgSend)(
+            dnc, sel_registerName("addObserver:selector:name:object:"),
+            self, sel_registerName("onScreenUnlockedNotification"),
+            @"com.apple.screenIsUnlocked", nil);
+        ((void (*)(id, SEL, id, SEL, id, id))objc_msgSend)(
+            dnc, sel_registerName("addObserver:selector:name:object:"),
+            self, sel_registerName("onScreenLockedNotification"),
+            @"com.apple.screensaver.didstart", nil);
+        ((void (*)(id, SEL, id, SEL, id, id))objc_msgSend)(
+            dnc, sel_registerName("addObserver:selector:name:object:"),
+            self, sel_registerName("onScreenUnlockedNotification"),
+            @"com.apple.screensaver.didstop", nil);
     }
+    /* Defer initial lock-state evaluation until setupNonActivatingPanel sets panelReady = YES
+     * so launching directly on LockScreen or pre-login LoginWindow triggers full AXVWindowSpace
+     * elevation and auto-shows the full keyboard immediately. */
+    _screenLocked = NO;
+    _lockStateInitialized = NO;
+    _autoShownForLockScreen = NO;
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(onScreenParametersChanged)
                                                  name:@"NSApplicationDidChangeScreenParametersNotification"
@@ -355,26 +558,147 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
 }
 
 // ---------------------------------------------------------------------------
+// Lock Screen & LoginWindow Visibility / Shield Elevation
+// ---------------------------------------------------------------------------
+
+- (NSInteger)targetKeyboardWindowLevel {
+    return self.screenLocked ? lock_screen_keyboard_level() : 1500;
+}
+
+- (NSInteger)targetFloatingButtonWindowLevel {
+    return self.screenLocked ? (lock_screen_keyboard_level() + 1) : 1501;
+}
+
+- (void)applyWindowLevelsAndAssertFront:(BOOL)assertFront {
+    NSInteger kbLevel = [self targetKeyboardWindowLevel];
+    NSInteger btnLevel = [self targetFloatingButtonWindowLevel];
+    if (self.keyboardPanel) {
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(self.keyboardPanel, sel_registerName("setLevel:"), kbLevel);
+        if ([self.keyboardPanel respondsToSelector:sel_registerName("setCanBecomeVisibleWithoutLogin:")]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(self.keyboardPanel, sel_registerName("setCanBecomeVisibleWithoutLogin:"), YES);
+        }
+        if (self.screenLocked) {
+            tk_elevate_panel_for_lock_screen(self.keyboardPanel);
+        }
+        if (assertFront && self.keyboardShown) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(self.keyboardPanel, sel_registerName("setIgnoresMouseEvents:"), NO);
+            ((void (*)(id, SEL, id))objc_msgSend)(self.keyboardPanel, sel_registerName("orderFrontRegardless"), nil);
+            if (self.screenLocked) {
+                tk_elevate_panel_for_lock_screen(self.keyboardPanel);
+            }
+        }
+    }
+    [self.floatingBtn setWindowLevel:btnLevel];
+    if (self.screenLocked && self.floatingBtn.panel) {
+        tk_elevate_panel_for_lock_screen(self.floatingBtn.panel);
+    }
+    if (assertFront && self.floatingBtn.isShown) {
+        [self.floatingBtn bringToFrontRegardless];
+        if (self.screenLocked && self.floatingBtn.panel) {
+            tk_elevate_panel_for_lock_screen(self.floatingBtn.panel);
+        }
+    }
+}
+
+- (void)setScreenLockedState:(BOOL)locked {
+    if (!self.panelReady) return;
+    BOOL firstInit = !self.lockStateInitialized;
+    BOOL wasLocked = self.screenLocked;
+    self.lockStateInitialized = YES;
+    self.screenLocked = locked;
+
+    if (locked) {
+        BOOL enteredLock = (firstInit || !wasLocked);
+        if (enteredLock) {
+            [self.candidateEngine reset];
+            [self refreshTopBarCandidates];
+            self.autoShownForLockScreen = YES;
+            fprintf(stderr, "[TK] Screen locked / LoginWindow — penetrating LockScreenUI via AXVWindowSpace & auto-opening keyboard (kb=%ld, btn=%ld)\n",
+                    (long)[self targetKeyboardWindowLevel], (long)[self targetFloatingButtonWindowLevel]);
+            fflush(stderr);
+        }
+        [self updateFloatingButtonVisibilityAnimated:NO];
+        if (enteredLock) {
+            [self showKeyboardAnimated:NO];
+        }
+        [self applyWindowLevelsAndAssertFront:YES];
+        if (enteredLock) {
+            /* Re-assert front & AXVWindowSpace membership as LockScreenUI / ScreenSaver finishes animating in. */
+            const double delays[] = { 0.2, 0.7, 1.5 };
+            for (size_t i = 0; i < sizeof(delays) / sizeof(delays[0]); i++) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[i] * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    if (self.screenLocked && self.panelReady) {
+                        [self updateFloatingButtonVisibilityAnimated:NO];
+                        [self applyWindowLevelsAndAssertFront:YES];
+                    }
+                });
+            }
+        }
+    } else if (wasLocked) {
+        fprintf(stderr, "[TK] Screen unlocked — removing panels from AXVWindowSpace & restoring normal window levels\n");
+        fflush(stderr);
+        tk_demote_panel_from_lock_screen(self.keyboardPanel);
+        tk_demote_panel_from_lock_screen(self.floatingBtn.panel);
+        [self applyWindowLevelsAndAssertFront:NO];
+        BOOL shouldAutoHide = (self.autoShownForLockScreen && !self.manuallyPinned);
+        self.autoShownForLockScreen = NO;
+        if (shouldAutoHide && self.keyboardShown) {
+            [self hideKeyboardAnimated:YES];
+        }
+        [self updateFloatingButtonVisibilityAnimated:YES];
+    }
+}
+
+- (void)onScreenLockedNotification {
+    [self setScreenLockedState:YES];
+}
+
+- (void)onScreenUnlockedNotification {
+    [self setScreenLockedState:session_is_locked()];
+}
+
+- (void)pollLockScreenState {
+    if (!self.panelReady) return;
+    BOOL locked = session_is_locked();
+    if (locked != self.screenLocked) {
+        [self setScreenLockedState:locked];
+    } else if (locked) {
+        [self updateFloatingButtonVisibilityAnimated:NO];
+        [self applyWindowLevelsAndAssertFront:YES];
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Floating Button Visibility Policy (Hardware Keyboard Aware)
 // ---------------------------------------------------------------------------
 
 - (void)updateFloatingButtonVisibilityAnimated:(BOOL)animated {
     if (g_dumpPngPath.length > 0) return;
     BOOL shouldShow = NO;
-    switch (self.floatingButtonMode) {
-        case TKFloatingButtonModeAutomatic:
-            shouldShow = !self.focusMonitor.hardwareKeyboardConnected;
-            break;
-        case TKFloatingButtonModeAlways:
-            shouldShow = YES;
-            break;
-        case TKFloatingButtonModeHidden:
-            shouldShow = NO;
-            break;
+    if (self.screenLocked) {
+        /* Unconditionally show floating toggle on Lock Screen / LoginWindow regardless of hardwareKeyboardConnected. */
+        shouldShow = YES;
+    } else {
+        switch (self.floatingButtonMode) {
+            case TKFloatingButtonModeAutomatic:
+                shouldShow = !self.focusMonitor.hardwareKeyboardConnected;
+                break;
+            case TKFloatingButtonModeAlways:
+                shouldShow = YES;
+                break;
+            case TKFloatingButtonModeHidden:
+                shouldShow = NO;
+                break;
+        }
     }
+    [self.floatingBtn setWindowLevel:[self targetFloatingButtonWindowLevel]];
     if (shouldShow) {
         [self.floatingBtn show];
         self.floatingBtn.keyboardVisible = self.keyboardShown;
+        if (self.screenLocked && self.floatingBtn.panel) {
+            tk_elevate_panel_for_lock_screen(self.floatingBtn.panel);
+        }
     } else {
         [self.floatingBtn hideAnimated:animated];
     }
@@ -386,37 +710,41 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
 
 - (void)setupStatusBarItem {
     if (g_dumpPngPath.length > 0 || self.statusItem) return;
-    Class sbCls = objc_getClass("NSStatusBar");
-    Class menuCls = objc_getClass("NSMenu");
-    if (!sbCls || !menuCls) return;
+    @try {
+        Class sbCls = objc_getClass("NSStatusBar");
+        Class menuCls = objc_getClass("NSMenu");
+        if (!sbCls || !menuCls) return;
 
-    id sysBar = ((id (*)(id, SEL))objc_msgSend)(sbCls, sel_registerName("systemStatusBar"));
-    id item = ((id (*)(id, SEL, CGFloat))objc_msgSend)(sysBar, sel_registerName("statusItemWithLength:"), -1.0);
-    if (!item) return;
+        id sysBar = ((id (*)(id, SEL))objc_msgSend)(sbCls, sel_registerName("systemStatusBar"));
+        id item = ((id (*)(id, SEL, CGFloat))objc_msgSend)(sysBar, sel_registerName("statusItemWithLength:"), -1.0);
+        if (!item) return;
 
-    id btn = ((id (*)(id, SEL))objc_msgSend)(item, sel_registerName("button"));
-    if (btn) {
-        Class imgCls = objc_getClass("NSImage");
-        id img = nil;
-        if (imgCls && [imgCls respondsToSelector:sel_registerName("imageWithSystemSymbolName:accessibilityDescription:")]) {
-            img = ((id (*)(id, SEL, id, id))objc_msgSend)(
-                imgCls, sel_registerName("imageWithSystemSymbolName:accessibilityDescription:"),
-                @"keyboard", @"Touch Keyboard");
+        id btn = ((id (*)(id, SEL))objc_msgSend)(item, sel_registerName("button"));
+        if (btn) {
+            Class imgCls = objc_getClass("NSImage");
+            id img = nil;
+            if (imgCls && [imgCls respondsToSelector:sel_registerName("imageWithSystemSymbolName:accessibilityDescription:")]) {
+                img = ((id (*)(id, SEL, id, id))objc_msgSend)(
+                    imgCls, sel_registerName("imageWithSystemSymbolName:accessibilityDescription:"),
+                    @"keyboard", @"Touch Keyboard");
+            }
+            if (img) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(img, sel_registerName("setTemplate:"), YES);
+                ((void (*)(id, SEL, id))objc_msgSend)(btn, sel_registerName("setImage:"), img);
+            } else {
+                ((void (*)(id, SEL, id))objc_msgSend)(btn, sel_registerName("setTitle:"), @"⌨");
+            }
+            ((void (*)(id, SEL, id))objc_msgSend)(btn, sel_registerName("setToolTip:"), @"Touch Keyboard");
         }
-        if (img) {
-            ((void (*)(id, SEL, BOOL))objc_msgSend)(img, sel_registerName("setTemplate:"), YES);
-            ((void (*)(id, SEL, id))objc_msgSend)(btn, sel_registerName("setImage:"), img);
-        } else {
-            ((void (*)(id, SEL, id))objc_msgSend)(btn, sel_registerName("setTitle:"), @"⌨");
-        }
-        ((void (*)(id, SEL, id))objc_msgSend)(btn, sel_registerName("setToolTip:"), @"Touch Keyboard");
+
+        id menu = ((id (*)(id, SEL, id))objc_msgSend)([menuCls alloc], sel_registerName("initWithTitle:"), @"Keyboard");
+        ((void (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("setDelegate:"), self);
+        ((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setMenu:"), menu);
+        self.statusMenu = menu;
+        self.statusItem = item;
+    } @catch (NSException *ex) {
+        (void)ex;
     }
-
-    id menu = ((id (*)(id, SEL, id))objc_msgSend)([menuCls alloc], sel_registerName("initWithTitle:"), @"Keyboard");
-    ((void (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("setDelegate:"), self);
-    ((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setMenu:"), menu);
-    self.statusMenu = menu;
-    self.statusItem = item;
 }
 
 - (void)menuNeedsUpdate:(id)menu {
@@ -451,8 +779,12 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
 - (CGRect)computeKeyboardVisibleRect {
     NSArray *screens = ((id (*)(id, SEL))objc_msgSend)(objc_getClass("NSScreen"), sel_registerName("screens"));
     id mainScr = screens.firstObject ?: ((id (*)(id, SEL))objc_msgSend)(objc_getClass("NSScreen"), sel_registerName("mainScreen"));
-    CGRect sf = ((CGRect (*)(id, SEL))objc_msgSend)(mainScr, sel_registerName("frame"));
-    CGRect vf = ((CGRect (*)(id, SEL))objc_msgSend)(mainScr, sel_registerName("visibleFrame"));
+    CGRect sf = mainScr ? ((CGRect (*)(id, SEL))objc_msgSend)(mainScr, sel_registerName("frame")) : CGRectZero;
+    CGRect vf = mainScr ? ((CGRect (*)(id, SEL))objc_msgSend)(mainScr, sel_registerName("visibleFrame")) : CGRectZero;
+    if (sf.size.width < 100.0 || sf.size.height < 100.0) {
+        sf = CGDisplayBounds(CGMainDisplayID());
+        vf = sf;
+    }
 
     BOOL is5Row = (self.layoutStyle != TKLayoutStyleCompact);
     CGFloat idealMacH = is5Row ? 378.0 : 326.0;
@@ -529,7 +861,10 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
         [panelCls alloc], sel_registerName("initWithContentRect:styleMask:backing:defer:"),
         panelFrame, (1 << 7), 2, NO);
     ((void (*)(id, SEL, BOOL))objc_msgSend)(self.keyboardPanel, sel_registerName("setFloatingPanel:"), YES);
-    ((void (*)(id, SEL, NSInteger))objc_msgSend)(self.keyboardPanel, sel_registerName("setLevel:"), 1500);
+    ((void (*)(id, SEL, NSInteger))objc_msgSend)(self.keyboardPanel, sel_registerName("setLevel:"), [self targetKeyboardWindowLevel]);
+    if ([self.keyboardPanel respondsToSelector:sel_registerName("setCanBecomeVisibleWithoutLogin:")]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(self.keyboardPanel, sel_registerName("setCanBecomeVisibleWithoutLogin:"), YES);
+    }
     ((void (*)(id, SEL, BOOL))objc_msgSend)(self.keyboardPanel, sel_registerName("setHidesOnDeactivate:"), NO);
     ((void (*)(id, SEL, BOOL))objc_msgSend)(self.keyboardPanel, sel_registerName("setOpaque:"), NO);
     // Window shadow disabled so a stationary panel shadow never flashes; soft shadow lives on the sliding glass layer.
@@ -618,7 +953,13 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
         if (!g_dumpPngPath.length) {
             [self.focusMonitor start];
             [self setupStatusBarItem];
+            [self setScreenLockedState:session_is_locked()];
             [self updateFloatingButtonVisibilityAnimated:NO];
+            __weak typeof(self) weakSelf = self;
+            self.lockPollTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+                (void)timer;
+                [weakSelf pollLockScreenState];
+            }];
             Class aemCls = objc_getClass("NSAppleEventManager");
             if (aemCls) {
                 id aem = ((id (*)(id, SEL))objc_msgSend)(aemCls, sel_registerName("sharedAppleEventManager"));
@@ -719,14 +1060,13 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
     CGFloat h = self.currentKeyboardRect.size.height;
 
     if (self.keyboardShown) {
-        ((void (*)(id, SEL, NSInteger))objc_msgSend)(self.keyboardPanel, sel_registerName("setLevel:"), 1500);
-        ((void (*)(id, SEL, id))objc_msgSend)(self.keyboardPanel, sel_registerName("orderFrontRegardless"), nil);
+        [self applyWindowLevelsAndAssertFront:YES];
         return;
     }
 
     self.keyboardShown = YES;
     self.floatingBtn.keyboardVisible = YES;
-    ((void (*)(id, SEL, NSInteger))objc_msgSend)(self.keyboardPanel, sel_registerName("setLevel:"), 1500);
+    [self applyWindowLevelsAndAssertFront:NO];
     ((void (*)(id, SEL, BOOL))objc_msgSend)(self.keyboardPanel, sel_registerName("setIgnoresMouseEvents:"), NO);
     ((void (*)(id, SEL, CGFloat))objc_msgSend)(self.keyboardPanel, sel_registerName("setAlphaValue:"), 1.0);
 
@@ -740,6 +1080,9 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
             [CATransaction commit];
         }
         ((void (*)(id, SEL, id))objc_msgSend)(self.keyboardPanel, sel_registerName("orderFrontRegardless"), nil);
+        if (self.screenLocked) {
+            [self applyWindowLevelsAndAssertFront:YES];
+        }
         [self animateSlidingGlassToOffsetY:0.0 stiffness:330.0 damping:35.0 completion:nil];
     } else {
         self.animGeneration++;
@@ -749,6 +1092,9 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
         layer.transform = CATransform3DIdentity;
         [CATransaction commit];
         ((void (*)(id, SEL, id))objc_msgSend)(self.keyboardPanel, sel_registerName("orderFrontRegardless"), nil);
+        if (self.screenLocked) {
+            [self applyWindowLevelsAndAssertFront:YES];
+        }
     }
 }
 
@@ -802,6 +1148,7 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
 }
 
 - (BOOL)shouldDismissOnReturn {
+    if (self.screenLocked) return NO;
     if (self.returnDismissMode == TKReturnDismissAlways) return YES;
     if (self.returnDismissMode == TKReturnDismissNever)  return NO;
     return ([self.focusedFieldRole isEqualToString:@"AXTextField"] ||
@@ -848,8 +1195,9 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
 
 - (void)keyboardViewDidInsertText:(NSString *)text modifiers:(CGEventFlags)modifiers preferVirtualKeycodes:(BOOL)preferVK {
     BOOL hasChord = (modifiers & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate)) != 0;
+    BOOL effectiveSecure = self.secureFieldActive || self.screenLocked;
 
-    if (!self.secureFieldActive && !hasChord &&
+    if (!effectiveSecure && !hasChord &&
         (self.candidateEngine.mode == TKCandidateModePinyinSimplified ||
          self.candidateEngine.mode == TKCandidateModePinyinTraditional)) {
         NSString *committed = nil;
@@ -862,23 +1210,24 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
         }
     }
 
-    BOOL useVK = preferVK || hasChord ||
+    BOOL useVK = preferVK || hasChord || self.screenLocked ||
         (self.activeInputSource.usesVirtualKeycodes && ![self isBuiltInMecabraPinyinSource:self.activeInputSource]);
     [TKInjector insertText:text modifiers:modifiers preferVirtualKeycodes:useVK];
 
-    if (!self.secureFieldActive && !hasChord && self.candidateEngine.mode == TKCandidateModeEnglish) {
+    if (!effectiveSecure && !hasChord && self.candidateEngine.mode == TKCandidateModeEnglish) {
         [self.candidateEngine trackEnglishCharacter:text];
         [self refreshTopBarCandidates];
     }
 }
 
 - (void)keyboardViewDidTapBackspaceWithModifiers:(CGEventFlags)modifiers {
-    if (!self.secureFieldActive && modifiers == 0 && [self.candidateEngine handlePinyinBackspace]) {
+    BOOL effectiveSecure = self.secureFieldActive || self.screenLocked;
+    if (!effectiveSecure && modifiers == 0 && [self.candidateEngine handlePinyinBackspace]) {
         [self refreshTopBarCandidates];
         return;
     }
     [TKInjector deleteBackwardCount:1 modifiers:modifiers];
-    if (!self.secureFieldActive && modifiers == 0 && self.candidateEngine.mode == TKCandidateModeEnglish) {
+    if (!effectiveSecure && modifiers == 0 && self.candidateEngine.mode == TKCandidateModeEnglish) {
         [self.candidateEngine trackEnglishBackspace];
         [self refreshTopBarCandidates];
     }
@@ -917,7 +1266,8 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
 }
 
 - (void)keyboardViewDidTapSpaceWithModifiers:(CGEventFlags)modifiers {
-    if (!self.secureFieldActive && modifiers == 0 && self.candidateEngine.isComposingPinyin) {
+    BOOL effectiveSecure = self.secureFieldActive || self.screenLocked;
+    if (!effectiveSecure && modifiers == 0 && self.candidateEngine.isComposingPinyin) {
         NSString *committed = [self.candidateEngine selectCandidateAtIndex:0 deleteBeforeInsertOut:NULL];
         if (committed.length > 0) {
             [TKInjector insertText:committed modifiers:0 preferVirtualKeycodes:NO];
@@ -926,7 +1276,7 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
         return;
     }
     [TKInjector insertText:@" " modifiers:modifiers preferVirtualKeycodes:YES];
-    if (!self.secureFieldActive && modifiers == 0 && self.candidateEngine.mode == TKCandidateModeEnglish) {
+    if (!effectiveSecure && modifiers == 0 && self.candidateEngine.mode == TKCandidateModeEnglish) {
         [self.candidateEngine trackEnglishCharacter:@" "];
         [self refreshTopBarCandidates];
     }
@@ -1032,7 +1382,7 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
     } else {
         self.focusedFieldRole = info.role;
         self.secureFieldActive = NO;
-        if (self.keyboardShown && !self.manuallyPinned) {
+        if (self.keyboardShown && !self.manuallyPinned && !self.screenLocked) {
             [self hideKeyboardAnimated:YES];
         }
     }
@@ -1048,7 +1398,7 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
 - (void)focusMonitor:(id)monitor didChangeHardwareKeyboardConnected:(BOOL)connected {
     (void)monitor;
     [self updateFloatingButtonVisibilityAnimated:YES];
-    if (connected && self.keyboardShown && !self.manuallyPinned) {
+    if (connected && self.keyboardShown && !self.manuallyPinned && !self.screenLocked) {
         [self hideKeyboardAnimated:YES];
     } else if (!connected && !self.keyboardShown && self.focusMonitor.triggerMode != TKTriggerModeOff) {
         TKFocusedFieldInfo *info = [self.focusMonitor queryCurrentFocusedField];
@@ -1154,6 +1504,7 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
 - (TKReturnDismissMode)currentReturnDismissMode     { return self.returnDismissMode; }
 - (TKFloatingButtonMode)currentFloatingButtonMode   { return self.floatingButtonMode; }
 - (BOOL)currentFullWidth                            { return self.fullWidth; }
+- (BOOL)isScreenLocked                              { return self.screenLocked; }
 - (nullable NSString *)currentInputSourceID         { return self.activeInputSource.sourceID; }
 
 @end

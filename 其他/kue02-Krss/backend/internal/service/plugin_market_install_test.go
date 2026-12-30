@@ -33,6 +33,7 @@ type marketTestEnv struct {
 	reg        *plugin.Registry
 	host       *service.PluginHost
 	pluginsDir string
+	dataDir    string
 	settings   *settingsStub
 	repo       repository.PluginRepository
 	data       repository.PluginDataRepository
@@ -48,6 +49,12 @@ func newMarketTestEnv(t *testing.T, ts *httptest.Server) *marketTestEnv {
 // newMarketTestEnvWithTopic 同上，但可指定 GitHub topic 发现源（"" 表示用默认、非空即该地址）。
 func newMarketTestEnvWithTopic(t *testing.T, ts *httptest.Server, topicURL string) *marketTestEnv {
 	t.Helper()
+	return newMarketTestEnvWithSources(t, ts, topicURL, "")
+}
+
+// newMarketTestEnvWithSources 同上，但可同时指定 topic 发现接口与社区仓原始文件根地址（rawBase）。
+func newMarketTestEnvWithSources(t *testing.T, ts *httptest.Server, topicURL, rawBase string) *marketTestEnv {
+	t.Helper()
 	db := testutil.NewTestDB(t)
 	pluginRepo := repository.NewPluginRepository(db)
 	dataRepo := repository.NewPluginDataRepository(db)
@@ -56,20 +63,28 @@ func newMarketTestEnvWithTopic(t *testing.T, ts *httptest.Server, topicURL strin
 	reg := plugin.NewRegistry()
 	// 用短路径临时目录：Unix socket 路径有 104 字节上限，t.TempDir() 在 macOS 上容易超。
 	pluginsDir := shortTempDir(t)
+	// 独立的数据目录（不与 /tmp/plugin-data 共享），用于验证跨更新保留 / 卸载清理。
+	dataDir := shortTempDir(t)
 	host := service.NewPluginHost(reg, pluginRepo, pluginsDir,
 		service.WithPluginReadyTimeout(2*time.Second),
 		service.WithPluginBackoff(10*time.Millisecond, 50*time.Millisecond),
 		service.WithPluginStopGrace(50*time.Millisecond),
+		service.WithPluginDataDir(dataDir),
 	)
 	t.Cleanup(host.Stop)
-	svc := service.NewPluginService(reg, pluginRepo, settingsRepo,
+	opts := []service.PluginServiceOption{
 		service.WithPluginHost(host),
 		service.WithPluginMarket(ts.URL+"/registry.json", ts.Client()),
 		service.WithPluginTopic(topicURL),
+		service.WithPluginBundleRawBase(ts.URL + "/community-raw"),
 		service.WithPluginDataRepo(dataRepo),
 		service.WithPluginGrantRepo(grantRepo),
-	)
-	return &marketTestEnv{svc: svc, reg: reg, host: host, pluginsDir: pluginsDir, settings: settingsRepo, repo: pluginRepo, data: dataRepo, grantRepo: grantRepo}
+	}
+	if rawBase != "" {
+		opts = append(opts, service.WithPluginRawBase(rawBase))
+	}
+	svc := service.NewPluginService(reg, pluginRepo, settingsRepo, opts...)
+	return &marketTestEnv{svc: svc, reg: reg, host: host, pluginsDir: pluginsDir, dataDir: dataDir, settings: settingsRepo, repo: pluginRepo, data: dataRepo, grantRepo: grantRepo}
 }
 
 // marketServer 造一个市场源：pkg 是插件包，entry 是该插件在 registry 里的条目（platforms 由本函数补 URL/sha256）。
@@ -340,6 +355,7 @@ func catalogHas(items []plugin.CatalogItem, id string) bool {
 type marketInstaller interface {
 	Market(ctx context.Context) ([]service.MarketItem, error)
 	InstallFromMarket(ctx context.Context, id, version string) ([]plugin.CatalogItem, error)
+	InstallFromMarketSource(ctx context.Context, id, version, source string) ([]plugin.CatalogItem, error)
 	MigrateLegacyExternal(ctx context.Context)
 	SearchMarket(ctx context.Context, query string) ([]service.MarketItem, error)
 }
@@ -1117,33 +1133,228 @@ func TestInstallFromMarket_ExistingBrokenDirNotDeleted(t *testing.T) {
 	require.Equal(t, "keep me", string(got))
 }
 
-// TestInstallFromMarket_CommunityNotInstallable 社区（GitHub topic）条目可见但不可一键安装：
-// 只返回仓库元信息，没有 registry.json / 平台包，必须给出明确错误而不是「市场里没有」。
-func TestInstallFromMarket_CommunityNotInstallable(t *testing.T) {
-	pkg := pluginZip(t, "bark", "1.0.0")
-	market := marketServer(t, pkg, "bark", "1.0.0", "official", true)
-	topic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"total_count":1,"items":[{"full_name":"someone/krss-plugin-demo","name":"krss-plugin-demo","description":"社区插件","html_url":"https://github.com/someone/krss-plugin-demo"}]}`))
+// communityTopicServer 造一个 GitHub topic 搜索接口：返回给定仓库（full_name / default_branch）。
+func communityTopicServer(t *testing.T, repos ...map[string]any) *httptest.Server {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "application/vnd.github+json", r.Header.Get("Accept"))
+		items := append([]map[string]any{}, repos...)
+		body, err := json.Marshal(map[string]any{"total_count": len(items), "items": items})
+		require.NoError(t, err)
+		_, _ = w.Write(body)
 	}))
-	defer topic.Close()
-	env := newMarketTestEnvWithTopic(t, market, topic.URL)
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+// communityRawServer 造一个原始文件服务器：files 的 key 是 URL path（如 /someone/krss-plugin-demo/main/registry.json）。
+func communityRawServer(t *testing.T, files map[string][]byte) *httptest.Server {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := files[r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+// communityRegistryJSON 生成一个社区仓 registry.json（单个插件、带当前平台包 URL/sha256）。
+func communityRegistryJSON(t *testing.T, pkg []byte, id, version, pkgURL string, extra map[string]any) []byte {
+	t.Helper()
+	sum := sha256.Sum256(pkg)
+	platform := map[string]any{
+		"url":    pkgURL,
+		"sha256": hex.EncodeToString(sum[:]),
+		"size":   len(pkg),
+	}
+	entry := map[string]any{
+		"id": id, "name": "社区插件", "description": "来自社区仓", "version": version,
+		"tier":      "official", // 自报 tier 必须被宿主忽略
+		"platforms": map[string]any{platformKey(): platform},
+	}
+	for k, v := range extra {
+		entry[k] = v
+	}
+	body, err := json.Marshal(map[string]any{"version": 1, "plugins": []any{entry}})
+	require.NoError(t, err)
+	return body
+}
+
+// TestInstallFromMarket_CommunityRepoInstallable GitHub topic 社区仓：读取仓内 registry.json 后
+// 与官方插件一样出现在发现清单并可一键安装，来源标 tier=community（不是 official / not installable）。
+func TestInstallFromMarket_CommunityRepoInstallable(t *testing.T) {
+	ctx := context.Background()
+	pkg := pluginZip(t, "wxpusher", "0.1.0")
+	officialPkg := pluginZip(t, "bark", "1.0.0")
+	official := marketServer(t, officialPkg, "bark", "1.0.0", "official", true)
+	topic := communityTopicServer(t, map[string]any{
+		"full_name": "someone/krss-plugin-demo", "name": "krss-plugin-demo",
+		"description": "社区插件仓", "html_url": "https://github.com/someone/krss-plugin-demo",
+		"default_branch": "main",
+	})
+	pkgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(pkg)
+	}))
+	t.Cleanup(pkgSrv.Close)
+	raw := communityRawServer(t, map[string][]byte{
+		"/someone/krss-plugin-demo/main/registry.json": communityRegistryJSON(t, pkg, "wxpusher", "0.1.0", pkgSrv.URL+"/pkg.zip", nil),
+	})
+	env := newMarketTestEnvWithSources(t, official, topic.URL, raw.URL)
 	svc := asMarket(t, env.svc)
 
-	// 搜索能看见它（listing 可见），tier=community。
-	found, err := svc.SearchMarket(context.Background(), "demo")
+	items, err := svc.Market(ctx)
+	require.NoError(t, err)
+	var tp *service.MarketItem
+	for i := range items {
+		if items[i].ID == "wxpusher" {
+			tp = &items[i]
+		}
+	}
+	require.NotNil(t, tp, "社区仓插件应进入发现清单")
+	require.Equal(t, "community", tp.Tier, "来源徽章必须是社区（自报 official 不认）")
+	require.Equal(t, "someone/krss-plugin-demo", tp.Repo)
+	require.Equal(t, raw.URL+"/someone/krss-plugin-demo/main/registry.json", tp.Source)
+	require.NotEmpty(t, tp.Platforms[platformKey()])
+
+	found, err := svc.SearchMarket(ctx, "wxpusher")
 	require.NoError(t, err)
 	var hit bool
 	for _, it := range found {
-		if it.ID == "someone/krss-plugin-demo" {
+		if it.ID == "wxpusher" {
 			hit = true
 			require.Equal(t, "community", it.Tier)
 		}
 	}
-	require.True(t, hit, "社区插件应在搜索结果里可见")
+	require.True(t, hit, "搜索也应能看到社区仓插件")
 
-	// 但安装必须给明确错误，而不是 ErrPluginMarketNotFound。
-	_, err = svc.InstallFromMarket(context.Background(), "someone/krss-plugin-demo", "")
-	require.ErrorIs(t, err, service.ErrPluginMarketNotInstallable)
+	installed, err := svc.InstallFromMarket(ctx, "wxpusher", "")
+	require.NoError(t, err)
+	require.True(t, catalogHas(installed, "wxpusher"))
+	for _, it := range installed {
+		if it.ID == "wxpusher" {
+			require.Equal(t, "community", it.Tier, "装完后已安装清单来源徽章仍是社区")
+			require.Equal(t, "someone/krss-plugin-demo", it.Repo)
+		}
+	}
+}
+
+// TestMarket_CommunityDoesNotShadowOfficial 社区仓声明了官方已有 id：官方优先，不被顶掉。
+func TestMarket_CommunityDoesNotShadowOfficial(t *testing.T) {
+	ctx := context.Background()
+	officialPkg := pluginZip(t, "bark", "1.0.0")
+	official := marketServer(t, officialPkg, "bark", "1.0.0", "official", true)
+	topic := communityTopicServer(t, map[string]any{
+		"full_name": "someone/krss-plugin-demo", "name": "demo", "default_branch": "main",
+		"html_url": "https://github.com/someone/krss-plugin-demo",
+	})
+	tpkg := pluginZip(t, "bark", "9.9.9")
+	pkgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(tpkg)
+	}))
+	t.Cleanup(pkgSrv.Close)
+	raw := communityRawServer(t, map[string][]byte{
+		"/someone/krss-plugin-demo/main/registry.json": communityRegistryJSON(t, tpkg, "bark", "9.9.9", pkgSrv.URL+"/pkg.zip", nil),
+	})
+	env := newMarketTestEnvWithSources(t, official, topic.URL, raw.URL)
+	items, err := asMarket(t, env.svc).Market(ctx)
+	require.NoError(t, err)
+	var bark *service.MarketItem
+	for i := range items {
+		if items[i].ID == "bark" {
+			bark = &items[i]
+		}
+	}
+	require.NotNil(t, bark)
+	require.Equal(t, "official", bark.Tier)
+	require.Equal(t, "1.0.0", bark.Version, "同 id 以官方源为准，社区版本不覆盖")
+}
+
+// TestMarket_CommunityRepoWithoutRegistryFallback 社区仓没有 registry.json：仍能在发现里看到仓库级条目，
+// 但没有平台包 → 安装回明确的「没有当前平台的安装包」（不再有「暂不支持一键安装」的门）。
+func TestMarket_CommunityRepoWithoutRegistryFallback(t *testing.T) {
+	ctx := context.Background()
+	official := marketServer(t, pluginZip(t, "bark", "1.0.0"), "bark", "1.0.0", "official", true)
+	topic := communityTopicServer(t, map[string]any{
+		"full_name": "someone/krss-plugin-raw", "name": "krss-plugin-raw", "description": "只有源码",
+		"html_url": "https://github.com/someone/krss-plugin-raw", "default_branch": "master",
+	})
+	raw := communityRawServer(t, map[string][]byte{})
+	env := newMarketTestEnvWithSources(t, official, topic.URL, raw.URL)
+	svc := asMarket(t, env.svc)
+
+	items, err := svc.Market(ctx)
+	require.NoError(t, err)
+	var found *service.MarketItem
+	for i := range items {
+		if items[i].ID == "someone/krss-plugin-raw" {
+			found = &items[i]
+		}
+	}
+	require.NotNil(t, found, "无 registry 的 topic 仓也应可见")
+	require.Equal(t, "community", found.Tier)
+	require.Equal(t, "someone/krss-plugin-raw", found.Repo)
+	require.Empty(t, found.Platforms)
+
+	_, err = svc.InstallFromMarket(ctx, "someone/krss-plugin-raw", "")
+	require.ErrorIs(t, err, service.ErrPluginMarketNoPlatform)
+}
+
+// TestMarket_CommunityDiscoveryFailureKeepsOfficial topic 接口挂了 / 报错：官方清单照常返回。
+func TestMarket_CommunityDiscoveryFailureKeepsOfficial(t *testing.T) {
+	official := marketServer(t, pluginZip(t, "bark", "1.0.0"), "bark", "1.0.0", "official", true)
+	badTopic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(badTopic.Close)
+	env := newMarketTestEnvWithTopic(t, official, badTopic.URL)
+	items, err := asMarket(t, env.svc).Market(context.Background())
+	require.NoError(t, err)
+	// 社区发现失败不应影响官方插件照常返回。
+	var bark *service.MarketItem
+	for i := range items {
+		if items[i].ID == "bark" {
+			bark = &items[i]
+		}
+	}
+	require.NotNil(t, bark)
+	require.Equal(t, "official", bark.Tier)
+}
+
+// TestInstallFromMarket_CommunityUnsignedAllowedUnderEnforce 发布构建配了官方公钥（enforce）时，
+// 官方包仍要求官方签名；社区包不适用官方公钥，未签名同样可安装（否则社区仓在正式版永远装不上）。
+func TestInstallFromMarket_CommunityUnsignedAllowedUnderEnforce(t *testing.T) {
+	ctx := context.Background()
+	_, pub := signingKeypair(t)
+	registerBuiltinTestKey(t, pub)
+
+	official := marketServer(t, pluginZip(t, "bark", "1.0.0"), "bark", "1.0.0", "official", true)
+	topic := communityTopicServer(t, map[string]any{
+		"full_name": "someone/krss-plugin-demo", "name": "demo", "default_branch": "main",
+		"html_url": "https://github.com/someone/krss-plugin-demo",
+	})
+	pkg := pluginZip(t, "wxpusher", "0.1.0")
+	pkgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(pkg)
+	}))
+	t.Cleanup(pkgSrv.Close)
+	raw := communityRawServer(t, map[string][]byte{
+		"/someone/krss-plugin-demo/main/registry.json": communityRegistryJSON(t, pkg, "wxpusher", "0.1.0", pkgSrv.URL+"/pkg.zip", nil),
+	})
+	env := newMarketTestEnvWithSources(t, official, topic.URL, raw.URL)
+	svc := asMarket(t, env.svc)
+
+	// 官方包未签名：enforce 下仍被拒绝（不影响既有官方签名门禁）。
+	_, err := svc.InstallFromMarket(ctx, "bark", "")
+	require.ErrorIs(t, err, service.ErrPluginSignatureMissing)
+
+	// 社区包未签名：放行安装。
+	installed, err := svc.InstallFromMarket(ctx, "wxpusher", "")
+	require.NoError(t, err)
+	require.True(t, catalogHas(installed, "wxpusher"))
 }
 
 // marketInstalled 市场清单里某插件的 installed 标记；条目不存在返回 false。

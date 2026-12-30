@@ -46,12 +46,14 @@ private:
     RECT Place(HMONITOR monitor) const;
     float Width(float room) const; // the words', of the room there is
     void Update(); // on screen or not, and where
+    void GuardStacking();
     void Hide(bool animate);
     void Paint(Canvas& c);
     void PaintBand(Canvas& c, float w, float h, double dt);
     bool Message(UINT m, WPARAM w, LPARAM l, LRESULT& result);
 
     Surface surface_;
+    HWND lastCover_ = nullptr;
     Options options_;
     LyricStage stage_;
     ImmersiveLight light_;

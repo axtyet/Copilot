@@ -445,6 +445,7 @@ final class BookOpenAnimator {
 
     private struct RetainedCover {
         let bookID: String
+        let appearanceBookID: String?
         let snapshot: UIView
         let originalSize: CGSize
         let shelfCornerRadius: CGFloat
@@ -486,7 +487,12 @@ final class BookOpenAnimator {
     /// 播放翻开动画：封面从书架格平顺放大铺满全屏（等比裁切、圆角展开），
     /// 在完全遮蔽屏幕时无系统模态推入动画地推入阅读页，再以左侧为轴翻开露出阅读正文。
     @discardableResult
-    func open(bookID: String, push: @escaping () -> Void, onFinish: (() -> Void)? = nil) -> Bool {
+    func open(
+        bookID: String,
+        appearanceBookID: String? = nil,
+        push: @escaping () -> Void,
+        onFinish: (() -> Void)? = nil
+    ) -> Bool {
         guard canAnimate, overlay == nil,
               let (rect, window) = BookCoverAnchorRegistry.shared.location(of: bookID),
               let snapshot = window.resizableSnapshotView(
@@ -497,6 +503,7 @@ final class BookOpenAnimator {
         let aspect = rect.width > 0 && rect.height > 0 ? rect.width / rect.height : (60.0 / 84.0)
         retainedCover = RetainedCover(
             bookID: bookID,
+            appearanceBookID: appearanceBookID,
             snapshot: snapshot,
             originalSize: rect.size,
             shelfCornerRadius: Timing.shelfCornerRadius,
@@ -518,7 +525,13 @@ final class BookOpenAnimator {
         dimView.layer.backgroundColor = CGColor(gray: 0, alpha: 1)
         dimView.alpha = 0
 
-        let page = makePage(frame: rect, in: window, cornerRadius: Timing.shelfCornerRadius)
+        let page = makePage(
+            frame: rect,
+            tileSize: bounds.size,
+            in: window,
+            cornerRadius: Timing.shelfCornerRadius,
+            appearanceBookID: appearanceBookID
+        )
         let cover = BookCoverContainerView(
             snapshot: snapshot,
             frame: rect,
@@ -605,7 +618,13 @@ final class BookOpenAnimator {
 
         let bounds = window.bounds
         let readerSnapshot = window.snapshotView(afterScreenUpdates: false)
-            ?? makePage(frame: bounds, in: window, cornerRadius: Timing.openCornerRadius)
+            ?? makePage(
+                frame: bounds,
+                tileSize: bounds.size,
+                in: window,
+                cornerRadius: Timing.openCornerRadius,
+                appearanceBookID: retained.appearanceBookID
+            )
         readerSnapshot.frame = bounds
         readerSnapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 
@@ -704,6 +723,7 @@ final class BookOpenAnimator {
         else { return }
         retainedCover = RetainedCover(
             bookID: bookID,
+            appearanceBookID: nil,
             snapshot: snapshot,
             originalSize: rect.size,
             shelfCornerRadius: Timing.shelfCornerRadius,
@@ -1159,20 +1179,30 @@ final class BookOpenAnimator {
         layer.add(anim, forKey: "bookOpenShadowOpacity")
     }
 
-    /// 纸页画成与当前系统明暗模式匹配的阅读主题底色/底纹，封面翻开前无缝衔接。
-    private func makePage(frame: CGRect, in window: UIWindow, cornerRadius: CGFloat) -> UIView {
+    /// 纸页画成与当前系统明暗模式及本书/全局阅读外观匹配的主题底色/底纹，封面翻开前无缝衔接。
+    private func makePage(
+        frame: CGRect,
+        tileSize: CGSize,
+        in window: UIWindow,
+        cornerRadius: CGFloat,
+        appearanceBookID: String?
+    ) -> UIView {
         let page = UIView(frame: frame)
         let library = ReaderAppearanceLibrary.shared
-        let preferences = ReaderPreferencesStore()
-        let systemScheme: ColorScheme = window.traitCollection.userInterfaceStyle == .dark ? .dark : .light
+        let systemScheme = ReaderSystemAppearanceResolver.currentDisplayColorScheme(in: window)
+        let scope = appearanceBookID.map {
+            ReaderBookAppearanceScope(bookID: $0, systemIsDark: systemScheme == .dark)
+        }
+        let preferences = ReaderPreferencesStore(initialBookAppearanceScope: scope)
         let theme = library.readingTheme(for: preferences, systemScheme: systemScheme)
         page.backgroundColor = UIColor(theme.fallbackBackgroundColor)
         if let image = library.image(for: theme) {
             let style = theme.backgroundStyle ?? (theme.shouldTileImage ? .tile : .fill)
+            let resolvedTileSize = (tileSize.width > 1 && tileSize.height > 1) ? tileSize : frame.size
             if style == .tile,
                let tiled = ReaderAppearanceLibrary.makeTiledBackgroundImage(
                    tile: image,
-                   size: frame.size,
+                   size: resolvedTileSize,
                    scale: window.screen.scale > 0 ? window.screen.scale : UIScreen.main.scale,
                    baseColor: UIColor(theme.fallbackBackgroundColor)
                ) {

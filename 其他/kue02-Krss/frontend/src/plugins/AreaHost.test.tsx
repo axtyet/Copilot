@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   exportPluginFiles: vi.fn(),
   fetchPluginGrants: vi.fn(),
   showToast: vi.fn(),
+  copyToClipboard: vi.fn(),
   setLightTheme: vi.fn(),
   setDarkTheme: vi.fn(),
 }));
@@ -31,7 +32,10 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
-vi.mock("@/stores/toast-store", () => ({ showToast: mocks.showToast }));
+vi.mock("@/stores/toast-store", () => ({
+  showToast: mocks.showToast,
+  copyToClipboard: mocks.copyToClipboard,
+}));
 
 vi.mock("./api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./api")>()),
@@ -185,6 +189,7 @@ beforeEach(() => {
   });
   // 默认不授任何宿主能力；要授的用例自己覆盖
   mocks.fetchPluginGrants.mockResolvedValue(emptyGrants("vscode-theme-store"));
+  mocks.copyToClipboard.mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -1041,5 +1046,206 @@ describe("K1 行内动作两态 + 宿主效果 theme.write", () => {
     expect(listImportedThemes().length).toBe(2);
     expect(rowButton(0).hasAttribute("disabled")).toBe(false);
     expect(mocks.invokePluginAction).toHaveBeenCalledTimes(2);
+  });
+});
+
+
+describe("AreaHostDialog · pageModal（顶层富页面模态框）", () => {
+  it("用 PluginModal + 沙箱 iframe 渲染页面，并注入 context；plugin:ui.close 关闭弹层", async () => {
+    renderHost(<div />);
+    act(() => {
+      openAreaView({
+        kind: "pageModal",
+        plugin: "share-links",
+        spec: {
+          title: "分享文件夹",
+          page: "dialog.html",
+          size: "md",
+          context: { targetType: "folder", targetId: 12, targetName: "技术" },
+        },
+        permissions: ["ui:custom", "screen.write"],
+      });
+    });
+    const dialog = await screen.findByTestId("plugin-page-modal");
+    expect(dialog.textContent).toContain("分享文件夹");
+    const iframe = screen.getByTitle("分享文件夹") as HTMLIFrameElement;
+    expect(iframe.getAttribute("src")).toBe("/api/plugins/share-links/ui/dialog.html");
+    const win = iframe.contentWindow as Window;
+    const postMessage = vi.spyOn(win, "postMessage").mockImplementation(() => undefined);
+    fireEvent.load(iframe);
+    const init = postMessage.mock.calls[0]?.[0] as {
+      payload?: { context?: unknown; permissions?: string[] };
+    };
+    expect(init.payload?.context).toEqual({
+      targetType: "folder",
+      targetId: 12,
+      targetName: "技术",
+    });
+    // 沙箱页的 bridge 要拿到插件声明权限，否则 `can("screen.write")` 这类声明闸会直接拒
+    expect(init.payload?.permissions).toEqual(["ui:custom", "screen.write"]);
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: win,
+          data: { type: "plugin:ui.close", payload: {} },
+        }),
+      );
+    });
+    await waitFor(() => expect(useAreaHostStore.getState().stack).toHaveLength(0));
+  });
+});
+
+describe("AreaHostDialog · formModal / linkResult（宿主原生声明式弹框）", () => {
+  const formSpec = {
+    title: "分享文件夹「技术」",
+    description: "生成只读分享链接",
+    icon: "share2",
+    size: "md" as const,
+    fields: [
+      {
+        key: "expiryDays",
+        type: "select" as const,
+        label: "有效期",
+        required: true,
+        defaultValue: "30",
+        options: [
+          { value: "1", label: "1 天" },
+          { value: "30", label: "30 天" },
+          { value: "0", label: "永久" },
+        ],
+      },
+      { key: "webEnabled", type: "switch" as const, label: "开放网页版", defaultValue: true },
+    ],
+    submit: {
+      action: "createLink",
+      label: "生成链接",
+      surface: "settings.section",
+      params: { targetType: "folder", targetId: "7" },
+    },
+    cancelLabel: "取消",
+  };
+
+  it("必填为空：行内校验错误、不调插件；取消关闭弹框；全程无 iframe / 原生 select", async () => {
+    renderHost(<div />);
+    act(() => {
+      openAreaView({
+        kind: "formModal",
+        plugin: "demo",
+        surface: "settings.section",
+        selection: { folderId: "7" },
+        spec: {
+          ...formSpec,
+          fields: [{ key: "expiryDays", type: "select", label: "有效期", required: true, options: [{ value: "30", label: "30 天" }] }],
+        },
+      });
+    });
+    const dialog = await screen.findByTestId("plugin-area-form-modal");
+    expect(dialog.textContent).toContain("分享文件夹「技术」");
+    expect(dialog.querySelectorAll("iframe")).toHaveLength(0);
+    expect(dialog.querySelectorAll("select")).toHaveLength(0);
+    expect(dialog.querySelectorAll("input")).toHaveLength(0);
+
+    press(screen.getByRole("button", { name: "生成链接" }));
+    expect(await screen.findByText("plugin_area.form.required")).toBeTruthy();
+    expect(mocks.invokePluginAction).not.toHaveBeenCalled();
+
+    press(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(useAreaHostStore.getState().stack).toHaveLength(0));
+  });
+
+  it("提交失败保留输入并重试；成功后以宿主 linkResult 展示链接（复制 / 仅 http(s) 可打开）", async () => {
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    try {
+      mocks.invokePluginAction
+        .mockRejectedValueOnce(new Error("插件创建失败"))
+        .mockResolvedValueOnce({
+          kind: "linkResult",
+          payload: {
+            title: "分享链接已生成",
+            description: "把链接发给对方即可只读访问",
+            items: [
+              { label: "网页", url: "https://krss.example/share/abc", open: true },
+              { label: "JSON", url: "/share/abc/json" },
+              { label: "Atom", url: "/share/abc/atom", open: true },
+            ],
+            note: "公开访问无需登录",
+            doneLabel: "完成",
+          },
+        });
+
+      renderHost(<div />);
+      act(() => {
+        openAreaView({
+          kind: "formModal",
+          plugin: "demo",
+          surface: "settings.section",
+          selection: { folderId: "7" },
+          spec: formSpec,
+        });
+      });
+      await screen.findByTestId("plugin-area-form-modal");
+      press(screen.getByRole("button", { name: "生成链接" }));
+
+      expect(await screen.findByText("插件创建失败")).toBeTruthy();
+      expect(mocks.invokePluginAction).toHaveBeenCalledTimes(1);
+      expect(useAreaHostStore.getState().stack[0]).toMatchObject({ kind: "formModal" });
+
+      // 重试成功：带隐藏 params + 字段值提交
+      press(screen.getByRole("button", { name: /plugin_area\.retry/i }));
+      const resultDialog = await screen.findByTestId("plugin-area-link-result");
+      expect(mocks.invokePluginAction).toHaveBeenLastCalledWith(
+        "demo",
+        "createLink",
+        expect.objectContaining({
+          surface: "settings.section",
+          selection: { folderId: "7" },
+          params: {
+            targetType: "folder",
+            targetId: "7",
+            expiryDays: "30",
+            webEnabled: true,
+          },
+          lang: "zh",
+        }),
+      );
+      expect(resultDialog.textContent).toContain("分享链接已生成");
+      expect(resultDialog.textContent).toContain("把链接发给对方即可只读访问");
+      expect(resultDialog.textContent).toContain("公开访问无需登录");
+      expect(resultDialog.querySelectorAll("iframe")).toHaveLength(0);
+      expect(resultDialog.querySelectorAll("select")).toHaveLength(0);
+      expect(document.querySelector('[data-testid="plugin-area-form-modal"]')).toBeNull();
+
+      const inputs = Array.from(resultDialog.querySelectorAll("input")) as HTMLInputElement[];
+      expect(inputs.map((input) => input.value)).toEqual([
+        "https://krss.example/share/abc",
+        "/share/abc/json",
+        "/share/abc/atom",
+      ]);
+
+      // 复制网页链接
+      press(screen.getAllByRole("button", { name: "plugin_area.links.copy" })[0] as Element);
+      await waitFor(() =>
+        expect(mocks.copyToClipboard).toHaveBeenCalledWith(
+          "https://krss.example/share/abc",
+          "plugin_area.links.copied",
+          "actions.copy_failed",
+        ),
+      );
+
+      // 只有绝对 http(s) 且 open=true 才显示打开；相对路径即使声明 open=true 也不放行
+      const openButtons = screen.getAllByRole("button", { name: /plugin_area\.links\.open_aria/i });
+      expect(openButtons).toHaveLength(1);
+      press(openButtons[0] as Element);
+      expect(openSpy).toHaveBeenCalledWith(
+        "https://krss.example/share/abc",
+        "_blank",
+        "noopener,noreferrer",
+      );
+
+      press(screen.getByRole("button", { name: "完成" }));
+      await waitFor(() => expect(useAreaHostStore.getState().stack).toHaveLength(0));
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });

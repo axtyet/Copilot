@@ -46,7 +46,7 @@ describe("useUpdateFeedsOverrides", () => {
         autoTranslate: undefined,
         autoSummary: undefined,
         qualityAutoScore: undefined,
-        readerMode: undefined,
+        articleMode: undefined,
         isR18: undefined,
         proxyMode: "direct",
       });
@@ -67,7 +67,7 @@ describe("useUpdateFeedsOverrides", () => {
         autoTranslate: undefined,
         autoSummary: undefined,
         qualityAutoScore: undefined,
-        readerMode: undefined,
+        articleMode: undefined,
         isR18: undefined,
         proxyMode: undefined,
       });
@@ -87,7 +87,7 @@ describe("useUpdateFeedsOverrides", () => {
         autoTranslate: undefined,
         autoSummary: undefined,
         qualityAutoScore: undefined,
-        readerMode: undefined,
+        articleMode: undefined,
         isR18: true,
         proxyMode: undefined,
       });
@@ -112,7 +112,7 @@ describe("useUpdateFeedsOverrides", () => {
         autoTranslate: true,
         autoSummary: undefined,
         qualityAutoScore: undefined,
-        readerMode: undefined,
+        articleMode: undefined,
         isR18: undefined,
         proxyMode: undefined,
       });

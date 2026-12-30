@@ -100,3 +100,47 @@ func TestHelperLogsFollowEnhancedMode(t *testing.T) {
 		t.Fatalf("after restart: %v", g)
 	}
 }
+
+// sourceRemote is an enhanced-mode core in this process (Windows).
+type sourceRemote struct {
+	fake
+	sink  func(core.LogLine)
+	level string
+}
+
+func (r *sourceRemote) SetLogSink(fn func(core.LogLine)) { r.sink = fn }
+func (r *sourceRemote) SetLogLevel(level string)         { r.level = level }
+
+// An enhanced-mode core in this process gets the sink and the level
+// itself, whether they are set before or after the switch; nothing polls.
+func TestInProcessRemoteLogsArePassedOn(t *testing.T) {
+	remote := &sourceRemote{}
+	d := New(&fake{}, remote)
+	d.SetLogLevel("warn")
+	var got []string
+	d.SetLogSink(func(l core.LogLine) { got = append(got, l.Text) })
+	if err := d.UseRemote(true); err != nil {
+		t.Fatal(err)
+	}
+	if remote.sink == nil {
+		t.Fatal("the enhanced-mode core has no sink")
+	}
+	remote.sink(core.LogLine{Level: "warn", Text: "forwarding is enabled"})
+	if len(got) != 1 || got[0] != "forwarding is enabled" {
+		t.Fatalf("got %v", got)
+	}
+	if remote.level != "warn" {
+		t.Fatalf("level %q, want warn", remote.level)
+	}
+	d.SetLogLevel("debug")
+	if remote.level != "debug" {
+		t.Fatalf("level %q after a change, want debug", remote.level)
+	}
+	if d.polling {
+		t.Error("polls a core that hands its lines on")
+	}
+	d.SetLogSink(nil)
+	if remote.sink != nil {
+		t.Error("the sink was not taken off")
+	}
+}

@@ -22,6 +22,9 @@ protocol XBSHTTPLoading {
 extension ResponseLoader: XBSHTTPLoading {}
 
 enum XBSTransportError: Error, Equatable, LocalizedError {
+    /// 原版香色 `LPNetWork` 遇到非 2xx HTTP 状态码时的内部回调文案，仅用于 `xbsConfigError` 兼容契约。
+    static let httpStatusConfigError = "无内容1"
+
     case cacheMiss
     case webViewUnavailable
     case httpStatus(Int)
@@ -31,7 +34,8 @@ enum XBSTransportError: Error, Equatable, LocalizedError {
         switch self {
         case .cacheMiss: return "找不到缓存"
         case .webViewUnavailable: return "香色内核没有可用的 WebView"
-        case .httpStatus, .comicRetryAfter: return "无内容1"
+        case .httpStatus(let status): return "书源请求失败（HTTP \(status)）"
+        case .comicRetryAfter(let status, _): return "书源请求限流（HTTP \(status)），请稍后重试"
         }
     }
 
@@ -409,7 +413,7 @@ struct XBSTransport: @unchecked Sendable {
                         } ?? false
                         failure.xbsHTTPRefusal = .init(publicScheme: sameOrigin ? Self.publicRefusalScheme(loaded.headers) : nil)
                         if !request.acceptsHTTPErrorResponses {
-                            failure.xbsConfigError = XBSTransportError.httpStatus(401).errorDescription
+                            failure.xbsConfigError = XBSTransportError.httpStatusConfigError
                         } else if let onPublicBodyDenied, declaredLogin == nil, sameOrigin, loaded.finalURL == descriptor.url {
                             let directAnonymous = anonymousRefusal && loaded.verifiedAnonymousRefusalHTTP && loaded.requestPrivacy != .redirectedAnonymousRefusal
                             if (mayFormatDenial && loaded.directHTTP401ForFormatting) || directAnonymous,

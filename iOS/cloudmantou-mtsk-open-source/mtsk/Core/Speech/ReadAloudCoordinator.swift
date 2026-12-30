@@ -42,6 +42,7 @@ actor ReadAloudCoordinator {
     private var prefetchTasks: [String: PrefetchEntry] = [:]
     private let targetBufferDuration: TimeInterval
     private let durationInspector: @Sendable (TTSAudioArtifact) -> TimeInterval?
+    private let providerFactory: @Sendable (TTSProviderProfile) -> any TTSProvider
     private let officialServiceConfiguredProvider: @Sendable () -> Bool
     private var rateTracker = SpeechRateBaselineTracker()
     private var suspiciousAudioCount: Int = 0
@@ -57,12 +58,14 @@ actor ReadAloudCoordinator {
         durationInspector: @escaping @Sendable (TTSAudioArtifact) -> TimeInterval? = {
             SpeechAudioAnomalyDetector.measureDuration(of: $0)
         },
+        providerFactory: @escaping @Sendable (TTSProviderProfile) -> any TTSProvider,
         officialServiceConfiguredProvider: (@Sendable () -> Bool)? = nil
     ) {
         self.officialGateway = officialGateway
         self.cache = cache
         self.targetBufferDuration = targetBufferDuration
         self.durationInspector = durationInspector
+        self.providerFactory = providerFactory
         self.officialServiceConfiguredProvider = officialServiceConfiguredProvider ?? {
             (officialGateway !== OfficialReaderSpeechGateway.shared) || OfficialReaderSpeechWebsite.isConfigured()
         }
@@ -407,7 +410,7 @@ actor ReadAloudCoordinator {
             if segProfile.isOfficial && !officialServiceConfiguredProvider() { continue }
             let sameService = segProfile == profile || (segProfile.isOfficial && profile.isOfficial)
             let segProvider = resolvedProviders?[seg.id]
-                ?? (sameService ? provider : TTSProviderFactory.makeProvider(for: segProfile))
+                ?? (sameService ? provider : providerFactory(segProfile))
 
             // 预取指纹复用统一合成计划：同一 segment 在不同 profile/音色/最终导演指令下
             // 互不阻塞、互不覆盖；条目绑定调用方代际，reset 只取消旧代际。

@@ -28,34 +28,35 @@ var MaskAPIKey = maskAPIKey
 var IsMaskedKey = isMaskedKey
 
 const (
-	KeyAISummaryLanguage   = keyAISummaryLanguage
-	KeyUserUsername        = keyUserUsername
-	KeyUserNickname        = keyUserNickname
-	KeyUserEmail           = keyUserEmail
-	KeyUserPasswordHash    = keyUserPasswordHash
-	KeyUserJWTSecret       = keyUserJWTSecret
-	KeyAIProvider          = keyAIProvider
-	KeyAIProviders         = keyAIProviders
-	KeyAIActiveProvider    = keyAIActiveProvider
-	KeyAIAPIKey            = keyAIAPIKey
-	KeyAIBaseURL           = keyAIBaseURL
-	KeyAIModel             = keyAIModel
-	KeyAIRequestOptions    = keyAIRequestOptions
-	KeyAIAutoTranslate     = keyAIAutoTranslate
-	KeyAIAutoSummary       = keyAIAutoSummary
-	KeyAIRateLimit         = keyAIRateLimit
-	KeyAITranslateChannel  = keyAITranslateChannel
-	KeyAITranslateChannels = keyAITranslateChannels
-	KeyAIUseProxy          = keyAIUseProxy
-	KeyMarkReadOnScroll    = keyMarkReadOnScroll
-	KeyNetworkEnabled      = keyNetworkEnabled
-	KeyNetworkType         = keyNetworkType
-	KeyNetworkHost         = keyNetworkHost
-	KeyNetworkPort         = keyNetworkPort
-	KeyNetworkUsername     = keyNetworkUsername
-	KeyNetworkPassword     = keyNetworkPassword
-	KeyNetworkIPStack      = keyNetworkIPStack
-	KeyFallbackUserAgent   = keyFallbackUserAgent
+	KeyAISummaryLanguage        = keyAISummaryLanguage
+	KeyUserUsername             = keyUserUsername
+	KeyUserNickname             = keyUserNickname
+	KeyUserEmail                = keyUserEmail
+	KeyUserPasswordHash         = keyUserPasswordHash
+	KeyUserJWTSecret            = keyUserJWTSecret
+	KeyAIProvider               = keyAIProvider
+	KeyAIProviders              = keyAIProviders
+	KeyAIActiveProvider         = keyAIActiveProvider
+	KeyAIAPIKey                 = keyAIAPIKey
+	KeyAIBaseURL                = keyAIBaseURL
+	KeyAIModel                  = keyAIModel
+	KeyAIRequestOptions         = keyAIRequestOptions
+	KeyAIAutoTranslate          = keyAIAutoTranslate
+	KeyAIAutoSummary            = keyAIAutoSummary
+	KeyAIRateLimit              = keyAIRateLimit
+	KeyAITranslateChannel       = keyAITranslateChannel
+	KeyAITranslateChannels      = keyAITranslateChannels
+	KeyAITranslationDisplayMode = keyAITranslationDisplayMode
+	KeyAIUseProxy               = keyAIUseProxy
+	KeyMarkReadOnScroll         = keyMarkReadOnScroll
+	KeyNetworkEnabled           = keyNetworkEnabled
+	KeyNetworkType              = keyNetworkType
+	KeyNetworkHost              = keyNetworkHost
+	KeyNetworkPort              = keyNetworkPort
+	KeyNetworkUsername          = keyNetworkUsername
+	KeyNetworkPassword          = keyNetworkPassword
+	KeyNetworkIPStack           = keyNetworkIPStack
+	KeyFallbackUserAgent        = keyFallbackUserAgent
 	// 21 批：界面设置整包（键名是对外契约，测试里钉死）
 	KeyUISettings     = keyUISettings
 	KeyUITheme        = keyUITheme
@@ -147,14 +148,23 @@ var ResolvePluginEntry = resolvePluginEntry
 var SandboxExecAvailable = sandboxExecAvailable
 
 // WriteSandboxProfileForTest 生成插件沙箱 profile（测试 seam：直接给插件目录与数据目录；
-// 可选 apiBase 用于验证宿主回环 API 端口精确放行）。
-func WriteSandboxProfileForTest(pluginDir, dataDir string, apiBase ...string) (string, error) {
+// remoteAccess 控制是否走远程访问放宽档，可选 apiBase 用于验证宿主回环 API 端口精确放行）。
+func WriteSandboxProfileForTest(pluginDir, dataDir string, remoteAccess bool, apiBase ...string) (string, error) {
 	h := &PluginHost{dataDir: dataDir}
 	if len(apiBase) > 0 {
 		h.apiBase = apiBase[0]
 	}
-	return h.writeSandboxProfile(pluginDir)
+	return h.writeSandboxProfile(pluginDir, remoteAccess)
 }
+
+// RemoteAccessCallTimeoutForTest 读当前远程访问状态调用超时（测试用）。
+func RemoteAccessCallTimeoutForTest() time.Duration { return remoteAccessCallTimeout }
+
+// SetRemoteAccessCallTimeoutForTest 收窄远程访问状态调用超时（测试用，返回还原函数）。
+func SetRemoteAccessCallTimeoutForTest(d time.Duration) { remoteAccessCallTimeout = d }
+
+// RemoteAccessFromEnvForTest 暴露包装进程远程访问标记判定（测试用）。
+func RemoteAccessFromEnvForTest() bool { return remoteAccessFromEnv() }
 
 // PluginLogMaxBytesForTest 读当前 plugin.log 轮转阈值。
 func PluginLogMaxBytesForTest() int64 { return pluginLogMaxBytes }

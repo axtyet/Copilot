@@ -868,6 +868,10 @@ func stringPtr(s string) *string {
 	return &s
 }
 
+func timePtr(t time.Time) *time.Time {
+	return &t
+}
+
 func hashString(input string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(input)))
 	return hex.EncodeToString(sum[:])
@@ -956,4 +960,63 @@ func TestEntryRepository_ListOnlyQualityAutoScore(t *testing.T) {
 	count, err := repo.Count(ctx, repository.EntryListFilter{OnlyQualityAutoScore: true})
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
+}
+
+// PublishedBefore：List / Count / MarkAllAsReadScoped 同一口径按发布时间早于截止时刻过滤。
+func TestEntryRepository_PublishedBefore(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	repo := repository.NewEntryRepository(db)
+	ctx := context.Background()
+
+	feedID := testutil.SeedFeed(t, db, model.Feed{Title: "F", URL: "u"})
+	old1 := testutil.SeedEntry(t, db, model.Entry{
+		FeedID: feedID, Title: stringPtr("old1"), Read: false,
+		PublishedAt: timePtr(time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)),
+	})
+	old2 := testutil.SeedEntry(t, db, model.Entry{
+		FeedID: feedID, Title: stringPtr("old2"), Read: false,
+		PublishedAt: timePtr(time.Date(2026, 2, 1, 8, 0, 0, 0, time.UTC)),
+	})
+	recent := testutil.SeedEntry(t, db, model.Entry{
+		FeedID: feedID, Title: stringPtr("recent"), Read: false,
+		PublishedAt: timePtr(time.Date(2026, 6, 1, 8, 0, 0, 0, time.UTC)),
+	})
+	// 正好落在截止时刻上：< 比较，不应被命中。
+	atCutoff := testutil.SeedEntry(t, db, model.Entry{
+		FeedID: feedID, Title: stringPtr("at-cutoff"), Read: false,
+		PublishedAt: timePtr(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)),
+	})
+
+	cutoff := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+
+	// List 只返回早于截止时刻的两条
+	entries, err := repo.List(ctx, repository.EntryListFilter{PublishedBefore: &cutoff})
+	require.NoError(t, err)
+	got := map[int64]string{}
+	for _, e := range entries {
+		got[e.ID] = *e.Title
+	}
+	require.Len(t, entries, 2)
+	require.Contains(t, got, old1)
+	require.Contains(t, got, old2)
+	require.NotContains(t, got, recent)
+	require.NotContains(t, got, atCutoff)
+
+	// Count 同口径
+	count, err := repo.Count(ctx, repository.EntryListFilter{PublishedBefore: &cutoff})
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+
+	// MarkAllAsReadScoped 只标范围内未读，recent / at-cutoff 保持未读
+	require.NoError(t, repo.MarkAllAsReadScoped(ctx, repository.EntryListFilter{PublishedBefore: &cutoff}))
+	readByID := map[int64]bool{}
+	all, err := repo.List(ctx, repository.EntryListFilter{IncludeMuted: true})
+	require.NoError(t, err)
+	for _, e := range all {
+		readByID[e.ID] = e.Read
+	}
+	require.True(t, readByID[old1])
+	require.True(t, readByID[old2])
+	require.False(t, readByID[recent])
+	require.False(t, readByID[atCutoff])
 }

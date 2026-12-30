@@ -1,6 +1,9 @@
 import { ApiError, request } from "@/api";
+import { setPluginCatalogSnapshot } from "./plugin-catalog-store";
 import type {
+  PluginCompatibility,
   PluginContribution,
+  PluginDiagnostics,
   PluginDecoration,
   PluginInvokeResult,
   PluginLoginAction,
@@ -37,12 +40,17 @@ import {
 export function normalize(item: PluginMeta): PluginMeta {
   return {
     ...item,
+    // 权限词按后端 DeclaresPermission 口径裁剪两侧空白并去重，避免 " credentials " 这类写法前后端判定不一致。
+    permissions: item.permissions
+      ? Array.from(new Set(item.permissions.map((permission) => permission.trim()).filter(Boolean)))
+      : undefined,
     actions: item.actions ?? [],
     sections: item.sections ?? [],
     schema: item.schema ?? item.settings,
     lastError: item.lastError ?? "",
     // 同步源能力声明原样透传（manifest 的 sync 段；旧后端 / 旧插件缺省 undefined）
     sync: item.sync,
+    badges: item.badges ?? [],
   };
 }
 
@@ -51,7 +59,20 @@ function normalizeList(data: { plugins?: PluginMeta[] | null }): PluginMeta[] {
 }
 
 export function fetchPlugins(): Promise<PluginMeta[]> {
-  return request<{ plugins: PluginMeta[] }>("/api/plugins").then(normalizeList);
+  return request<{ plugins: PluginMeta[] }>("/api/plugins")
+    .then(normalizeList)
+    .then((list) => {
+      setPluginCatalogSnapshot(list);
+      return list;
+    });
+}
+
+/**
+ * 读一个插件的诊断快照（依赖 / 运行态 / 权限 / 存储 / 日志尾部）。
+ * 返回体不含设置值与凭证；内置插件也可读（无运行时与日志）。
+ */
+export function fetchPluginDiagnostics(id: string): Promise<PluginDiagnostics> {
+  return request<PluginDiagnostics>(`/api/plugins/${encodeURIComponent(id)}/diagnostics`);
 }
 
 export function setPluginEnabled(
@@ -169,13 +190,58 @@ export function savePluginSettings(
  */
 export type PluginCredentialSites = Record<string, Record<string, string>>;
 
-/** 读一个插件可见的站点凭证：`{ sites: { [site]: { [field]: value } } }` */
+/** 凭证库里的一个站点账号（不含明文 cookie，账号截图/昵称只用于展示选择）。 */
+export interface PluginCredentialAccount {
+  site: string;
+  id: string;
+  label?: string;
+  name?: string;
+  avatar?: string;
+  source?: string;
+  primary?: boolean;
+  /** 已保存字段的掩码视图（字段名 → ••••••••），仅用于展示，不含明文。 */
+  fields?: Record<string, string>;
+}
+
+/** 插件可见的凭证完整视图：真值字段 + 该站点已保存账号列表 + 当前插件选择。 */
+export interface PluginCredentialsBundle {
+  sites: PluginCredentialSites;
+  accounts: Record<string, PluginCredentialAccount[]>;
+  selection: Record<string, string>;
+}
+
+function normalizeCredentialBundle(data: {
+  sites?: PluginCredentialSites | null;
+  accounts?: Record<string, PluginCredentialAccount[]> | null;
+  selection?: Record<string, string> | null;
+}): PluginCredentialsBundle {
+  const accounts: Record<string, PluginCredentialAccount[]> = {};
+  for (const [site, list] of Object.entries(data.accounts ?? {})) {
+    accounts[site] = Array.isArray(list) ? list : [];
+  }
+  const selection: Record<string, string> = {};
+  for (const [site, accountId] of Object.entries(data.selection ?? {})) {
+    if (typeof accountId === "string" && accountId) selection[site] = accountId;
+  }
+  return { sites: data.sites ?? {}, accounts, selection };
+}
+
+/** 读一个插件可见的站点凭证（含账号列表与选择，设置页/选账号弹层用）。 */
+export function fetchPluginCredentialBundle(
+  id: string,
+): Promise<PluginCredentialsBundle> {
+  return request<{
+    sites?: PluginCredentialSites | null;
+    accounts?: Record<string, PluginCredentialAccount[]> | null;
+    selection?: Record<string, string> | null;
+  }>(`/api/plugins/${encodeURIComponent(id)}/credentials`).then(normalizeCredentialBundle);
+}
+
+/** 读一个插件可见的站点凭证字段真值：`{ sites: { [site]: { [field]: value } } }` */
 export function fetchPluginCredentials(
   id: string,
 ): Promise<PluginCredentialSites> {
-  return request<{ sites?: PluginCredentialSites | null }>(
-    `/api/plugins/${encodeURIComponent(id)}/credentials`,
-  ).then((data) => data.sites ?? {});
+  return fetchPluginCredentialBundle(id).then((bundle) => bundle.sites);
 }
 
 /**
@@ -191,6 +257,55 @@ export function savePluginCredential(
     `/api/plugins/${encodeURIComponent(id)}/credentials`,
     { method: "PUT", body: JSON.stringify({ site, values }) },
   ).then((data) => data.sites ?? {});
+}
+
+/** 选择这个插件在某站点使用的凭证库账号（空 accountId = 恢复默认账号），回最新账号/选择。 */
+export function savePluginCredentialAccount(
+  id: string,
+  site: string,
+  accountId: string,
+): Promise<PluginCredentialsBundle> {
+  return request<{
+    sites?: PluginCredentialSites | null;
+    accounts?: Record<string, PluginCredentialAccount[]> | null;
+    selection?: Record<string, string> | null;
+  }>(`/api/plugins/${encodeURIComponent(id)}/credential-account`, {
+    method: "PUT",
+    body: JSON.stringify({ site, accountId }),
+  }).then(normalizeCredentialBundle);
+}
+
+/** 内嵌登录安全验证会话（短期 token + 代理入口 URL）。 */
+export interface PluginLoginVerifySession {
+  token: string;
+  url: string;
+  expiresAt?: string;
+}
+
+/** 为一个插件签发内嵌安全验证会话（宿主代理 iframe 用）。 */
+export function createPluginLoginVerifySession(
+  id: string,
+  descriptor: Record<string, unknown>,
+): Promise<PluginLoginVerifySession> {
+  return request<PluginLoginVerifySession>(
+    `/api/plugins/${encodeURIComponent(id)}/login-verify/sessions`,
+    { method: "POST", body: JSON.stringify(descriptor) },
+  );
+}
+
+/** 验证完成后续扫：凭会话 token 用同一登录会话重新拉起二维码（返回插件 qr 首屏结果）。 */
+export function resumePluginLoginVerify(
+  id: string,
+  token: string,
+): Promise<PluginInvokeResult> {
+  return request<PluginInvokeResult>(
+    `/api/plugins/${encodeURIComponent(id)}/login-verify/resume`,
+    {
+      method: "POST",
+      body: JSON.stringify({ token }),
+      timeoutMs: PLUGIN_INVOKE_TIMEOUT_MS,
+    },
+  ).then((data) => data ?? {});
 }
 
 /** 让插件动作自己发一次测试（失败会抛 ApiError，页面上给红字） */
@@ -486,15 +601,49 @@ export function exportPluginFiles(
   });
 }
 
-/** 市场里的一个官方插件（对应后端 GET /api/plugins/market 的 items）。 */
+/**
+ * 插件包里的成员引用：链接指向某个来源 registry 里的插件条目。
+ *
+ * `url` 形如 `https://.../registry.json#<plugin-id>`；后端解析后把命中的市场条目
+ * 附在 `plugin` 上；来源拉取失败 / 未找到时 `plugin` 为 null 并在 `error` 给出原因。
+ */
+export type MarketBundleMember = {
+  /** 成员链接：base registry URL + `#<plugin-id>` 片段 */
+  url: string;
+  /** 要求的最低插件版本（可选） */
+  minVersion?: string;
+  /** 后端解析出的市场插件条目；来源不可用 / 未找到时为 null */
+  plugin?: MarketPlugin | null;
+  /** 该成员来源拉取失败 / 未找到插件的原因（保留占位行） */
+  error?: string;
+};
+
+/** 市场里的一个条目：插件或插件包（对应后端 GET /api/plugins/market 的 items）。 */
 export type MarketPlugin = {
   id: string;
+  /** plugin（缺省）/ bundle（插件包）：两者同在发现列表混排 */
+  kind?: "plugin" | "bundle";
+  /** 插件包成员（仅 kind=bundle）；不含下载地址 / 权限 / 凭证 */
+  plugins?: MarketBundleMember[];
+  /** 导入的插件包：来源 URL（移除时用；也用于导入包长期记住来源） */
+  source?: string;
+  /** 导入的插件包（带「导入」标记，可移除） */
+  imported?: boolean;
+  /** 导入的插件包本次拉取失败的原因（保留占位卡片） */
+  error?: string;
+  /** 本地已有该插件包的安装记录（与来源解耦，来源失效仍保留） */
+  bundleInstalled?: boolean;
+  /** 成员插件所属插件包的 id（后端回填；仅展示上下文用） */
+  bundleId?: string;
   name: string;
   description: string;
+  /** 插件版本；插件包为空 */
   version: string;
   author?: string;
   /** 插件图标名（registry.json 的 icon 字段，如 bell / rss） */
   icon?: string;
+  /** 市场图标原始 https 地址（registry.json 的 iconUrl）；未安装时由宿主代理拉取缓存 */
+  iconUrl?: string;
   /** 插件主页（registry.json 的 homepage，通常是仓库里的插件目录） */
   homepage?: string;
   /** 插件自身 README 的原始地址（registry.json 的 readmeUrl）；详情弹窗按需拉取 */
@@ -503,35 +652,108 @@ export type MarketPlugin = {
   readme?: string;
   /** README 由后端转好的 HTML（goldmark 渲染，前端直接过 parseHtml 消毒） */
   readmeHtml?: string;
-  /** 层级：official（官方）/ community（社区）/ thirdparty（第三方）；未知则前端不显示徽章 */
+  /** 层级：official（官方）/ community（社区）/ local（本机）/ builtin（内置）；未知则前端不显示徽章 */
   tier?: string;
+  /** 来源仓库 owner/repo（宿主按来源推导；审核匹配用） */
+  repo?: string;
+  /** 是否命中官方审核清单（repo + id + 版本同时命中）；仅展示，不构成信任保证 */
+  reviewed?: boolean;
   /** 安装确认展示：插件申请的权限（最终以插件包 manifest 为准） */
   permissions?: string[];
   /** 安装确认展示：插件将代抓访问的主机后缀（最终以插件包 manifest 为准） */
   hosts?: string[];
   /** 平台键（linux-amd64 / darwin-arm64 …）→ 下载信息 */
   platforms: Record<string, { url: string; sha256: string; size: number }>;
+  /** 当前平台的安装包大小（字节，后端按当前平台取 platforms[platform].size；无包时缺省） */
+  size?: number;
   /** 插件构建所用 SDK 版本（缺省 = 旧插件，不校验）；后端安装时校验兼容性 */
   sdkVersion?: string;
   /** 插件要求的最低宿主版本（缺省 = 不限制）；后端安装时校验，低于当前宿主版本会拒绝 */
   minHostVersion?: string;
+  /** 相对当前宿主的版本兼容状态（后端算好；旧后端缺省时前端按兼容处理） */
+  compatibility?: PluginCompatibility;
   installed: boolean;
   installedVersion?: string;
   updateAvailable: boolean;
 };
 
-function normalizeMarket(data: { plugins?: MarketPlugin[] | null }): MarketPlugin[] {
-  return (data.plugins ?? []).map((it) => ({
+function normalizeMarketItem(it: MarketPlugin): MarketPlugin {
+  return {
     ...it,
+    kind: it.kind === "bundle" ? "bundle" : "plugin",
+    plugins: Array.isArray(it.plugins)
+      ? it.plugins.map((member) => ({
+          ...member,
+          plugin: member.plugin ? normalizeMarketItem(member.plugin) : null,
+        }))
+      : [],
     installed: it.installed ?? false,
     updateAvailable: it.updateAvailable ?? false,
     platforms: it.platforms ?? {},
-  }));
+    bundleInstalled: it.bundleInstalled ?? false,
+  };
+}
+
+function normalizeMarket(data: { plugins?: MarketPlugin[] | null }): MarketPlugin[] {
+  return (data.plugins ?? []).map(normalizeMarketItem);
 }
 
 /** 官方插件市场清单（带本机安装/更新状态）。 */
 export function fetchPluginMarket(): Promise<MarketPlugin[]> {
   return request<{ plugins: MarketPlugin[] }>("/api/plugins/market").then(normalizeMarket);
+}
+
+/** 导入一个插件包链接：后端拉取校验并记住该链接，之后市场清单里以 imported 条目返回。 */
+export function importPluginBundle(rawUrl: string): Promise<MarketPlugin> {
+  return request<{ bundle: MarketPlugin }>("/api/plugins/market/bundles/import", {
+    method: "POST",
+    body: JSON.stringify({ url: rawUrl.trim() }),
+  }).then((data) => normalizeMarketItem(data.bundle));
+}
+
+/** 移除导入来源链接（只删记住的来源；已有安装记录的包会保留为本地快照）。 */
+export function removeImportedPluginBundle(rawUrl: string): Promise<void> {
+  return request<void>(
+    `/api/plugins/market/bundles/imported?url=${encodeURIComponent(rawUrl)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** 把插件包加入「已安装」：只写本地安装记录与当前成员快照，不安装插件。 */
+export function addInstalledPluginBundle(id: string): Promise<MarketPlugin> {
+  return request<{ bundle: MarketPlugin }>("/api/plugins/market/bundles/installed", {
+    method: "POST",
+    body: JSON.stringify({ id }),
+  }).then((data) => normalizeMarketItem(data.bundle));
+}
+
+export type BundleMemberFailure = {
+  id: string;
+  name?: string;
+  error: string;
+};
+
+export type RemoveInstalledPluginBundleResult = {
+  plugins: PluginMeta[];
+  failed: BundleMemberFailure[];
+};
+
+/** 移除已安装插件包记录；uninstallMembers=true 时一并逐个卸载包内已装成员（单个失败不阻断）。 */
+export function removeInstalledPluginBundle(
+  id: string,
+  uninstallMembers: boolean,
+): Promise<RemoveInstalledPluginBundleResult> {
+  const params = new URLSearchParams({
+    id,
+    uninstallMembers: uninstallMembers ? "true" : "false",
+  });
+  return request<{ plugins?: PluginMeta[] | null; failed?: BundleMemberFailure[] | null }>(
+    `/api/plugins/market/bundles/installed?${params.toString()}`,
+    { method: "DELETE" },
+  ).then((data) => ({
+    plugins: normalizeList(data),
+    failed: Array.isArray(data.failed) ? data.failed : [],
+  }));
 }
 
 /** 按插件 README 地址按需拉取（后端转 HTML，只允许 raw.githubusercontent.com）。 */
@@ -570,13 +792,22 @@ export function searchPluginMarket(query: string): Promise<MarketPlugin[]> {
 }
 
 /**
- * 从官方市场安装（或更新）一个插件：后端下载当前平台包 → 校验 sha256 → 安装。
+ * 从市场安装（或更新）一个插件：后端下载当前平台包 → 校验 sha256 → 安装。
  * 与上传一样回整份插件清单，页面直接 setState。
+ *
+ * `source` 为条目所属 registry 地址（链接化成员 / 第三方来源）：非空时后端只拉取该
+ * registry 定位条目；缺省保持旧的按 id 安装行为（兼容旧调用 / 测试）。
  */
-export function installFromMarket(id: string, version?: string): Promise<PluginMeta[]> {
+export function installFromMarket(
+  id: string,
+  version?: string,
+  source?: string,
+): Promise<PluginMeta[]> {
+  const body: Record<string, string> = { id, version: version ?? "" };
+  if (source) body.source = source;
   return request<{ plugins: PluginMeta[] }>("/api/plugins/market/install", {
     method: "POST",
-    body: JSON.stringify({ id, version: version ?? "" }),
+    body: JSON.stringify(body),
   }).then(normalizeList);
 }
 

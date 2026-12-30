@@ -225,7 +225,7 @@ private:
     void InsertBucket(uint64_t frn, uint32_t recordIndex);
     size_t FindBucketSlot(uint64_t frn) const;
     size_t FindBucketSlotForIndex(uint64_t frn, uint32_t recordIndex) const;
-    void CollectIndicesForFrn(uint64_t frn, std::vector<uint32_t>& out) const;
+    template<class Fn> bool ForEachLink(uint64_t frn, Fn&& visit) const;
     uint32_t ResolveParentIndex(uint64_t parentFrn) const;
     void SetRecordParent(uint32_t idx, uint64_t parentFrn);
     void ResolveWaitingChildren(uint64_t folderFrn, uint32_t folderIdx);

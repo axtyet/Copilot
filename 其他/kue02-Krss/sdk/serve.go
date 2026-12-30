@@ -13,6 +13,7 @@
 //	POST /fetch-classifiers/:id     失败归类（{feed, statusCode, bodyHead, error} → {message}）
 //	POST /decorate                  正文装饰区间（DecorateRequest → {decorations}）
 //	POST /capabilities/:key         能力注册表派发（CapabilityRequest → CapabilityResult）
+//	POST /public                    匿名公开只读路由（PublicHTTPRequest → PublicHTTPResponse）
 //	GET  /ui/<rest>                 插件自带界面资源（56-26：实现 plugin.UIAssets 即可；
 //	                                bridge.js 由 SDK 自己发，插件不必带）
 //
@@ -51,7 +52,10 @@ func Serve(ctx context.Context, p plugin.Plugin) error {
 	}
 
 	// 进程启动期自限资源（rlimit；平台差异见 limits_unix.go / limits_windows.go）。
-	applyProcessLimits()
+	// 远程访问插件（实现 RemoteAccessProvider，或宿主注入 KRSS_PLUGIN_REMOTE_ACCESS=1）是长驻隧道进程：
+	// 跳过累计 CPU 与地址空间两项自限，保留 NOFILE / FSIZE（Linux 另保留 NPROC）。
+	_, remoteAccess := p.(plugin.RemoteAccessProvider)
+	applyProcessLimits(remoteAccess || strings.TrimSpace(os.Getenv("KRSS_PLUGIN_REMOTE_ACCESS")) == "1")
 
 	srv := &server{plugin: p, token: token, store: newFileSettings(socketPath)}
 	// 外部插件若实现了 SettingsReceiver，注入基于 settings.json 的设置存储，
@@ -125,6 +129,7 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc(plugin.RouteFetchClassifiers, s.fetchClassifier)
 	mux.HandleFunc(plugin.RouteDecorate, s.decorate)
 	mux.HandleFunc(plugin.RouteFeedIcon, s.feedIcon)
+	mux.HandleFunc(plugin.RouteFeedBadges, s.feedBadges)
 	mux.HandleFunc(plugin.RouteReadabilityMatch, s.readabilityMatch)
 	mux.HandleFunc(plugin.RouteReadabilityExtract, s.readabilityExtract)
 	mux.HandleFunc(plugin.RouteOriginalSiteMatch, s.originalSiteMatch)
@@ -132,6 +137,11 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc(plugin.RouteUI, s.uiAsset)
 	mux.HandleFunc(plugin.RouteCapabilities, s.capability)
 	mux.HandleFunc(plugin.RouteTasks, s.task)
+	mux.HandleFunc(plugin.RouteRemoteAccess, s.remoteAccess)
+	mux.HandleFunc(plugin.RoutePublic, s.publicHTTP)
+	mux.HandleFunc(plugin.RouteAPI, s.apiHTTP)
+	mux.HandleFunc(plugin.RouteEvents, s.event)
+	mux.HandleFunc(plugin.RouteLifecycle, s.lifecycle)
 	return mux
 }
 
@@ -217,6 +227,63 @@ func (s *server) task(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, result)
 }
 
+// event 宿主事件投递入口：POST /events。宿主只推送 manifest 里订阅的事件；
+// 插件没实现 EventHandler 回 404。事件处理出错由宿主隔离，这里只回传 error。
+func (s *server) event(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	handler, ok := s.plugin.(plugin.EventHandler)
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("插件未实现事件处理器"))
+		return
+	}
+	var ev plugin.Event
+	if r.ContentLength > 0 {
+		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	if ev.PluginID == "" {
+		ev.PluginID = s.pluginID()
+	}
+	if err := handler.HandleEvent(r.Context(), ev); err != nil {
+		writeJSON(w, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, map[string]string{})
+}
+
+// lifecycle 生命周期钩子入口：POST /lifecycle。插件没实现 LifecycleHandler 直接回空对象（宿主视为 no-op）。
+func (s *server) lifecycle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	handler, ok := s.plugin.(plugin.LifecycleHandler)
+	if !ok {
+		writeJSON(w, map[string]string{})
+		return
+	}
+	var ev plugin.LifecycleEvent
+	if r.ContentLength > 0 {
+		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	if ev.PluginID == "" {
+		ev.PluginID = s.pluginID()
+	}
+	if err := handler.HandleLifecycle(r.Context(), ev); err != nil {
+		writeJSON(w, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, map[string]string{})
+}
+
 type metaResponse struct {
 	ID               string                   `json:"id"`
 	Name             string                   `json:"name"`
@@ -237,8 +304,20 @@ type metaResponse struct {
 	TaskHandlers []plugin.TaskHandlerMeta `json:"taskHandlers,omitempty"`
 	// PipelineStages 流水线阶段清单（P4-5）：阶段名列表。
 	PipelineStages []stageOnly `json:"pipelineStages,omitempty"`
+	// FavoriteSources 收藏来源清单（favorites.sync / favorites.write 扩展点）。
+	FavoriteSources []plugin.FavoriteSourceDescriptor `json:"favoriteSources,omitempty"`
+	// MCPTools MCP 出站工具清单（mcp.tool 扩展点）。
+	MCPTools []plugin.MCPToolDescriptor `json:"mcpTools,omitempty"`
+	// SearchProviders 搜索扩展来源清单（search.provider 扩展点）。
+	SearchProviders []plugin.SearchProviderInfo `json:"searchProviders,omitempty"`
+	// CommentProviders 评论来源清单（comments.provider 扩展点）。
+	CommentProviders []plugin.CommentProviderInfo `json:"commentProviders,omitempty"`
 	// I18n 插件自带字典（K0 · F1）；manifest 里有则以 manifest 为准（宿主信任边界在磁盘）。
 	I18n map[string]map[string]string `json:"i18n,omitempty"`
+	// RemoteAccess 插件实现了 RemoteAccessProvider（远程访问状态可查）。
+	RemoteAccess bool `json:"remoteAccess,omitempty"`
+	// APIRoutes 插件声明的需鉴权 API 路由前缀（manifest 的 apiRoutes；宿主侧仍以磁盘 manifest 为准）。
+	APIRoutes []plugin.APIRoute `json:"apiRoutes,omitempty"`
 }
 
 type actionMetaJSON struct {
@@ -274,6 +353,10 @@ func (s *server) meta(w http.ResponseWriter, _ *http.Request) {
 		Capabilities:   s.capabilities(),
 		CapabilityKeys: s.caps.Keys(),
 		I18n:           meta.I18n,
+		APIRoutes:      meta.APIRoutes,
+	}
+	if _, ok := s.plugin.(plugin.RemoteAccessProvider); ok {
+		out.RemoteAccess = true
 	}
 	for _, action := range s.plugin.Actions() {
 		out.Actions = append(out.Actions, actionMetaJSON{ActionID: action.ID(), Label: action.Label(), Fields: action.Fields()})
@@ -304,6 +387,18 @@ func (s *server) meta(w http.ResponseWriter, _ *http.Request) {
 				out.PipelineStages = append(out.PipelineStages, stageOnly{Name: st.StageName()})
 			}
 		}
+	}
+	if fs, ok := s.plugin.(plugin.FavoriteSourceProvider); ok {
+		out.FavoriteSources = fs.FavoriteSources()
+	}
+	if mt, ok := s.plugin.(plugin.MCPToolProvider); ok {
+		out.MCPTools = mt.MCPTools()
+	}
+	if sp, ok := s.plugin.(plugin.SearchProvider); ok {
+		out.SearchProviders = sp.SearchProviders()
+	}
+	if cp, ok := s.plugin.(plugin.CommentProvider); ok {
+		out.CommentProviders = cp.CommentProviders()
 	}
 	writeJSON(w, out)
 }
@@ -601,13 +696,93 @@ func (s *server) capabilities() []string {
 	if _, ok := s.plugin.(plugin.FeedIconProvider); ok {
 		caps = append(caps, "feed-icon")
 	}
+	if _, ok := s.plugin.(plugin.FeedBadgeProvider); ok {
+		caps = append(caps, "feed-badges")
+	}
 	if _, ok := s.plugin.(plugin.ReadabilityExtractor); ok {
 		caps = append(caps, "readability")
 	}
 	if _, ok := s.plugin.(plugin.OriginalSiteRenderer); ok {
 		caps = append(caps, "original-site")
 	}
+	if _, ok := s.plugin.(plugin.RemoteAccessProvider); ok {
+		caps = append(caps, "remote-access")
+	}
+	if _, ok := s.plugin.(plugin.PublicHTTPProvider); ok {
+		caps = append(caps, plugin.CapabilityPublicHTTP)
+	}
+	if _, ok := s.plugin.(plugin.APIHTTPProvider); ok {
+		caps = append(caps, plugin.CapabilityAPIHTTP)
+	}
+	if _, ok := s.plugin.(plugin.CommentProvider); ok {
+		caps = append(caps, "comments-provider")
+	}
 	return caps
+}
+
+// remoteAccess GET /remote-access：插件实现 RemoteAccessProvider 时返回状态快照；
+// 没实现（或其它方法）分别回 404 / 405。宿主单次调用有 1–2s 超时，实现方只读内存快照。
+func (s *server) remoteAccess(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	provider, ok := s.plugin.(plugin.RemoteAccessProvider)
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("远程访问未实现（插件没有实现 RemoteAccessProvider）"))
+		return
+	}
+	writeJSON(w, provider.RemoteAccess(r.Context()))
+}
+
+// publicHTTP POST /public：匿名公开只读请求（宿主按 manifest.publicRoutes 匹配并完成限流/安全头后转发）。
+// 插件实现 PublicHTTPProvider 才会注册可用；未实现 / 非 POST 分别回 404 / 405。
+func (s *server) publicHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	provider, ok := s.plugin.(plugin.PublicHTTPProvider)
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("公开路由未实现（插件没有实现 PublicHTTPProvider）"))
+		return
+	}
+	var req plugin.PublicHTTPRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	resp, err := provider.ServePublic(r.Context(), req)
+	if err != nil {
+		writeJSON(w, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, resp)
+}
+
+// apiHTTP POST /api：需鉴权的对外 API 请求（宿主按 manifest.apiRoutes 匹配并完成限流/安全头后转发）。
+// 插件实现 APIHTTPProvider 才会注册可用；未实现 / 非 POST 分别回 404 / 405。
+func (s *server) apiHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	provider, ok := s.plugin.(plugin.APIHTTPProvider)
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("API 路由未实现（插件没有实现 APIHTTPProvider）"))
+		return
+	}
+	var req plugin.APIHTTPRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	resp, err := provider.ServeAPI(r.Context(), req)
+	if err != nil {
+		writeJSON(w, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, resp)
 }
 
 // parseURLOrNil 解析 URL 字符串；空串 / 解析失败返回 nil（插件侧 Match* 需容忍 nil）。
@@ -637,12 +812,46 @@ func (s *server) feedIcon(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	if rich, ok := s.plugin.(plugin.FeedIconWithBadgeProvider); ok {
+		res, err := rich.FeedIconWithBadge(r.Context(), body.Feed)
+		if err != nil {
+			writeJSON(w, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, map[string]string{"icon": res.Icon, "badgeIcon": res.BadgeIcon})
+		return
+	}
 	icon, err := provider.FeedIcon(r.Context(), body.Feed)
 	if err != nil {
 		writeJSON(w, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, map[string]string{"icon": icon})
+}
+
+// feedBadges POST /feed-badges {feed} -> {badges:[{id,label?,description?,revision?}]}
+func (s *server) feedBadges(w http.ResponseWriter, r *http.Request) {
+	provider, ok := s.plugin.(plugin.FeedBadgeProvider)
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("unsupported: feed-badges"))
+		return
+	}
+	var body struct {
+		Feed model.FeedBadgeContext `json:"feed"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	hits, err := provider.FeedBadges(r.Context(), body.Feed)
+	if err != nil {
+		writeJSON(w, map[string]string{"error": err.Error()})
+		return
+	}
+	if hits == nil {
+		hits = []plugin.FeedBadgeHit{}
+	}
+	writeJSON(w, map[string]any{"badges": hits})
 }
 
 // readabilityMatch POST /readability/match {url} -> {match}

@@ -57,7 +57,7 @@ struct ShelfFieldFontPicker: View {
                         HStack {
                             Label(String(localized: "从文件导入字体"), systemImage: "square.and.arrow.down")
                             Spacer()
-                            if PremiumGate.current?.isEnforced == true { PremiumFeatureBadge() }
+                            PremiumLockedBadge(.customFonts)
                         }
                         .foregroundStyle(ShelfCustomizationTheme.text)
                     }
@@ -119,7 +119,7 @@ struct ShelfFieldFontPicker: View {
             }
         }
         .navigationViewStyle(.stack)
-        .tint(ShelfCustomizationTheme.accent)
+        .appThemeTint()
         .sheet(item: $activeSheet, onDismiss: {
             guard let action = pendingSheetAction else { return }
             pendingSheetAction = nil

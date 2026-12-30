@@ -37,7 +37,9 @@ import { usePluginLoginActions } from "@/plugins/useLoginActions";
 import type { ActionResponse, PluginLoginAction } from "@/plugins/types";
 import {
   FAVORITE_SOURCE_ORDER,
-  favoriteSourceMeta,
+  getFavoriteSourceMeta,
+  isPluginFavoriteSource,
+  pluginFavoriteSourceId,
 } from "./favorites-meta";
 import type {
   FavoritePublicAccount,
@@ -112,7 +114,7 @@ export function FavoritesSourcesDialog({
       await saveMutation.mutateAsync({ site, cookie: draft });
       setDrafts((prev) => ({ ...prev, [site]: "" }));
       showToast(
-        t("favorites.cookie_saved", { source: favoriteSourceMeta[site].label }),
+        t("favorites.cookie_saved", { source: getFavoriteSourceMeta(site).label }),
       );
     } catch (error) {
       showToast(
@@ -125,7 +127,7 @@ export function FavoritesSourcesDialog({
     try {
       await saveMutation.mutateAsync({ site, cookie: "" });
       showToast(
-        t("favorites.logged_out", { source: favoriteSourceMeta[site].label }),
+        t("favorites.logged_out", { source: getFavoriteSourceMeta(site).label }),
       );
     } catch (error) {
       showToast(
@@ -332,10 +334,10 @@ export function FavoritesSourcesDialog({
                                 <span
                                   className={cn(
                                     "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium",
-                                    favoriteSourceMeta[account.source].badgeClass,
+                                    getFavoriteSourceMeta(account.source).badgeClass,
                                   )}
                                 >
-                                  {favoriteSourceMeta[account.source].label}
+                                  {getFavoriteSourceMeta(account.source).label}
                                 </span>
                                 <div
                                   className="relative flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-secondary text-[11px] font-semibold text-muted-foreground"
@@ -456,7 +458,7 @@ export function FavoritesSourcesDialog({
                       key={source}
                       className="rounded-xl border border-border/60 p-3 text-sm text-muted-foreground"
                     >
-                      {favoriteSourceMeta[source].label}
+                      {getFavoriteSourceMeta(source).label}
                     </div>
                   ))
                 ) : null}
@@ -514,7 +516,9 @@ function SourceCard({
   syncDisabled?: boolean;
 }) {
   const { t } = useTranslation();
-  const meta = favoriteSourceMeta[status.source];
+  const meta = getFavoriteSourceMeta(status.source, status.name);
+  // 插件收藏来源（<pluginId>.<sourceId>）：凭证由插件/站点凭证库管理，不渲染内置三站点的 Cookie 输入框。
+  const isPluginSource = isPluginFavoriteSource(status.source, status.pluginId);
   const placeholder =
     status.source === "x"
       ? "auth_token=...; ct0=..."
@@ -530,7 +534,7 @@ function SourceCard({
 
   const { data: credential, isLoading: accountsLoading } = useSiteCredential(
     status.source,
-    active,
+    active && !isPluginSource,
   );
   const deleteAccountMutation = useDeleteSiteCredentialAccount();
   const queryClient = useQueryClient();
@@ -541,6 +545,75 @@ function SourceCard({
     action: PluginLoginAction;
   } | null>(null);
   const [qrStarting, setQrStarting] = useState(false);
+
+  if (isPluginSource) {
+    const pluginId = pluginFavoriteSourceId(status.source, status.pluginId);
+    const enabled = status.configured;
+    return (
+      <div
+        className="rounded-xl border border-border/60 p-3"
+        data-testid={`favorite-source-${status.source}`}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={cn("size-2 rounded-full", meta.dotClass)} />
+          <span className="text-sm font-semibold">{status.name}</span>
+          <span className="rounded bg-neutral-500/12 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+            {t("favorites.plugin_source_badge", { id: pluginId })}
+          </span>
+          <span
+            className={cn(
+              "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium",
+              enabled
+                ? "bg-emerald-500/12 text-emerald-600 dark:text-emerald-300"
+                : "bg-secondary text-muted-foreground",
+            )}
+          >
+            {enabled ? (
+              <CheckCircle2 className="size-3" />
+            ) : (
+              <CircleAlert className="size-3" />
+            )}
+            {enabled ? t("favorites.plugin_source_connected") : t("favorites.status_unconfigured")}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            {t("favorites.count_items", { count: status.count })}
+          </span>
+          <span className="ml-auto text-[11px] text-muted-foreground">
+            {status.lastSyncAt
+              ? t("favorites.last_sync", {
+                  time: new Date(status.lastSyncAt).toLocaleString("zh-CN", {
+                    month: "short",
+                    day: "numeric",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  }),
+                })
+              : t("favorites.never_synced")}
+          </span>
+        </div>
+        <div className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+          {t("favorites.plugin_source_hint", { id: pluginId })}
+        </div>
+        {status.lastError && (
+          <div className="mt-2 rounded-lg bg-red-500/10 px-2.5 py-1.5 text-xs text-red-600 dark:text-red-300">
+            {status.lastError}
+          </div>
+        )}
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="secondary"
+            isDisabled={isSyncing || syncDisabled || !status.configured}
+            onPress={onSync}
+            className="h-8"
+          >
+            <RefreshCw className={cn("size-3.5", isSyncing && "animate-spin")} />
+            {isSyncing ? t("favorites.syncing") : t("favorites.sync_now")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   const startQr = async (action: PluginLoginAction) => {
     setQrStarting(true);

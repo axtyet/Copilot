@@ -13,6 +13,7 @@ enum ReaderPanel: String, Identifiable {
     case speech
     case cache
     case reviews
+    case dialogueHighlight
 
     var id: String { rawValue }
 
@@ -21,12 +22,13 @@ enum ReaderPanel: String, Identifiable {
         case .settings: return "阅读设置"
         case .fonts: return "字体选择"
         case .paging: return "翻页方式"
-        case .theme: return "主题与背景"
-        case .interaction: return "交互"
+        case .theme: return "阅读背景"
+        case .interaction: return "手势"
         case .tools: return "更多"
         case .speech: return "听书"
         case .cache: return "缓存"
         case .reviews: return "书评"
+        case .dialogueHighlight: return "对话高亮"
         case .sourceSwitch: return "换源"
         case .catalog: return "目录"
         case .tutorial: return "阅读说明"

@@ -16,15 +16,15 @@ struct ReaderCapabilitiesTests {
         #expect(!capabilities.showsOriginalLayout)
     }
 
-    @Test func comicKeepsCatalogPageTurnSettingsAndSourceSwitchOnly() {
+    @Test func comicShowsCatalogPageTurnCacheSettingsAndSourceSwitch() {
         let capabilities = ReaderCapabilities.comic
 
         #expect(capabilities.showsSourceSwitch)
         #expect(capabilities.showsPageTurnMenu)
+        #expect(capabilities.showsChapterCache)
         #expect(!capabilities.showsBookmarks)
         #expect(!capabilities.showsAnnotations)
         #expect(!capabilities.showsCatalogRefresh)
-        #expect(!capabilities.showsChapterCache)
         #expect(!capabilities.showsReadAloud)
         #expect(!capabilities.showsOriginalLayout)
 
@@ -34,12 +34,12 @@ struct ReaderCapabilitiesTests {
             isSelected: { _ in false },
             action: { _ in }
         )
-        #expect(items.map(\.id) == ["catalog", "pageTurn", "settings", "sourceSwitch"])
+        #expect(items.map(\.id) == ["catalog", "pageTurn", "cache", "settings", "sourceSwitch"])
         #expect(items.map { $0.accessibilityID ?? "" } == [
-            "comic.tab.catalog", "comic.tab.pageTurn", "comic.tab.settings", "comic.tab.sourceSwitch"
+            "comic.tab.catalog", "comic.tab.pageTurn", "comic.tab.cache", "comic.tab.settings", "comic.tab.sourceSwitch"
         ])
         // 纸墨底栏图标统一由资源名经 InkReader.symbol(forAsset:) 解析；设置按钮保留文字 “A”。
-        #expect(items.map(\.inkSymbol) == ["list.bullet", "book.pages", nil, "arrow.triangle.2.circlepath"])
+        #expect(items.map(\.inkSymbol) == ["list.bullet", "book.pages", "arrow.down.circle", nil, "arrow.triangle.2.circlepath"])
     }
 
     @Test func localTextBooksHideNetworkEntries() {

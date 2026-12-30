@@ -1347,3 +1347,33 @@ html[data-icon-radius] [data-slot="feed-icon"] {
 :is([data-video-stage-mini], [data-video-stage-flight], [data-video-stage-container][data-video-stage-flying]) [data-bili-hint] {
   display: none !important;
 }
+
+
+/* 双语对照（issue #31）：一段原文 + 一段译文。
+   原文块用低对比度文字压住节奏（不加侧边色条或色块，贴合 Tone 只用字重/灰度分层的口径），
+   译文保持正文正常样式；只做排版与层级提示，不改字号体系（跟随阅读设置）。 */
+.entry-content .prose .bilingual-pair {
+  margin-block: 1.05em;
+}
+.entry-content .prose .bilingual-pair .bilingual-source {
+  margin-bottom: 0.45em;
+  color: color-mix(in srgb, var(--foreground) 68%, transparent);
+}
+.entry-content .prose .bilingual-source :where(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, table) {
+  color: inherit;
+}
+.entry-content .prose .bilingual-pair .bilingual-source :where(p, ul, ol, blockquote, pre, table) {
+  margin-block: 0.4em;
+}
+.entry-content .prose .bilingual-pair .bilingual-target > :where(:first-child) {
+  margin-top: 0;
+}
+.entry-content .prose .bilingual-pair .bilingual-target > :where(:last-child) {
+  margin-bottom: 0;
+}
+.entry-content .prose .bilingual-pair .bilingual-source > :where(:first-child) {
+  margin-top: 0;
+}
+.entry-content .prose .bilingual-pair .bilingual-source > :where(:last-child) {
+  margin-bottom: 0;
+}

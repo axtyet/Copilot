@@ -23,16 +23,26 @@ final class ThreeUClient {
     enum Server {
         case threeU
         case i4
-        var url: URL {
+        var host: String {
             switch self {
-            case .threeU: return URL(string: "https://a2-s.3u.com?pc_vs=9.01.010")!
-            case .i4: return URL(string: "https://a2-s.i4.cn?pc_vs=9.01.010")!
+            case .threeU: return "a2-s.3u.com"
+            case .i4: return "a2-s.i4.cn"
             }
         }
+        /// `pc_vs` is the client version the AirFair server branches on. For
+        /// one version at a time it answers a 12-byte header-only Pack (no
+        /// value/Grappa -> "响应包被截断"); which version that is changes over
+        /// time (9.01.010 at 16:35, 9.0.0.0 at 18:03/18:39 local, 2026-12-30,
+        /// on a2-s.i4.cn while all other versions answered normally). So never
+        /// pin one value: try the candidates in order until the payload comes.
+        static let versionCandidates = [
+            "9.01.010", "9.0.0.0", "9.02.000", "8.0.0.0", "7.0.0.0", "9.0.0.1", "6.0.0.0",
+        ]
     }
 
-    private let endpoint: URL
-    private var serviceLabel: String { endpoint.host?.contains("i4") == true ? "i4" : "3u" }
+    private let server: Server
+    private var currentVersion: String
+    private var serviceLabel: String { server.host.contains("i4") ? "i4" : "3u" }
     private static let userAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         + "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -42,13 +52,24 @@ final class ThreeUClient {
     private var cookieValues: [String: String] = [:]
 
     init(server: Server = .threeU) {
-        self.endpoint = server.url
+        self.server = server
+        self.currentVersion = Server.versionCandidates[0]
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 25
         config.httpShouldSetCookies = true
         config.httpCookieAcceptPolicy = .always
         session = URLSession(configuration: config)
+    }
+
+    private func url(for version: String) -> URL {
+        URL(string: "https://\(server.host)?pc_vs=\(version)")!
+    }
+
+    /// A 12-byte Pack header with no payload: the server's empty answer for
+    /// the `pc_vs` it currently dislikes.
+    private static func isHeaderOnlyPack(_ data: Data) -> Bool {
+        data.count == 12 && ThreeUPack.readUInt32(data, 0) == ThreeUPack.magic
     }
 
     deinit {
@@ -63,16 +84,32 @@ final class ThreeUClient {
         }
         let region = ThreeUPack.step2Region(udidHex: hex)
         let body = ThreeUPack.makePack(region: region, kind: ThreeUPack.step2RequestKind)
-        log("\(serviceLabel) step2 POST \(endpoint.absoluteString) udid=\(ThreeUPack.maskedUDID(hex)) body=\(body.count) 字节")
 
-        let response = try post(body: body, label: "step2", log: log)
-        let result = try ThreeUPack.parseStep2Response(response)
-        if !result.crcMatches {
-            log("\(serviceLabel) step2 WARN CRC 不匹配（继续解析）")
+        var lastEmpty: Data?
+        for version in Server.versionCandidates {
+            let url = url(for: version)
+            log("\(serviceLabel) step2 POST \(url.absoluteString) udid=\(ThreeUPack.maskedUDID(hex)) body=\(body.count) 字节")
+            let response = try post(body: body, label: "step2", url: url, log: log)
+            if Self.isHeaderOnlyPack(response) {
+                log("\(serviceLabel) step2 pc_vs=\(version) 返回空包（\(response.count) 字节），换下一个版本重试")
+                lastEmpty = response
+                continue
+            }
+            let result = try ThreeUPack.parseStep2Response(response)
+            currentVersion = version
+            if !result.crcMatches {
+                log("\(serviceLabel) step2 WARN CRC 不匹配（继续解析）")
+            }
+            log(String(format: L("step2 响应值=0x%08x grappa=%ld 字节 "), result.value, result.grappa.count)
+                + Self.hexPrefix(result.grappa))
+            return result
         }
-        log(String(format: L("step2 响应值=0x%08x grappa=%ld 字节 "), result.value, result.grappa.count)
-            + Self.hexPrefix(result.grappa))
-        return result
+        // Every candidate answered the empty pack: report it like any other
+        // truncated step-2 response.
+        if let lastEmpty {
+            return try ThreeUPack.parseStep2Response(lastEmpty)
+        }
+        throw Failure(message: "step2 没有可用的授权版本")
     }
 
     /// Convenience for callers that only need a one-shot step 2.
@@ -104,17 +141,35 @@ final class ThreeUClient {
             rq: rq,
             rqSig: rqSig)
         let body = ThreeUPack.makePack(region: region, kind: ThreeUPack.step3RequestKind)
-        log(String(format: "\(serviceLabel) step3 POST %@ type=%u key=%u step2=0x%08x cert=%d readyGrappa=%d rq=%d rqSig=%d body=%d 字节",
-                   endpoint.absoluteString, deviceType, keyTypeSupport, step2Value,
-                   certificate.count, readyGrappa.count, rq.count, rqSig.count, body.count))
 
-        let response = try post(body: body, label: "step3", log: log)
-        let result = try ThreeUPack.parseStep3Response(response)
-        if !result.crcMatches {
-            log("\(serviceLabel) step3 WARN CRC 不匹配（继续解析）")
+        // Step 3 uses the version step 2 succeeded with, falling back to the
+        // other candidates if that one answers the header-only Pack.
+        var versions = [currentVersion]
+        versions.append(contentsOf: Server.versionCandidates.filter { $0 != currentVersion })
+        var lastEmpty: Data?
+        for version in versions {
+            let url = url(for: version)
+            log(String(format: "\(serviceLabel) step3 POST %@ type=%u key=%u step2=0x%08x cert=%d readyGrappa=%d rq=%d rqSig=%d body=%d 字节",
+                       url.absoluteString, deviceType, keyTypeSupport, step2Value,
+                       certificate.count, readyGrappa.count, rq.count, rqSig.count, body.count))
+            let response = try post(body: body, label: "step3", url: url, log: log)
+            if Self.isHeaderOnlyPack(response) {
+                log("\(serviceLabel) step3 pc_vs=\(version) 返回空包（\(response.count) 字节），换下一个版本重试")
+                lastEmpty = response
+                continue
+            }
+            let result = try ThreeUPack.parseStep3Response(response)
+            currentVersion = version
+            if !result.crcMatches {
+                log("\(serviceLabel) step3 WARN CRC 不匹配（继续解析）")
+            }
+            log(String(format: L("step3 响应 rs=%d 字节 rs.sig=%d 字节 numbers=%d 字节"), Int(result.rs.count), Int(result.rsSig.count), Int(result.numbers.count)))
+            return result
         }
-        log(String(format: L("step3 响应 rs=%d 字节 rs.sig=%d 字节 numbers=%d 字节"), Int(result.rs.count), Int(result.rsSig.count), Int(result.numbers.count)))
-        return result
+        if let lastEmpty {
+            return try ThreeUPack.parseStep3Response(lastEmpty)
+        }
+        throw Failure(message: "step3 没有可用的授权版本")
     }
 
     // MARK: - Helpers
@@ -154,9 +209,9 @@ final class ThreeUClient {
 
     // MARK: - HTTP
 
-    private func post(body: Data, label: String,
+    private func post(body: Data, label: String, url: URL,
                       log: @escaping (String) -> Void) throws -> Data {
-        var request = URLRequest(url: endpoint, timeoutInterval: 15)
+        var request = URLRequest(url: url, timeoutInterval: 15)
         request.httpMethod = "POST"
         request.httpBody = body
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")

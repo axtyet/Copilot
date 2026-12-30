@@ -345,11 +345,19 @@ struct ReaderMessageCard: View {
     }
 }
 
+enum ReaderTutorialIllustrationKind: Equatable {
+    case tapZones
+    case bottomToolbar
+    case swipeGestures
+    case longPressSelection
+}
+
 struct ReaderTutorialCard: View {
     let step: Int
     let totalSteps: Int
     let title: String
     let message: String
+    var illustrationKinds: [ReaderTutorialIllustrationKind] = [.tapZones, .bottomToolbar, .longPressSelection]
     let onPrevious: (() -> Void)?
     let onNext: (() -> Void)?
     let onDismiss: () -> Void
@@ -359,7 +367,7 @@ struct ReaderTutorialCard: View {
 
     private var cardBackground: Color {
         if AppSkinLayout.active.readerTutorial.isInk {
-            return InkPaper.surface
+            return InkChrome.paperBar
         }
         return Color(uiColor: .secondarySystemBackground)
     }
@@ -435,7 +443,7 @@ struct ReaderTutorialCard: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.orange)
+                .tint(ReaderSettingsStyle.accent)
 
                 Spacer()
 
@@ -502,7 +510,9 @@ struct ReaderTutorialCard: View {
             }
 
             // 当前步骤专属图解说明
-            ReaderTutorialIllustration(step: step)
+            ReaderTutorialIllustration(
+                kind: illustrationKinds.indices.contains(step) ? illustrationKinds[step] : .tapZones
+            )
 
             // 主动作按钮（全宽胶囊）
             Button {
@@ -519,7 +529,7 @@ struct ReaderTutorialCard: View {
                     Image(systemName: onNext == nil ? "checkmark" : "arrow.right")
                         .appChromeFont(size: 12, weight: .bold)
                 }
-                .foregroundStyle(AppSkinLayout.active.readerTutorial.isInk ? InkPaper.surface : .white)
+                .foregroundStyle(AppSkinLayout.active.readerTutorial.isInk ? InkPaper.canvas : .white)
                 .frame(maxWidth: .infinity)
                 .frame(height: 42)
                 .background(
@@ -566,9 +576,15 @@ struct ReaderTutorialCard: View {
         }
         .padding(20)
         .background(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(cardBackground)
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 24, x: 0, y: 8)
+            ZStack {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(cardBackground)
+                if colorScheme == .dark && AppSkinLayout.active.readerTutorial.isInk {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(InkReader.fill)
+                }
+            }
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 24, x: 0, y: 8)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
@@ -589,19 +605,19 @@ struct ReaderTutorialCard: View {
 
 /// 步骤专属的图解卡片
 private struct ReaderTutorialIllustration: View {
-    let step: Int
+    let kind: ReaderTutorialIllustrationKind
 
     var body: some View {
         Group {
-            switch step {
-            case 0:
+            switch kind {
+            case .tapZones:
                 step0TapZonesIllustration
-            case 1:
+            case .bottomToolbar:
                 step1ToolbarIllustration
-            case 2:
-                step2ResilienceIllustration
-            default:
-                step0TapZonesIllustration
+            case .swipeGestures:
+                swipeGesturesIllustration
+            case .longPressSelection:
+                longPressSelectionIllustration
             }
         }
         .frame(height: 74)
@@ -630,7 +646,7 @@ private struct ReaderTutorialIllustration: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(AppSkinLayout.active.readerTutorial.isInk ? InkPaper.surface.opacity(0.65) : Color.primary.opacity(0.03))
+                    .fill(AppSkinLayout.active.readerTutorial.isInk ? InkChrome.paperBar : Color.primary.opacity(0.03))
             )
 
             // 中间 1/3：轻触呼出工具栏
@@ -666,7 +682,7 @@ private struct ReaderTutorialIllustration: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(AppSkinLayout.active.readerTutorial.isInk ? InkPaper.surface.opacity(0.65) : Color.primary.opacity(0.03))
+                    .fill(AppSkinLayout.active.readerTutorial.isInk ? InkChrome.paperBar : Color.primary.opacity(0.03))
             )
         }
     }
@@ -683,7 +699,7 @@ private struct ReaderTutorialIllustration: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(AppSkinLayout.active.readerTutorial.isInk ? InkPaper.surface : Color(uiColor: .systemBackground))
+                .fill(AppSkinLayout.active.readerTutorial.isInk ? InkChrome.paperBar : Color(uiColor: .systemBackground))
                 .shadow(color: .black.opacity(0.04), radius: 3, y: 1)
         )
     }
@@ -699,58 +715,75 @@ private struct ReaderTutorialIllustration: View {
         .frame(maxWidth: .infinity)
     }
 
-    // 步骤 2：容错与智能续读
-    private var step2ResilienceIllustration: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(AppSkinLayout.active.readerTutorial.isInk ? InkPaper.accentSoft : XiangseStyle.readerAccent.opacity(0.12))
-                    .frame(width: 40, height: 40)
-                Image(systemName: "shield.lefthalf.filled")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(AppSkinLayout.active.readerTutorial.isInk ? InkPaper.accent : XiangseStyle.readerAccent)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 5) {
-                    Text("智能阅读容灾")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(AppSkinLayout.active.readerTutorial.isInk ? InkPaper.ink : .primary)
-                    Text("正文不白屏")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(AppSkinLayout.active.readerTutorial.isInk ? InkPaper.accent : XiangseStyle.readerAccent)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(
-                            Capsule()
-                                .fill(AppSkinLayout.active.readerTutorial.isInk ? InkPaper.accentSoft : XiangseStyle.readerAccent.opacity(0.12))
-                        )
-                }
-
-                HStack(spacing: 6) {
-                    resilienceBadge("保留当前正文")
-                    resilienceBadge("一键换源重试")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+    // 四向滑动自定义手势图解
+    private var swipeGesturesIllustration: some View {
+        let isInk = AppSkinLayout.active.readerTutorial.isInk
+        let accent = isInk ? InkPaper.accent : XiangseStyle.readerAccent
+        return HStack(spacing: 6) {
+            swipeBadge(icon: "arrow.up", title: "上滑", accent: accent, isInk: isInk)
+            swipeBadge(icon: "arrow.down", title: "下滑", accent: accent, isInk: isInk)
+            swipeBadge(icon: "arrow.left", title: "左滑", accent: accent, isInk: isInk)
+            swipeBadge(icon: "arrow.right", title: "右滑", accent: accent, isInk: isInk, highlighted: true)
         }
-        .padding(.horizontal, 8)
     }
 
-    private func resilienceBadge(_ text: String) -> some View {
-        HStack(spacing: 3) {
-            Image(systemName: "checkmark")
-                .font(.system(size: 8, weight: .bold))
-            Text(text)
-                .font(.system(size: 9.5, weight: .medium))
+    private func swipeBadge(icon: String, title: String, accent: Color, isInk: Bool, highlighted: Bool = false) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .appChromeFont(size: 13, weight: .semibold)
+            Text(title)
+                .appChromeFont(size: 10.5, weight: highlighted ? .semibold : .medium)
         }
-        .foregroundStyle(AppSkinLayout.active.readerTutorial.isInk ? InkPaper.inkSecondary : .secondary)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2.5)
+        .foregroundStyle(highlighted ? accent : (isInk ? InkPaper.inkSecondary : .secondary))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(AppSkinLayout.active.readerTutorial.isInk ? InkPaper.surface : Color.primary.opacity(0.04))
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(highlighted ? (isInk ? InkPaper.accentSoft : accent.opacity(0.12)) : (isInk ? InkChrome.paperBar : Color.primary.opacity(0.03)))
         )
+    }
+
+    // 长按选字与划线工具条图解
+    private var longPressSelectionIllustration: some View {
+        let isInk = AppSkinLayout.active.readerTutorial.isInk
+        let accent = isInk ? InkPaper.accent : XiangseStyle.readerAccent
+        return VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                ForEach(["复制", "划线", "笔记", "净化"], id: \.self) { label in
+                    Text(label)
+                        .appChromeFont(size: 10.5, weight: label == "划线" ? .semibold : .medium)
+                        .foregroundStyle(label == "划线" ? accent : (isInk ? InkPaper.ink : .primary))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isInk ? InkChrome.paperBar : Color(uiColor: .systemBackground))
+                    .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
+            )
+
+            HStack(spacing: 2) {
+                Text("细雨落进")
+                    .appChromeFont(size: 11.5)
+                    .foregroundStyle(isInk ? InkPaper.inkSecondary : .secondary)
+                Text("石桥下的乌篷")
+                    .appChromeFont(size: 11.5, weight: .medium)
+                    .foregroundStyle(isInk ? InkPaper.ink : .primary)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(isInk ? InkPaper.accentSoft : accent.opacity(0.16))
+                    )
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(accent).frame(height: 1.5)
+                    }
+                Text("。")
+                    .appChromeFont(size: 11.5)
+                    .foregroundStyle(isInk ? InkPaper.inkSecondary : .secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -797,7 +830,7 @@ struct ReaderTutorialNudge: View {
         .padding(.vertical, 14)
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(AppSkinLayout.active.readerTutorial.isInk ? InkPaper.surface : Color.black.opacity(0.9))
+                .fill(AppSkinLayout.active.readerTutorial.isInk ? InkChrome.paperBar : Color.black.opacity(0.9))
                 .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
         )
         .overlay(

@@ -26,6 +26,7 @@ enum DrawerMenuEntryID {
     static let cloudBackup = "cloudBackup"
     static let readingStats = "readingStats"
     static let cacheManagement = "cacheManagement"
+    static let downloadManagement = "downloadManagement"
     static let themeManager = "themeManager"
     static let settings = "settings"
     static let about = "about"
@@ -88,6 +89,7 @@ struct DrawerMenuConfiguration: Codable, Equatable, Sendable {
             DrawerMenuEntryID.themeManager,
             DrawerMenuEntryID.rssSubscriptions,
             DrawerMenuEntryID.cloudBackup,
+            DrawerMenuEntryID.downloadManagement,
             DrawerMenuEntryID.cacheManagement,
             DrawerMenuEntryID.lanReading,
             DrawerMenuEntryID.wifiTransfer
@@ -229,7 +231,10 @@ struct DrawerMenuConfiguration: Codable, Equatable, Sendable {
     private func migratingLegacyToolOrder() -> DrawerMenuConfiguration {
         guard let toolsIndex = sections.firstIndex(where: { $0.section == .tools }),
               let toolsOrder = Self.defaultOrder[.tools] else { return self }
-        let newToolIDs: Set<String> = [DrawerMenuEntryID.recommend, DrawerMenuEntryID.lanReading, DrawerMenuEntryID.wifiTransfer]
+        let newToolIDs: Set<String> = [
+            DrawerMenuEntryID.recommend, DrawerMenuEntryID.downloadManagement,
+            DrawerMenuEntryID.lanReading, DrawerMenuEntryID.wifiTransfer
+        ]
         let existingLegacyOrder = sections[toolsIndex].entries.map(\.id).filter { !newToolIDs.contains($0) }
         guard existingLegacyOrder == Self.legacyToolOrder else { return self }
         var migrated = self

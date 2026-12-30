@@ -175,13 +175,21 @@ extension View {
 }
 
 extension View {
-    /// 分组页统一在外层约束可读宽度。每个主题只铺一次底色，不侵入表单的滚动区域与安全区。
+    /// 统一继承当前主题的系统控件强调色（经典保持系统蓝按钮 + 绿开关，纸墨 / 灯下 / 夜阑用各自 `.appTint` 动态色）。
+    func appThemeTint() -> some View {
+        tint(AppPalette.controlTint)
+    }
+
+    /// 分组页统一在外层约束可读宽度。每个主题只铺一次底色，不侵入表单的滚动区域与安全区，并同步当前主题强调色（含 Sheet 边界）。
     @ViewBuilder
     func appSettingsSurface() -> some View {
         if AppSkinLayout.active.listSurface.isInk {
-            appReadableWidth(AppWideLayout.listWidth).inkScrollBackground()
+            appReadableWidth(AppWideLayout.listWidth)
+                .inkScrollBackground()
+                .appThemeTint()
         } else {
             appReadableListWidth()
+                .appThemeTint()
         }
     }
 

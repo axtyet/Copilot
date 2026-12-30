@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 // @ts-expect-error node:sqlite ships with Node 22, but @types/node@20 lacks declarations.
@@ -54,6 +56,8 @@ afterEach(() => {
 });
 
 const pipelineIndexes = [
+  "background_task_runs_monitor_idx", "entities_updatedAt_name_id_idx",
+  "entity_suggestion_candidates_rank_idx", "ai_request_receipts_createdAt_id_idx",
   "background_task_runs_startedAt_idx", "items_moderationStatus_updatedAt_idx",
   "items_aggregationParseStatus_updatedAt_idx", "cluster_decisions_kind_createdAt_idx",
 ];
@@ -65,16 +69,67 @@ function expectPipelineIndexes(dbPath: string) {
 }
 
 describe("sqlite setup", () => {
+  it("upgrades monitor indexes twice and serializes two cold runtime processes", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "infinitum-monitor-"));
+    tempDirs.push(dir);
+    const db = path.join(dir, "runtime.db");
+    const setup = () => execFileSync(process.execPath, ["scripts/setup-sqlite.mjs", db]);
+    setup();
+    runSqlite(db, "DROP INDEX items_sourceId_createdAt_idx; DROP INDEX items_createdAt_idx");
+    for (let i = 0; i < 2; i++) {
+      setup();
+      for (const [query, index] of [
+        ["SELECT createdAt FROM items WHERE sourceId = ? ORDER BY createdAt DESC LIMIT 1", "sourceId_createdAt"],
+        ["SELECT date(createdAt / 1000, 'unixepoch'), COUNT(*) FROM items WHERE createdAt >= ? GROUP BY 1", "createdAt"],
+      ]) {
+        expect(runSqlite(db, `EXPLAIN QUERY PLAN ${query}`)).toContain(`SEARCH items USING COVERING INDEX items_${index}_idx`);
+      }
+    }
+    for (const query of [
+      "SELECT id FROM background_task_runs ORDER BY COALESCE(startedAt, createdAt) DESC, id DESC",
+      "SELECT id FROM entities ORDER BY updatedAt DESC, name, id",
+      "SELECT id FROM entity_suggestion_candidates WHERE status='active' AND reason!='token_overlap' ORDER BY confidence DESC, affectedItemCount DESC, sourceEntityNormalized, id",
+      "SELECT requestId FROM ai_request_receipts ORDER BY createdAt DESC, id DESC",
+    ]) {
+      expect(runSqlite(db, `EXPLAIN QUERY PLAN ${query} LIMIT 20 OFFSET 40`)).not.toContain("TEMP B-TREE");
+    }
+    const seed = () => promisify(execFile)(process.execPath, ["--import", "tsx", "scripts/seed-defaults.ts"], {
+      env: { ...process.env, DATABASE_URL: `file:${db}` },
+    });
+    await Promise.all([seed(), seed()]);
+    const counts = () => runSqlite(db, `SELECT
+      (SELECT count(*) FROM model_api_configs), (SELECT count(*) FROM task_schedules),
+      (SELECT count(*) FROM content_extraction_configs), (SELECT count(*) FROM event_briefing_configs),
+      (SELECT count(*) FROM event_types WHERE key='other' AND enabled),
+      (SELECT count(*) - count(DISTINCT type) FROM prompt_configs)`);
+    expect(counts()).toBe("1|3|1|1|1|0");
+    runSqlite(db, "DELETE FROM sources");
+    await seed();
+    expect(counts()).toBe("1|3|1|1|1|0");
+    expect(runSqlite(db, "SELECT count(*) FROM sources")).toBe("0");
+  }, 30000);
+
   it("adds nullable recovery columns before creating the receipt index on legacy databases", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "infinitum-receipt-"));
     tempDirs.push(dir);
     const db = path.join(dir, "legacy.db");
     const setup = () => execFileSync("node", ["scripts/setup-sqlite.mjs", db]);
     setup();
+    const expiryIndex = "ai_request_receipts_responseExpiresAt_idx";
+    function checkExpiryPlan() {
+      const plan = runSqlite(db, `EXPLAIN QUERY PLAN UPDATE ai_request_receipts SET responseRaw=NULL
+        WHERE responseExpiresAt < ? AND responseRaw IS NOT NULL`);
+      expect(plan).toContain(`USING INDEX ${expiryIndex}`);
+      expect(plan).not.toContain("SCAN ai_request_receipts");
+    }
+    checkExpiryPlan();
+    setup();
+    checkExpiryPlan();
     const index = "ai_request_receipts_taskRunId_stepId_logicalCallSlot_status_idx";
     const columns = ["logicalCallSlot", "reuseFingerprint", "stepAttempt", "eligibleAttempt",
       "claimedAttempt", "responseDigest", "parseSucceeded"];
     runSqlite(db, `
+      DROP INDEX "${expiryIndex}";
       DROP INDEX "${index}";
       ${columns.map(key => `ALTER TABLE ai_request_receipts DROP COLUMN "${key}";`).join("\n")}
       INSERT INTO ai_request_receipts
@@ -83,6 +138,7 @@ describe("sqlite setup", () => {
     `);
     for (let i = 0; i < 2; i++) {
       setup();
+      checkExpiryPlan();
       expect(runSqlite(db, `SELECT count(*) FROM ai_request_receipts WHERE responseRaw='{}'
         AND ${columns.map(key => `${key} IS NULL`).join(" AND ")}`)).toBe("1");
       expect(runSqlite(db, `SELECT count(*) FROM sqlite_master WHERE name='${index}'`)).toBe("1");
@@ -903,7 +959,7 @@ describe("sqlite setup", () => {
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "items_fts" WHERE "rowid" = (SELECT "rowid" FROM "items" WHERE "id" = 'item-understanding-upgrade')`)).toBe("1");
   }, 20_000);
 
-  it("restores lost FTS triggers and backfills missing index rows on an existing volume", () => {
+  it.each(["legacy", "missing", "stale"])("repairs %s FTS definitions and preserves external-content sync", variant => {
     const tempDir = mkdtempSync(path.join(os.tmpdir(), "infinitum-sqlite-fts-repair-"));
     const dbPath = path.join(tempDir, "fts-repair.db");
 
@@ -933,7 +989,16 @@ describe("sqlite setup", () => {
         'https://repair.example.com/item', 'item-fts-repair', 'QuantumLeap Release', CURRENT_TIMESTAMP,
         'processed', 'allowed', 50, 'existing', 'en', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
       );
-      DELETE FROM "items_fts" WHERE rowid NOT IN (SELECT rowid FROM "items_fts" LIMIT 1);
+      ${variant === "legacy" ? `
+        DROP TABLE items_fts;
+        CREATE VIRTUAL TABLE items_fts USING fts5(originalTitle, translatedTitle, author, rssExcerpt,
+          rssContent, fullText, summaryText, tokenize='trigram');
+        INSERT INTO items_fts(rowid,originalTitle) SELECT rowid,originalTitle FROM items;
+      ` : variant === "stale" ? `
+        CREATE TRIGGER items_fts_ai AFTER INSERT ON items BEGIN SELECT 1; END;
+        CREATE TRIGGER items_fts_au AFTER UPDATE ON items BEGIN SELECT 1; END;
+        CREATE TRIGGER items_fts_ad AFTER DELETE ON items BEGIN SELECT 1; END;
+      ` : ""}
     `);
 
     execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath], {
@@ -942,10 +1007,27 @@ describe("sqlite setup", () => {
     });
 
     expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "sqlite_master" WHERE "type" = 'trigger' AND "name" LIKE 'items_fts_%'`)).toBe("3");
-    expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "items_fts"`)).toBe(
-      runSqlite(dbPath, `SELECT COUNT(*) FROM "items"`),
-    );
-    expect(runSqlite(dbPath, `SELECT COUNT(*) FROM "items_fts" WHERE "originalTitle" = 'QuantumLeap Release'`)).toBe("1");
+    const matches = (word: string) => runSqlite(dbPath, `SELECT count(*) FROM items_fts WHERE items_fts MATCH '${word}'`);
+    expect(matches("QuantumLeap")).toBe("1");
+    expect(runSqlite(dbPath, "SELECT count(*) FROM sqlite_master WHERE name='items_fts_content'")).toBe("0");
+    runSqlite(dbPath, "INSERT INTO items_fts(items_fts,rank) VALUES('automerge',7)");
+    const version = runSqlite(dbPath, "SELECT hex(block) FROM items_fts_data WHERE id=10");
+    execFileSync("node", ["scripts/setup-sqlite.mjs", dbPath]);
+    expect(runSqlite(dbPath, "SELECT v FROM items_fts_config WHERE k='automerge'")).toBe("7");
+    expect(runSqlite(dbPath, "SELECT hex(block) FROM items_fts_data WHERE id=10")).toBe(version);
+    runSqlite(dbPath, `UPDATE items SET originalTitle='ChangedTitle', fullText='BodyOnlyToken', rowid=500 WHERE id='item-fts-repair'`);
+    expect(matches("QuantumLeap")).toBe("0");
+    expect(matches("BodyOnlyToken")).toBe("1");
+    runSqlite(dbPath, `
+      UPDATE items SET fullText=NULL WHERE id='item-fts-repair';
+      VACUUM;
+      INSERT INTO items_fts(items_fts) VALUES('rebuild');
+      INSERT INTO items_fts(items_fts,rank) VALUES('integrity-check',1);
+    `);
+    expect(matches("BodyOnlyToken")).toBe("0");
+    expect(matches("ChangedTitle")).toBe("1");
+    runSqlite(dbPath, "DELETE FROM items WHERE id='item-fts-repair'");
+    expect(matches("ChangedTitle")).toBe("0");
   }, 20_000);
 
   it("does not rerun cluster feed stats backfill or earliestCreatedAt backfill after clusters have been initialized", () => {

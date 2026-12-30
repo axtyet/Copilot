@@ -80,8 +80,9 @@ type routeNetwork struct {
 	adapter.NetworkManager
 	lookup func(netip.Addr) (int, error) // the interface index the system routes an address to
 
-	mu    sync.Mutex
-	cache map[netip.Addr]routeEntry
+	mu      sync.Mutex
+	cache   map[netip.Addr]routeEntry
+	missing map[int]time.Time // interface indexes no interface was found for, and until when that is believed
 }
 
 type routeEntry struct {
@@ -142,18 +143,47 @@ func (n *routeNetwork) routed(remote netip.Addr) *control.Interface {
 	if e.index <= 0 {
 		return nil
 	}
+	iif := n.interfaceAt(e.index)
+	if iif == nil {
+		return nil
+	}
 	monitor := n.InterfaceMonitor()
-	iif, err := n.InterfaceFinder().ByIndex(e.index)
+	if !routeTarget(iif, monitor.DefaultInterface(), monitor.MyInterfaces()) {
+		return nil
+	}
+	return iif
+}
+
+// interfaceAt is the interface with index, or nil. Reading the system's
+// interfaces again is slow on Windows (several calls, one per adapter), so
+// an index that names none is not looked for again for routeTTL, whatever
+// the address: otherwise every dial routed there would read them all.
+func (n *routeNetwork) interfaceAt(index int) *control.Interface {
+	now := time.Now()
+	n.mu.Lock()
+	until, missing := n.missing[index]
+	n.mu.Unlock()
+	if missing && now.Before(until) {
+		return nil
+	}
+	iif, err := n.InterfaceFinder().ByIndex(index)
 	if err != nil {
 		// An interface that came up since the finder last looked (a VPN
 		// connecting): read it again, once.
 		_ = n.InterfaceFinder().Update()
-		if iif, err = n.InterfaceFinder().ByIndex(e.index); err != nil {
-			return nil
-		}
+		iif, err = n.InterfaceFinder().ByIndex(index)
 	}
-	if !routeTarget(iif, monitor.DefaultInterface(), monitor.MyInterfaces()) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err != nil {
+		if n.missing == nil {
+			n.missing = make(map[int]time.Time)
+		}
+		n.missing[index] = time.Now().Add(routeTTL)
 		return nil
+	}
+	if missing {
+		delete(n.missing, index)
 	}
 	return iif
 }

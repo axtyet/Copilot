@@ -516,7 +516,16 @@ bool IsNoisePath(std::wstring_view foldedPath)
 {
     if (ContainsFeishuAha(foldedPath))
         return true;
-    return std::ranges::any_of(kNoiseSegments, [foldedPath](std::wstring_view seg) { return ContainsPathSegment(foldedPath, seg); });
+    // Scan the directory separators once and compare only matching initials.
+    size_t pos = foldedPath.find(L'\\');
+    while (pos != std::wstring_view::npos && pos + 1 < foldedPath.size()) {
+        const auto suffix = foldedPath.substr(pos);
+        for (const auto segment : kNoiseSegments)
+            if (segment[1] == suffix[1] && IsUnderPrefix(suffix, segment))
+                return true;
+        pos = foldedPath.find(L'\\', pos + 1);
+    }
+    return false;
 }
 
 } // namespace atrium::index

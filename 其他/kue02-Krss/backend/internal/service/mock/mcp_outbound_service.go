@@ -190,3 +190,17 @@ func (mr *MockMCPOutboundServiceMockRecorder) UpdateOptions(ctx, enabled, writeE
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateOptions", reflect.TypeOf((*MockMCPOutboundService)(nil).UpdateOptions), ctx, enabled, writeEnabled, baseURL)
 }
+
+// WithWriteDependencies mocks base method.
+func (m *MockMCPOutboundService) WithWriteDependencies(feeds service.FeedService, refresh service.RefreshService, filters service.FilterService, ai service.AIService) service.MCPOutboundService {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithWriteDependencies", feeds, refresh, filters, ai)
+	ret0, _ := ret[0].(service.MCPOutboundService)
+	return ret0
+}
+
+// WithWriteDependencies indicates an expected call of WithWriteDependencies.
+func (mr *MockMCPOutboundServiceMockRecorder) WithWriteDependencies(feeds, refresh, filters, ai any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithWriteDependencies", reflect.TypeOf((*MockMCPOutboundService)(nil).WithWriteDependencies), feeds, refresh, filters, ai)
+}

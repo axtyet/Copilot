@@ -10,6 +10,9 @@
  * and loads strictly via DYLD_INSERT_LIBRARIES in com.apple.bluetoothd.plist so
  * /usr/sbin/bluetoothd remains unmodified on disk (preserving its Apple cdhash
  * for System Keychain ACLs).
+ *
+ * Also translates the chip id of the BCM4377B2 (A12X iPads) into the one of the
+ * BCM4377B3 (T2 Macs), the only BCM4377 that macOS bluetoothd knows.
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
@@ -17,6 +20,7 @@
 #include <mach-o/getsect.h>
 #include <os/log.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
@@ -46,6 +50,64 @@ static IOReturn my_IOPMAssertionDeclareUserActivity(CFStringRef AssertionName,
     return IOPMAssertionDeclareUserActivity(AssertionName, userType, AssertionID);
 }
 DYLD_INTERPOSE(my_IOPMAssertionDeclareUserActivity, IOPMAssertionDeclareUserActivity)
+
+/*
+ * BCM4377B2 (A12X iPads).
+ *
+ * bluetoothd asks the controller for its chip id byte (Broadcom VSC 0xFC79, Read
+ * Verbose Config Version Info) and looks it up in a table of the chips in Macs.
+ * For the BCM4377 the table has only the id of the B3 (0x92), not 0x8F of the B2.
+ * The chipset then stays at its default (1, BCM_4350C2) and bluetoothd stops with
+ * "Unable to get macOS chipset ID", so Bluetooth is off for good. Report the id of
+ * the B3 instead.
+ *
+ * The answer arrives on the Skywalk receive ring as an HCI Command Complete event,
+ * with an 8 byte footer after it when the controller adds one:
+ *   0E <length> <packets> 79 FC <status> <chip id> ... [footer]
+ * seen on J320: 0E 0A 01 79 FC 00 8F FE FF FF 33 0B
+ */
+struct slot_prop { /* xnu <skywalk/os_channel.h>, private */
+    uint16_t sp_flags;
+    uint16_t sp_len;
+    uint32_t sp_idx;
+    uint64_t sp_ext_ptr;
+    uint64_t sp_buf_ptr;
+    uint64_t sp_mdata_ptr;
+    uint32_t _sp_pad[8];
+};
+extern void *os_channel_get_next_slot(const void *ring, const void *slot, struct slot_prop *prop);
+
+#define HCI_EVT_COMMAND_COMPLETE 0x0e
+#define HCI_FOOTER_LEN           8
+#define CHIP_ID_OFF              6
+#define CHIP_ID_BCM4377B2        0x8f
+#define CHIP_ID_BCM4377B3        0x92
+
+static void *my_os_channel_get_next_slot(const void *ring, const void *slot, struct slot_prop *prop) {
+    void *next = os_channel_get_next_slot(ring, slot, prop);
+    if (!next || !prop || !prop->sp_buf_ptr) return next;
+
+    const uint8_t *p = (const uint8_t *)(uintptr_t)prop->sp_buf_ptr;
+    uint16_t len = prop->sp_len;
+    static uint8_t answer[64];
+    /* The exact length also rules out transmit slots: those report the size of the whole buffer. */
+    if (len <= CHIP_ID_OFF || len > sizeof(answer)) return next;
+    if (p[0] != HCI_EVT_COMMAND_COMPLETE || p[3] != 0x79 || p[4] != 0xfc || p[5] != 0) return next;
+    if (len != 2 + p[1] && len != 2 + p[1] + HCI_FOOTER_LEN) return next;
+
+    bool translate = p[CHIP_ID_OFF] == CHIP_ID_BCM4377B2;
+    os_log(os_log_create("com.macosonipad.btsync", "init"),
+           "Controller reports chip id 0x%{public}02x%{public}s", p[CHIP_ID_OFF],
+           translate ? " (BCM4377B2), passing it on as BCM4377B3" : "");
+    if (translate) {
+        /* Leave the receive buffer alone: bluetoothd reads through the pointer in prop. */
+        memcpy(answer, p, len);
+        answer[CHIP_ID_OFF] = CHIP_ID_BCM4377B3;
+        prop->sp_buf_ptr = (uintptr_t)answer;
+    }
+    return next;
+}
+DYLD_INTERPOSE(my_os_channel_get_next_slot, os_channel_get_next_slot)
 
 #define BTD_CHIP_ID_OFF       0x368ULL
 #define BTD_VSC_TABLE_DEF_OFF 0xa8ULL

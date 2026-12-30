@@ -26,6 +26,60 @@ extern void ml_sign_thread_state(void *st, uint64_t pc, uint64_t cpsr,
 extern void sleh_undef_prev_trampoline(void);
 extern void sleh_sync_clean_exit(void);
 
+struct ptov_entry {
+    uint64_t pa;
+    uint64_t va;
+    uint64_t len;
+};
+extern const struct ptov_entry ptov_table_sym[8];
+
+/* copyin() and copyout() go byte by byte below 16 bytes, and another core then sees half of a value. A load or store
+ * of an aligned value is single-copy atomic, so these copy it in one piece. */
+static __attribute__((noinline)) int user_load(uint64_t addr, void *dst, uint64_t n) {
+    if ((addr & (n - 1ULL)) == 0ULL) {
+        if (n == 8ULL) return copyin_atomic64(addr, (uint64_t *)dst);
+        if (n == 4ULL) return copyin_atomic32(addr, (uint32_t *)dst);
+        if (n == 2ULL) {
+            uint32_t word = 0u;
+            if (copyin_atomic32(addr & ~3ULL, &word) != 0) return 1;
+            *(uint16_t *)dst = (uint16_t)(word >> ((addr & 2ULL) * 8ULL));
+            return 0;
+        }
+    }
+    return copyin(addr, dst, n);
+}
+
+/* The kernel has no copyout_atomic16(): store through the mapping of the physical memory, as arm64_el0_fast_cave.c
+ * does. Memory that is not mapped yet or is not ordinary memory is left to copyout(). */
+static __attribute__((noinline)) int user_store16(uint64_t addr, uint16_t v) {
+    uint64_t daif, par;
+    int done = 0;
+    __asm__ volatile("mrs %0, daif\nmsr daifset, #3\nat s1e0w, %2\nisb\nmrs %1, par_el1\n"
+                     : "=&r"(daif), "=&r"(par) : "r"(addr) : "memory");
+    if ((par & 1ULL) == 0ULL && (par >> 56) == 0xFFULL) {
+        uint64_t pa = (par & 0x0000FFFFFFFFF000ULL) | (addr & 0xFFFULL);
+        for (uint32_t i = 0u; i < 2u && ptov_table_sym[i].len != 0ULL; i++) {
+            uint64_t off = pa - ptov_table_sym[i].pa;
+            if (off < ptov_table_sym[i].len) {
+                *(volatile uint16_t *)(ptov_table_sym[i].va + off) = v;
+                done = 1;
+                break;
+            }
+        }
+    }
+    __asm__ volatile("msr daif, %0\n" :: "r"(daif) : "memory");
+    return done ? 0 : copyout(&v, addr, 2u);
+}
+
+static __attribute__((noinline)) int user_store(const void *src, uint64_t addr, uint64_t n) {
+    if ((addr & (n - 1ULL)) == 0ULL) {
+        if (n == 8ULL) return copyout_atomic64(*(const uint64_t *)src, addr);
+        if (n == 4ULL) return copyout_atomic32(*(const uint32_t *)src, addr);
+        if (n == 2ULL) return user_store16(addr, *(const uint16_t *)src);
+    }
+    return copyout(src, addr, n);
+}
+
 static inline uint64_t ax_ror(uint64_t v, uint32_t s, uint32_t w) {
     if (w == 32u) {
         uint32_t v32 = (uint32_t)v;
@@ -235,7 +289,7 @@ static __attribute__((noinline, minsize)) uint64_t axflag_step_nan_pf(char *st, 
             uint32_t uimm = (cw >> 10) & 0xFFFu;
             uint64_t base = (rn == 31u) ? *(const uint64_t *)(st + 0x100u) : xregs[rn];
             uint64_t tmp = 0ULL;
-            if (copyin(base + (uint64_t)uimm * 8u, &tmp, 8u) != 0) break;
+            if (user_load(base + (uint64_t)uimm * 8u, &tmp, 8u) != 0) break;
             uint64_t *vd = (uint64_t *)(st + 0x140u + (uint64_t)rt * 16u);
             vd[0] = tmp;
             vd[1] = 0ULL;
@@ -258,8 +312,13 @@ static __attribute__((noinline, minsize)) uint64_t axflag_step_nan_pf(char *st, 
  * q0..q4 on stack strictly around pure-register NEON bursts (never across
  * copyin() or return) so EL1 preemption/page-faults can never observe or
  * clobber scratch vector state.
+ * The kernel runs with its own FPCR. The program's rounding mode, flush-to-zero and default NaN (+0x344 of its saved
+ * state) apply in the window, and what the instructions report in FPSR goes into its saved FPSR (+0x340).
+ * qsave: q0..q6, [14] = FPCR of the kernel, [15] = saved state of the program.
  */
-static __attribute__((noinline)) void neon_enter(uint64_t *saved_daif, uint64_t qsave[14]) {
+#define FPSR_FLAGS 0x9Fu /* IOC, DZC, OFC, UFC, IXC, IDC */
+
+static __attribute__((noinline)) void neon_enter(uint64_t *saved_daif, uint64_t qsave[16]) {
     uint64_t d;
     __asm__ volatile(
         ".arch_extension fp\n"
@@ -275,9 +334,23 @@ static __attribute__((noinline)) void neon_enter(uint64_t *saved_daif, uint64_t 
         : "memory"
     );
     *saved_daif = d;
+    const uint32_t *fp = (const uint32_t *)(qsave[15] + 0x340ULL);
+    uint64_t fpsr, fpcr;
+    __asm__ volatile(".arch_extension fp\nmrs %0, fpsr\nmrs %1, fpcr\n" : "=r"(fpsr), "=r"(fpcr));
+    qsave[14] = fpcr;
+    if (((uint32_t)fpsr & ~fp[0] & FPSR_FLAGS) != 0u) /* left by another thread */
+        __asm__ volatile(".arch_extension fp\nmsr fpsr, xzr\n");
+    if ((uint32_t)fpcr != fp[1])
+        __asm__ volatile(".arch_extension fp\nmsr fpcr, %0\n" :: "r"((uint64_t)fp[1]));
 }
 
-static __attribute__((noinline)) void neon_exit(uint64_t saved_daif, const uint64_t qsave[14]) {
+static __attribute__((noinline)) void neon_exit(uint64_t saved_daif, const uint64_t qsave[16]) {
+    uint32_t *fp = (uint32_t *)(qsave[15] + 0x340ULL);
+    uint64_t fpsr;
+    __asm__ volatile(".arch_extension fp\nmrs %0, fpsr\n" : "=r"(fpsr));
+    fp[0] |= (uint32_t)fpsr & FPSR_FLAGS;
+    if ((uint32_t)qsave[14] != fp[1])
+        __asm__ volatile(".arch_extension fp\nmsr fpcr, %0\n" :: "r"(qsave[14]));
     __asm__ volatile(
         ".arch_extension fp\n"
         ".arch_extension simd\n"
@@ -292,7 +365,7 @@ static __attribute__((noinline)) void neon_exit(uint64_t saved_daif, const uint6
     );
 }
 
-static inline void neon_ensure(int *active, uint32_t *burst, uint64_t *saved_daif, uint64_t qsave[14]) {
+static inline void neon_ensure(int *active, uint32_t *burst, uint64_t *saved_daif, uint64_t qsave[16]) {
     if (!*active) {
         neon_enter(saved_daif, qsave);
         *active = 1;
@@ -300,7 +373,7 @@ static inline void neon_ensure(int *active, uint32_t *burst, uint64_t *saved_dai
     }
 }
 
-static inline void neon_drop(int *active, uint64_t saved_daif, const uint64_t qsave[14]) {
+static inline void neon_drop(int *active, uint64_t saved_daif, const uint64_t qsave[16]) {
     if (*active) {
         neon_exit(saved_daif, qsave);
         *active = 0;
@@ -501,12 +574,9 @@ static __attribute__((noinline)) int lrcpc2_step_atomic(char *st, uint32_t cw) {
     int aligned = ((addr & (nbytes - 1ULL)) == 0ULL);
     if (opc == 0u) {
         uint64_t v = (rt < 31u) ? xregs[rt] : 0ULL;
-        int rc;
         __asm__ volatile("dmb ish\n" ::: "memory");
-        if (aligned && size == 3u)      rc = copyout_atomic64(v, addr);
-        else if (aligned && size == 2u) rc = copyout_atomic32((uint32_t)v, addr);
-        else                            rc = copyout(&v, addr, nbytes);
-        if (rc != 0) return 0;
+        if (user_store(&v, addr, nbytes) != 0) return 0;
+        __asm__ volatile("dmb ish\n" ::: "memory"); /* a later LDAR must not overtake a store-release */
         return 1;
     }
     uint64_t v = 0ULL;
@@ -597,6 +667,7 @@ static __attribute__((noinline, minsize)) int lrcpc2_step_bridge(char *st, uint3
             uint64_t v = (rt < 31u) ? xregs[rt] : 0ULL;
             __asm__ volatile("dmb ish\n" ::: "memory");
             int rc = is64 ? copyout_atomic64(v, addr) : copyout_atomic32((uint32_t)v, addr);
+            __asm__ volatile("dmb ish\n" ::: "memory"); /* a later LDAR must not overtake a store-release */
             return rc == 0;
         }
         uint64_t v = 0ULL;
@@ -620,11 +691,11 @@ static __attribute__((noinline, minsize)) int lrcpc2_step_bridge(char *st, uint3
         uint64_t addr = base + (uint64_t)((cw >> 10) & 0xFFFu) * (is64 ? 8u : 4u);
         if (is64) {
             uint64_t v = 0ULL;
-            if (copyin(addr, &v, 8u) != 0) return 0;
+            if (user_load(addr, &v, 8u) != 0) return 0;
             if (rt < 31u) xregs[rt] = v;
         } else {
             uint32_t v = 0u;
-            if (copyin(addr, &v, 4u) != 0) return 0;
+            if (user_load(addr, &v, 4u) != 0) return 0;
             if (rt < 31u) xregs[rt] = (uint64_t)v;
         }
         return 1;
@@ -926,7 +997,8 @@ static __attribute__((noinline)) int emulate_dotprod_loop(char *st, uint64_t pc,
         }
         uint64_t buf_end = buf_base + (uint64_t)fetched * 4u;
         char *vbase = st + 0x140u;
-        uint64_t qsave[14] __attribute__((aligned(16)));
+        uint64_t qsave[16] __attribute__((aligned(16)));
+        qsave[15] = (uint64_t)st;
         uint64_t saved_daif = 0ULL;
         int neon_active = 0;
         uint32_t neon_burst = 0u;
@@ -1606,7 +1678,7 @@ static __attribute__((noinline)) int emulate_dotprod_loop(char *st, uint64_t pc,
                         addr = post ? base : (base + (uint64_t)(int64_t)simm9);
                     }
                     uint64_t tmp = 0ULL;
-                    if (copyin(addr, &tmp, 8u) != 0) goto dot_done;
+                    if (user_load(addr, &tmp, 8u) != 0) goto dot_done;
                     uint64_t *q1 = (uint64_t *)(vbase + (uint64_t)rt * 16u);
                     q1[0] = tmp; q1[1] = 0ULL;
                     if (post) *base_ptr = base + (uint64_t)(int64_t)simm9;
@@ -1626,7 +1698,7 @@ static __attribute__((noinline)) int emulate_dotprod_loop(char *st, uint64_t pc,
                         uint32_t sh = ((cw >> 12) & 1u) ? 3u : 0u;
                         addr = base + ((rm == 31u) ? 0ULL : (xregs[rm] << sh));
                     }
-                    if (copyout(vbase + (uint64_t)rt * 16u, addr, 8u) != 0) goto dot_done;
+                    if (user_store(vbase + (uint64_t)rt * 16u, addr, 8u) != 0) goto dot_done;
                     pc += 4u; idx++; steps++;
                     continue;
                 }
@@ -1648,7 +1720,7 @@ static __attribute__((noinline)) int emulate_dotprod_loop(char *st, uint64_t pc,
                         uint32_t sh = ((cw >> 12) & 1u) ? 2u : 0u;
                         addr = base + ((rm == 31u) ? 0ULL : (xregs[rm] << sh));
                     }
-                    if (copyout(vbase + (uint64_t)rt * 16u, addr, 4u) != 0) goto dot_done;
+                    if (user_store(vbase + (uint64_t)rt * 16u, addr, 4u) != 0) goto dot_done;
                     pc += 4u; idx++; steps++;
                     continue;
                 }
@@ -1666,7 +1738,7 @@ static __attribute__((noinline)) int emulate_dotprod_loop(char *st, uint64_t pc,
                         ? (base + (uint64_t)((cw >> 10) & 0xFFFu) * 2u)
                         : (base + (uint64_t)(int64_t)(((int32_t)((cw >> 12) & 0x1FFu) << 23) >> 23));
                     uint16_t htmp = 0u;
-                    if (copyin(addr, &htmp, 2u) != 0) goto dot_done;
+                    if (user_load(addr, &htmp, 2u) != 0) goto dot_done;
                     uint64_t *q1 = (uint64_t *)(vbase + (uint64_t)rt * 16u);
                     q1[0] = (uint64_t)htmp; q1[1] = 0ULL;
                     pc += 4u; idx++; steps++;
@@ -1922,7 +1994,7 @@ static __attribute__((noinline)) int emulate_dotprod_loop(char *st, uint64_t pc,
                         ? (base + (uint64_t)((cw >> 10) & 0xFFFu) * 8u)
                         : (base + (uint64_t)(int64_t)(((int32_t)((cw >> 12) & 0x1FFu) << 23) >> 23));
                     uint64_t val = 0ULL;
-                    if (copyin(addr, &val, 8u) != 0) goto dot_done;
+                    if (user_load(addr, &val, 8u) != 0) goto dot_done;
                     if (rt != 31u) xregs[rt] = val;
                     pc += 4u; idx++; steps++;
                     continue;
@@ -1938,7 +2010,7 @@ static __attribute__((noinline)) int emulate_dotprod_loop(char *st, uint64_t pc,
                     uint64_t base = (rn == 31u) ? *(const uint64_t *)(st + 0x100u) : xregs[rn];
                     uint64_t addr = base + (uint64_t)((cw >> 10) & 0xFFFu) * 4u;
                     uint32_t val = 0u;
-                    if (copyin(addr, &val, 4u) != 0) goto dot_done;
+                    if (user_load(addr, &val, 4u) != 0) goto dot_done;
                     if (rt != 31u) xregs[rt] = ((cw & 0xFFC00000u) == 0xB9800000u) ? (uint64_t)(int64_t)(int32_t)val : (uint64_t)val;
                     pc += 4u; idx++; steps++;
                     continue;
