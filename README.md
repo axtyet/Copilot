@@ -1,6 +1,6 @@
 # NexusGather
 
-开源应用备份：自动收录 GitHub 上标了 star 的应用仓库，按平台分目录，每天同步一次。
+开源应用备份：自动同步 axtyet 自己 Star 的开源应用仓库，按平台分目录，每天同步一次。
 资源/列表类 star 只收录链接、不备份；🟢 已备份，🟡 不再拉取。
 
 ## iOS
@@ -19,14 +19,6 @@
 | [Rone89/cilicili](https://github.com/Rone89/cilicili) | 本项目仅用于学习、研究和个人使用，不隶属于哔哩哔哩，也不包含任何账号凭据、签名证书或私有接口密钥。请遵守目标平台服务条款及当地法律法规。 | Swift | 361 | 🟢 |
 | [skinghaw/LX-FMusic](https://github.com/skinghaw/LX-FMusic) | 第三方音乐播放器，可导入 LX 音源脚本（仅发布安装包） | - | 11 | 🟢 |
 | [zhosix/LiquidGlassHelper](https://github.com/zhosix/LiquidGlassHelper) | 在非 iPhone Duo 的直板机上，用数据层方式打开微信、QQ、X、微博、淘宝、小红书、哔哩哔哩、大众点评、TikTok 的液态玻璃界面。不注入、不重签、不越狱，只改应用本地的 | Objective-C | 292 | 🟢 |
-
-## Android
-
-| 应用 | 用途 | 语言 | Stars | 状态 |
-|---|---|---|---|---|
-| [ccch1mneyyy/dsh-Go](https://github.com/ccch1mneyyy/dsh-Go) | 基于 DeepSeek Harness 的社区客户端，也支持接入其他编码 Agent，覆盖 Android · iOS · 鸿蒙 · Windows · macOS · Linux | Dart | 85874 | 🟢 |
-| [MetaCubeX/ClashMetaForAndroid](https://github.com/MetaCubeX/ClashMetaForAndroid) | ClashMeta 代理客户端 | Kotlin | 52677 | 🟡 |
-| [Moriafly/SaltPlayerSource](https://github.com/Moriafly/SaltPlayerSource) | 椒盐音乐：本地音乐播放器 | - | 7965 | 🟡 |
 
 ## macOS
 

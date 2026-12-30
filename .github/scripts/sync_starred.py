@@ -1,7 +1,7 @@
 """Backup starred GitHub apps into platform folders and sync daily.
 
 Run by .github/workflows/clone.yml from the repository root.
-Layout: <platform>/<owner>-<repo>/  (iOS, Android, macOS, Windows,
+Layout: <platform>/<owner>-<repo>/  (iOS, macOS, Windows,
 HarmonyOS, 跨平台, 其他). README is generated with each app's purpose
 and platform so the collection stays understandable over time.
 - New stars join automatically; unstarred mirrors are kept, no longer synced.
@@ -9,6 +9,8 @@ and platform so the collection stays understandable over time.
 - EXTRA: non-starred apps already in this repo, kept in sync.
 - NOTES: hand-written (platform, purpose) per repo; unknown new stars
   fall back to keyword detection on description/topics.
+- Android-platform apps are skipped entirely (owner does not use
+  Android); any existing Android/ directory is pruned on each run.
 - Oversized repos (>2.5GB API size, or a file >95MB) are skipped and
   marked in README instead of breaking the push.
 """
@@ -17,7 +19,11 @@ import json, os, re, shutil, subprocess, sys, tempfile, urllib.request
 USER = "axtyet"
 MAX_REPO_KB = 2_500_000
 MAX_FILE_BYTES = 95 * 1024 * 1024
-PLATFORMS = ["iOS", "Android", "macOS", "Windows", "HarmonyOS", "跨平台", "其他"]
+PLATFORMS = ["iOS", "macOS", "Windows", "HarmonyOS", "跨平台", "其他"]
+# Platforms never backed up: repos classified as one of these are skipped
+# (not synced, not listed in README), and a leftover top-level directory
+# for the platform is deleted on every run.
+SKIP_PLATFORMS = {"Android"}
 
 EXCLUDE = {
     "jaywcjlove/awesome-mac", "1c7/chinese-independent-developer",
@@ -55,8 +61,8 @@ NOTES = {
     "Predidit/Kazumi": ("跨平台", "基于自定义规则的番剧采集应用，支持弹幕与超分辨率"),
     "MoeKoeMusic/MoeKoeMusic": ("跨平台", "酷狗第三方音乐客户端"),
     "algerkong/AlgerMusicPlayer": ("跨平台", "第三方音乐播放器，含桌面歌词与远程控制"),
-    "Moriafly/SaltPlayerSource": ("Android", "椒盐音乐：本地音乐播放器"),
-    "MetaCubeX/ClashMetaForAndroid": ("Android", "ClashMeta 代理客户端"),
+    "Moriafly/SaltPlayerSource": ("Android", "椒盐音乐：本地音乐播放器"),  # Android: skipped
+    "MetaCubeX/ClashMetaForAndroid": ("Android", "ClashMeta 代理客户端"),  # Android: skipped
     "iosrxwy/MacAssistant": ("macOS", "原生 SwiftUI 工具箱：macOS 系统维护与 Apple 二进制处理"),
     "1c7/chinese-independent-developer": ("其他", "中国独立开发者项目列表"),
     "bebound/AltGallery": ("iOS", "精选 AltStore 软件源：开源 iOS 应用汇聚"),
@@ -85,10 +91,8 @@ NOTES = {
 LEGACY = {
     "AlgerMusicPlayer": "跨平台/algerkong-AlgerMusicPlayer",
     "AniCh": "跨平台/Sle2p-AniCh",
-    "ClashMeta": "Android/MetaCubeX-ClashMetaForAndroid",
     "Kazumi": "跨平台/Predidit-Kazumi",
     "MoeKoeMusic": "跨平台/iAJue-MoeKoeMusic",
-    "SaltPlayerSource": "Android/Moriafly-SaltPlayerSource",
 }
 
 PLATFORM_KEYWORDS = [
@@ -223,7 +227,7 @@ def esc(text):
 
 def write_readme(backed, excluded):
     lines = ["# NexusGather", "",
-             "开源应用备份：自动收录 GitHub 上标了 star 的应用仓库，按平台分目录，每天同步一次。",
+             "开源应用备份：自动同步 axtyet 自己 Star 的开源应用仓库，按平台分目录，每天同步一次。",
              "资源/列表类 star 只收录链接、不备份；🟢 已备份，🟡 不再拉取。", ""]
     for platform in PLATFORMS:
         rows = [(r, s) for r, s in backed if note_for(r)[0] == platform]
@@ -263,6 +267,9 @@ def main():
         if repo["owner"]["login"] == USER:
             continue
         seen.add(full)
+        if note_for(repo)[0] in SKIP_PLATFORMS:
+            print(full, "-> skipped (Android platform)")
+            continue
         if full in EXCLUDE:
             excluded.append(repo)
         else:
@@ -287,6 +294,9 @@ def main():
             backed.append((repo, f"同步失败（{e}）"))
             seen.add(full)
             continue
+        if note_for(repo)[0] in SKIP_PLATFORMS:
+            print(full, "-> skipped (Android platform, extra)")
+            continue
         try:
             status = sync(repo)
         except Exception as e:
@@ -303,6 +313,10 @@ def main():
     if os.path.isdir(dup):
         shutil.rmtree(dup)
         print("removed duplicate", dup)
+    for platform in SKIP_PLATFORMS:
+        if os.path.isdir(platform):
+            shutil.rmtree(platform)
+            print("removed skipped platform dir", platform)
     keep = {dest_for(r) for r, _ in backed}
     frozen = []
     for platform in PLATFORMS:
