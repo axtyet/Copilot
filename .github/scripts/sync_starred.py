@@ -227,7 +227,7 @@ def esc(text):
 
 def write_readme(backed, excluded):
     lines = ["# NexusGather", "",
-             "开源应用备份：自动同步 axtyet 自己 Star 的开源应用仓库，按平台分目录，每天同步一次。",
+             "开源应用备份：自动收录本账号 star 的应用仓库，按平台分目录，每天同步一次。",
              "资源/列表类 star 只收录链接、不备份；🟢 已备份，🟡 不再拉取。", ""]
     for platform in PLATFORMS:
         rows = [(r, s) for r, s in backed if note_for(r)[0] == platform]
