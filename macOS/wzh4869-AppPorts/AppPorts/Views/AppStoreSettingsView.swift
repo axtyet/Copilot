@@ -24,6 +24,7 @@ struct AppStoreSettingsView: View {
     @AppStorage(RemountNotificationService.enabledDefaultsKey) private var remountNotificationsEnabled = true
     @AppStorage(UpdateGuardianNotificationService.enabledDefaultsKey) private var updateGuardianNotificationsEnabled = true
     @AppStorage("allowAppStoreMigration") private var allowAppStoreMigration = false
+    @AppStorage(MenuBarCompanion.defaultsKey) private var showMenuBarCompanion = false
     @AppStorage("allowIOSAppMigration") private var allowIOSAppMigration = false
     @AppStorage("LogEnabled") private var isLoggingEnabled = true
     @AppStorage("MaxLogSizeBytes") private var maxLogSize = Int(AppLogger.defaultMaxLogSizeBytes)
@@ -270,6 +271,12 @@ struct AppStoreSettingsView: View {
                 .pickerStyle(.menu)
                 .frame(maxWidth: 180)
             }
+            Divider()
+            AppSettingsToggle(
+                title: "在菜单栏显示 AppPorts".localized,
+                detail: "查看磁盘空间和任务进度，解锁数据卷或安全拔盘。".localized,
+                isOn: $showMenuBarCompanion
+            )
         }
     }
 
@@ -437,6 +444,7 @@ struct AppStoreSettingsView: View {
 
     @ViewBuilder
     private var migrationSection: some View {
+        AssetExitSettingsSection()
         if AppMigrationService.isMASExternalInstallSupported {
             AppStoreExternalInstallSection(settings: appStoreInstall)
         } else {

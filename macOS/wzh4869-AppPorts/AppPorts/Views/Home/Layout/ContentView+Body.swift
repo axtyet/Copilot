@@ -6,6 +6,8 @@ extension ContentView {
     var body: some View {
         let updateContext = updateRecommendationContext
         mainContent
+        .background(PortableAssetObserver())
+        .modifier(ExternalTransferSheetHost(onMoved: applyExternalDriveSelection))
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 930, minHeight: 620)
         .onAppear {
@@ -13,6 +15,7 @@ extension ContentView {
             guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
             if isVisible {
                 consumePendingFinderMigration()
+                consumePendingCompanionRoute()
                 return
             }
             permissionReadiness.refresh()
@@ -84,6 +87,7 @@ extension ContentView {
                 prepareAppListSources(local: true, external: true)
             }
             consumePendingFinderMigration()
+            consumePendingCompanionRoute()
 
             // 「签名已被替换」提醒只需要签名备份目录和每个应用的签名状态，
             // 不依赖体积扫描，所以单独查一次：首次完整扫描可能要十几分钟，不能把提醒压在它后面。
@@ -140,6 +144,12 @@ extension ContentView {
                 .receive(on: RunLoop.main)
         ) { _ in
             consumePendingFinderMigration()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .appPortsCompanionRouteDidChange)
+                .receive(on: RunLoop.main)
+        ) { _ in
+            consumePendingCompanionRoute()
         }
         .onReceive(
             NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
@@ -412,6 +422,19 @@ extension ContentView {
 
     var updateRecommendationContext: UpdateRecommendationContext {
         UpdateRecommendationContext(enabled: guardianEnabled, ready: guardianSync.guardianReady, store: appStoreInstall)
+    }
+
+    private func consumePendingCompanionRoute() {
+        guard let route = PendingCompanionRouteStore.shared.consume() else { return }
+        switch route {
+        case .unlock(let drive, let records):
+            guard !operationState.isBusy, !diskEjection.suppressesVolumeAccess(at: drive.url) else { return }
+            applyExternalDriveSelection(drive.url)
+            mainTab = .overview
+            companionUnlock = records
+        case .tasks:
+            mainTab = .tasks
+        }
     }
     
 }

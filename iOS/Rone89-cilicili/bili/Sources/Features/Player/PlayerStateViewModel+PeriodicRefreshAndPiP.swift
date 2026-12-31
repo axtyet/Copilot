@@ -31,6 +31,7 @@ extension PlayerStateViewModel {
 
     func recoverPlaybackAfterTransientInactive() {
         guard !isTerminated, ActivePlaybackCoordinator.shared.isActive(self) else { return }
+        setAppInBackgroundForNowPlaying(false)
         if timeObserver == nil { startTimeObserver() }
         if engine.isVideoSurfaceSuspendedForBackgroundPlayback {
             engine.restoreVideoSurfaceAfterBackgroundPlayback()
@@ -107,10 +108,12 @@ extension PlayerStateViewModel {
             // Detach video presentation sinks immediately unless auto-inline PiP will
             // handle backgrounding, so AVPlayer keeps audio running without stalling.
             engine.setBackgroundPlaybackEnabled(true)
-            let allowsAutoInlineSystemPictureInPicture =
-                isPictureInPictureEnabled && allowsAutomaticPictureInPictureFromInline
-                && AVPictureInPictureController.isPictureInPictureSupported()
             if !allowsAutoInlineSystemPictureInPicture { engine.suspendVideoSurfaceForBackgroundPlayback() }
+            if wantsAutoplay, errorMessage == nil, !isUserSeeking, engine.hasMedia, !playbackSnapshot().isPlaying {
+                PlayerMetricsLog.logger.info("pauseForAppBackground resuming paused background player")
+                engine.play()
+                engine.setPlaybackRate(playbackRate.rawValue)
+            }
             let now = CACurrentMediaTime()
             if now - lastBackgroundPlaybackNowPlayingSyncAt > 0.2 {
                 lastBackgroundPlaybackNowPlayingSyncAt = now
@@ -953,7 +956,9 @@ extension PlayerStateViewModel {
             PlayerRemoteControlSession.shared.clearIfCurrent(self)
             return
         }
-        hasPublishedNowPlayingInCurrentBackgroundSession = true
+        if isAppInBackgroundForNowPlaying {
+            hasPublishedNowPlayingInCurrentBackgroundSession = true
+        }
         PlayerRemoteControlSession.shared.activate(for: self, forceNowPlayingTimeUpdate: forceNowPlayingTimeUpdate)
     }
     func handleEnginePlaybackState(_ state: PlayerEnginePlaybackState) {
@@ -1323,6 +1328,7 @@ extension PlayerStateViewModel {
         engine.setAutomaticPictureInPictureFromInlineAllowed(allowed)
         surfaceView?.setAutomaticPictureInPictureFromInlineAllowed(allowed)
         applyPictureInPicturePreferenceToNativePlaybackController()
+        syncRemotePlaybackControls(forceNowPlayingTimeUpdate: true)
     }
     func startPictureInPictureForMiniPlayer(
         maxWaitNanoseconds: UInt64 = 1_500_000_000, onFailure: @escaping @MainActor () -> Void) {
@@ -1463,6 +1469,7 @@ extension PlayerStateViewModel {
             if !wasCustomPictureInPictureActive { releasePictureInPictureControllerIfDisabled() }
         } else { configurePictureInPictureIfNeeded() }
         invalidatePictureInPicturePlaybackState()
+        syncRemotePlaybackControls(forceNowPlayingTimeUpdate: true)
     }
     func stopPictureInPictureIfNeeded() {
         cancelPictureInPictureStartRetryTask()
@@ -1640,6 +1647,9 @@ extension PlayerStateViewModel {
             if nextActive && timeObserver == nil && !isTerminated {
                 rescheduleTimeObserverIfNeeded(force: true)
             }
+            if !isTerminated {
+                syncRemotePlaybackControls(forceNowPlayingTimeUpdate: true)
+            }
         }
     }
     #if DEBUG
@@ -1670,7 +1680,9 @@ extension PlayerStateViewModel: AVPictureInPictureControllerDelegate {
                 return }
             PlayerMetricsLog.diagnostic("pipDelegate willStart id=\(self.metricsID)")
             self.didReceiveMiniPlayerPictureInPictureWillStart = true
+            let didChange = !self.isPictureInPictureActive
             self.isPictureInPictureActive = true
+            if didChange { self.syncRemotePlaybackControls(forceNowPlayingTimeUpdate: true) }
             self.cancelMiniPlayerPictureInPictureStartTracking()
         }
     }
@@ -1678,7 +1690,9 @@ extension PlayerStateViewModel: AVPictureInPictureControllerDelegate {
         _ pictureInPictureController: AVPictureInPictureController) {
         dispatchIfCurrentPiPController(pictureInPictureController) { player in
             player.didReceiveMiniPlayerPictureInPictureWillStart = true
+            let didChange = !player.isPictureInPictureActive
             player.isPictureInPictureActive = true
+            if didChange { player.syncRemotePlaybackControls(forceNowPlayingTimeUpdate: true) }
             player.cancelMiniPlayerPictureInPictureStartTracking()
             player.onPictureInPictureDidStart?()
         }
@@ -1713,7 +1727,9 @@ extension PlayerStateViewModel: AVPictureInPictureControllerDelegate {
             PlayerMetricsLog.diagnostic(
                 "pipDelegate failedToStart id=\(player.metricsID) domain=\(nsError.domain) code=\(nsError.code) desc=\(nsError.localizedDescription) issueCount=\(player.miniPlayerPictureInPictureIssueCount) tracking=\(player.isTrackingMiniPlayerPictureInPictureStart) layerReady=\(layerReady) hasWindow=\(player.surfaceView?.window != nil)"
             )
+            let didChange = player.isPictureInPictureActive
             player.isPictureInPictureActive = false
+            if didChange { player.syncRemotePlaybackControls(forceNowPlayingTimeUpdate: true) }
             if player.isTrackingMiniPlayerPictureInPictureStart && player.miniPlayerPictureInPictureIssueCount < 2 {
                 return }
             player.releasePictureInPictureControllerIfDisabled()

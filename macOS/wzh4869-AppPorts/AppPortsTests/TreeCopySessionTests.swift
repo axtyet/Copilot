@@ -841,7 +841,7 @@ final class TreeCopySessionTests: XCTestCase {
     }
 
     func testUnsupportedExtentFallbackCancelsDuringOneFileAndRetries() async throws {
-        for unsupported in [ENOTSUP, EINVAL] {
+        for unsupported in [ENOTSUP, EINVAL, ENOTTY] {
             let w = try workspace()
             defer { cleanup(w.root) }
             let file = w.source.appendingPathComponent("payload")

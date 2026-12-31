@@ -362,7 +362,7 @@ final class PlayerFormalPlaybackConfigurationTests: XCTestCase {
         XCTAssertTrue(BiliPlayerControlLayout.standard.showsPlaybackToggle)
         XCTAssertTrue(BiliPlayerControlLayout.standard.showsTimeLabel)
     }
-    @MainActor func testSystemNowPlayingPublicationRequiresBackgroundAndListenOrBackgroundPlaybackMode() {
+    @MainActor func testSystemNowPlayingPublicationPolicyForForegroundAndBackgroundHandoff() {
         XCTAssertTrue(PlayerSystemMediaPresentationPolicy.publishesNowPlayingInfo)
         XCTAssertFalse(
             PlayerSystemMediaPresentationPolicy.continuesPlaybackInBackground(
@@ -379,24 +379,12 @@ final class PlayerFormalPlaybackConfigurationTests: XCTestCase {
         XCTAssertEqual(PlayerSystemMediaPresentationPolicy.mediaType(for: .video), .video)
         XCTAssertEqual(PlayerSystemMediaPresentationPolicy.mediaType(for: .audioOnly), .audio)
 
-        // Foreground playback must never publish Now Playing / Dynamic Island, even in listen or background-playback mode.
+        // Without background playback or listen mode, neither foreground nor background publishes Now Playing.
         XCTAssertFalse(
             PlayerNowPlayingPublicationPolicy.shouldPublish(
                 isActive: true, wantsAutoplay: true, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
                 playbackContentMode: .video, isLiveStream: false, backgroundPlaybackEnabled: false,
                 isAppInBackground: false))
-        XCTAssertFalse(
-            PlayerNowPlayingPublicationPolicy.shouldPublish(
-                isActive: true, wantsAutoplay: true, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
-                playbackContentMode: .video, isLiveStream: false, backgroundPlaybackEnabled: true,
-                isAppInBackground: false))
-        XCTAssertFalse(
-            PlayerNowPlayingPublicationPolicy.shouldPublish(
-                isActive: true, wantsAutoplay: true, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
-                playbackContentMode: .audioOnly, isLiveStream: false, backgroundPlaybackEnabled: false,
-                isAppInBackground: false))
-
-        // Background playback without listen mode or background-playback toggle must not publish.
         XCTAssertFalse(
             PlayerNowPlayingPublicationPolicy.shouldPublish(
                 isActive: true, wantsAutoplay: true, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
@@ -408,7 +396,48 @@ final class PlayerFormalPlaybackConfigurationTests: XCTestCase {
                 playbackContentMode: .video, isLiveStream: true, backgroundPlaybackEnabled: false,
                 isAppInBackground: true))
 
-        // Background playback with background-playback enabled publishes only when active, healthy, and playing (or retained pause).
+        // Foreground playback with background playback (or listen mode) and auto-inline PiP OFF pre-publishes immediately.
+        XCTAssertTrue(
+            PlayerNowPlayingPublicationPolicy.shouldPublish(
+                isActive: true, wantsAutoplay: true, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
+                playbackContentMode: .video, isLiveStream: false, backgroundPlaybackEnabled: true,
+                isAppInBackground: false, allowsAutoInlinePictureInPicture: false, isPictureInPictureActive: false))
+        XCTAssertTrue(
+            PlayerNowPlayingPublicationPolicy.shouldPublish(
+                isActive: true, wantsAutoplay: true, isPlaying: false, isTerminated: false, hasPlaybackFailure: false,
+                playbackContentMode: .video, isLiveStream: false, backgroundPlaybackEnabled: true,
+                isAppInBackground: false, allowsAutoInlinePictureInPicture: false, isPictureInPictureActive: false))
+        XCTAssertTrue(
+            PlayerNowPlayingPublicationPolicy.shouldPublish(
+                isActive: true, wantsAutoplay: false, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
+                playbackContentMode: .video, isLiveStream: false, backgroundPlaybackEnabled: true,
+                isAppInBackground: false, allowsAutoInlinePictureInPicture: false, isPictureInPictureActive: false))
+        XCTAssertTrue(
+            PlayerNowPlayingPublicationPolicy.shouldPublish(
+                isActive: true, wantsAutoplay: true, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
+                playbackContentMode: .audioOnly, isLiveStream: false, backgroundPlaybackEnabled: false,
+                isAppInBackground: false, allowsAutoInlinePictureInPicture: false, isPictureInPictureActive: false))
+
+        // Foreground stays silent when paused (even with retainsPausedSessionInBackground), auto-PiP enabled, active PiP, inactive, terminated, or failed.
+        let foregroundSilentStates = [
+            (true, false, false, false, false, true, false, false),
+            (true, true, true, false, false, false, true, false),
+            (true, true, true, false, false, false, false, true),
+            (false, true, true, false, false, false, false, false),
+            (true, true, true, true, false, false, false, false),
+            (true, true, true, false, true, false, false, false),
+        ]
+        for state in foregroundSilentStates {
+            XCTAssertFalse(
+                PlayerNowPlayingPublicationPolicy.shouldPublish(
+                    isActive: state.0, wantsAutoplay: state.1, isPlaying: state.2, isTerminated: state.3,
+                    hasPlaybackFailure: state.4, playbackContentMode: .video, isLiveStream: false,
+                    backgroundPlaybackEnabled: true, isAppInBackground: false,
+                    retainsPausedSessionInBackground: state.5,
+                    allowsAutoInlinePictureInPicture: state.6, isPictureInPictureActive: state.7))
+        }
+
+        // Background playback with background-playback enabled publishes when active, healthy, and playing (or retained pause), including auto-inline PiP.
         let playbackStates = [
             (true, true, false, false, false, false, true),
             (true, false, true, false, false, false, true),
@@ -429,6 +458,11 @@ final class PlayerFormalPlaybackConfigurationTests: XCTestCase {
         XCTAssertTrue(
             PlayerNowPlayingPublicationPolicy.shouldPublish(
                 isActive: true, wantsAutoplay: true, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
+                playbackContentMode: .video, isLiveStream: false, backgroundPlaybackEnabled: true,
+                isAppInBackground: true, allowsAutoInlinePictureInPicture: true))
+        XCTAssertTrue(
+            PlayerNowPlayingPublicationPolicy.shouldPublish(
+                isActive: true, wantsAutoplay: true, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
                 playbackContentMode: .video, isLiveStream: true, backgroundPlaybackEnabled: true,
                 isAppInBackground: true))
     }
@@ -443,21 +477,35 @@ final class PlayerFormalPlaybackConfigurationTests: XCTestCase {
         store.setBackgroundPlaybackEnabled(false)
         XCTAssertFalse(LibraryStore(userDefaults: defaults).backgroundPlaybackEnabled)
     }
-    @MainActor func testAudioOnlyPlaybackPublishesNowPlayingOnlyWhenActiveInBackground() {
-        XCTAssertFalse(
+    @MainActor func testAudioOnlyPlaybackPrepublishesInForegroundAndPublishesInBackground() {
+        XCTAssertTrue(
             PlayerNowPlayingPublicationPolicy.shouldPublish(
                 isActive: true, wantsAutoplay: true, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
                 playbackContentMode: .audioOnly, isAppInBackground: false))
+        XCTAssertFalse(
+            PlayerNowPlayingPublicationPolicy.shouldPublish(
+                isActive: true, wantsAutoplay: false, isPlaying: false, isTerminated: false, hasPlaybackFailure: false,
+                playbackContentMode: .audioOnly, isAppInBackground: false,
+                retainsPausedSessionInBackground: true))
+        XCTAssertFalse(
+            PlayerNowPlayingPublicationPolicy.shouldPublish(
+                isActive: true, wantsAutoplay: true, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
+                playbackContentMode: .audioOnly, isAppInBackground: false, isPictureInPictureActive: true))
         XCTAssertTrue(
             PlayerNowPlayingPublicationPolicy.shouldPublish(
                 isActive: true, wantsAutoplay: true, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
                 playbackContentMode: .audioOnly, isAppInBackground: true))
+        XCTAssertTrue(
+            PlayerNowPlayingPublicationPolicy.shouldPublish(
+                isActive: true, wantsAutoplay: false, isPlaying: false, isTerminated: false, hasPlaybackFailure: false,
+                playbackContentMode: .audioOnly, isAppInBackground: true,
+                retainsPausedSessionInBackground: true))
         XCTAssertFalse(
             PlayerNowPlayingPublicationPolicy.shouldPublish(
                 isActive: false, wantsAutoplay: true, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
                 playbackContentMode: .audioOnly, isAppInBackground: true))
     }
-    @MainActor func testPlayerRemoteControlSessionPublishesOnlyInBackgroundAndUnregistersOnForeground() {
+    @MainActor func testPlayerRemoteControlSessionPrepublishesForDirectHandoffAndClearsOnPauseOrAutoPiP() {
         let coordinator = ActivePlaybackCoordinator.shared
         coordinator.stopActivePlayback()
         PlayerSystemMediaControls.clear()
@@ -486,25 +534,72 @@ final class PlayerFormalPlaybackConfigurationTests: XCTestCase {
         XCTAssertFalse(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
         XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
 
-        // Enabling background playback while in background publishes Now Playing & registers remote controls.
+        // Enabling background playback (with auto-inline PiP OFF) while in background publishes .audio Now Playing & remote controls.
+        standardPlayer.setPictureInPictureEnabled(false)
         standardPlayer.setBackgroundPlaybackEnabled(true)
         XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
         XCTAssertTrue(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
-        XCTAssertNotNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+        XCTAssertEqual(
+            MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyMediaType] as? UInt,
+            MPNowPlayingInfoMediaType.audio.rawValue)
 
         // Pausing while in background retains paused Now Playing session so Lock Screen / Dynamic Island resume works.
         standardPlayer.pause()
         XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
         XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .paused)
 
-        // Returning to foreground clears Now Playing and unregisters all remote commands cleanly.
+        // Returning to foreground while still paused immediately clears Now Playing and unregisters remote commands.
         standardPlayer.setAppInBackgroundForNowPlaying(false)
         XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
         XCTAssertFalse(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
         XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
         XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .stopped)
 
-        // Listen mode (audioOnly) stays silent in foreground and publishes upon entering background.
+        // Playing in foreground with background playback ON and auto-inline PiP OFF immediately pre-publishes .audio Now Playing.
+        standardPlayer.setPlaybackIntent(true)
+        standardEngine.onPlaybackStateChange?(.playing)
+        XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertTrue(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .playing)
+        XCTAssertEqual(
+            MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyMediaType] as? UInt,
+            MPNowPlayingInfoMediaType.audio.rawValue)
+
+        // Returning from background while still playing (non-PiP) maintains the active session.
+        standardPlayer.setAppInBackgroundForNowPlaying(true)
+        XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        standardPlayer.setAppInBackgroundForNowPlaying(false)
+        XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertTrue(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .playing)
+
+        // Pausing in foreground immediately clears Now Playing and unregisters remote commands without retaining a stale session.
+        standardPlayer.pause()
+        XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertFalse(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+        XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .stopped)
+
+        // When auto-inline PiP is supported and enabled, foreground stays silent and background publishes on demand.
+        if AVPictureInPictureController.isPictureInPictureSupported() {
+            standardPlayer.setPlaybackIntent(true)
+            standardEngine.onPlaybackStateChange?(.playing)
+            XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+
+            standardPlayer.setAutomaticPictureInPictureFromInlineAllowed(true)
+            standardPlayer.setPictureInPictureEnabled(true)
+            XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+            XCTAssertFalse(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+            XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+
+            standardPlayer.setAppInBackgroundForNowPlaying(true)
+            XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+            XCTAssertTrue(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+            standardPlayer.setAppInBackgroundForNowPlaying(false)
+            XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        }
+
+        // Listen mode (audioOnly) pre-publishes .audio Now Playing in foreground and stays active in background.
         let listenEngine = PlayerLifecycleEngineSpy(isPlaying: true)
         let listenPlayer = PlayerStateViewModel(
             videoURL: nil, audioURL: URL(string: "https://example.com/audio.m4a"), title: "听视频内容",
@@ -514,8 +609,13 @@ final class PlayerFormalPlaybackConfigurationTests: XCTestCase {
         coordinator.activate(listenPlayer)
         listenPlayer.setPlaybackIntent(true)
         listenEngine.onPlaybackStateChange?(.playing)
-        XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
-        XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+        XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertTrue(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+        XCTAssertEqual(
+            MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyTitle] as? String, "听视频内容")
+        XCTAssertEqual(
+            MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyMediaType] as? UInt,
+            MPNowPlayingInfoMediaType.audio.rawValue)
 
         listenPlayer.setAppInBackgroundForNowPlaying(true)
         XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
@@ -524,9 +624,368 @@ final class PlayerFormalPlaybackConfigurationTests: XCTestCase {
             MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyTitle] as? String, "听视频内容")
 
         listenPlayer.restoreVideoSurfaceForAppForegroundIfNeeded()
+        XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        listenPlayer.pause()
         XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
         XCTAssertFalse(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
         XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+    }
+    @MainActor func testSystemMediaTypeReportsAudioInBackgroundOrDirectHandoff() {
+        XCTAssertEqual(
+            PlayerSystemMediaPresentationPolicy.mediaType(for: .video, isInBackgroundWithoutPiP: true), .audio)
+        XCTAssertEqual(
+            PlayerSystemMediaPresentationPolicy.mediaType(for: .video, isInBackgroundWithoutPiP: false), .video)
+        XCTAssertEqual(
+            PlayerSystemMediaPresentationPolicy.mediaType(
+                for: .video, isInBackgroundWithoutPiP: false, usesBackgroundAudioDirectHandoff: true), .audio)
+        XCTAssertEqual(
+            PlayerSystemMediaPresentationPolicy.mediaType(
+                for: .video, isInBackgroundWithoutPiP: false, usesBackgroundAudioDirectHandoff: false), .video)
+        XCTAssertEqual(
+            PlayerSystemMediaPresentationPolicy.mediaType(for: .audioOnly, isInBackgroundWithoutPiP: false), .audio)
+        XCTAssertEqual(
+            PlayerSystemMediaPresentationPolicy.mediaType(for: .audioOnly, isInBackgroundWithoutPiP: true), .audio)
+    }
+    @MainActor func testPrepareForAppResignActiveRefreshesAudioNowPlayingAndHandlesAutoPiP() {
+        let coordinator = ActivePlaybackCoordinator.shared
+        coordinator.stopActivePlayback()
+        PlayerSystemMediaControls.clear()
+        defer {
+            coordinator.stopActivePlayback()
+            PlayerSystemMediaControls.clear()
+        }
+
+        let engine = PlayerLifecycleEngineSpy(isPlaying: true)
+        let player = PlayerStateViewModel(
+            videoURL: URL(string: "https://example.com/video.mp4"), audioURL: nil, title: "后台视频",
+            authorName: "UP主C", referer: "https://www.bilibili.com", durationHint: 120,
+            playbackContentMode: .video, engine: engine)
+        defer { player.stop() }
+        coordinator.activate(player)
+        player.setAppInBackgroundForNowPlaying(false)
+        player.setPictureInPictureEnabled(false)
+        player.setBackgroundPlaybackEnabled(true)
+        player.currentTime = 12
+        player.setPlaybackIntent(true)
+        engine.onPlaybackStateChange?(.playing)
+        XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertTrue(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .playing)
+        XCTAssertEqual(
+            MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyMediaType] as? UInt,
+            MPNowPlayingInfoMediaType.audio.rawValue)
+        XCTAssertEqual(
+            MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyTitle] as? String, "后台视频")
+
+        // Resign-active refreshes elapsed playback time when transitioning to background and when already in background.
+        player.currentTime = 42
+        player.prepareForAppResignActiveNowPlaying()
+        XCTAssertTrue(player.isAppInBackgroundForNowPlaying)
+        XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertEqual(
+            MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double,
+            42)
+
+        player.currentTime = 55
+        player.prepareForAppResignActiveNowPlaying()
+        XCTAssertEqual(
+            MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double,
+            55)
+
+        // Transient return while still playing (non-PiP) maintains the active session; pausing clears it.
+        player.recoverPlaybackAfterTransientInactive()
+        XCTAssertFalse(player.isAppInBackgroundForNowPlaying)
+        XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        player.pause()
+        XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertFalse(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+        XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .stopped)
+
+        // With auto-inline PiP enabled (when supported), foreground stays silent until resign-active and clears on transient return.
+        if AVPictureInPictureController.isPictureInPictureSupported() {
+            player.setAutomaticPictureInPictureFromInlineAllowed(true)
+            player.setPictureInPictureEnabled(true)
+            player.setPlaybackIntent(true)
+            engine.onPlaybackStateChange?(.playing)
+            XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+            XCTAssertFalse(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+            XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+
+            player.prepareForAppResignActiveNowPlaying()
+            XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+            XCTAssertTrue(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+            XCTAssertEqual(
+                MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyMediaType] as? UInt,
+                MPNowPlayingInfoMediaType.audio.rawValue)
+
+            player.recoverPlaybackAfterTransientInactive()
+            XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+            XCTAssertFalse(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+            XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+            XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .stopped)
+        }
+    }
+    func testAppIdentitySignaturePolicyMatchesAndDetectsExplicitResignMismatch() {
+        XCTAssertTrue(
+            PlayerAppIdentitySignaturePolicy.isBundleIdentifierMatchingProvisioningAppIdentifier(
+                bundleIdentifier: "nsk-1695.v-team.cn",
+                provisioningApplicationIdentifier: "G933USCY46.nsk-1695.v-team.cn"))
+        XCTAssertTrue(
+            PlayerAppIdentitySignaturePolicy.isBundleIdentifierMatchingProvisioningAppIdentifier(
+                bundleIdentifier: "com.rayc.cilicili",
+                provisioningApplicationIdentifier: "G933USCY46.*"))
+        XCTAssertTrue(
+            PlayerAppIdentitySignaturePolicy.isBundleIdentifierMatchingProvisioningAppIdentifier(
+                bundleIdentifier: "com.rayc.cilicili",
+                provisioningApplicationIdentifier: "G933USCY46.com.rayc.*"))
+        XCTAssertFalse(
+            PlayerAppIdentitySignaturePolicy.isBundleIdentifierMatchingProvisioningAppIdentifier(
+                bundleIdentifier: "com.other.app",
+                provisioningApplicationIdentifier: "G933USCY46.com.rayc.*"))
+        XCTAssertTrue(
+            PlayerAppIdentitySignaturePolicy.isBundleIdentifierMatchingProvisioningAppIdentifier(
+                bundleIdentifier: "com.rayc.cilicili",
+                provisioningApplicationIdentifier: nil))
+        XCTAssertFalse(
+            PlayerAppIdentitySignaturePolicy.isBundleIdentifierMatchingProvisioningAppIdentifier(
+                bundleIdentifier: "nsk-1695.v-team.cn",
+                provisioningApplicationIdentifier: "G933USCY46.app.bamboo2779.brussels691"))
+
+        let plistXML = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+                <key>Entitlements</key>
+                <dict>
+                    <key>application-identifier</key>
+                    <string>G933USCY46.app.bamboo2779.brussels691</string>
+                </dict>
+            </dict>
+            </plist>
+            """
+        let prefix = Data([0x30, 0x82, 0x01, 0x20, 0x06, 0x09, 0x00, 0xFF])
+        let suffix = Data([0xA0, 0x82, 0x00, 0x40, 0xDE, 0xAD, 0xBE, 0xEF])
+        let cmsMockData = prefix + Data(plistXML.utf8) + suffix
+        XCTAssertEqual(
+            PlayerAppIdentitySignaturePolicy.parseProvisioningApplicationIdentifier(from: cmsMockData),
+            "G933USCY46.app.bamboo2779.brussels691")
+
+        XCTAssertNil(PlayerAppIdentitySignaturePolicy.parseProvisioningApplicationIdentifier(from: Data()))
+        XCTAssertNil(
+            PlayerAppIdentitySignaturePolicy.parseProvisioningApplicationIdentifier(
+                from: Data("not a provisioning profile".utf8)))
+        let emptyAppIDPlist = Data(
+            "<plist version=\"1.0\"><dict><key>Entitlements</key><dict><key>application-identifier</key><string>   </string></dict></dict></plist>"
+                .utf8)
+        XCTAssertNil(
+            PlayerAppIdentitySignaturePolicy.parseProvisioningApplicationIdentifier(from: emptyAppIDPlist))
+        let missingEntitlementsPlist = Data(
+            "<plist version=\"1.0\"><dict><key>TeamName</key><string>Example</string></dict></plist>".utf8)
+        XCTAssertNil(
+            PlayerAppIdentitySignaturePolicy.parseProvisioningApplicationIdentifier(from: missingEntitlementsPlist))
+    }
+    @MainActor func testMismatchedResignSignatureDefersNowPlayingUntilBackgroundAndClearsOnForeground() {
+        XCTAssertFalse(
+            PlayerNowPlayingPublicationPolicy.shouldPublish(
+                isActive: true, wantsAutoplay: true, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
+                playbackContentMode: .video, isLiveStream: false, backgroundPlaybackEnabled: true,
+                isAppInBackground: false, allowsAutoInlinePictureInPicture: false, isPictureInPictureActive: false,
+                allowsForegroundPrepublication: false))
+        XCTAssertTrue(
+            PlayerNowPlayingPublicationPolicy.shouldPublish(
+                isActive: true, wantsAutoplay: true, isPlaying: true, isTerminated: false, hasPlaybackFailure: false,
+                playbackContentMode: .video, isLiveStream: false, backgroundPlaybackEnabled: true,
+                isAppInBackground: true, allowsAutoInlinePictureInPicture: false, isPictureInPictureActive: false,
+                allowsForegroundPrepublication: false))
+
+        let coordinator = ActivePlaybackCoordinator.shared
+        coordinator.stopActivePlayback()
+        PlayerSystemMediaControls.clear()
+        defer {
+            coordinator.stopActivePlayback()
+            PlayerSystemMediaControls.clear()
+        }
+
+        let engine = PlayerLifecycleEngineSpy(isPlaying: true)
+        let player = PlayerStateViewModel(
+            videoURL: URL(string: "https://example.com/video.mp4"), audioURL: nil, title: "重签视频",
+            authorName: "UP主D", referer: "https://www.bilibili.com", durationHint: 120,
+            playbackContentMode: .video, engine: engine)
+        defer { player.stop() }
+        player.allowsForegroundNowPlayingPrepublication = false
+        coordinator.activate(player)
+        player.setAppInBackgroundForNowPlaying(false)
+        player.setPictureInPictureEnabled(false)
+        player.setBackgroundPlaybackEnabled(true)
+        player.setPlaybackIntent(true)
+        engine.onPlaybackStateChange?(.playing)
+
+        // Foreground must stay completely silent under mismatched explicit resign signature.
+        XCTAssertFalse(player.usesBackgroundAudioDirectHandoffForNowPlaying)
+        XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertFalse(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+        XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+
+        // Resigning active immediately publishes .audio Now Playing and registers remote commands.
+        player.prepareForAppResignActiveNowPlaying()
+        XCTAssertTrue(player.isAppInBackgroundForNowPlaying)
+        XCTAssertTrue(player.usesBackgroundAudioDirectHandoffForNowPlaying)
+        XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertTrue(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .playing)
+        XCTAssertEqual(
+            MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyMediaType] as? UInt,
+            MPNowPlayingInfoMediaType.audio.rawValue)
+
+        // Returning to foreground via recoverPlaybackAfterTransientInactive immediately clears Now Playing & commands.
+        player.recoverPlaybackAfterTransientInactive()
+        XCTAssertFalse(player.isAppInBackgroundForNowPlaying)
+        XCTAssertFalse(player.usesBackgroundAudioDirectHandoffForNowPlaying)
+        XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertFalse(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+        XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .stopped)
+
+        // Direct background/foreground toggle follows the same defer-and-clear contract.
+        player.setAppInBackgroundForNowPlaying(true)
+        XCTAssertTrue(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertTrue(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+        XCTAssertEqual(
+            MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyMediaType] as? UInt,
+            MPNowPlayingInfoMediaType.audio.rawValue)
+
+        player.setAppInBackgroundForNowPlaying(false)
+        XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertFalse(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+        XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().playbackState, .stopped)
+    }
+    @MainActor func testPrepareForAppResignActiveStaysSilentWhenDisabledPausedOrFullscreen() {
+        let coordinator = ActivePlaybackCoordinator.shared
+        coordinator.stopActivePlayback()
+        PlayerSystemMediaControls.clear()
+        defer {
+            coordinator.stopActivePlayback()
+            PlayerSystemMediaControls.clear()
+        }
+
+        // Disabled background playback stays silent.
+        let disabledEngine = PlayerLifecycleEngineSpy(isPlaying: true)
+        let disabledPlayer = PlayerStateViewModel(
+            videoURL: URL(string: "https://example.com/video.mp4"), audioURL: nil, title: "未开后台",
+            referer: "https://www.bilibili.com", playbackContentMode: .video, engine: disabledEngine)
+        defer { disabledPlayer.stop() }
+        coordinator.activate(disabledPlayer)
+        disabledPlayer.setAppInBackgroundForNowPlaying(false)
+        disabledPlayer.setBackgroundPlaybackEnabled(false)
+        disabledPlayer.setPlaybackIntent(true)
+        disabledEngine.onPlaybackStateChange?(.playing)
+        disabledPlayer.prepareForAppResignActiveNowPlaying()
+        XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertFalse(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+        XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+
+        // Paused playback stays silent even when background playback is enabled.
+        let pausedEngine = PlayerLifecycleEngineSpy(isPlaying: false)
+        let pausedPlayer = PlayerStateViewModel(
+            videoURL: URL(string: "https://example.com/video.mp4"), audioURL: nil, title: "暂停中",
+            referer: "https://www.bilibili.com", playbackContentMode: .video, engine: pausedEngine)
+        defer { pausedPlayer.stop() }
+        coordinator.activate(pausedPlayer)
+        pausedPlayer.setAppInBackgroundForNowPlaying(false)
+        pausedPlayer.setBackgroundPlaybackEnabled(true)
+        pausedPlayer.setPlaybackIntent(false)
+        pausedEngine.onPlaybackStateChange?(.paused)
+        pausedPlayer.prepareForAppResignActiveNowPlaying()
+        XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertFalse(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+        XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+
+        // Native fullscreen presentation skips prepareForAppResignActiveNowPlaying (does not enter background or publish).
+        let fullscreenEngine = PlayerLifecycleEngineSpy(isPlaying: true)
+        let fullscreenPlayer = PlayerStateViewModel(
+            videoURL: URL(string: "https://example.com/video.mp4"), audioURL: nil, title: "全屏中",
+            referer: "https://www.bilibili.com", playbackContentMode: .video, engine: fullscreenEngine)
+        defer { fullscreenPlayer.stop() }
+        coordinator.activate(fullscreenPlayer)
+        fullscreenPlayer.setAppInBackgroundForNowPlaying(false)
+        fullscreenPlayer.setBackgroundPlaybackEnabled(true)
+        fullscreenPlayer.setPlaybackIntent(true)
+        fullscreenEngine.onPlaybackStateChange?(.playing)
+        fullscreenPlayer.isNativeFullScreenPresented = true
+        PlayerSystemMediaControls.clear()
+        fullscreenPlayer.prepareForAppResignActiveNowPlaying()
+        XCTAssertFalse(fullscreenPlayer.isAppInBackgroundForNowPlaying)
+        XCTAssertFalse(PlayerSystemMediaControls.hasActiveNowPlayingSession)
+        XCTAssertFalse(PlayerSystemMediaControls.hasRegisteredRemoteCommands)
+        XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+    }
+    @MainActor func testBackgroundEnabledVideoRespondsToAudioSessionInterruptionAndReset() async {
+        let coordinator = ActivePlaybackCoordinator.shared
+        coordinator.stopActivePlayback()
+        PlayerSystemMediaControls.clear()
+        defer {
+            coordinator.stopActivePlayback()
+            PlayerSystemMediaControls.clear()
+        }
+
+        // Video without background playback ignores AVAudioSession interruptions.
+        let disabledEngine = PlayerLifecycleEngineSpy(isPlaying: true)
+        let disabledPlayer = PlayerStateViewModel(
+            videoURL: URL(string: "https://example.com/video.mp4"), audioURL: nil, title: "普通前台视频",
+            referer: "https://www.bilibili.com", playbackContentMode: .video, engine: disabledEngine)
+        defer { disabledPlayer.stop() }
+        coordinator.activate(disabledPlayer)
+        disabledPlayer.setBackgroundPlaybackEnabled(false)
+        disabledPlayer.setPlaybackIntent(true)
+        disabledEngine.onPlaybackStateChange?(.playing)
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(),
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        await Task.yield()
+        XCTAssertEqual(disabledEngine.pauseCallCount, 0)
+
+        // Active video with background playback pauses on interruption began and resumes on shouldResume ended.
+        let bgEngine = PlayerLifecycleEngineSpy(isPlaying: false)
+        let bgPlayer = PlayerStateViewModel(
+            videoURL: URL(string: "https://example.com/video.mp4"), audioURL: nil, title: "后台视频中断恢复",
+            referer: "https://www.bilibili.com", playbackContentMode: .video, engine: bgEngine)
+        let bgSurface = VideoSurfaceContainerView()
+        bgPlayer.attachSurface(bgSurface, prefersNativePlaybackControls: false)
+        defer { bgPlayer.stop() }
+        bgPlayer.setBackgroundPlaybackEnabled(true)
+        bgPlayer.play()
+        XCTAssertTrue(bgPlayer.wantsAutoplay)
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(),
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        await Task.yield()
+        XCTAssertGreaterThanOrEqual(bgEngine.pauseCallCount, 1)
+        XCTAssertFalse(bgPlayer.wantsAutoplay)
+
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(),
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
+            ])
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        await Task.yield()
+        XCTAssertTrue(bgPlayer.wantsAutoplay)
+        XCTAssertGreaterThanOrEqual(bgEngine.playCallCount, 1)
+
+        // mediaServicesWereResetNotification also re-prepares active background-enabled video playback.
+        let preparesBeforeReset = bgEngine.prepareCallCount
+        NotificationCenter.default.post(
+            name: AVAudioSession.mediaServicesWereResetNotification, object: AVAudioSession.sharedInstance())
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        await Task.yield()
+        XCTAssertEqual(bgEngine.prepareCallCount, preparesBeforeReset + 1)
+        XCTAssertTrue(bgPlayer.wantsAutoplay)
     }
     @MainActor func testNowPlayingMetadataUsesVideoAuthorWhenAvailable() {
         let player = PlayerStateViewModel(

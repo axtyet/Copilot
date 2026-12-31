@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import Foundation
 import MediaPlayer
+import OSLog
 import UIKit
 
 struct PlaybackTransitionSnapshot {
@@ -90,6 +91,8 @@ private struct PlayerNowPlayingMetadataFingerprint: Equatable {
     let playbackState: MPNowPlayingPlaybackState
     let isLiveStream: Bool
     let playbackContentMode: PlayerPlaybackContentMode
+    let isInBackgroundWithoutPiP: Bool
+    let usesBackgroundAudioDirectHandoff: Bool
 }
 
 enum PlayerSystemMediaPresentationPolicy {
@@ -97,9 +100,73 @@ enum PlayerSystemMediaPresentationPolicy {
     static func continuesPlaybackInBackground(
         playbackContentMode: PlayerPlaybackContentMode, isLiveStream: Bool, backgroundPlaybackEnabled: Bool
     ) -> Bool { playbackContentMode == .audioOnly || backgroundPlaybackEnabled }
-    static func mediaType(for contentMode: PlayerPlaybackContentMode) -> MPNowPlayingInfoMediaType {
-        contentMode == .audioOnly ? .audio : .video
+    static func mediaType(
+        for contentMode: PlayerPlaybackContentMode, isInBackgroundWithoutPiP: Bool = false,
+        usesBackgroundAudioDirectHandoff: Bool = false
+    ) -> MPNowPlayingInfoMediaType {
+        (contentMode == .audioOnly || isInBackgroundWithoutPiP || usesBackgroundAudioDirectHandoff) ? .audio : .video
     }
+}
+
+nonisolated enum PlayerAppIdentitySignaturePolicy: Sendable {
+    static func parseProvisioningApplicationIdentifier(from data: Data) -> String? {
+        guard let startRange = data.range(of: Data("<plist".utf8)),
+            let endRange = data.range(of: Data("</plist>".utf8), in: startRange.lowerBound..<data.endIndex)
+        else {
+            return nil
+        }
+        let plistData = Data(data[startRange.lowerBound..<endRange.upperBound])
+        guard
+            let plist = try? PropertyListSerialization.propertyList(
+                from: plistData, options: [], format: nil
+            ) as? [String: Any],
+            let entitlements = plist["Entitlements"] as? [String: Any],
+            let appID = entitlements["application-identifier"] as? String
+        else {
+            return nil
+        }
+        let trimmed = appID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func isBundleIdentifierMatchingProvisioningAppIdentifier(
+        bundleIdentifier: String?,
+        provisioningApplicationIdentifier: String?
+    ) -> Bool {
+        let bundleID = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let provisioningAppID = provisioningApplicationIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !bundleID.isEmpty, !provisioningAppID.isEmpty else { return true }
+        guard let dotIndex = provisioningAppID.firstIndex(of: ".") else { return true }
+        let profileAppID = String(provisioningAppID[provisioningAppID.index(after: dotIndex)...])
+        guard !profileAppID.isEmpty else { return true }
+        if profileAppID == "*" { return true }
+        if profileAppID.hasSuffix(".*") {
+            return bundleID.hasPrefix(String(profileAppID.dropLast(1)))
+        }
+        return bundleID == profileAppID
+    }
+
+    static let allowsForegroundNowPlayingPrepublication: Bool = {
+        let bundleID = Bundle.main.bundleIdentifier
+        let provisioningAppID: String? = {
+            guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+                let data = try? Data(contentsOf: url)
+            else {
+                return nil
+            }
+            return parseProvisioningApplicationIdentifier(from: data)
+        }()
+        let matches = isBundleIdentifierMatchingProvisioningAppIdentifier(
+            bundleIdentifier: bundleID,
+            provisioningApplicationIdentifier: provisioningAppID
+        )
+        if !matches {
+            PlayerMetricsLog.logger.info(
+                "nowPlaying foreground prepublication disabled due to provisioning mismatch bundleID=\(bundleID ?? "nil", privacy: .public) provisioningAppID=\(provisioningAppID ?? "nil", privacy: .public)"
+            )
+        }
+        return matches
+    }()
 }
 
 enum PlayerNowPlayingPublicationPolicy {
@@ -107,18 +174,26 @@ enum PlayerNowPlayingPublicationPolicy {
         isActive: Bool, wantsAutoplay: Bool, isPlaying: Bool, isTerminated: Bool, hasPlaybackFailure: Bool,
         playbackContentMode: PlayerPlaybackContentMode = .video, isLiveStream: Bool = false,
         backgroundPlaybackEnabled: Bool = false, isAppInBackground: Bool = false,
-        retainsPausedSessionInBackground: Bool = false
+        retainsPausedSessionInBackground: Bool = false,
+        allowsAutoInlinePictureInPicture: Bool = false,
+        isPictureInPictureActive: Bool = false,
+        allowsForegroundPrepublication: Bool = PlayerAppIdentitySignaturePolicy.allowsForegroundNowPlayingPrepublication
     ) -> Bool {
         guard PlayerSystemMediaPresentationPolicy.publishesNowPlayingInfo else { return false }
-        guard isAppInBackground else { return false }
         guard PlayerSystemMediaPresentationPolicy.continuesPlaybackInBackground(
             playbackContentMode: playbackContentMode, isLiveStream: isLiveStream,
             backgroundPlaybackEnabled: backgroundPlaybackEnabled
         ) else {
             return false
         }
-        return !isTerminated && !hasPlaybackFailure && isActive
-            && (wantsAutoplay || isPlaying || retainsPausedSessionInBackground)
+        guard !isTerminated && !hasPlaybackFailure && isActive else { return false }
+        if isAppInBackground {
+            return wantsAutoplay || isPlaying || retainsPausedSessionInBackground
+        }
+        guard allowsForegroundPrepublication && !allowsAutoInlinePictureInPicture && !isPictureInPictureActive else {
+            return false
+        }
+        return wantsAutoplay || isPlaying
     }
 }
 
@@ -129,6 +204,9 @@ enum PlayerNowPlayingPublicationPolicy {
     private var currentArtworkURL: URL?
     private var currentArtwork: MPMediaItemArtwork?
     private var artworkTask: Task<Void, Never>?
+    private var prewarmedArtworkURL: URL?
+    private var prewarmedArtwork: MPMediaItemArtwork?
+    private var prewarmArtworkTask: Task<Void, Never>?
     private var lastMetadataFingerprint: PlayerNowPlayingMetadataFingerprint?
     private var isReceivingRemoteControlEvents = false
     private var lastNextTrackEnabled, lastPreviousTrackEnabled: Bool?
@@ -180,16 +258,40 @@ enum PlayerNowPlayingPublicationPolicy {
             isReceivingRemoteControlEvents = false
         }
     }
+    func prewarmArtworkIfNeeded(for artworkURL: URL?) {
+        guard let artworkURL else {
+            prewarmArtworkTask?.cancel()
+            prewarmArtworkTask = nil
+            prewarmedArtworkURL = nil
+            prewarmedArtwork = nil
+            return
+        }
+        if prewarmedArtworkURL == artworkURL, prewarmedArtwork != nil || prewarmArtworkTask != nil { return }
+        prewarmArtworkTask?.cancel()
+        prewarmedArtworkURL = artworkURL
+        prewarmedArtwork = nil
+        prewarmArtworkTask = Task { @MainActor [weak self] in
+            let image = await RemoteImageCache.shared.load(url: artworkURL, scale: 1, targetPixelSize: 720)
+            guard let self, !Task.isCancelled, self.prewarmedArtworkURL == artworkURL else { return }
+            self.prewarmArtworkTask = nil
+            guard let image else { return }
+            self.prewarmedArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        }
+    }
     private func publishNowPlayingMetadata(for player: PlayerStateViewModel, force: Bool = false) {
         let playerID = ObjectIdentifier(player)
         guard currentPlayerID == playerID else { return }
         let duration = player.displayDuration.flatMap { $0 > 0 ? $0 : nil }
         let playbackState = player.nowPlayingPlaybackState
+        let isInBackgroundWithoutPiP = player.isAppInBackgroundForNowPlaying && !player.isPictureInPictureActive
+        let usesBackgroundAudioDirectHandoff = player.usesBackgroundAudioDirectHandoffForNowPlaying
         let fingerprint = PlayerNowPlayingMetadataFingerprint(
             playerID: playerID, title: player.title, artist: player.nowPlayingArtist, artworkURL: player.artworkURL,
             durationSeconds: duration.map { Int($0.rounded()) },
             playbackRatePercent: Int((player.playbackRate.rawValue * 100).rounded()), playbackState: playbackState,
-            isLiveStream: player.isNowPlayingLiveStream, playbackContentMode: player.playbackContentMode)
+            isLiveStream: player.isNowPlayingLiveStream, playbackContentMode: player.playbackContentMode,
+            isInBackgroundWithoutPiP: isInBackgroundWithoutPiP,
+            usesBackgroundAudioDirectHandoff: usesBackgroundAudioDirectHandoff)
         let commandCenter = MPRemoteCommandCenter.shared()
         let nextEnabled = player.canRequestNextTrack
         if lastNextTrackEnabled != nextEnabled {
@@ -209,7 +311,8 @@ enum PlayerNowPlayingPublicationPolicy {
             MPMediaItemPropertyArtist: player.nowPlayingArtist, MPNowPlayingInfoPropertyPlaybackRate: effectiveRate,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: max(player.playbackRate.rawValue, 0),
             MPNowPlayingInfoPropertyMediaType: PlayerSystemMediaPresentationPolicy.mediaType(
-                for: player.playbackContentMode).rawValue, ]
+                for: player.playbackContentMode, isInBackgroundWithoutPiP: isInBackgroundWithoutPiP,
+                usesBackgroundAudioDirectHandoff: usesBackgroundAudioDirectHandoff).rawValue, ]
         if player.isNowPlayingLiveStream {
             info[MPNowPlayingInfoPropertyIsLiveStream] = true
         } else if let duration {
@@ -230,14 +333,24 @@ enum PlayerNowPlayingPublicationPolicy {
             return }
         guard currentArtworkURL != artworkURL else { return }
         currentArtworkURL = artworkURL
-        currentArtwork = nil
         artworkTask?.cancel()
+        if prewarmedArtworkURL == artworkURL, let prewarmedArtwork {
+            currentArtwork = prewarmedArtwork
+            artworkTask = nil
+            return
+        }
+        currentArtwork = nil
         let playerID = ObjectIdentifier(player)
         artworkTask = Task { @MainActor [weak self, weak player] in
             let image = await RemoteImageCache.shared.load(url: artworkURL, scale: 1, targetPixelSize: 720)
-            guard let self, let player, !Task.isCancelled, self.currentPlayerID == playerID,
-                self.currentArtworkURL == artworkURL, let image else { return }
-            self.currentArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            guard let self, !Task.isCancelled, let image else { return }
+            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            if self.prewarmedArtworkURL == nil || self.prewarmedArtworkURL == artworkURL {
+                self.prewarmedArtworkURL = artworkURL
+                self.prewarmedArtwork = artwork
+            }
+            guard let player, self.currentPlayerID == playerID, self.currentArtworkURL == artworkURL else { return }
+            self.currentArtwork = artwork
             self.publishNowPlayingMetadata(for: player, force: true)
         }
     }

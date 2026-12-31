@@ -1,11 +1,38 @@
 # Changelog
 
-## Unreleased
+## v0.8.2
 
-- **Windows, enhanced mode:** the proxy core's log lines now show up in Linker's log; before, they were missing while enhanced mode was on. (#627)
-- **Direct connections:** when the system routes an address to a network interface that cannot be found, Linker no longer reads the list of interfaces again for every connection. (#627)
+**Downloads.**
+- **Windows:** [`Linker_v0.8.2_windows_amd64.exe`](https://github.com/chenhg5/linker/releases/download/v0.8.2/Linker_v0.8.2_windows_amd64.exe). Open it directly; there is nothing to unzip. The `linker_…_windows_….zip` files hold only the command-line tool, which has no window.
+- **Mac:** [`Linker_v0.8.2_macos.dmg`](https://github.com/chenhg5/linker/releases/download/v0.8.2/Linker_v0.8.2_macos.dmg)
+- **Android:** the Android app has releases of its own: [Linker for Android](https://github.com/chenhg5/linker/releases/tag/android-v1.0.0). This release has no APKs.
+- **All files:** `Linker_v0.8.2_macos.dmg` is the Mac app for Apple silicon and Intel (also zipped as `_macos_universal.zip`, `_macos_arm64.zip` and `_macos_amd64.zip`). `Linker_v0.8.2_windows_amd64.exe` and `_windows_arm64.exe` are the Windows app. `Linker_v0.8.2_linux_amd64.deb` / `_arm64.deb`, `.rpm` and `.AppImage` are the Linux app (Ubuntu 24.04, Debian 13, Fedora 39 or newer). `linker_v0.8.2_openwrt_arm64.ipk`, `_armv7.ipk` and `_amd64.ipk` are Linker for OpenWrt 24.10 and older routers, and `linker_v0.8.2_openwrt_arm64.apk`, `_armv7.apk` and `_amd64.apk` are for OpenWrt 25.12 and later (pick your router's CPU). The `linker_v0.8.2_<os>_<arch>` archives hold the command-line tool alone; the Linux ones can also run Linker as a server. `SHA256SUMS` lists checksums.
+
+Fixes for router mode on Linux, automatic groups that stuck on a dead line, and Windows enhanced mode, plus DNS hosts per network.
+
 - **Automatic groups no longer stay on a line that does not work:** when every line failed a group's test (the network was down for a moment, or the test URL from your subscription no longer answers), an automatic group used its first line until its next test, up to an hour later with some subscriptions, even if that line was dead. Now it tests again within about 30 seconds while you use it, and when no line passes the group's own test URL it tests with Linker's instead. This applies to **Automatic** and **Smart** groups. In **Enhanced mode**, this needs the updated **Linker Helper**.
-- **Router mode beside a main router (Linux):** when the main router forwards a port to a LAN server whose gateway is Linker, connections from the internet to that port work now; before, they were reset. (#635)
+- **DNS hosts for one network:** a network under **Settings > Switch by network** can now have **DNS hosts** of its own, used only while you are on that network, over **Settings > DNS > Hosts**. For example, an office service can resolve to its LAN address in the office and to its public address elsewhere. A network can now have only DNS hosts, with no mode or line. On the command line: `--host` on `linker netpolicy set`. (#607)
+- **Router mode beside a main router (Linux):** when the main router forwards a port to a LAN server whose gateway is Linker, connections from the internet to that port work now; before, they were reset. This needs the `nft` command (package nftables); without it Linker works as before and says so in its log. (#635)
+- **Router mode, the router's own lookups (Linux):** with systemd-resolved, the computer running Linker in router mode got fake addresses for its own lookups, so its time sync and other programs could not connect. Its own lookups now go to its usual DNS again. (#632)
+- **Windows, enhanced mode:** the proxy core's log lines now show up in Linker's log; before, they were missing while enhanced mode was on. When the system routes an address to a network interface that cannot be found, Linker no longer reads the list of interfaces again for every connection. (#627)
+- **"Is it Linker?" from the command line:** `linker diag speed` checks in about 10 seconds whether a slow connection comes from Linker, the line or your network, and `linker diag samples` shows the core's memory, connections and DNS times over the last hour. Both are also in the diagnostics export.
+
+**中文**
+
+**下载。**
+- **Windows：** [`Linker_v0.8.2_windows_amd64.exe`](https://github.com/chenhg5/linker/releases/download/v0.8.2/Linker_v0.8.2_windows_amd64.exe)，直接打开，不用解压。`linker_…_windows_….zip` 里只有命令行工具，没有界面。
+- **Mac：** [`Linker_v0.8.2_macos.dmg`](https://github.com/chenhg5/linker/releases/download/v0.8.2/Linker_v0.8.2_macos.dmg)
+- **安卓：** 安卓版单独发布：[Linker 安卓版](https://github.com/chenhg5/linker/releases/tag/android-v1.0.0)。这一版里没有 APK。
+- **全部文件：** `Linker_v0.8.2_macos.dmg` 是 Mac 版，Apple 芯片和 Intel 都能用（也有 `_macos_universal.zip`、`_macos_arm64.zip`、`_macos_amd64.zip`）。`Linker_v0.8.2_windows_amd64.exe` 和 `_windows_arm64.exe` 是 Windows 版。`Linker_v0.8.2_linux_amd64.deb` / `_arm64.deb`、`.rpm` 和 `.AppImage` 是 Linux 版（Ubuntu 24.04、Debian 13、Fedora 39 及更新的版本）。`linker_v0.8.2_openwrt_arm64.ipk`、`_armv7.ipk`、`_amd64.ipk` 是 OpenWrt 24.10 及更早版本的路由器版，`linker_v0.8.2_openwrt_arm64.apk`、`_armv7.apk`、`_amd64.apk` 用于 OpenWrt 25.12 及以后（按路由器的 CPU 选）。`linker_v0.8.2_<系统>_<架构>` 压缩包里只有命令行工具，Linux 的也可以把 Linker 装成服务器。`SHA256SUMS` 是校验和。
+
+修复 Linux 路由器模式的问题、自动策略组卡在失效线路上的问题，以及 Windows 增强模式的问题；按网络切换也可以设置本地映射了。
+
+- **自动策略组不再停在不能用的线路上：** 以前，如果组里每条线路都没通过测速（比如网络刚断了一下，或者订阅里的测速地址不再响应），自动策略组会一直用第一条线路，直到下一次测速，有些订阅要等一个小时，哪怕这条线路已经不通。现在使用中会在大约 30 秒内重新测速；如果没有线路能通过组自己的测速地址，就改用 Linker 的测速地址。「自动」和「智能」策略组都适用。增强模式下需要更新后的 Linker Helper。
+- **按网络设置本地映射：** 「设置 → 按网络自动切换」里的网络现在可以有自己的「本地映射」，只在连着这个网络时生效，优先于「设置 → DNS → 本地映射（Hosts）」。比如公司内部服务在公司解析到局域网地址，在别处解析到公网地址。一个网络也可以只设置本地映射，不改模式和线路。命令行：`linker netpolicy set` 的 `--host`。(#607)
+- **主路由旁的路由器模式（Linux）：** 主路由把端口转发到一台以 Linker 为网关的局域网服务器时，外网访问这个端口现在可以连通了，以前连接会被重置。需要系统里有 `nft` 命令（nftables 软件包）；没有的话一切照旧，日志里会有提示。(#635)
+- **路由器模式下本机的域名解析（Linux）：** 使用 systemd-resolved 时，以路由器模式运行 Linker 的这台电脑自己解析域名会拿到假地址，导致对时等程序连不上。现在本机的解析会回到它原来的 DNS。(#632)
+- **Windows 增强模式：** 代理核心的日志现在会出现在 Linker 的日志里，以前开着增强模式时会缺失。系统把某个地址路由到一个找不到的网卡时，Linker 不再为每个连接重新读取网卡列表。(#627)
+- **命令行查「是不是 Linker 的问题」：** `linker diag speed` 大约 10 秒就能判断网速慢是 Linker、线路还是你自己的网络造成的；`linker diag samples` 显示核心最近一小时的内存、连接数和 DNS 耗时。两者也都包含在诊断导出里。
 
 ## v0.8.1
 
