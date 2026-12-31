@@ -1,4 +1,3 @@
-import CoreServices
 import Foundation
 
 extension AppScanner {
@@ -36,9 +35,6 @@ extension AppScanner {
         guard case .success(let identity) = AppIdentityResolver.resolve(at: bundleURL) else {
             if checkFrameworks { inspectedFrameworks(at: bundleURL).apply(to: &app) }
             return
-        }
-        if let item = MDItemCreateWithURL(nil, identity.realAppURL as CFURL) {
-            app.lastUsedDate = MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date
         }
         let info = try? SignatureSnapshot.info(at: identity.realAppURL)
         let key = AppUpdateInspection.Key(identity, info: info)

@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,6 +111,120 @@ func TestDownloadAndVerify_ChecksumMismatch(t *testing.T) {
 func TestDownloadAndVerify_NoURL(t *testing.T) {
 	_, err := downloadAndVerify(context.Background(), http.DefaultClient, MarketPlatform{}, true)
 	require.ErrorIs(t, err, ErrPluginMarketNoPlatform)
+}
+
+// 插件尚未发布：下载地址 404（可能还带着 Cloudflare HTML 错误页）时必须给出人话原因，不能把 HTML 塞给用户。
+func TestDownloadAndVerify_UnpublishedFriendlyError(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("<!DOCTYPE html><html><head><title>Example | 404: Not Found</title></head><body>not found</body></html>"))
+	}))
+	defer ts.Close()
+	_, err := downloadAndVerify(context.Background(), ts.Client(), MarketPlatform{URL: ts.URL, SHA256: "deadbeef"}, true)
+	require.ErrorIs(t, err, ErrPluginMarketUnavailable)
+	require.ErrorIs(t, err, ErrPluginMarketNotPublished)
+	require.Contains(t, err.Error(), "尚未发布")
+	require.Contains(t, err.Error(), "404")
+	require.NotContains(t, err.Error(), "<!DOCTYPE")
+	require.NotContains(t, err.Error(), "<html")
+}
+
+// 下载源自身返回 5xx（例如 Cloudflare 502 HTML 页）时只报状态码原因，不透传 HTML。
+func TestDownloadAndVerify_Upstream5xxFriendlyError(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("<!DOCTYPE html><html><head><title>example.com | 502: Bad gateway</title></head><body>bad gateway</body></html>"))
+	}))
+	defer ts.Close()
+	_, err := downloadAndVerify(context.Background(), ts.Client(), MarketPlatform{URL: ts.URL, SHA256: "deadbeef"}, true)
+	require.ErrorIs(t, err, ErrPluginMarketUnavailable)
+	require.Contains(t, err.Error(), "HTTP 502")
+	require.NotContains(t, err.Error(), "<!DOCTYPE")
+	require.NotContains(t, err.Error(), "Bad gateway")
+}
+
+// 下载源挂住不响应：单候选限时到点就报「超时」，不能一直拖到反向代理先 502。
+func TestDownloadAndVerify_TimeoutFriendlyError(t *testing.T) {
+	timeouts := pluginDownloadTimeouts{Attempt: 80 * time.Millisecond, Total: 300 * time.Millisecond}
+	release := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer func() {
+		close(release)
+		ts.Close()
+	}()
+	start := time.Now()
+	_, err := downloadAndVerifyWithTimeouts(context.Background(), ts.Client(), MarketPlatform{URL: ts.URL, SHA256: "deadbeef"}, true, timeouts)
+	require.ErrorIs(t, err, ErrPluginMarketUnavailable)
+	require.Contains(t, err.Error(), "超时")
+	require.Less(t, time.Since(start), 2*time.Second)
+}
+
+// 慢速但持续有字节的大包不能被单候选固定 25s 总时长误杀：每次读到数据就续期，超过单候选超时仍成功。
+func TestDownloadAndVerify_SlowButProgressingSucceeds(t *testing.T) {
+	timeouts := pluginDownloadTimeouts{Attempt: 80 * time.Millisecond, Total: 2 * time.Second}
+	payload := make([]byte, 0, 20*1024)
+	for i := 0; i < 20; i++ {
+		payload = append(payload, []byte(fmt.Sprintf("chunk-%02d-%s\n", i, strings.Repeat("x", 1000)))...)
+	}
+	sum := sha256.Sum256(payload)
+	want := hex.EncodeToString(sum[:])
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 20; i++ {
+			chunk := payload[i*len(payload)/20 : (i+1)*len(payload)/20]
+			_, _ = w.Write(chunk)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}))
+	defer ts.Close()
+	raw, err := downloadAndVerifyWithTimeouts(context.Background(), ts.Client(), MarketPlatform{URL: ts.URL, SHA256: want}, true, timeouts)
+	require.NoError(t, err)
+	require.Equal(t, payload, raw)
+}
+
+type downloadTestTransport func(*http.Request) (*http.Response, error)
+
+func (f downloadTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+// 官方直连挂住超时、镜像返回 404 时不能误报「尚未发布」（镜像 404 不代表作者没发这个版本）。
+func TestDownloadAndVerify_Mirror404AfterOfficialTimeoutDoesNotSayUnpublished(t *testing.T) {
+	timeouts := pluginDownloadTimeouts{Attempt: 40 * time.Millisecond, Total: 300 * time.Millisecond}
+	prevMirrors := runtimeMirrorPrefixes.Load()
+	setRuntimeMirrorPrefixes([]string{"https://mirror.test"})
+	t.Cleanup(func() {
+		runtimeMirrorPrefixes.Store(prevMirrors)
+	})
+	client := &http.Client{Transport: downloadTestTransport(func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Host, "github.com") {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		}
+		return &http.Response{
+			StatusCode: http.StatusNotFound,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader("not found")),
+			Request:    req,
+		}, nil
+	})}
+	_, err := downloadAndVerifyWithTimeouts(context.Background(), client, MarketPlatform{
+		URL:    "https://github.com/kue02/krss-plugins/releases/download/x/missing.zip",
+		SHA256: "deadbeef",
+	}, true, timeouts)
+	require.ErrorIs(t, err, ErrPluginMarketUnavailable)
+	require.Contains(t, err.Error(), "超时")
+	require.NotContains(t, err.Error(), "尚未发布")
 }
 
 func TestMarketState(t *testing.T) {

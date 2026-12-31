@@ -95,11 +95,17 @@ func (s *pluginService) fetchRemotePluginIcon(ctx context.Context, rawURL string
 	if !injected {
 		// 拨号阶段也走 SSRF 守卫：固定用已校验的 IP 直连，堵住「预检查解析一次、真正拨号再解析一次」
 		// 之间的 DNS rebinding 窗口（与出网客户端工厂同一套 GuardedDialContext）。
+		// 但只有直连 transport 才能替换 DialContext：配置了 HTTP/SOCKS 代理时 DialContext 拨的是
+		// 本机/局域网代理地址，换成 GuardedDialContext 会把代理自己当私网目标拦掉（市场图标全 404）；
+		// 自定义 transport（智能路由等）自带代理策略，也原样保留。目标主机安全由首轮 CheckURLHost +
+		// CheckRedirect 逐跳复核负责。
 		if base, ok := client.Transport.(*http.Transport); ok && base != nil {
 			tr := base.Clone()
-			tr.DialContext = network.GuardedDialContext
+			if base.Proxy == nil {
+				tr.DialContext = network.GuardedDialContext
+			}
 			guarded.Transport = tr
-		} else {
+		} else if client.Transport == nil {
 			tr := http.DefaultTransport.(*http.Transport).Clone()
 			tr.DialContext = network.GuardedDialContext
 			guarded.Transport = tr

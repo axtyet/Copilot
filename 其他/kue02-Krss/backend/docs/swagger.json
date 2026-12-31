@@ -1762,6 +1762,12 @@
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "成员来源 registry 地址（第三方 / 导入插件包成员图标用）",
+                        "name": "source",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -12501,6 +12507,13 @@
             "properties": {
                 "avatar": {
                     "type": "string"
+                },
+                "fields": {
+                    "description": "Fields 已保存字段的掩码视图：键是字段名（cookie/apiKey/token …），值统一是掩码占位，\n让凭证库页可以逐个字段展示「可替换/清除」而不发明文。",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
                 },
                 "id": {
                     "type": "string"

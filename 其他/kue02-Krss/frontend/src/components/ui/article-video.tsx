@@ -494,6 +494,7 @@ function ArticleVideoBody({
     <div
       ref={containerRef}
       data-slot={embeddedInStage ? undefined : "article-video"}
+      data-entry-id={entryId ?? undefined}
       className={
         embeddedInStage
           ? "w-full"

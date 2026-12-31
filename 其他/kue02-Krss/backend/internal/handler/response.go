@@ -166,6 +166,9 @@ func writeServiceError(c echo.Context, err error) error {
 		return c.JSON(http.StatusBadGateway, errorResponse{Error: err.Error()})
 	case errors.Is(err, service.ErrPluginBundleNotFound), errors.Is(err, service.ErrPluginBundleRecordNotFound):
 		return c.JSON(http.StatusNotFound, errorResponse{Error: err.Error()})
+	// 作者尚未发布这个版本：是请求目标不存在，不是网关故障，回 404（文案仍是可读原因）。
+	case errors.Is(err, service.ErrPluginMarketNotPublished):
+		return c.JSON(http.StatusNotFound, errorResponse{Error: err.Error()})
 	case errors.Is(err, service.ErrPluginMarketUnavailable):
 		return c.JSON(http.StatusBadGateway, errorResponse{Error: err.Error()})
 	case errors.Is(err, service.ErrPluginActionNotTestable):

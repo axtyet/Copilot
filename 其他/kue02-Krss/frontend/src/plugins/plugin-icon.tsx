@@ -13,8 +13,10 @@ export function isPluginIconURL(icon?: string): icon is string {
 }
 
 /** 发现页市场图标的宿主代理地址（registry 的 iconUrl 由后端按需拉取缓存）。 */
-export function marketPluginIconURL(id: string): string {
-  return `/api/plugins/market/icon/${encodeURIComponent(id)}`;
+export function marketPluginIconURL(id: string, source?: string): string {
+  const base = `/api/plugins/market/icon/${encodeURIComponent(id)}`;
+  const trimmed = source?.trim();
+  return trimmed ? `${base}?source=${encodeURIComponent(trimmed)}` : base;
 }
 
 /**

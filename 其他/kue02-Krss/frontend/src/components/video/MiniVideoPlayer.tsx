@@ -686,8 +686,10 @@ export function MiniVideoPlayer() {
     openDetail();
   };
 
+  // 键盘回详情只认 Enter：Space 由全局视频快捷键接管（播放 / 暂停当前视频），
+  // 不再触发「Space 回详情」；全局捕获监听会先于本容器的 React onKeyDown 截住空格。
   const handleOpenKeyDown = (event: ReactKeyboardEvent) => {
-    if (event.key === "Enter" || event.key === " ") {
+    if (event.key === "Enter") {
       event.preventDefault();
       openDetail();
     }

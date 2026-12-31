@@ -11,11 +11,11 @@ Krss 的插件把「特化能力的实现」从本体里拆出来：本体继续
 
 内置轨保留给「想跟主程序一起分发」的自建插件，Krss 自己已经不再内置任何插件，官方能力全部走外部轨。
 
-外部插件默认停用：手动上传、放进数据目录或从「官方插件市场」安装后都保持停用，需在授权弹窗确认插件声明的能力 / 访问主机 / 替换设施后再启用（「声明 ≠ 授权」）。唯一例外：老实例升级时，原来已启用的旧内置插件由后台自动补装，并按 manifest 声明写入迁移授权后直接启用。宿主不把插件当成安全边界——插件的 `permissions` 是能力声明，不是沙箱；安装外部插件等于在本机运行它的代码。
+外部插件默认停用：手动上传、放进数据目录或从「设置 → 插件 → 发现」的插件市场安装后都保持停用，需在授权弹窗确认插件声明的能力 / 访问主机 / 替换设施后再启用（「声明 ≠ 授权」）。唯一例外：老实例升级时，原来已启用的旧内置插件由后台自动补装，并按 manifest 声明写入迁移授权后直接启用。宿主不把插件当成安全边界——插件的 `permissions` 是能力声明，不是沙箱；安装外部插件等于在本机运行它的代码。
 
 ## 官方插件仓与插件市场
 
-原本内置的 7 个插件（bark、rsshub、B 站 / YouTube / 知乎评论、GitHub 头像、微信公众号正文）已迁到官方仓 <https://github.com/kue02/krss-plugins>，不再编译进主程序。插件页的「官方插件市场」直接读该仓的 `registry.json`，一键安装 / 更新；升级老实例时，原来启用的内置插件会在后台自动从市场补装。
+原本内置的 7 个插件（bark、rsshub、B 站 / YouTube / 知乎评论、GitHub 头像、微信公众号正文）已迁到官方仓 <https://github.com/kue02/krss-plugins>，不再编译进主程序。现在官方仓共 15 个插件（新增 DeepL 翻译、Miniflux 适配、纸感屏幕、只读分享链接、Google Reader API / Fever API 适配、Cloudflare 隧道、Tailscale、VS Code 主题商店等）和 2 个插件包（`starter`「开箱即用」、`yyds`「YYDS！必装」），逐项说明与版本见该仓 README 的「插件列表」。插件页「设置 → 插件 → 发现」里的插件市场直接读该仓的 `registry.json`，一键安装 / 更新；升级老实例时，原来启用的内置插件会在后台自动从市场补装。
 
 后端插件市场与插件包接口（都需要登录态）：
 
@@ -205,13 +205,13 @@ Krss 的插件把「特化能力的实现」从本体里拆出来：本体继续
 
 ## SDK 怎么引用
 
-SDK 随 Krss 仓 `sdk/` 以 Go 子目录 module 发布，tag 形如 `sdk/vX.Y.Z`（SemVer 2.0.0，三段）。第三方插件不看宿主源码，`go get` 即可：
+SDK 随 Krss 仓 `sdk/` 以 Go 子目录 module 发布，tag 形如 `sdk/vX.Y.Z`（SemVer 2.0.0，三段）。第三方插件不看宿主源码，`go get` 即可（最新已发布 tag 是 `sdk/v0.1.7`，`git tag --list 'sdk/v*'` 可查）：
 
 ```bash
-go get github.com/kue02/krss/sdk@v0.1.3
+go get github.com/kue02/krss/sdk@v0.1.7
 ```
 
-`go.mod` 里写 `require github.com/kue02/krss/sdk v0.1.3`，不需要 `replace`。
+`go.mod` 里写 `require github.com/kue02/krss/sdk v0.1.7`，不需要 `replace`。
 
 **本地联调**（改 SDK 想即时生效，或 SDK 还没发对应 tag）：在插件目录旁放一份 `go.work`，把 SDK 指到本机 Krss 仓的 `sdk/` 目录。`go.work` 不进版本库，模板见官方插件仓 `go.work.example`：
 
@@ -221,7 +221,7 @@ go 1.25.5
 use ./plugins/my-plugin
 use ../krss/sdk
 
-replace github.com/kue02/krss/sdk v0.1.3 => ../krss/sdk
+replace github.com/kue02/krss/sdk v0.1.7 => ../krss/sdk
 ```
 
 `use` 与 `replace` 写一条即可解析：`use` 让 `../krss/sdk` 成为工作区模块，`replace` 把版本号指到本机目录。注意 `go.work` 只在 workspace 模式生效（`GOWORK=off` 或不带 workspace 构建读不到它）；Krss 主仓内的示例在 `backend/` 模块下，`backend/go.mod` 已经用 `replace => ../sdk` 接好，直接编译即可。
@@ -234,21 +234,35 @@ replace github.com/kue02/krss/sdk v0.1.3 => ../krss/sdk
 
 | 扩展点 | Go 接口 | 用途 |
 | --- | --- | --- |
-| 自动化动作 | `plugin.Action` | 过滤规则命中后执行动作（如推送） |
+| 自动化动作 | `plugin.Action` | 过滤规则命中后执行动作（Bark 推送） |
 | 设置段 | `plugin.SettingsSection` | 在设置 → 插件里渲染配置表单 |
 | 阅读期处理 | `plugin.EntryProcessor` | 对某类订阅源的条目做正文加工 |
 | 抓取失败归类 | `plugin.FetchClassifier` | 把 403/验证码/RSSHub 错误翻成人话 |
 | 阅读模式正文 | `plugin.ReadabilityExtractor` | 按站点接管阅读模式的正文抓取（如微信公众号 `#js_content`） |
 | 查看原文网站 | `plugin.OriginalSiteRenderer` | 原站拒绝被 iframe 内嵌时，由插件抓页清洗成可内嵌 HTML |
-| 界面贡献 | `plugin.ContributionsProvider` | 右键菜单、工具栏、正文浮动条等 10 个挂点（含详情页富面板） |
+| 界面贡献 / 挂点 | `plugin.ContributionsProvider`、`plugin.AreaContributionsProvider` | 右键菜单、工具栏、正文浮动条等 16 个挂点，以及按 area 声明的统一贡献（含订阅编辑面板、设置分区插件块） |
 | 界面直调 | `plugin.Invoker` | 界面点按钮直接调用插件动作 |
 | 需鉴权对外 API | `plugin.APIHTTPProvider` + manifest `apiRoutes` | 把 `/reader` 等前缀的读写请求交给插件自行鉴权（如 Google Reader API / Fever API 服务端） |
+| 匿名公开只读路由 | `plugin.PublicHTTPProvider` + manifest `publicRoutes` | 免登录只读网页 / JSON / Atom 链接（只读分享链接） |
 | 自定义视图 | `plugin.ViewProvider` + `plugin.UIAssets` | 视图切换器里的沙箱 iframe 页面 |
 | 正文装饰 | `plugin.RenderDecorator` | 高亮/下划线/批注区间，DOM 由宿主画 |
-| 订阅源图标 | `plugin.FeedIconProvider` | 为订阅源提供头像/图标 URL |
+| 订阅源图标 / 头像 | `plugin.FeedIconProvider`、`plugin.FeedIconWithBadgeProvider` | 为订阅源提供头像 / 图标 URL（可带角标小图） |
+| 订阅图标角标 | `plugin.FeedBadgeProvider` + manifest `badges[]` | 在订阅头像上叠插件徽标，动态文案与「有没有新变化」由插件返回（GitHub 头像） |
+| 评论区数据 | `plugin.CommentProvider`（`comments.provider`） | 为宿主内置评论区提供评论与楼中楼数据（B 站 / YouTube / 知乎评论） |
+| 收藏来源 | `plugin.FavoriteSourceProvider`（`favorites.sync`、`favorites.write`） | 把外部收藏夹接进「收藏」视图 |
+| 同步源 | `plugin.CapabilityProvider` 注册 `sync.source` | 与外部阅读服务双向同步订阅、条目与已读 / 星标（Miniflux 适配） |
+| 后台任务 | `plugin.TaskProvider`、`TaskHandler`、`ScheduledTaskHandler` | 耗时工作交给宿主后台队列执行与周期调度（见 [runtime-extensions.md](runtime-extensions.md)） |
+| Provider 注册表 | `plugin.ProviderProvider` | 注册翻译、摘要、质量打分、分类、ASR、通知、主题等 Provider，由宿主在设置里选一个生效 |
+| 处理流水线 | `plugin.PipelineProvider` | 往「抓取 → 入库 → 阅读」链路的阶段挂处理器 |
+| 宿主事件 | `plugin.EventProvider` / `plugin.EventHandler` + manifest `events` | 订阅条目、订阅、文件夹、规则、刷新完成、规则命中等 17 类事件 |
+| 生命周期钩子 | `plugin.LifecycleHandler` | install / upgrade / enable / disable / uninstall 时收到一次回调 |
+| MCP 工具 | `plugin.MCPToolProvider`（`mcp.tool`） | 把插件工具并入宿主 `/mcp` 的 tools/list |
+| 搜索扩展 | `plugin.SearchProvider`（`search.provider`） | 在本地全文搜索之外补充结果 / 建议 |
+| 整页显示效果 | 沙箱 bridge `hostEffects`（`screen.write`） | 染色 / 纸纹 / 压暗 / 灰度（纸感屏幕） |
+| 远程访问 | `plugin.RemoteAccessProvider`（`remote.access`） | 隧道 / 组网把 Krss 开放出去（Cloudflare 隧道、Tailscale） |
 | 扫码登录动作 | settings.schema 动作 `result:"qr"` + `loginSite` | 收藏页/来源管理按站点发现并挂通用扫码登录入口（协议见 [通用化-契约-v2.md](通用化-契约-v2.md) §7） |
 
-接口签名与示例见 [go-api.md](go-api.md)；外部进程协议见 [protocol.md](protocol.md)；沙箱页面与 bridge 见 [ui.md](ui.md)。
+接口签名与示例见 [go-api.md](go-api.md)；外部进程协议见 [protocol.md](protocol.md)；沙箱页面与 bridge 见 [ui.md](ui.md)；任务 / Provider / 流水线细节见 [runtime-extensions.md](runtime-extensions.md)；同步源协议见 [sync-source.md](sync-source.md)。
 
 ## 生命周期与排障
 
@@ -259,6 +273,11 @@ replace github.com/kue02/krss/sdk v0.1.3 => ../krss/sdk
 - **崩溃**：单个插件连续崩溃 5 次后停止看护并显示 `lastError`；其他插件不受影响。
 - **日志**：`plugins/<id>/plugin.log`，启动时超过 5MB 会轮转。
 - **读路径超时**：`EntryProcessor` 由宿主按单个插件 2 秒超时注入 `ctx`；插件必须尊重 `ctx.Done()`，否则宿主仍可能被同步调用拖住。
+- **依赖**：manifest `dependencies` 的必选依赖必须已安装、已启用且版本 ≥ `minVersion` 才能启用本插件；被其他已启用插件必选依赖时禁止停用 / 卸载（409）；启动按必选依赖拓扑序拉起，依赖未启用 / 成环时按 id 兜底启动。
+- **生命周期钩子**：实现 `plugin.LifecycleHandler` 后，宿主在 install / upgrade / enable / disable / uninstall 时各回调一次（带超时与错误隔离，钩子出错只记日志、不阻断启停）。
+- **事件**：manifest `events` 声明订阅哪些事件后，宿主经 `EventHandler` 异步投递条目、订阅、文件夹、规则、刷新完成、规则命中等 17 类事件（含超时与 panic 隔离）。
+- **数据目录**：外部插件的持久数据在 `<数据目录>/plugin-data/<id>/`（`0700`，经环境变量 `KRSS_PLUGIN_DATA_DIR` 注入，SDK 提供 `plugin.DataDir()`）；市场更新保留，卸载时清理。
+- **诊断**：`GET /api/plugins/:id/diagnostics`（插件卡片的「诊断」）汇总宿主 / SDK 版本、兼容性、权限与依赖状态、存储占用与日志尾部。
 - **卸载**：外部插件目录改名为 `<id>.removed-<UTC>` 归档，同时清 `plugin_data`、`plugin.<id>.*` 设置和 `plugins` 行；编译进二进制的插件只能停用。
 
 ## 安全边界
@@ -277,6 +296,9 @@ replace github.com/kue02/krss/sdk v0.1.3 => ../krss/sdk
 - [protocol.md](protocol.md) —— 外部进程 Unix socket + JSON 协议
 - [ui.md](ui.md) —— 界面贡献、挂点、沙箱 bridge v2
 - [runtime-extensions.md](runtime-extensions.md) —— 异步任务 / Provider 注册表 / 流水线（P4-3/4/5）
+- [sync-source.md](sync-source.md) —— 同步源（`sync.source`）契约与宿主语义
 - [security.md](security.md) —— 进程 / 权限 / 资源隔离与残留边界
+- [通用化-契约-v2.md](通用化-契约-v2.md) —— manifest v2 增量、area 贡献、扫码登录动作
 - [凭证-e2e-烟测.md](凭证-e2e-烟测.md) —— 站点凭证层只读冒烟脚本、环境变量与本轮实测边界
+- 官方插件仓 <https://github.com/kue02/krss-plugins> —— 官方插件列表、插件包与参考实现
 - 运行时 HTTP API 见 `GET /swagger/index.html` 的 `plugins` 分组

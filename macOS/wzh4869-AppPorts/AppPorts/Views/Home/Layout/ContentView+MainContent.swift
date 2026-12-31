@@ -60,7 +60,6 @@ extension ContentView {
             ZStack(alignment: .topLeading) {
                 if mainTab == .overview {
                     OverviewDashboardView(
-                        companionUnlock: $companionUnlock,
                         externalDriveURL: externalDriveURL,
                         externalApps: externalApps,
                         localApps: localApps,
@@ -73,20 +72,6 @@ extension ContentView {
                         onOpenSettingsTab: { mainTab = .settings },
                         onOpenTasksTab: { mainTab = .tasks },
                         onOpenSearchExclusion: { showSearchExclusion = true },
-                        onOpenSpaceSuggestion: { suggestion in
-                            switch suggestion.source {
-                            case .application:
-                                appConnectionFilter = .all
-                                localAppFilter = .all
-                                searchText = suggestion.name
-                                mainTab = .apps
-                            case .toolDirectory:
-                                toolDirsMigrationFilter = .all
-                                toolDirsSearchText = suggestion.name
-                                selectedDataDirsTab = .toolDirs
-                                mainTab = .dataDirs
-                            }
-                        },
                         onRemountLibraryImage: {
                             AppLibraryImageController.shared.remount { mountedURL in
                                 externalDriveURL = mountedURL
@@ -124,7 +109,6 @@ extension ContentView {
                         localApps: (localApps.isEmpty ? localScanState.preview : localApps).filter(\.showsAppData),
                         selectedTab: $selectedDataDirsTab,
                         selectedApp: $selectedDataDirsApp,
-                        appDataSizeSummaries: $appDataSizeSummaries,
                         isScanning: $isDataDirsScanning,
                         isScanningApps: localScanState.isScanning,
                         classicModeActive: classicModeActive,
@@ -197,7 +181,6 @@ extension ContentView {
             searchText: searchText,
             appConnectionFilter: appConnectionFilter,
             localAppFilter: localAppFilter,
-            appDataSizes: mainTab == .apps ? appDataSizeSummaries : [:],
             localAppSort: localAppSort,
             externalAppSort: externalAppSort,
             externalDriveURL: externalDriveURL,

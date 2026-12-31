@@ -410,14 +410,11 @@ struct DiskUtility: Sendable {
     }
 
     func verifyPassphrase(_ volume: String, passphrase: String) async throws {
-        // Unlike -nomount, -verify requires the disk user's explicit volume UUID.
-        guard let uuid = try await volumeInfo(for: volume).volumeUUID, UUID(uuidString: uuid) != nil,
-              UUID(uuidString: volume) == nil || uuid.caseInsensitiveCompare(volume) == .orderedSame else {
-            throw APFSVolumeEncryption.Failure.commandFailed
-        }
-        try await runWithPassphrase(["apfs", "unlockVolume", uuid, "-user", uuid, "-stdinpassphrase", "-verify"],
+        try await runWithPassphrase(["apfs", "unlockVolume", volume, "-user", "disk", "-stdinpassphrase", "-verify"],
                                     passphrase: passphrase)
-        APFSVolumeEncryption.rememberVerifiedPassphrase(passphrase, for: uuid)
+        if let uuid = (try await volumeInfo(for: volume)).volumeUUID {
+            APFSVolumeEncryption.rememberVerifiedPassphrase(passphrase, for: uuid)
+        }
     }
 
     func unlockIfNeeded(_ info: VolumeInfo) async throws {

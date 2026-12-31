@@ -145,27 +145,25 @@ struct ContentView: View {
     @State var libraryVolumeObserver: AppLibraryVolumeObserver?
 
     enum SortOption {
-        case name, size, lastUsed
+        case name, size
     }
 
     enum AppListSort: String {
-        case nameAscending, nameDescending, sizeAscending, sizeDescending, lastUsedAscending, lastUsedDescending
+        case nameAscending, nameDescending, sizeAscending, sizeDescending
 
         var option: SortOption {
             switch self {
             case .nameAscending, .nameDescending: return .name
             case .sizeAscending, .sizeDescending: return .size
-            case .lastUsedAscending, .lastUsedDescending: return .lastUsed
             }
         }
 
-        var ascending: Bool { self == .nameAscending || self == .sizeAscending || self == .lastUsedAscending }
+        var ascending: Bool { self == .nameAscending || self == .sizeAscending }
 
         mutating func select(_ option: SortOption) {
             switch option {
             case .name: self = self == .nameAscending ? .nameDescending : .nameAscending
             case .size: self = self == .sizeDescending ? .sizeAscending : .sizeDescending
-            case .lastUsed: self = self == .lastUsedDescending ? .lastUsedAscending : .lastUsedDescending
             }
         }
     }
@@ -174,7 +172,6 @@ struct ContentView: View {
     @AppStorage("homeExternalAppSort") var externalAppSort = AppListSort.nameAscending
 
     enum MainTab { case overview, apps, dataDirs, customDirs, tasks, settings }
-    @State var companionUnlock: [ContainerMountRecord] = []
     @State var mainTab: MainTab
     @State var hasOpenedDataDirs: Bool
     @State var hasOpenedCustomDirs: Bool
@@ -213,7 +210,6 @@ struct ContentView: View {
         }
     }
     @State var selectedDataDirsApp: AppItem? = nil
-    @State var appDataSizeSummaries: [String: AppDataRowSizeSummary] = [:]
     @State var isDataDirsScanning = false
     @State var dataDirsRefreshTrigger = 0
     @State var customDirsRefreshTrigger = 0

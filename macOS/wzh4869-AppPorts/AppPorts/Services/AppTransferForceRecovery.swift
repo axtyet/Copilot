@@ -14,7 +14,6 @@ struct AppTransferForceRecovery {
         }
 
         let record = try store.record(operationID)
-        guard record.direction != .relocate else { throw CocoaError(.featureUnsupported) }
         let external = URL(fileURLWithPath: record.direction == .restore ? record.sourcePath : record.destinationPath).standardizedFileURL
         let local = URL(fileURLWithPath: record.direction == .restore ? record.destinationPath : record.sourcePath).standardizedFileURL
         let externalParent = record.direction == .restore ? record.sourceParentIdentity : record.destinationParentIdentity

@@ -3207,5 +3207,13 @@
     "end_of_list": "No more comments",
     "loading_more": "Loading more…",
     "hide_replies": "Hide replies"
+  },
+  "api_errors": {
+    "http_500": "Internal server error (HTTP 500). Please try again later.",
+    "http_502": "Service unavailable (HTTP 502): the reverse proxy or tunnel did not receive a response from the backend. Please try again later.",
+    "http_503": "Service unavailable (HTTP 503). Please try again later.",
+    "http_504": "Gateway timeout (HTTP 504). Please try again later.",
+    "http_status": "Request failed (HTTP {{status}})",
+    "http_status_with_text": "{{statusText}} (HTTP {{status}})"
   }
 }

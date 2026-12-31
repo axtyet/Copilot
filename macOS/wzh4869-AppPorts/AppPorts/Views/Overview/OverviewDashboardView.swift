@@ -19,7 +19,6 @@ struct OverviewDashboardView: View {
         case dropCanvas
     }
 
-    @Binding private var companionUnlock: [ContainerMountRecord]
     let externalDriveURL: URL?
     let externalApps: [AppItem]
     let localApps: [AppItem]
@@ -29,7 +28,6 @@ struct OverviewDashboardView: View {
     let onOpenSettingsTab: () -> Void
     var onOpenTasksTab: () -> Void = {}
     var onOpenSearchExclusion: () -> Void = {}
-    var onOpenSpaceSuggestion: ((SpaceSuggestion) -> Void)? = nil
     let onRemountLibraryImage: () -> Void
     let onRefreshAll: () -> Void
     var onRepairSignature: (AppItem) -> Void = { _ in }
@@ -59,7 +57,6 @@ struct OverviewDashboardView: View {
     private static let defaultExpandedDetailLimit = 6
 
     init(
-        companionUnlock: Binding<[ContainerMountRecord]> = .constant([]),
         externalDriveURL: URL?,
         externalApps: [AppItem],
         localApps: [AppItem] = [],
@@ -69,7 +66,6 @@ struct OverviewDashboardView: View {
         onOpenSettingsTab: @escaping () -> Void,
         onOpenTasksTab: @escaping () -> Void = {},
         onOpenSearchExclusion: @escaping () -> Void = {},
-        onOpenSpaceSuggestion: ((SpaceSuggestion) -> Void)? = nil,
         onRemountLibraryImage: @escaping () -> Void,
         onRefreshAll: @escaping () -> Void,
         onRepairSignature: @escaping (AppItem) -> Void = { _ in },
@@ -87,7 +83,6 @@ struct OverviewDashboardView: View {
         forcedExpandedCategories: Set<OverviewDashboardModel.CategoryKind>? = nil,
         demoSlice: DemoSlice = .full
     ) {
-        _companionUnlock = companionUnlock
         self.externalDriveURL = externalDriveURL
         self.externalApps = externalApps
         self.localApps = localApps
@@ -97,7 +92,6 @@ struct OverviewDashboardView: View {
         self.onOpenSettingsTab = onOpenSettingsTab
         self.onOpenTasksTab = onOpenTasksTab
         self.onOpenSearchExclusion = onOpenSearchExclusion
-        self.onOpenSpaceSuggestion = onOpenSpaceSuggestion
         self.onRemountLibraryImage = onRemountLibraryImage
         self.onRefreshAll = onRefreshAll
         self.onRepairSignature = onRepairSignature
@@ -351,7 +345,6 @@ struct OverviewDashboardView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 22) {
                             headerRow
-                            if !skipAutoRefresh { PortableAssetCard(onRefresh: onRefreshAll) }
                             if !hidePermissionReminder && (permissionReadiness.level == .failed || permissionReadiness.level == .warning) {
                                 permissionReminderSection
                                     .transition(sectionTransition)
@@ -372,12 +365,6 @@ struct OverviewDashboardView: View {
                                 attentionSection
                                     .transition(sectionTransition)
                             }
-                            SpaceSuggestionsCard(
-                                apps: localApps,
-                                isLow: localSpace.map(OverviewDashboardModel.isExternalSpaceLow) ?? false,
-                                canScan: !skipAutoRefresh && !operations.isBusy && !diskEjection.isWorking,
-                                onSelect: onOpenSpaceSuggestion
-                            )
                             if !model.categories.isEmpty {
                                 migratedContentSection
                                     .transition(sectionTransition)
@@ -465,11 +452,6 @@ struct OverviewDashboardView: View {
         .onAppear {
             observedActiveTaskIDs = Set(taskCenter.jobs.filter { !$0.status.isFinished }.map(\.id))
             consumePendingFolderPrompt()
-            consumeCompanionUnlock()
-        }
-        .onChange(of: companionUnlock) { _ in consumeCompanionUnlock() }
-        .onChange(of: activeSheet == nil) { isEmpty in
-            if isEmpty { consumeCompanionUnlock() }
         }
         .onChange(of: pendingFinderStore.folderPromptRevision) { _ in
             consumePendingFolderPrompt()
@@ -666,14 +648,11 @@ struct OverviewDashboardView: View {
         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
     }
 
-    private var localSpace: StorageSpaceSnapshot? {
-        model.drive?.localSpace ?? StorageSpaceSnapshot.read(at: URL(fileURLWithPath: "/System/Volumes/Data"))
-            ?? StorageSpaceSnapshot.read(at: URL(fileURLWithPath: "/"))
-    }
-
     private var headerSubtitle: String {
         let localAvail: String
-        if let local = localSpace {
+        let fallbackLocal = StorageSpaceSnapshot.read(at: URL(fileURLWithPath: "/System/Volumes/Data"))
+            ?? StorageSpaceSnapshot.read(at: URL(fileURLWithPath: "/"))
+        if let local = model.drive?.localSpace ?? fallbackLocal {
             localAvail = LocalizedByteCountFormatter.string(fromByteCount: local.available)
         } else {
             localAvail = "—"
@@ -882,17 +861,6 @@ struct OverviewDashboardView: View {
             }
         }
         .fixedSize()
-    }
-
-    private func consumeCompanionUnlock() {
-        guard let record = companionUnlock.first else { return }
-        guard !isAttentionActionBusy, activeSheet == nil else { return }
-        let pending = companionUnlock
-        companionUnlock = []
-        switch record.effectiveBackingEngine {
-        case .apfsSubvolume: perform(.unlockAPFSVolumes(pending))
-        case .sparseBundle: perform(.unlockSparseImage(record))
-        }
     }
 
     private func perform(_ action: OverviewDashboardModel.AttentionAction) {
@@ -2726,17 +2694,6 @@ struct OverviewDashboardView: View {
         }
         .padding(.vertical, 6.5)
         .contextMenu {
-            if canAccessTarget {
-                if categoryKind == .apps, let app = externalApps.first(where: { $0.id == item.id }),
-                   app.status == AppStatus.linked, !app.isSystemApp {
-                    ExternalTransferAction(subject: .application(app))
-                } else if categoryKind == .symlinks, let entry = item.localEntryURL, entry.path == item.id {
-                    ExternalTransferAction(subject: .directory(entry))
-                } else if categoryKind == .apfsVolumes || categoryKind == .sparseImages,
-                          let entry = item.revealURL, entry.path == item.id {
-                    ExternalTransferAction(subject: .directory(entry))
-                }
-            }
             if canLaunchApp, let launchURL = item.launchURL {
                 Button("打开应用".localized) {
                     openExternalApp(at: launchURL)

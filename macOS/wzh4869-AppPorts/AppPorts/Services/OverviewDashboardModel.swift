@@ -1782,7 +1782,7 @@ final class OverviewDashboardModel: ObservableObject {
         targetPIDs: Set<pid_t>,
         backgroundProcessNames: [pid_t: String] = [:],
         timeout: TimeInterval = 10,
-        extensionForceGracePeriod: TimeInterval? = 2,
+        extensionForceGracePeriod: TimeInterval = 2,
         pollIntervalNanoseconds: UInt64 = 200_000_000,
         runningSnapshot: @MainActor () -> [TerminableProcess] = OverviewDashboardModel.snapshotTerminableProcesses,
         sendTerminate: (pid_t) -> Void = { pid in
@@ -1827,7 +1827,7 @@ final class OverviewDashboardModel: ObservableObject {
 
         let start = Date()
         let deadline = start.addingTimeInterval(timeout)
-        let extensionForceDeadline = extensionForceGracePeriod.map { start.addingTimeInterval(min(timeout, $0)) }
+        let extensionForceDeadline = start.addingTimeInterval(min(timeout, extensionForceGracePeriod))
         var escalatedExtensions = false
 
         func remainingAliveTargets() -> [(pid: pid_t, name: String)] {
@@ -1847,7 +1847,7 @@ final class OverviewDashboardModel: ObservableObject {
             try Task.checkCancellation()
             let stillAlive = remainingAliveTargets()
             if stillAlive.isEmpty { return }
-            if let extensionForceDeadline, !escalatedExtensions, !extensionPIDs.isEmpty, Date() >= extensionForceDeadline {
+            if !escalatedExtensions, !extensionPIDs.isEmpty, Date() >= extensionForceDeadline {
                 escalatedExtensions = true
                 for item in stillAlive where extensionPIDs.contains(item.pid) {
                     sendForceTerminate(item.pid)
@@ -1864,8 +1864,7 @@ final class OverviewDashboardModel: ObservableObject {
 
     /// Requests graceful termination and waits briefly. Never force-kills an app
     /// or background CLI process that may still hold unsaved work.
-    static func requestGracefulQuit(for apps: [ActiveExternalApp], timeout: TimeInterval = 10,
-                                    extensionForceGracePeriod: TimeInterval? = 2) async throws {
+    static func requestGracefulQuit(for apps: [ActiveExternalApp], timeout: TimeInterval = 10) async throws {
         guard !apps.isEmpty else { return }
         let bgNames = Dictionary(
             uniqueKeysWithValues: apps.filter(\.isBackgroundProcess).map { ($0.pid, $0.name) }
@@ -1873,8 +1872,7 @@ final class OverviewDashboardModel: ObservableObject {
         try await terminateApplicationsGracefully(
             targetPIDs: Set(apps.map(\.pid)),
             backgroundProcessNames: bgNames,
-            timeout: timeout,
-            extensionForceGracePeriod: extensionForceGracePeriod
+            timeout: timeout
         )
     }
 

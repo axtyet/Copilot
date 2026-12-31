@@ -283,6 +283,7 @@ export function acquireHostSlot(params: {
   const existing = entries.get(key);
   if (!existing) {
     const container = createContainer();
+    container.dataset.entryId = entryId;
     const entry: VideoStageEntry = {
       key,
       entryId,
@@ -305,6 +306,7 @@ export function acquireHostSlot(params: {
 
   existing.element = element;
   existing.homeSlot = slot;
+  existing.container.dataset.entryId = entryId;
   if (active) {
     existing.active = true;
     existing.lastActiveAt = ++activitySeq;

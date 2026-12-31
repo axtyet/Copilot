@@ -190,11 +190,15 @@ export function useSelection() {
     [navigate, routeState],
   );
 
+  // 列表级切换一律显式清空 entryId：正文栏随列表切换自动关闭
+  // （与 efaa6972 重写前旧实现一致：旧 selectAll/selectFeed/selectFolder/selectStarred/selectFavorites
+  // 都在 buildPath 第二段传 null）。
   const selectAll = useCallback(
     (contentType?: ListViewType, options?: NavigateOptions) => {
       navigateWithRoute(
         {
           selection: { type: "all" },
+          entryId: null,
           contentType: contentType ?? routeState.contentType,
           unreadOnly: leavingUnreadFreeView(routeState)
             ? rememberedUnreadOnly
@@ -211,6 +215,7 @@ export function useSelection() {
       navigateWithRoute(
         {
           selection: { type: "feed", feedId },
+          entryId: null,
           contentType: contentType ?? routeState.contentType,
           unreadOnly: leavingUnreadFreeView(routeState)
             ? rememberedUnreadOnly
@@ -227,6 +232,7 @@ export function useSelection() {
       navigateWithRoute(
         {
           selection: { type: "folder", folderId },
+          entryId: null,
           contentType: contentType ?? routeState.contentType,
           unreadOnly: leavingUnreadFreeView(routeState)
             ? rememberedUnreadOnly
@@ -241,7 +247,7 @@ export function useSelection() {
   const selectFavorites = useCallback(
     (options?: NavigateOptions) => {
       navigateWithRoute(
-        { selection: { type: "favorites" }, unreadOnly: false },
+        { selection: { type: "favorites" }, entryId: null, unreadOnly: false },
         options,
       );
     },
@@ -285,6 +291,7 @@ export function useSelection() {
     if (isStarredSelection(routeState.selection)) {
       navigateWithRoute({
         selection: stripStarred(routeState.selection),
+        entryId: null,
         unreadOnly: rememberedUnreadOnly,
       });
       return;
@@ -293,6 +300,7 @@ export function useSelection() {
     if (base.type === "favorites") return;
     navigateWithRoute({
       selection: { ...base, starred: true, starredAll: false },
+      entryId: null,
       unreadOnly: false,
     });
   }, [navigateWithRoute, routeState.selection, rememberedUnreadOnly]);
@@ -306,6 +314,7 @@ export function useSelection() {
     if (!isStarredSelection(selection) || selection.type === "favorites") return;
     navigateWithRoute({
       selection: { ...selection, starred: true, starredAll: !isStarredAll(selection) },
+      entryId: null,
     });
   }, [navigateWithRoute, routeState.selection]);
 

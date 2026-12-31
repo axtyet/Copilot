@@ -2201,6 +2201,90 @@ describe("设置 → 插件 · 声明式面板（settings.section panel 贡献�
       expect(await screen.findByText("plugins.detail_empty")).toBeTruthy();
     });
 
+    it("插件包成员、2×2 叠图与详情弹窗都走市场图标代理，不再回落默认 Puzzle", async () => {
+      mocks.fetchPlugins.mockResolvedValue([]);
+      const iconUrl =
+        "https://raw.githubusercontent.com/kue02/krss-plugins/main/plugins/bilicomments/icon.svg";
+      mocks.fetchPluginMarket.mockResolvedValue([
+        marketBundle({
+          plugins: [
+            bundleMember("bilicomments", {
+              name: "B 站评论",
+              icon: "icon.svg",
+              iconUrl,
+            }),
+            bundleMember("githubavatar", {
+              name: "GitHub 头像",
+              icon: "icon.svg",
+              iconUrl:
+                "https://raw.githubusercontent.com/kue02/krss-plugins/main/plugins/githubavatar/icon.svg",
+            }),
+          ],
+        }),
+      ]);
+
+      render(<PluginsSettings />);
+      fireEvent.click(screen.getByText("plugins.tab_discover"));
+      const card = await screen.findByTestId("plugin-bundle-item-starter");
+      fireEvent.click(card);
+      // 2×2 叠图 + 两个成员行：每个都应为市场图标代理的 <img>，而不是默认 Puzzle SVG
+      await waitFor(() => {
+        const srcs = Array.from(card.querySelectorAll("img")).map((img) =>
+          img.getAttribute("src"),
+        );
+        expect(srcs).toContain("/api/plugins/market/icon/bilicomments");
+        expect(srcs).toContain("/api/plugins/market/icon/githubavatar");
+      });
+      const row = await screen.findByTestId("bundle-member-bilicomments");
+      expect(row.querySelectorAll("img").length).toBe(1);
+
+      fireEvent.click(within(row).getByText("B 站评论"));
+      const detailIcon = await screen.findByTestId("plugin-detail-icon");
+      expect(detailIcon.querySelector("img")?.getAttribute("src")).toBe(
+        "/api/plugins/market/icon/bilicomments",
+      );
+    });
+
+    it("第三方来源成员图标带 source 参数，不与官方同 id 撞图", async () => {
+      mocks.fetchPlugins.mockResolvedValue([]);
+      const source = REGISTRY_B;
+      const expected = `/api/plugins/market/icon/bilicomments?source=${encodeURIComponent(source)}`;
+      mocks.fetchPluginMarket.mockResolvedValue([
+        marketBundle({
+          plugins: [
+            bundleMember(
+              "bilicomments",
+              {
+                name: "第三方 B 站评论",
+                tier: "community",
+                source,
+                iconUrl: "https://example.com/krss-plugins/bili.svg",
+              },
+              {},
+              source,
+            ),
+          ],
+        }),
+      ]);
+
+      render(<PluginsSettings />);
+      fireEvent.click(screen.getByText("plugins.tab_discover"));
+      const card = await screen.findByTestId("plugin-bundle-item-starter");
+      fireEvent.click(card);
+      await waitFor(() => {
+        const srcs = Array.from(card.querySelectorAll("img")).map((img) =>
+          img.getAttribute("src"),
+        );
+        expect(srcs).toContain(expected);
+      });
+
+      const row = await screen.findByTestId("bundle-member-bilicomments");
+      expect(row.querySelector("img")?.getAttribute("src")).toBe(expected);
+      fireEvent.click(within(row).getByText("第三方 B 站评论"));
+      const detailIcon = await screen.findByTestId("plugin-detail-icon");
+      expect(detailIcon.querySelector("img")?.getAttribute("src")).toBe(expected);
+    });
+
     it("全部已装但无安装记录时主按钮为添加到已安装，点击后写入记录", async () => {
       const installedPlugin = plugin({
         id: "bili",

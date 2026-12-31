@@ -30,7 +30,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var aboutWindowController = AboutWindowController.shared
     fileprivate static weak var mainWindow: NSWindow?
     private var offlineDriveObserver: NSObjectProtocol?
-    private let companionHost = MenuBarCompanionHost()
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         BackingEngineWiring.registerRuntimeDefaults()
@@ -42,14 +41,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
-    @discardableResult
-    static func bringMainWindowToFront() -> Bool {
-        guard let window = mainWindow else { return false }
+    static func bringMainWindowToFront() {
+        guard let window = mainWindow else { return }
         if window.isMiniaturized {
             window.deminiaturize(nil)
         }
         window.makeKeyAndOrderFront(nil)
-        return true
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -158,14 +155,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        companionHost.stop()
         MigrationTaskCenter.shared.releaseSleepAssertionForExit()
         MigrationTaskCenter.shared.saveHistoryForExit()
         AppLogger.shared.flush()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        companionHost.start()
         MigrationNotificationService.shared.configureDelegate()
         MigrationNotificationService.shared.refreshAuthorizationStatus()
         OfflineLaunchReconnectMonitor.shared.start()

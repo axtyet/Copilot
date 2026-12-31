@@ -38,6 +38,19 @@ final class ReadAloudTTSProviderFactoryBox: @unchecked Sendable {
     }
 }
 
+/// 可注入的重复定时器句柄：默认实现包装 `Timer`，测试可替换为手动触发。
+struct ReadAloudTimerHandle {
+    private let onCancel: () -> Void
+
+    init(cancel: @escaping () -> Void) {
+        self.onCancel = cancel
+    }
+
+    func cancel() {
+        onCancel()
+    }
+}
+
 enum ReadAloudSleepTimerOption: Int, CaseIterable, Identifiable, Sendable {
     case off = 0
     case minutes15 = 15
@@ -437,6 +450,8 @@ final class ReadAloudSessionStore: ObservableObject {
     private let quotaStore: OfficialListeningQuotaStore
     private let premiumGateProvider: @MainActor () -> PremiumGate?
     private let uptimeProvider: () -> TimeInterval
+    private let wallClockProvider: () -> Date
+    private let timerScheduler: (TimeInterval, @escaping @MainActor () -> Void) -> ReadAloudTimerHandle
     private let providerFactoryBox: ReadAloudTTSProviderFactoryBox
     private var providerFactory: (TTSProviderProfile) -> any TTSProvider {
         { [providerFactoryBox] profile in providerFactoryBox.makeProvider(for: profile) }
@@ -618,8 +633,8 @@ final class ReadAloudSessionStore: ObservableObject {
     private let backgroundKeepAlive: BackgroundPlaybackKeepAlive
     private var activeProvider: any TTSProvider = SystemTTSProvider()
 
-    private var progressTicker: Timer?
-    private var sleepTimer: Timer?
+    private var progressTicker: ReadAloudTimerHandle?
+    private var sleepTimer: ReadAloudTimerHandle?
     private var initialChapterIndex: Int = 0
 
     // MARK: - Resume Persistence (speech-resume)
@@ -755,7 +770,7 @@ final class ReadAloudSessionStore: ObservableObject {
             anchorText: ReadAloudAnchor.make(offset: max(offset, 0), segments: segments),
             anchorPrefix: ReadAloudAnchor.makePrefix(offset: max(offset, 0), segments: segments),
             chapterLength: chapterUTF16Length > 0 ? chapterUTF16Length : nil,
-            updatedAt: Date()
+            updatedAt: wallClockProvider()
         )
     }
 
@@ -811,7 +826,7 @@ final class ReadAloudSessionStore: ObservableObject {
     func scheduleReadAloudProgressSave() {
         guard readAloudProgressRepository != nil || syncReadingProgressHandler != nil,
               readAloudBookID != nil else { return }
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = uptimeProvider()
         let baseline = lastReadAloudSaveSuccessUptime ?? pendingReadAloudSaveWindowStartUptime
         if let baseline, now - baseline >= maxReadAloudSaveInterval {
             // 避免同一时刻连续短 Cue 重复触发多次无间隔 flush，按入队节流（至少 0.1s）
@@ -844,12 +859,12 @@ final class ReadAloudSessionStore: ObservableObject {
     /// 与 pause/stop 的纯入队语义区分：需要 durability 保证的调用方（后台、测试）用此接口。
     func flushReadAloudProgress() async {
         if let entry = makeResumeEntry() {
-            lastReadAloudSaveEnqueuedUptime = ProcessInfo.processInfo.systemUptime
+            lastReadAloudSaveEnqueuedUptime = uptimeProvider()
             if let repository = readAloudProgressRepository {
                 resumeWriteChain = chainedResumeWrite(after: resumeWriteChain) { [weak self] in
                     try await repository.save(entry)
                     await MainActor.run {
-                        self?.lastReadAloudSaveSuccessUptime = ProcessInfo.processInfo.systemUptime
+                        self?.lastReadAloudSaveSuccessUptime = self?.uptimeProvider()
                         self?.pendingReadAloudSaveWindowStartUptime = nil
                     }
                 }
@@ -957,6 +972,8 @@ final class ReadAloudSessionStore: ObservableObject {
         quotaStore: OfficialListeningQuotaStore? = nil,
         premiumGateProvider: @escaping @MainActor () -> PremiumGate? = { PremiumGate.current },
         uptimeProvider: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        wallClockProvider: @escaping () -> Date = { Date() },
+        timerScheduler: @escaping (TimeInterval, @escaping @MainActor () -> Void) -> ReadAloudTimerHandle = ReadAloudSessionStore.liveTimerScheduler,
         directorFeatureFlagProvider: @escaping @Sendable () -> SpeechDirectorFeatureFlag.Configuration = {
             SpeechDirectorFeatureFlag.current()
         },
@@ -973,6 +990,8 @@ final class ReadAloudSessionStore: ObservableObject {
         self.quotaStore = quotaStore ?? .shared
         self.premiumGateProvider = premiumGateProvider
         self.uptimeProvider = uptimeProvider
+        self.wallClockProvider = wallClockProvider
+        self.timerScheduler = timerScheduler
         self.officialServiceConfiguredProvider = resolvedOfficialConfigured
         self.profilesProvider = profilesProvider
         self.secureStore = secureStore
@@ -3399,28 +3418,39 @@ final class ReadAloudSessionStore: ObservableObject {
         min(0.5, max(0.15, 0.45 / Double(max(rate, 1.0))))
     }
 
+    /// 默认定时器实现：与既有 `Timer.scheduledTimer` 语义逐字等价（主 run loop、重复、主线程回调）。
+    nonisolated static func liveTimerScheduler(
+        interval: TimeInterval,
+        handler: @escaping @MainActor () -> Void
+    ) -> ReadAloudTimerHandle {
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                handler()
+            }
+        }
+        return ReadAloudTimerHandle { timer.invalidate() }
+    }
+
     private func startProgressTicker() {
         stopProgressTicker()
         let interval = Self.progressTickerInterval(forPlaybackRate: playbackRate)
-        progressTicker = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.currentTime = self.playbackController.currentTime
-                self.totalDuration = self.playbackController.duration
-                self.tickOfficialQuotaIfNeeded()
-                guard self.phase == .playing else { return }
-                self.refreshCueFromTicker()
-                // 段尾提前申请后台任务，避免播完回调回到 run loop 时进程已被挂起。
-                self.refreshBackgroundGapSustain()
-                // 锁屏 elapsed 跟随章节轴刷新（与 updateNowPlaying 同一模型）
-                self.updateNowPlaying()
-            }
+        progressTicker = timerScheduler(interval) { [weak self] in
+            guard let self else { return }
+            self.currentTime = self.playbackController.currentTime
+            self.totalDuration = self.playbackController.duration
+            self.tickOfficialQuotaIfNeeded()
+            guard self.phase == .playing else { return }
+            self.refreshCueFromTicker()
+            // 段尾提前申请后台任务，避免播完回调回到 run loop 时进程已被挂起。
+            self.refreshBackgroundGapSustain()
+            // 锁屏 elapsed 跟随章节轴刷新（与 updateNowPlaying 同一模型）
+            self.updateNowPlaying()
         }
         refreshBackgroundGapSustain()
     }
 
     private func stopProgressTicker() {
-        progressTicker?.invalidate()
+        progressTicker?.cancel()
         progressTicker = nil
     }
 
@@ -3473,15 +3503,13 @@ final class ReadAloudSessionStore: ObservableObject {
         case .minutes15, .minutes30, .minutes60:
             let totalSeconds = option.rawValue * 60
             sleepTimerRemainingSeconds = totalSeconds
-            sleepTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    guard let remaining = self.sleepTimerRemainingSeconds else { return }
-                    if remaining <= 1 {
-                        self.stop()
-                    } else {
-                        self.sleepTimerRemainingSeconds = remaining - 1
-                    }
+            sleepTimer = timerScheduler(1.0) { [weak self] in
+                guard let self else { return }
+                guard let remaining = self.sleepTimerRemainingSeconds else { return }
+                if remaining <= 1 {
+                    self.stop()
+                } else {
+                    self.sleepTimerRemainingSeconds = remaining - 1
                 }
             }
         }
@@ -3489,7 +3517,7 @@ final class ReadAloudSessionStore: ObservableObject {
     }
 
     private func invalidateSleepTimer() {
-        sleepTimer?.invalidate()
+        sleepTimer?.cancel()
         sleepTimer = nil
     }
 }

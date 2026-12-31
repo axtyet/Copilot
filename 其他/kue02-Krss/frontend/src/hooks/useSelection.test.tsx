@@ -188,6 +188,118 @@ describe("toggleStarred / toggleStarredAll", () => {
   });
 });
 
+describe("列表级切换清空 entryId（正文栏自动关闭回归）", () => {
+  beforeEach(() => {
+    mocks.navigate.mockClear();
+    mocks.rememberedUnreadOnly = true;
+    mocks.location = "/feed/f1/entry-1";
+    mocks.search = "?type=social&unread=true";
+  });
+
+  it("selectFeed 跳到订阅时不带原条目段", () => {
+    const { result } = renderHook(() => useSelection(), { wrapper });
+
+    act(() => result.current.selectFeed("f2"));
+
+    const url = mocks.navigate.mock.calls[0]?.[0] as string;
+    expect(url).toContain("/feed/f2");
+    expect(url).not.toContain("/entry-1");
+    expect(url).toContain("type=social");
+    expect(url).toContain("unread=true");
+  });
+
+  it("selectAll 回到全部时不带原条目段", () => {
+    const { result } = renderHook(() => useSelection(), { wrapper });
+
+    act(() => result.current.selectAll());
+
+    const url = mocks.navigate.mock.calls[0]?.[0] as string;
+    expect(url).toContain("/all");
+    expect(url).not.toContain("/entry-1");
+    expect(url).toContain("type=social");
+  });
+
+  it("selectFolder 跳到文件夹时不带原条目段", () => {
+    const { result } = renderHook(() => useSelection(), { wrapper });
+
+    act(() => result.current.selectFolder("d1"));
+
+    const url = mocks.navigate.mock.calls[0]?.[0] as string;
+    expect(url).toContain("/folder/d1");
+    expect(url).not.toContain("/entry-1");
+  });
+
+  it("selectFavorites 进收藏视图时不带原条目段", () => {
+    const { result } = renderHook(() => useSelection(), { wrapper });
+
+    act(() => result.current.selectFavorites());
+
+    const url = mocks.navigate.mock.calls[0]?.[0] as string;
+    expect(url).toContain("/favorites");
+    expect(url).not.toContain("/entry-1");
+    expect(url).toContain("unread=false");
+  });
+
+  it("toggleStarred 叠加星标筛选时不带原条目段", () => {
+    const { result } = renderHook(() => useSelection(), { wrapper });
+
+    act(() => result.current.toggleStarred());
+
+    const url = mocks.navigate.mock.calls[0]?.[0] as string;
+    expect(url).toContain("/feed/f1");
+    expect(url).not.toContain("/entry-1");
+    expect(url).toContain("starred=true");
+    expect(url).toContain("unread=false");
+  });
+
+  it("toggleStarred 退出星标筛选时不带原条目段", () => {
+    mocks.location = "/feed/f1/entry-1";
+    mocks.search = "?type=social&starred=true&unread=false";
+    const { result } = renderHook(() => useSelection(), { wrapper });
+
+    act(() => result.current.toggleStarred());
+
+    const url = mocks.navigate.mock.calls[0]?.[0] as string;
+    expect(url).toContain("/feed/f1");
+    expect(url).not.toContain("/entry-1");
+    expect(url).not.toContain("starred=true");
+    expect(url).toContain("unread=true");
+  });
+
+  it("toggleStarredAll 切换星标漏斗时不带原条目段", () => {
+    mocks.location = "/feed/f1/entry-1";
+    mocks.search = "?type=social&starred=true&unread=false";
+    const { result } = renderHook(() => useSelection(), { wrapper });
+
+    act(() => result.current.toggleStarredAll());
+
+    const url = mocks.navigate.mock.calls[0]?.[0] as string;
+    expect(url).toContain("/feed/f1");
+    expect(url).not.toContain("/entry-1");
+    expect(url).toContain("starred=true");
+    expect(url).toContain("starredScope=all");
+  });
+
+  it("selectEntry 打开另一条目仍保留正文栏（entryId 不被清空）", () => {
+    const { result } = renderHook(() => useSelection(), { wrapper });
+
+    act(() => result.current.selectEntry("entry-2"));
+
+    const url = mocks.navigate.mock.calls[0]?.[0] as string;
+    expect(url).toContain("/feed/f1/entry-2");
+  });
+
+  it("setContentType 切换内容类型仍保留当前条目（沿用旧口径）", () => {
+    const { result } = renderHook(() => useSelection(), { wrapper });
+
+    act(() => result.current.setContentType("picture"));
+
+    const url = mocks.navigate.mock.calls[0]?.[0] as string;
+    expect(url).toContain("/feed/f1/entry-1");
+    expect(url).toContain("type=picture");
+  });
+});
+
 describe("离开收藏视图后未读档位回归", () => {
   beforeEach(() => {
     mocks.navigate.mockClear();

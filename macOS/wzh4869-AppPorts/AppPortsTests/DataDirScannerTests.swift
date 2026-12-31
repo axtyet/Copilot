@@ -1997,9 +1997,6 @@ final class DataDirScannerTests: XCTestCase {
             }
         }
 
-        let cacheURL = workspace.homeURL.appendingPathComponent("Library/Caches/com.example.alpha")
-        try fileManager.createDirectory(at: cacheURL, withIntermediateDirectories: true)
-        try Data(repeating: 3, count: 37).write(to: cacheURL.appendingPathComponent("cache.bin"))
         let apps = [alpha, beta, gamma]
         let plan = await scanner.buildAppDataBatchPlan(for: apps, externalRootURL: workspace.externalRootURL)
         let firstCollector = BatchCollector()
@@ -2018,8 +2015,7 @@ final class DataDirScannerTests: XCTestCase {
         let expectedMigratedBytes = measureDirectorySize(at: alphaExternalSupport, useCache: false).bytes
         let alphaFirst = try XCTUnwrap(firstPass[alpha.id])
         XCTAssertTrue(alphaFirst.hasMigratedItems)
-        XCTAssertEqual(alphaFirst.localBytes, 157)
-        XCTAssertEqual(alphaFirst.cacheBytes, 37)
+        XCTAssertEqual(alphaFirst.localBytes, 120)
         XCTAssertEqual(alphaFirst.migratedBytes, expectedMigratedBytes)
         XCTAssertFalse(alphaFirst.isCalculating)
         XCTAssertFalse(alphaFirst.isIncomplete)
@@ -2032,7 +2028,6 @@ final class DataDirScannerTests: XCTestCase {
         let gammaFirst = try XCTUnwrap(firstPass[gamma.id])
         XCTAssertFalse(gammaFirst.hasMigratedItems)
         XCTAssertEqual(gammaFirst.totalBytes, 0)
-        XCTAssertNil(gammaFirst.cacheBytes)
         XCTAssertFalse(gammaFirst.isCalculating)
 
         let savedSnapshot = cacheStore.load()
@@ -2055,8 +2050,7 @@ final class DataDirScannerTests: XCTestCase {
             await secondCollector.record(updates)
         }
         let secondPass = await secondCollector.map
-        XCTAssertEqual(secondPass[alpha.id]?.cacheBytes, 37)
-        XCTAssertEqual(secondPass[alpha.id]?.localBytes, 157, "Normal visit should reuse persistent cache")
+        XCTAssertEqual(secondPass[alpha.id]?.localBytes, 120, "Normal visit should reuse persistent cache")
 
         let refreshCollector = BatchCollector()
         await DataDirScanner.measureAppDataBatch(
@@ -2070,8 +2064,7 @@ final class DataDirScannerTests: XCTestCase {
             await refreshCollector.record(updates)
         }
         let refreshedPass = await refreshCollector.map
-        XCTAssertEqual(refreshedPass[alpha.id]?.cacheBytes, 37)
-        XCTAssertEqual(refreshedPass[alpha.id]?.localBytes, 657, "Manual refresh must remeasure nested file changes")
+        XCTAssertEqual(refreshedPass[alpha.id]?.localBytes, 620, "Manual refresh must remeasure nested file changes")
     }
 
     func testCancelledBatchAppDataSizingDoesNotPublishOrSaveCache() async throws {
@@ -2860,70 +2853,6 @@ final class DataDirScannerTests: XCTestCase {
             let rootPath = workspace.homeURL.appendingPathComponent(".workbuddy").standardizedFileURL.path
             XCTAssertFalse(items.contains { $0.path.standardizedFileURL.path == rootPath })
         }
-    }
-
-    func testDeveloperToolSuggestionsMeasureCachesButKeepXcodeFilesReadOnly() async throws {
-        let workspace = try makeWorkspace()
-        defer { cleanupWorkspace(workspace.rootURL) }
-        let store = ContainerMountStore(fileURL: workspace.rootURL.appendingPathComponent("records.plist"))
-        let scanner = DataDirScanner(homeDir: workspace.homeURL, mountStore: store)
-        let safety = DataOperationSafety(homeDirectory: workspace.homeURL, store: store)
-        let caches = [".cache/ms-playwright", ".cache/mlx"]
-        let restricted = ["Library/Developer/Xcode/iOS DeviceSupport", "Library/Developer/CoreSimulator"]
-        for (index, path) in (caches + restricted).enumerated() {
-            let folder = workspace.homeURL.appendingPathComponent(path)
-            try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-            try Data(repeating: 1, count: 100 + index).write(to: folder.appendingPathComponent("sample"))
-        }
-        var items = await scanner.scanKnownDotFolders()
-        for i in items.indices {
-            let size = measureDataDirectorySize(for: items[i])
-            items[i].applySize(size)
-        }
-        XCTAssertEqual(items.count, 4)
-        for item in items {
-            XCTAssertTrue(item.matchesToolDirectoryVisibility(showZeroByteDirectories: false, showNonMigratableDirectories: false))
-            if restricted.contains(where: { item.path.path.hasSuffix($0) }) {
-                XCTAssertFalse(item.isMigratable)
-                XCTAssertFalse(item.canRestore)
-                XCTAssertNotNil(item.nonMigratableReason)
-                XCTAssertGreaterThan(item.sizeBytes, 101)
-                XCTAssertThrowsError(try safety.requireToolDirectoryParent(at: item.path, sourceType: .dotFolder))
-            } else {
-                XCTAssertTrue(item.isMigratable)
-                XCTAssertNoThrow(try safety.requireToolDirectoryParent(at: item.path, sourceType: .dotFolder))
-            }
-        }
-        XCTAssertEqual(DataDirSpaceSummary(items: items, allItems: items).reclaimableBytes, 201)
-        let cache = ToolDirectorySizeCacheStore(fileURL: workspace.rootURL.appendingPathComponent("sizes.json"))
-        let tools = await SpaceSuggestion.localTools(scanner: scanner, cache: cache)
-        XCTAssertEqual(tools.map(\.sizeBytes).sorted(), [100, 101])
-        var apps = (1...6).map { n in
-            AppItem(name: "App\(n)", path: workspace.appsURL.appendingPathComponent("App\(n).app"),
-                    status: AppStatus.local, sizeBytes: Int64(50 * n))
-        }
-        apps[5].status = AppStatus.linked
-        apps[4].isRunning = true
-        let rows = SpaceSuggestion.largest(apps: apps, tools: items)
-        XCTAssertEqual(rows.map(\.bytes), [200, 150, 101, 100, 100])
-        XCTAssertEqual(rows.filter { $0.source == .toolDirectory }.count, 2)
-    }
-
-    func testUsageOnlyDeveloperToolsSkipExistingSymlinksAndExternalNames() async throws {
-        let workspace = try makeWorkspace()
-        defer { cleanupWorkspace(workspace.rootURL) }
-        let external = workspace.externalRootURL.appendingPathComponent(ExternalDirectoryNaming.targetDirectoryName(for: .tools))
-        for name in ["iOS DeviceSupport", "CoreSimulator"] {
-            try fileManager.createDirectory(at: external.appendingPathComponent(name), withIntermediateDirectories: true)
-        }
-        let developer = workspace.homeURL.appendingPathComponent("Library/Developer")
-        try fileManager.createDirectory(at: developer, withIntermediateDirectories: true)
-        try fileManager.createSymbolicLink(at: developer.appendingPathComponent("CoreSimulator"),
-                                           withDestinationURL: external.appendingPathComponent("CoreSimulator"))
-        let scanner = DataDirScanner(homeDir: workspace.homeURL,
-                                     mountStore: ContainerMountStore(fileURL: workspace.rootURL.appendingPathComponent("records.plist")))
-        let items = await scanner.scanKnownDotFolders(externalRootURL: workspace.externalRootURL)
-        XCTAssertTrue(items.isEmpty)
     }
 
     func testPnpmStoreIsReadOnlyWithCleanupGuidanceAndPnpmCacheIsMigratable() async throws {

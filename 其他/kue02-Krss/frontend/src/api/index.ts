@@ -39,6 +39,7 @@ import {
   removeLocalValue,
 } from "@/lib/settings-storage";
 import { queryClient } from "@/lib/queryClient";
+import { apiErrorMessage } from "@/i18n/api-errors";
 import { API_BASE_URL } from "@/lib/server-url";
 import { clearAuthedImageCache } from "@/lib/use-authed-image";
 import { enqueueOp, flushOfflineQueue } from "@/lib/offline-queue";
@@ -187,12 +188,59 @@ async function parseResponse(response: Response): Promise<unknown> {
   return text;
 }
 
+/** 反向代理 / 隧道报错页（如 Cloudflare 502 Bad gateway）的 HTML 特征。 */
+function looksLikeHTMLDocument(text: string): boolean {
+  const head = text.trimStart().slice(0, 256).toLowerCase();
+  return (
+    head.startsWith("<!doctype html") ||
+    head.startsWith("<html") ||
+    head.startsWith("<!--")
+  );
+}
+
+/** 把网关/服务器错误翻成一句人话；不把整页 HTML 源码直接抛到界面上。 */
+function friendlyHTTPStatusMessage(status: number, statusText: string): string {
+  switch (status) {
+    case 500:
+      return apiErrorMessage("http_500");
+    case 502:
+      return apiErrorMessage("http_502");
+    case 503:
+      return apiErrorMessage("http_503");
+    case 504:
+      return apiErrorMessage("http_504");
+  }
+  const cleanStatus = statusText.trim();
+  return cleanStatus
+    ? apiErrorMessage("http_status_with_text", {
+        status,
+        statusText: cleanStatus,
+      })
+    : apiErrorMessage("http_status", { status });
+}
+
 /**
- * Extract error message from response data
+ * Extract error message from response data.
+ * 非 JSON 的 HTML 错误页（常见于 Cloudflare / 反向代理 502）不直接透传整页源码，
+ * 按状态码给出可读原因；普通文本错误与后端 JSON error 保持原样。
  */
-function extractErrorMessage(data: unknown, fallback: string): string {
+function extractErrorMessage(
+  data: unknown,
+  fallback: string,
+  status?: number,
+  statusText = "",
+): string {
   if (isErrorResponse(data)) return data.error;
-  if (typeof data === "string") return data;
+  if (typeof data === "string") {
+    const text = data.trim();
+    if (text && !looksLikeHTMLDocument(text)) return text;
+    if (status !== undefined && looksLikeHTMLDocument(text)) {
+      return friendlyHTTPStatusMessage(status, statusText);
+    }
+  }
+  if (status !== undefined && status >= 500) {
+    return friendlyHTTPStatusMessage(status, statusText);
+  }
   return fallback;
 }
 
@@ -223,7 +271,12 @@ async function fetchWithAuth(
   if (!response.ok) {
     const data = await parseResponse(response);
     throw new ApiError(
-      extractErrorMessage(data, response.statusText) || "Request failed",
+      extractErrorMessage(
+        data,
+        response.statusText,
+        response.status,
+        response.statusText,
+      ) || "Request failed",
       response.status,
       errorCodeOf(data),
     );
@@ -432,11 +485,9 @@ export async function request<T>(
       onUnauthorized();
     }
 
-    const message = isErrorResponse(data)
-      ? data.error
-      : typeof data === "string"
-        ? data
-        : response.statusText;
+    const message =
+      extractErrorMessage(data, response.statusText, response.status, response.statusText) ||
+      "Request failed";
     const resetAt =
       isErrorResponse(data) && typeof data.resetAt === "string"
         ? data.resetAt

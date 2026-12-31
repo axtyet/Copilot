@@ -68,8 +68,7 @@ struct FileDataCopyStream {
             }
             if data < 0 {
                 if errno == ENXIO { recordHole(from: offset, to: off_t(size)); offset = off_t(size); break }
-                if errno == ENOTSUP || errno == EINVAL || errno == ENOTTY {
-                    // HFS+ reports ENOTTY for SEEK_DATA, even on readable ordinary files.
+                if errno == ENOTSUP || errno == EINVAL {
                     // Restart from the resume boundary (0 for fresh copies);
                     // a failed seek never implies EOF.
                     holes.removeAll()
@@ -109,7 +108,7 @@ struct FileDataCopyStream {
                     recordHole(from: cursor, to: limit)
                     break
                 }
-                if errno == ENOTSUP || errno == EINVAL || errno == ENOTTY {
+                if errno == ENOTSUP || errno == EINVAL {
                     holes.removeAll()
                     usesExtentFallback = true
                     break

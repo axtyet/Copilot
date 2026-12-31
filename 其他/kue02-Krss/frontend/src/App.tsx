@@ -37,6 +37,7 @@ import {
 import { PictureMasonry, Lightbox } from "@/components/picture-masonry";
 import { VideoGrid, VideoDetail } from "@/components/video";
 import { MiniVideoPlayer } from "@/components/video/MiniVideoPlayer";
+import { GlobalVideoHotkeys } from "@/hooks/useGlobalVideoHotkeys";
 import { VideoStageProvider } from "@/components/video/video-stage";
 import { PodcastList, PodcastDetail, MiniPodcastPlayer } from "@/components/podcast";
 import { RecommendedDetail } from "@/components/recommend/RecommendedDetail";
@@ -2000,6 +2001,7 @@ function AppContent() {
         <AuthenticatedApp />
         <MiniPodcastPlayer />
         <MiniVideoPlayer />
+        <GlobalVideoHotkeys />
         <UpdateChecker />
         <UpdateDetailsDialog />
       </VideoStageProvider>

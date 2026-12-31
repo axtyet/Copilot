@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -132,4 +133,62 @@ func TestPluginIconHandler_ExternalIcon(t *testing.T) {
 func jsonString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+// 第三方 / 导入插件包成员图标：带 source 参数按该来源 registry 的图标返回，
+// 不传 source 仍走顶层市场（旧路径 / 官方条目完全不变），并解决同 id 撞图。
+func TestPluginMarketHandler_MarketIconFromSource(t *testing.T) {
+	officialSVG := `<svg xmlns="http://www.w3.org/2000/svg"><rect id="official" width="8" height="8"/></svg>`
+	thirdSVG := `<svg xmlns="http://www.w3.org/2000/svg"><circle id="third" r="4"/></svg>`
+	iconTS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/svg+xml")
+		if r.URL.Path == "/third.svg" {
+			_, _ = w.Write([]byte(thirdSVG))
+			return
+		}
+		_, _ = w.Write([]byte(officialSVG))
+	}))
+	defer iconTS.Close()
+
+	regTS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"version":1,"plugins":[
+ {"id":"shared","name":"官方同名","version":"1.0.0","iconUrl":` + jsonString(iconTS.URL+"/official.svg") + `,"platforms":{}},
+ {"id":"bark","name":"Bark","version":"1.0.0","iconUrl":` + jsonString(iconTS.URL+"/official.svg") + `,"platforms":{}}
+]}`))
+	}))
+	defer regTS.Close()
+	thirdRegTS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"version":1,"plugins":[
+ {"id":"shared","name":"第三方同名","version":"1.0.0","iconUrl":` + jsonString(iconTS.URL+"/third.svg") + `,"platforms":{}},
+ {"id":"third-only","name":"第三方独有","version":"1.0.0","iconUrl":` + jsonString(iconTS.URL+"/third.svg") + `,"platforms":{}}
+]}`))
+	}))
+	defer thirdRegTS.Close()
+
+	insecure := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	svc := service.NewPluginService(plugin.NewRegistry(), &fakePluginRepo{}, nil,
+		service.WithPluginMarket(regTS.URL, insecure),
+		service.WithPluginTopic("off"),
+	)
+	e := echo.New()
+	handler.NewPluginHandler(svc).RegisterRoutes(e.Group("/api"))
+
+	// 不传 source：旧路径照旧返回顶层市场图标。
+	rec := doGET(t, e, "/api/plugins/market/icon/shared")
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "official")
+	require.NotContains(t, rec.Body.String(), "third")
+
+	// 带 source：同 id 返回第三方来源自己的图标，不显示官方图标。
+	rec = doGET(t, e, "/api/plugins/market/icon/shared?source="+url.QueryEscape(thirdRegTS.URL))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "third")
+	require.NotContains(t, rec.Body.String(), "official")
+
+	// 不在顶层清单、只在第三方来源的成员也能取到图标；无 source 仍 404。
+	rec = doGET(t, e, "/api/plugins/market/icon/third-only")
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	rec = doGET(t, e, "/api/plugins/market/icon/third-only?source="+url.QueryEscape(thirdRegTS.URL))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "third")
 }

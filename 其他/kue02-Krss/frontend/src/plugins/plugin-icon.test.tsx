@@ -26,6 +26,11 @@ describe("PluginLogo 插件图标", () => {
   it("市场代理图标地址也识别为图标 URL", () => {
     expect(isPluginIconURL("/api/plugins/market/icon/bark")).toBe(true);
     expect(marketPluginIconURL("bark")).toBe("/api/plugins/market/icon/bark");
+    expect(
+      marketPluginIconURL("bark", "https://example.com/registry.json"),
+    ).toBe(
+      "/api/plugins/market/icon/bark?source=https%3A%2F%2Fexample.com%2Fregistry.json",
+    );
     const { container } = render(
       <PluginLogo icon={marketPluginIconURL("bark")} className="size-4" />,
     );

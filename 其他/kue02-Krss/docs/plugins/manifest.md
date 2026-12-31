@@ -7,8 +7,8 @@
   "id": "my-plugin",
   "name": "我的插件",
   "version": "0.0.1",
-  "sdkVersion": "0.1.4",
-  "minHostVersion": "1.4.8",
+  "sdkVersion": "0.1.7",
+  "minHostVersion": "1.4.9",
   "transport": "http",
   "entrypoint": "./my-plugin",
   "autostart": false,
@@ -28,13 +28,15 @@
 | --- | --- | --- |
 | `id` | 是 | 全局唯一，规则/设置/数据都用它。只允许 `[A-Za-z0-9][A-Za-z0-9._-]*`，不能包含 `.removed-`。必须与目录名一致。 |
 | `name` | 是 | 设置页显示名。 |
+| `description` | 否 | 插件市场条目与插件卡片上的一行简介。 |
 | `version` | 是 | 插件版本，建议语义化版本。 |
 | `icon` | 否 | 插件图标，两种来源二选一：包内相对路径文件（如 `"icon.svg"`），或外部 `https://` 网址（详见下文 [icon](#icon)）。未声明 / 来源非法时前端统一显示默认图标。 |
-| `sdkVersion` | 否 | 插件构建所用 SDK 的语义版本（如 `0.1.4`）。宿主在安装/更新时校验内嵌 SDK 是否兼容；缺省 = 声明该字段之前的旧插件，按现状放行。规则见下文 [兼容声明](#兼容声明)。 |
-| `minHostVersion` | 否 | 插件要求的最低宿主应用版本（如 `1.4.8`）。宿主版本低于它时安装/更新被拒绝并提示升级宿主；缺省 = 不限制。 |
+| `sdkVersion` | 否 | 插件构建所用 SDK 的语义版本（如 `0.1.7`）。宿主在安装/更新时校验内嵌 SDK 是否兼容；缺省 = 声明该字段之前的旧插件，按现状放行。规则见下文 [兼容声明](#兼容声明)。 |
+| `minHostVersion` | 否 | 插件要求的最低宿主应用版本（如 `1.4.9`）。宿主版本低于它时安装/更新被拒绝并提示升级宿主；缺省 = 不限制。 |
 | `transport` | 否 | 空值按 `http` 处理；外部插件固定 `http`。 |
 | `entrypoint` | 是 | 可执行文件相对路径（相对插件目录），必须是存在的普通文件。 |
 | `autostart` | 否 | 仅作为首次登记时的默认启用建议；当前安全策略下**所有新发现外部插件一律先停用**，需要在界面手动打开。 |
+| `badges` | 否 | 订阅图标角标声明 `[{"id","label","description","icon?","lifecycle?"}]`：`label`（≤64）与 `description`（≤280）必填；`lifecycle` 取 `persistent`（默认）或 `oneshot`；动态文案与「有没有新变化」由 `FeedBadgeProvider` 按订阅返回（见 [protocol.md](protocol.md) 的 `/feed-badges`）。 |
 | `capabilities` | 否 | 能力标签，供展示/排障用。宿主不读它——`feed-icon` / `readability` / `original-site` 这几类 RPC 发不发，由插件进程 `/meta` 自报的 `capabilities` 决定（见 [protocol.md](protocol.md)）。 |
 | `permissions` | 否 | 向宿主申请的数据能力，见下表。 |
 | `dependencies` | 否 | 插件依赖的其他插件：`[{"id":"core","minVersion":"1.2.0","optional":false}]`。必选依赖必须已安装、已启用、版本 ≥ `minVersion` 才能启用本插件；被其他已启用插件必选依赖时禁止停用/卸载（409）。`minVersion` 必须为空或严格 SemVer；不能依赖自己或重复。见下文 [dependencies](#dependencies)。 |
@@ -47,6 +49,12 @@
 | `contributions` | 否 | 界面贡献声明，见 [ui.md](ui.md)。其中 `feed.edit` 仅接受富面板（`page`，需要 `ui:custom`），宿主在 `host:init` 里附带当前订阅身份 `feed: {id, title?, url?, type?}`；非 `page` 的 `feed.edit` 贡献会被丢弃并留 warn。 |
 | `views` | 否 | 视图声明，见 [ui.md](ui.md)。 |
 | `sync` | 否 | 同步源通用订阅能力声明（写操作、额外字段、文件夹约束、新增订阅路由），见下文 [sync](#sync)。 |
+| `settings` | 否 | 设置 schema（`settings.schema`，契约 v2 §3.2）。有它时设置页走通用表单渲染；缺省退回 `sections`。 |
+| `sections` | 否 | 旧版设置段 `SettingsSection[]`（`settings` 缺省时使用）。 |
+| `areas` | 否 | 统一形状的界面贡献（按宿主定义的 area 声明，宿主原生渲染），见 [通用化-契约-v2.md](通用化-契约-v2.md) 与 [ui.md](ui.md)。 |
+| `events` | 否 | 订阅的宿主事件名列表，见下文 [events](#events)。 |
+| `i18n` | 否 | 插件自带多语言字典 `{ "zh": {"key": "文案"}, "en": {...} }`；贡献里用 `{"$t":"key"}` 引用，中英键集合须一致。 |
+| `title` | 否 | 插件卡片标题的文本引用（`{"$t":"key"}` 或普通字符串），缺省回落 `name`。 |
 
 ## icon
 

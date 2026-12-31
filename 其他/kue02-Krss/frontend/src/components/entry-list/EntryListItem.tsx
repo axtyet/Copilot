@@ -558,6 +558,8 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
     );
     const expandedBodyRef = useRef<HTMLDivElement | null>(null);
     const [isContentClipped, setIsContentClipped] = useState(false);
+    // 从正文返回后该条目已"看过"：即使视图开了「长贴自动展开」，也收回 300px 折叠态
+    const [collapsedAfterReturn, setCollapsedAfterReturn] = useState(false);
 
     // 展开的正文超过上限高度时，给出渐隐 + 提示（卡片整体可点，点开进阅读区）
     useEffect(() => {
@@ -580,6 +582,23 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
         node.removeEventListener("load", measure, true);
       };
     }, [inView, entry.id, cardImageSize]);
+
+    // 社交视图：点开正文（选中）再返回（取消选中）后，条目视为已看过、收回 300px
+    // 折叠态并恢复「显示更多」——无论是手动展开（bodyExpanded）还是「长贴自动展开」
+    // （autoExpandLong）展开都收。条目在桌面端列表里不卸载，返回后本地展开态还留着，
+    // 所以按选中态的 true → false 边沿复位；返回后再手动点「显示更多」仍可展开，
+    // 下次再进正文返回仍会收起。非社交视图不受影响。
+    const prevSelectedRef = useRef(isSelected);
+    useEffect(() => {
+      const prevSelected = prevSelectedRef.current;
+      prevSelectedRef.current = isSelected;
+      if (!isSocialView) return;
+      if (prevSelected && !isSelected && (bodyExpanded || autoExpandLong)) {
+        setBodyExpanded(false);
+        setExpandTarget(null);
+        setCollapsedAfterReturn(true);
+      }
+    }, [isSelected, isSocialView, bodyExpanded, autoExpandLong]);
     const readingFontLatin = readingStyleBody?.fontFamily ?? entryFontFamily;
     const readingFontCjk = readingStyleBody?.fontFamilyCjk;
     useReadingFontFace(readingFontLatin, readingFontCjk);
@@ -712,8 +731,9 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
     const openImagePreview = useImagePreviewStore((state) => state.open);
     // 代理 URL 含 btoa，改成「点图那一刻」才算：卡片渲染阶段不再为每张图预先构造
     // （社交列表几十条 × 多图时这是纯浪费，绝大多数图用户不会点）
-    // 「长贴自动展开」开启后不做折叠（按视图设置，由 EntryList 传进来）
-    const bodyClamped = isContentClipped && !bodyExpanded && !autoExpandLong;
+    // 「长贴自动展开」开启时默认不折叠；但从正文返回已看过的条目（collapsedAfterReturn）例外
+    const bodyClamped =
+      isContentClipped && !bodyExpanded && (!autoExpandLong || collapsedAfterReturn);
     const isUnread = !entry.read;
     /** 23-2：三处入口共用同一份「标为已读 / 标为未读」定义 */
     const readAction = readToggleAction(isUnread);

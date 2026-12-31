@@ -292,12 +292,19 @@ type pluginMarketIconProvider interface {
 	FetchPluginMarketIcon(ctx context.Context, id string) (service.IconAsset, error)
 }
 
+// pluginMarketIconSourceProvider 按成员来源 registry 解析市场图标（第三方 / 导入插件包成员用）。
+// 单独接口避免往既有 PluginService / 旧 mock 加方法；不实现时带 source 的请求回 404。
+type pluginMarketIconSourceProvider interface {
+	FetchPluginMarketIconFromSource(ctx context.Context, id, source string) (service.IconAsset, error)
+}
+
 // MarketIcon godoc
 // @Summary 按需拉取发现页市场图标（registry iconUrl）
 // @Description 清单里只放 iconUrl，打开发现页时由宿主代理拉取并按 URL 缓存；返回图片字节，未配置 / 拉取失败返回 404。
 // @Tags plugins
 // @Produce image/*
 // @Param id path string true "市场条目插件 id"
+// @Param source query string false "成员来源 registry 地址（第三方 / 导入插件包成员图标用）"
 // @Success 200 {file} binary
 // @Failure 404 {object} errorResponse "未配置图标或拉取失败"
 // @Router /api/plugins/market/icon/{id} [get]
@@ -306,7 +313,19 @@ func (h *PluginHandler) MarketIcon(c echo.Context) error {
 	if !ok {
 		return c.JSON(http.StatusNotFound, errorResponse{Error: "market icon not found"})
 	}
-	asset, err := provider.FetchPluginMarketIcon(c.Request().Context(), c.Param("id"))
+	var (
+		asset service.IconAsset
+		err   error
+	)
+	if source := strings.TrimSpace(c.QueryParam("source")); source != "" {
+		sp, ok := h.service.(pluginMarketIconSourceProvider)
+		if !ok {
+			return c.JSON(http.StatusNotFound, errorResponse{Error: "market icon not found"})
+		}
+		asset, err = sp.FetchPluginMarketIconFromSource(c.Request().Context(), c.Param("id"), source)
+	} else {
+		asset, err = provider.FetchPluginMarketIcon(c.Request().Context(), c.Param("id"))
+	}
 	if err != nil {
 		return c.JSON(http.StatusNotFound, errorResponse{Error: "market icon not found"})
 	}

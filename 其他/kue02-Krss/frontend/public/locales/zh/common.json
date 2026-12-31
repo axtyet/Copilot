@@ -3207,5 +3207,13 @@
     "end_of_list": "没有更多评论了",
     "loading_more": "加载更多…",
     "hide_replies": "收起回复"
+  },
+  "api_errors": {
+    "http_500": "服务器内部错误（HTTP 500），请稍后重试",
+    "http_502": "服务暂时不可用（HTTP 502）：反向代理或隧道没等到后端响应，请稍后重试",
+    "http_503": "服务暂时不可用（HTTP 503），请稍后重试",
+    "http_504": "网关超时（HTTP 504），请稍后重试",
+    "http_status": "请求失败（HTTP {{status}}）",
+    "http_status_with_text": "{{statusText}}（HTTP {{status}}）"
   }
 }

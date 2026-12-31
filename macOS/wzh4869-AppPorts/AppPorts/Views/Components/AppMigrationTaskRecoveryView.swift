@@ -167,7 +167,6 @@ struct AppMigrationTaskRecoveryView: View {
                                             destinationPath: record.destinationPath
                                         )
                                     }
-                                    .disabled(record.direction == .relocate)
                                     Button("忽略错误结束任务".localized) {
                                         forcedOperation = .init(
                                             id: record.operationID,

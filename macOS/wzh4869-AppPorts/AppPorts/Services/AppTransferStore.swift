@@ -59,9 +59,6 @@ final class AppTransferStore: @unchecked Sendable {
             } catch {
                 let object = data.flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
                 var paths = ["sourcePath", "destinationPath", "stagePath", "portalStagePath"].compactMap { object?[$0] as? String }
-                if let entry = object?["localEntry"] as? [String: Any], let path = entry["path"] as? String {
-                    paths.append(path)
-                }
                 if let activation = object?["successorActivation"] as? [String: Any], let path = activation["path"] as? String {
                     paths.append(path)
                 }
@@ -124,8 +121,7 @@ final class AppTransferStore: @unchecked Sendable {
 
     private func decodeRecord(_ data: Data, at url: URL) throws -> AppTransferRecord {
         let record = try PropertyListDecoder().decode(AppTransferRecord.self, from: data)
-        guard (record.direction == .relocate) == (record.localEntry != nil),
-              url.lastPathComponent == record.operationID.uuidString + ".plist" else {
+        guard url.lastPathComponent == record.operationID.uuidString + ".plist" else {
             throw CocoaError(.fileReadCorruptFile)
         }
         return record
