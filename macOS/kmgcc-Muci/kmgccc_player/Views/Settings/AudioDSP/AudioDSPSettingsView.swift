@@ -6,6 +6,10 @@
 //  Only the device now playing can be edited; others are shown read-only.
 //
 
+import MuciAudio
+import MuciInterface
+import MuciPlayer
+import MuciTheme
 import PopupKit
 import SwiftUI
 import UniformTypeIdentifiers

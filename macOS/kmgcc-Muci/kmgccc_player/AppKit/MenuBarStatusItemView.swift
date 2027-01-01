@@ -12,6 +12,8 @@ import AppKit
 import Foundation
 import MelismaKit
 import MotionKit
+import MuciMenuBar
+import MuciModels
 import QuartzCore
 
 /// Pure helper computing safe available width in the macOS menu bar for

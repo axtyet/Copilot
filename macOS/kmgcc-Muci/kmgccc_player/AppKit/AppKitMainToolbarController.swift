@@ -8,7 +8,13 @@
 
 import AppKit
 import Combine
+import MuciFoundation
+import MuciInterface
+import MuciLibraryPages
 import MuciLibraryStore
+import MuciModels
+import MuciPlayer
+import MuciTheme
 import Observation
 import SwiftUI
 

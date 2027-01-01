@@ -7,6 +7,9 @@
 
 import AppKit
 import MotionKit
+import MuciColor
+import MuciLibraryPages
+import MuciTheme
 import SwiftUI
 
 @MainActor

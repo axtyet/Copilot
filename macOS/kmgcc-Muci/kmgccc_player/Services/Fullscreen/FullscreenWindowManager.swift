@@ -11,6 +11,15 @@ import AppKit
 import Combine
 import MelismaKit
 import MotionKit
+import MuciAudio
+import MuciColor
+import MuciFoundation
+import MuciInterface
+import MuciLyrics
+import MuciModels
+import MuciPlayer
+import MuciSkins
+import MuciTheme
 import OSLog
 import SwiftUI
 
@@ -688,7 +697,7 @@ final class FullscreenWindowManager: NSObject, NSWindowDelegate, ObservableObjec
         FullscreenBlendDiagnostics.schedule(after: 9.0, reason: "system-fullscreen-entered+9")
 
         Task { @MainActor in
-            CacheManager.purgeHomePresentationMemoryCaches()
+            AppCaches.purgeHomePresentationMemoryCaches()
             await ArtworkLoader.clearMemoryCache()
             if let cacheServices = self.cacheServices {
                 await cacheServices.playlistArtworkPipeline.clearMemory()

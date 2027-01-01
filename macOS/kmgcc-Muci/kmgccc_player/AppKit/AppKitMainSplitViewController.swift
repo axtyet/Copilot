@@ -9,6 +9,12 @@
 import AppKit
 import MelismaKit
 import MotionKit
+import MuciFoundation
+import MuciInterface
+import MuciLyrics
+import MuciModels
+import MuciPlayer
+import MuciSkins
 import SwiftUI
 
 @MainActor

@@ -7,6 +7,10 @@
 
 import AppKit
 import MotionKit
+import MuciInterface
+import MuciModels
+import MuciPlayer
+import MuciTheme
 import SwiftUI
 
 @MainActor

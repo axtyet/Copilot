@@ -2,12 +2,16 @@
 //  StoreSourceSettings.swift
 //  kmgccc_player
 //
-//  The music sources of a library that plays songs in place, and what
-//  importing and deleting songs do with their files.
+//  The music sources of a library, on this Mac and elsewhere, and what
+//  importing and deleting songs do with files that stay in place.
 //
 
 import MotionKit
+import MuciFoundation
+import MuciInterface
 import MuciLibraryStore
+import MuciModels
+import MuciPlayer
 import SwiftUI
 
 struct StoreSourceSettings: View {
@@ -20,6 +24,8 @@ struct StoreSourceSettings: View {
 
     @State private var sources = LiveQueryModel<[SourceRow]>()
     /// What the library holds, whoever changed it.
+    @State private var servers = LiveQueryModel<[ServerOverview]>()
+    @State private var isAdding = false
     @State private var stored = LiveQueryModel<StoreFilePreferences>()
     /// What the controls show: a choice made here shows before it is saved.
     @State private var preferences = StoreFilePreferences()
@@ -37,10 +43,11 @@ struct StoreSourceSettings: View {
         VStack(alignment: .leading, spacing: 20) {
             sourceSection
                 .settingsSearchAnchor("library.sources")
-            preferencesSection
+            if session.capabilities.followsFolders { preferencesSection }
         }
         .task(id: session.generation) {
             sources.start(session: session, dependency: ChangeDependency(collections: [.sources, .playlists])) { try $0.sources() }
+            servers.startServers(in: session)
             stored.start(session: session, dependency: StoreFilePreferences.dependency) { try StoreFilePreferences.read($0) }
         }
         .onChange(of: stored.value) { _, value in
@@ -48,29 +55,37 @@ struct StoreSourceSettings: View {
         }
         .onDisappear {
             sources.stop()
+            servers.stop()
             stored.stop()
         }
         .sourceRemovalConfirmation($pendingRemoval, in: session)
+        .addsMusicSource(isPresented: $isAdding, to: session, uiState: appSession.uiState)
     }
 
     private var sourceSection: some View {
         SettingsSection("音乐来源", headerTrailing: {
             HStack(spacing: 4) {
-                Button {
-                    Task { await session.sync?.scanAll() }
-                } label: {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 13, weight: .medium))
-                        .frame(width: 28, height: 28)
+                if session.capabilities.followsFolders {
+                    Button {
+                        Task { await session.sync?.scanAll() }
+                    } label: {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .help("完整扫描全部来源")
+                    .accessibilityLabel("完整扫描全部来源")
+                    .disabled(rows.isEmpty || !scanning.isEmpty)
                 }
-                .buttonStyle(.plain)
-                .help("完整扫描全部来源")
-                .accessibilityLabel("完整扫描全部来源")
-                .disabled(rows.isEmpty || !scanning.isEmpty)
                 Button {
-                    Task {
-                        guard let urls = await StoreImportService.pickFiles() else { return }
-                        await session.importer?.importFiles(urls, to: .init(), origin: .setup)
+                    if MusicServers.areOffered {
+                        isAdding = true
+                    } else {
+                        Task {
+                            guard let urls = await StoreImportService.pickFiles() else { return }
+                            await session.importer?.importFiles(urls, to: .init(), origin: .setup)
+                        }
                     }
                 } label: {
                     Image(systemName: "plus")
@@ -78,15 +93,16 @@ struct StoreSourceSettings: View {
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
-                .help("添加音乐")
-                .accessibilityLabel("添加音乐")
+                .help(MusicServers.areOffered ? "添加音乐来源" : "添加音乐")
+                .accessibilityLabel(MusicServers.areOffered ? "添加音乐来源" : "添加音乐")
+                .disabled(MusicServers.areOffered && session.servers == nil)
             }
         }) {
             VStack(alignment: .leading, spacing: 10) {
-                if rows.isEmpty {
+                if rows.isEmpty, servers.value?.isEmpty != false {
                     HStack(spacing: 10) {
                         Image(systemName: "folder")
-                        Text("尚未添加来源")
+                        Text(session.mode == .managed ? "本地音乐收存在资料库中" : "尚未添加来源")
                             .font(.callout)
                         Spacer(minLength: 0)
                     }
@@ -110,6 +126,9 @@ struct StoreSourceSettings: View {
                     }
                 }
                 if rows.count > Self.collapsedCount { expandButton }
+                if let service = session.servers, let servers = servers.value, !servers.isEmpty {
+                    StoreServerRows(rows: servers, service: service)
+                }
             }
         }
     }

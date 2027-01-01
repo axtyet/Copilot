@@ -1,17 +1,5 @@
 import Foundation
-
-nonisolated enum CrashPlaybackCommand: String, Sendable {
-    case playPause = "play_pause"
-    case pause
-    case resume
-    case stop
-    case next
-    case previous
-    case seek
-    case playQueue = "play_queue"
-    case playTrack = "play_track"
-    case playTrackFromQueue = "play_track_from_queue"
-}
+import MuciPlayer
 
 nonisolated enum CrashBreadcrumbEvent: Sendable {
     case appLaunchStarted

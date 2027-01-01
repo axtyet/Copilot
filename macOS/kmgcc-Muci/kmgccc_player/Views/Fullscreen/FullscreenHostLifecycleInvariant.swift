@@ -5,6 +5,11 @@
 //  DEBUG-only invariant for the fullscreen host release list.
 //
 
+import MuciAudio
+import MuciFoundation
+import MuciLyrics
+import MuciModels
+
 #if DEBUG
 import Foundation
 

@@ -7,6 +7,9 @@
 
 import Foundation
 @testable import kmgccc_player
+@testable import MuciMetadata
+@testable import MuciModels
+@testable import MuciPlayer
 import XCTest
 
 @MainActor

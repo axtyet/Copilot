@@ -8,7 +8,11 @@
 
 import AppKit
 import MotionKit
+import MuciInterface
 import MuciLibraryStore
+import MuciModels
+import MuciPlayer
+import MuciTheme
 import PopupKit
 import SwiftUI
 

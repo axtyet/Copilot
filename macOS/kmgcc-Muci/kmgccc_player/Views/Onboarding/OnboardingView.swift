@@ -8,6 +8,9 @@
 
 import AppKit
 import MotionKit
+import MuciInterface
+import MuciModels
+import MuciPlayer
 import PopupKit
 import SwiftUI
 
@@ -61,6 +64,7 @@ struct OnboardingView: View {
         }
         .motionAnimation(.navigation, value: scene == nil)
         .appPopupAppearance(style: Self.style)
+        .sheet(isPresented: Bindable(model).isChoosingSource) { MusicSourcePicker { model.choose($0) } }
         .task { covers = await OnboardingCover.load() }
         .dismissTextEditingOnOutsideClick()
         .contentShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
@@ -75,7 +79,9 @@ struct OnboardingView: View {
         switch model.step {
         case .features: OnboardingFeaturesPage(model: model, covers: covers)
         case .sources: OnboardingSourcesPage(model: model)
+        case .library: OnboardingLibraryPage(model: model)
         case .localMusic: OnboardingLocalMusicPage(model: model)
+        case .server: OnboardingServerPage(model: model)
         case .appleMusic: OnboardingAppleMusicPage(model: model)
         case .otherPlayers: OnboardingOtherPlayersPage(model: model)
         case .firstTrack: OnboardingFirstTrackPage(model: model)
@@ -147,15 +153,21 @@ struct OnboardingView: View {
         if model.step == .appleMusic, model.appleMusicAccess.state != .allowed {
             return model.appleMusicAccess.state.nextAction == nil
         }
-        return model.step == .sources && model.selectedSources.isEmpty
+        switch model.step {
+        case .sources: return model.selectedSources.isEmpty
+        case .server: return model.serverDraft?.isComplete != true
+        default: return false
+        }
     }
 
     private var primaryTitle: String {
         switch model.step {
         case .features: "下一步"
         case .sources: "继续"
+        case .library: model.hasLibrarySources ? "继续" : "添加音乐来源…"
+        case .server: "连接"
         case .localMusic:
-            if !model.musicURLs.isEmpty || model.expectsLocalTracks {
+            if !model.musicURLs.isEmpty || model.hasLocalMusic {
                 "继续"
             } else {
                 model.importMode == .managed ? "选择音乐…" : "选择音乐文件夹…"

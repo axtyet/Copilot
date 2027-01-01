@@ -5,6 +5,11 @@
 //  kmgccc_player - Fullscreen Lyrics Settings Tab
 //
 
+import MuciInterface
+import MuciModels
+import MuciPlayer
+import MuciSkins
+import MuciTheme
 import SwiftUI
 
 /// Lyrics settings tab for fullscreen playback: shared timing, fullscreen fonts, and preview.

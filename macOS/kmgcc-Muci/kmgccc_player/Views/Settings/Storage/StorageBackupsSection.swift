@@ -6,7 +6,10 @@
 //  by hand, and going back to one.
 //
 
+import MuciFoundation
+import MuciInterface
 import MuciLibraryStore
+import MuciPlayer
 import SwiftUI
 
 struct StorageBackupsSection: View {

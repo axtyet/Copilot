@@ -1,5 +1,10 @@
 import AppKit
+import MuciInterface
 import MuciLibraryStore
+import MuciModels
+import MuciPlayer
+import MuciTheme
+import PluginKit
 import PopupKit
 import SwiftUI
 
@@ -16,6 +21,7 @@ struct LibrarySetupFlow: View {
     @State private var isPlaylistCreationPromptPresented = false
     @State private var shouldPresentPlaylistSourceSelectionAfterPromptDismiss = false
     @State private var isPlaylistSourceSelectionPresented = false
+    @State private var isChoosingSource = false
 
     @ViewBuilder
     var body: some View {
@@ -36,6 +42,7 @@ struct LibrarySetupFlow: View {
                 setupDialog
             }
         }
+        .sheet(isPresented: $isChoosingSource) { MusicSourcePicker { flow.choose($0) } }
         .sheet(isPresented: $isPlaylistSourceSelectionPresented) {
             let entries = LibraryImportSourceEntry.makeEntries(from: flow.selectedMusicURLs)
             LibraryImportSourceSelectionSheet(
@@ -45,7 +52,7 @@ struct LibrarySetupFlow: View {
                     : Set(flow.playlistSourceEntries.map(\.id))
             ) { entries in
                 flow.setPlaylistSourceEntries(entries)
-                flow.step = .location
+                flow.acceptLocalFiles()
             }
         }
         .sheet(
@@ -63,7 +70,7 @@ struct LibrarySetupFlow: View {
                 },
                 onSkip: {
                     flow.clearPlaylistSourceEntries()
-                    flow.step = .location
+                    flow.acceptLocalFiles()
                     isPlaylistCreationPromptPresented = false
                 }
             )
@@ -73,7 +80,7 @@ struct LibrarySetupFlow: View {
     private func presentPlaylistSourceSelectionIfNeeded() {
         guard !flow.selectedMusicURLs.isEmpty else {
             flow.clearPlaylistSourceEntries()
-            flow.step = .location
+            flow.acceptLocalFiles()
             return
         }
         isPlaylistCreationPromptPresented = true
@@ -95,6 +102,7 @@ struct LibrarySetupFlow: View {
             }
         }
         .frame(minWidth: 460, idealWidth: 500, maxWidth: 560)
+        .dismissTextEditingOnOutsideClick()
         // The panel is allowed to close while a lifecycle operation is in
         // flight.  The operation is owned by AppSessionHost and will either
         // finish or be quiesced by the session coordinator.
@@ -107,8 +115,9 @@ struct LibrarySetupFlow: View {
         default:
             switch flow.step {
             case .storage: return "存储方式"
-            case .music: return "选择音乐"
-            case .location: return "选择位置"
+            case .music: return flow.offersServers ? "本地文件" : "选择音乐"
+            case .server: return MusicPlugins.shared.descriptor(flow.serverDraft?.pluginID ?? "")?.name ?? "连接服务器"
+            case .library: return flow.offersServers ? "新建资料库" : "选择位置"
             }
         }
     }
@@ -119,8 +128,9 @@ struct LibrarySetupFlow: View {
         default:
             switch flow.step {
             case .storage: return flow.mode == .managed ? "音乐会复制到资料库" : "音乐保留在原位置"
-            case .music: return "可稍后添加"
-            case .location: return "选择资料库的存储位置"
+            case .music: return flow.offersServers ? "歌曲可稍后添加" : "可稍后添加"
+            case .server: return "填写服务器的地址与账号"
+            case .library: return flow.offersServers ? "填写名称与位置，再添加音乐来源" : "选择资料库的存储位置"
             }
         }
     }
@@ -148,19 +158,28 @@ struct LibrarySetupFlow: View {
     private var setupContent: some View {
         switch flow.step {
         case .storage:
-            AppDialogCapsuleSlider(
-                segments: MusicLibraryMode.allCases,
-                selection: $flow.mode
-            ) { mode in
-                mode.dialogDisplayTitle
-            }
+            AppDialogCapsuleSlider(segments: [MusicLibraryMode.managed, .referenced], selection: $flow.mode) { $0.dialogDisplayTitle }
         case .music:
-            musicStepContent
-        case .location:
+            VStack(alignment: .leading, spacing: 14) {
+                if flow.offersServers {
+                    AppDialogCapsuleSlider(segments: MusicLibraryMode.choices, selection: $flow.mode) { $0.dialogDisplayTitle }
+                }
+                musicStepContent
+            }
+        case .server:
+            if let draft = flow.serverDraft {
+                VStack(alignment: .leading, spacing: 12) {
+                    ServerDraftFields(draft: draft)
+                        .disabled(flow.operation == .working)
+                    operationStatus("正在连接")
+                }
+            }
+        case .library:
             VStack(alignment: .leading, spacing: 12) {
                 if let existing = flow.existingLibrary {
                     Label(
-                        "所选位置已有\(existing.mode == .managed ? "复制到资料库" : "保留原位置")资料库",
+                        flow.offersServers ? "所选位置已有资料库"
+                            : "所选位置已有\(existing.mode == .managed ? "复制到资料库" : "保留原位置")资料库",
                         systemImage: "externaldrive.fill"
                     )
                     Text(existing.root.path)
@@ -183,18 +202,68 @@ struct LibrarySetupFlow: View {
                     .padding(.vertical, 9)
                     .appPopupContentBackground(cornerRadius: 10)
                     storageDirectorySection
-                    if case .failed(let message) = flow.operation {
-                        Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                    }
-                    if flow.operation == .working {
-                        HStack(spacing: 10) { ProgressView().controlSize(.small); Text("正在创建") }
-                    }
+                    if flow.offersServers { sourceList }
+                    operationStatus("正在创建")
                 }
             }
         }
     }
 
-    /// Step 2: incremental list of music sources. Re-opening the picker
+    @ViewBuilder
+    private func operationStatus(_ working: String) -> some View {
+        switch flow.operation {
+        case .failed(let message):
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        case .working:
+            HStack(spacing: 10) { ProgressView().controlSize(.small); Text(working) }
+        case .idle:
+            EmptyView()
+        }
+    }
+
+    private var sourceList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if flow.servers.count + (flow.hasLocalFiles ? 1 : 0) > 2 {
+                AppPopupScrollRegion { sourceRows }
+                    .frame(maxHeight: 116)
+            } else {
+                sourceRows
+            }
+            Button {
+                isChoosingSource = true
+            } label: {
+                Label("添加音乐来源", systemImage: "plus")
+            }
+            .buttonStyle(AppPanelButtonStyle())
+            .font(.system(size: 13, weight: .medium))
+        }
+        .disabled(flow.operation == .working)
+    }
+
+    private var sourceRows: some View {
+        VStack(spacing: 6) {
+            if flow.hasLocalFiles {
+                AddedMusicSourceRow(symbol: MusicSourceType.localFiles.description.symbol, name: MusicSourceType.localFiles.name, detail: localFilesDetail) {
+                    flow.removeLocalFiles()
+                }
+            }
+            ForEach(flow.servers) { server in
+                AddedMusicSourceRow(symbol: MusicPlugins.shared.descriptor(server.record.pluginID)?.source?.symbol ?? "server.rack",
+                                    name: server.record.displayName, detail: server.record.routes.first?.host() ?? "") {
+                    flow.removeServer(server.id)
+                }
+            }
+        }
+    }
+
+    private var localFilesDetail: String {
+        let count = flow.selectedMusicURLs.count
+        return count == 0 ? flow.mode.dialogDisplayTitle : "\(flow.mode.dialogDisplayTitle)，已选择 \(count) 项"
+    }
+
+    /// Incremental list of files and folders. Re-opening the picker
     /// appends to the list; each row can be removed individually.
     private var musicStepContent: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -259,7 +328,7 @@ struct LibrarySetupFlow: View {
         }
     }
 
-    /// Step 3: required storage directory choice. The default directory is
+    /// Required storage directory choice. The default directory is
     /// only the initial browsing location; it is not treated as selected.
     private var storageDirectorySection: some View {
         HStack(spacing: 10) {
@@ -299,29 +368,32 @@ struct LibrarySetupFlow: View {
         case .setup:
             switch flow.step {
             case .storage:
-                SettingsTaskDialogButton(
-                    appSession.isAwaitingFirstRunLibrarySetup ? "使用默认设置" : "取消",
-                    kind: .secondary
-                ) { dismissFlow() }
+                dismissButton
                 SettingsTaskDialogButton("下一步", kind: .primary) { flow.step = .music }
             case .music:
                 SettingsTaskDialogButton("稍后添加", kind: .secondary) {
                     flow.clearPlaylistSourceEntries()
                     flow.selectedMusicURLs = []
-                    flow.step = .location
+                    flow.acceptLocalFiles()
                 }
                 SettingsTaskDialogButton("下一步", kind: .primary) { presentPlaylistSourceSelectionIfNeeded() }
-            case .location:
+            case .server:
+                SettingsTaskDialogButton(
+                    "连接", kind: .primary, disabled: flow.operation == .working || flow.serverDraft?.isComplete != true
+                ) { connectServer() }
+            case .library:
                 if let existing = flow.existingLibrary {
                     SettingsTaskDialogButton("重新选择位置", kind: .secondary) {
                         flow.returnFromExistingLibrary()
                     }
                     SettingsTaskDialogButton("打开", kind: .primary) { openExisting(existing) }
                 } else {
+                    if flow.offersServers { dismissButton }
                     SettingsTaskDialogButton(
                         "创建资料库",
                         kind: .primary,
                         disabled: flow.operation == .working
+                            || !flow.hasSources
                             || !flow.isStorageLocationExplicitlyChosen
                             || flow.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ) { createLibrary() }
@@ -332,20 +404,25 @@ struct LibrarySetupFlow: View {
         }
     }
 
+    private var dismissButton: some View {
+        SettingsTaskDialogButton(
+            appSession.isAwaitingFirstRunLibrarySetup ? "使用默认设置" : "取消",
+            kind: .secondary
+        ) { dismissFlow() }
+    }
+
     private var canGoBack: Bool {
         if case .setup = flow.presentation {
             guard flow.operation != .working else { return false }
-            return flow.step != .storage
+            return flow.previousStep != nil
         }
         return false
     }
 
     private func goBack() {
-        switch flow.step {
-        case .music: flow.step = .storage
-        case .location: flow.step = .music
-        case .storage: break
-        }
+        guard let previous = flow.previousStep else { return }
+        flow.finishOperation()
+        flow.step = previous
     }
 
     private func dismissFlow() {
@@ -398,6 +475,22 @@ struct LibrarySetupFlow: View {
         }
     }
 
+    private func connectServer() {
+        guard let draft = flow.serverDraft else { return }
+        let operation = flow.beginOperation()
+        let password = draft.password
+        Task {
+            do {
+                let server = try await StoreServerService.verify(draft.record(), password: password)
+                guard flow.isCurrentOperation(operation) else { return }
+                flow.accept(server)
+            } catch {
+                guard flow.isCurrentOperation(operation) else { return }
+                flow.fail(ServerProblem(error).localizedDescription)
+            }
+        }
+    }
+
     private func createLibrary() {
         guard let parent = flow.storageParentURL else {
             flow.fail("请先选择资料库存储位置。")
@@ -405,14 +498,15 @@ struct LibrarySetupFlow: View {
         }
         let parentAccess = LibraryInitialImportSelection(urls: [parent])
         let operation = flow.beginOperation()
-        let mode = flow.mode
+        let mode = flow.libraryMode
+        let servers = flow.servers
         let displayName = flow.displayName
         let initialImportSelection = flow.initialImportSelection
         Task {
             defer { parentAccess.release() }
             do {
                 let result = try await appSession.createLibrary(
-                    mode: mode, in: parent, name: displayName, importing: initialImportSelection
+                    mode: mode, in: parent, name: displayName, importing: initialImportSelection, servers: servers
                 )
                 guard flow.isCurrentOperation(operation) else { return }
                 switch result {

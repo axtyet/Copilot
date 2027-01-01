@@ -6,6 +6,8 @@
 import AppKit
 import Combine
 import Foundation
+import MuciBackgroundWork
+import MuciFoundation
 import Sparkle
 
 private final class UpdateCallbackBox: @unchecked Sendable {

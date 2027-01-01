@@ -3,6 +3,8 @@ import Foundation
 import PlayerAutomationProtocol
 import XCTest
 @testable import kmgccc_player
+@testable import MuciAudio
+@testable import MuciPlayer
 
 @MainActor
 final class AudioDSPScriptIntegrationTests: XCTestCase {

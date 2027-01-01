@@ -6,6 +6,11 @@ import MelismaTTML
 import SwiftUI
 import QuartzCore
 @testable import kmgccc_player
+@testable import MuciAudio
+@testable import MuciLyrics
+@testable import MuciModels
+@testable import MuciPlayer
+@testable import MuciTheme
 
 final class NativeLyricsSurfaceManagerTests: XCTestCase {
     private let mainTTML = "<tt xmlns='http://www.w3.org/ns/ttml'><body><div><p begin='1s' end='5s'>Main</p></div></body></tt>"

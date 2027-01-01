@@ -64,7 +64,11 @@ done
 
 is_ui_source() {
   case "$1" in
-    kmgccc_player/Views/*.swift|kmgccc_player/AppKit/*.swift|kmgccc_player/Services/*Dialog.swift|kmgccc_player/Utilities/*.swift)
+    # A skin draws its own look; only the pages around skins follow the interface rules.
+    Dependencies/MuciSkins/Sources/MuciSkins/SceneV2/*|Dependencies/MuciSkins/Sources/MuciSkins/NowPlaying/*|Dependencies/MuciSkins/Sources/MuciSkins/Skins/*|Dependencies/MuciSkins/Sources/MuciSkins/Rendering/*)
+      return 1
+      ;;
+    kmgccc_player/Views/*.swift|kmgccc_player/AppKit/*.swift|kmgccc_player/Services/*Dialog.swift|kmgccc_player/Utilities/*.swift|Dependencies/Muci*/Sources/*.swift)
       return 0
       ;;
     *)
@@ -79,7 +83,8 @@ changed_paths() {
       'kmgccc_player/Views' \
       'kmgccc_player/AppKit' \
       'kmgccc_player/Services' \
-      'kmgccc_player/Utilities'
+      'kmgccc_player/Utilities' \
+      'Dependencies/Muci*/Sources'
   else
     {
       git diff --name-only --diff-filter=ACMRTUXB "$base_ref" --
@@ -87,6 +92,11 @@ changed_paths() {
     } | sort -u
   fi
 }
+
+renames=""
+if ((!audit_all && explicit_count == 0)); then
+  renames="$(git diff --name-status --find-renames --diff-filter=R "$base_ref" --)"
+fi
 
 read_scan_content() {
   local path="$1"
@@ -97,7 +107,10 @@ read_scan_content() {
   fi
 
   if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
-    git diff --no-ext-diff --unified=0 "$base_ref" -- "$path" |
+    # A moved file is compared with where it was, so only its changed lines count.
+    local moved_from
+    moved_from="$(printf '%s\n' "$renames" | awk -F'\t' -v path="$path" '$3 == path { print $2; exit }')"
+    git diff --no-ext-diff --find-renames --unified=0 "$base_ref" -- "$path" ${moved_from:+"$moved_from"} |
       sed -n '/^+++/! s/^+//p'
   else
     sed -n '1,$p' "$path"
@@ -125,7 +138,7 @@ report_matches() {
         matches="$(printf '%s\n' "$matches" | grep -vF '.shadow(color: .black.opacity(0.28), radius: 36, y: 14)' || true)"
       fi
       ;;
-    kmgccc_player/Views/Library/CollectionListRows.swift)
+    Dependencies/MuciLibraryPages/Sources/MuciLibraryPages/Library/CollectionListRows.swift)
       # List covers, moved unchanged from the album, artist and playlist pages.
       if [[ "$label" == "shadow or glow is not allowed on app-owned UI" ]]; then
         matches="$(printf '%s\n' "$matches" | while IFS= read -r match; do
@@ -139,7 +152,7 @@ report_matches() {
         done)"
       fi
       ;;
-    kmgccc_player/Views/Library/LibraryHeaderEnvironment.swift)
+    Dependencies/MuciLibraryPages/Sources/MuciLibraryPages/Library/LibraryHeaderEnvironment.swift)
       # Glass buttons over header artwork, moved unchanged from the detail header.
       if [[ "$label" == "shadow or glow is not allowed on app-owned UI" ]]; then
         matches="$(printf '%s\n' "$matches" | grep -vF '.shadow(color: .black.opacity(0.2), radius: 3, x: 0, y: 1)' || true)"
@@ -147,10 +160,16 @@ report_matches() {
         matches="$(printf '%s\n' "$matches" | grep -vE '\.strokeBorder\(Color\.white\.opacity\(0\.1[58]\), lineWidth: 0\.5\)' || true)"
       fi
       ;;
-    kmgccc_player/Views/Library/LibraryPageStateViews.swift)
+    Dependencies/MuciLibraryPages/Sources/MuciLibraryPages/Library/LibraryPageStateViews.swift)
       # The one action of an empty page, moved unchanged from the library pages.
       if [[ "$label" == "system bordered button style must use the shared capsule style" ]]; then
         matches="$(printf '%s\n' "$matches" | grep -vF '.buttonStyle(.borderedProminent)' || true)"
+      fi
+      ;;
+    Dependencies/MuciLibraryPages/Sources/MuciLibraryPages/Library/SongDownloadMark.swift)
+      # The ring is the progress itself, not an outline.
+      if [[ "$label" == "stroke is not a default hierarchy treatment" ]]; then
+        matches="$(printf '%s\n' "$matches" | grep -vF -e '.stroke(.foreground.opacity(0.2), lineWidth: lineWidth)' -e '.stroke(.foreground, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))' || true)"
       fi
       ;;
     kmgccc_player/Views/WhatsNew/WhatsNewTrail.swift)
@@ -165,8 +184,8 @@ report_matches() {
         matches="$(printf '%s\n' "$matches" | grep -vF '.strokeBorder(dropTargetColor, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))' || true)"
       fi
       ;;
-    kmgccc_player/AppKit/LibraryTrackDragWindowSession.swift|\
-    kmgccc_player/Views/Library/ReorderableMultiselectRowsSection.swift)
+    Dependencies/MuciLibraryPages/Sources/MuciLibraryPages/AppKit/LibraryTrackDragWindowSession.swift|\
+    Dependencies/MuciLibraryPages/Sources/MuciLibraryPages/Library/ReorderableMultiselectRowsSection.swift)
       if [[ "$label" == "shadow or glow is not allowed on app-owned UI" ]]; then
         matches="$(printf '%s\n' "$matches" | while IFS= read -r match; do
           local_line="${match%%:*}"
@@ -177,7 +196,7 @@ report_matches() {
           fi
           printf '%s\n' "$match"
         done)"
-      elif [[ "$path" == kmgccc_player/AppKit/LibraryTrackDragWindowSession.swift \
+      elif [[ "$path" == Dependencies/MuciLibraryPages/Sources/MuciLibraryPages/AppKit/LibraryTrackDragWindowSession.swift \
         && "$label" == "stroke is not a default hierarchy treatment" ]]; then
         matches="$(printf '%s\n' "$matches" | grep -vF '.strokeBorder(Color.white.opacity(0.16 * glassOpacity), lineWidth: 0.8)' || true)"
       fi

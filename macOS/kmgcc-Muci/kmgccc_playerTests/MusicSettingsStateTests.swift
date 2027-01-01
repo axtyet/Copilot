@@ -1,6 +1,9 @@
 import XCTest
 import MuciLibraryStore
+import PluginKit
 @testable import kmgccc_player
+@testable import MuciModels
+@testable import MuciPlayer
 
 @MainActor
 final class MusicSettingsStateTests: XCTestCase {
@@ -51,6 +54,71 @@ final class MusicSettingsStateTests: XCTestCase {
         XCTAssertTrue(viewModel.selectedMusicURLs.isEmpty)
         XCTAssertNil(viewModel.initialImportSelection)
         XCTAssertFalse(viewModel.isStorageLocationExplicitlyChosen)
+    }
+
+    /// Each source comes back to the library; how local files are kept only counts with them.
+    func testANewLibraryCollectsItsSourcesBeforeItIsMade() throws {
+        let viewModel = LibrarySetupViewModel(offersServers: true)
+        viewModel.present(.setup(.managed))
+        XCTAssertEqual(viewModel.step, .library)
+        XCTAssertFalse(viewModel.hasSources)
+
+        viewModel.choose(MusicSourceType(id: "opensubsonic", name: "", description: .init(place: .cloud, symbol: "", summary: "")))
+        XCTAssertEqual(viewModel.step, .server)
+        let route = try XCTUnwrap(URL(string: "https://music.example.com"))
+        viewModel.accept(PendingServer(record: .init(id: "1", pluginID: "opensubsonic", displayName: "Home", account: "me", routes: [route]), password: "p"))
+        XCTAssertEqual(viewModel.step, .library)
+        XCTAssertNil(viewModel.serverDraft)
+        XCTAssertEqual(viewModel.libraryMode, .undecided)
+
+        viewModel.choose(.localFiles)
+        XCTAssertEqual(viewModel.step, .music)
+        viewModel.acceptLocalFiles()
+        XCTAssertEqual(viewModel.libraryMode, .managed)
+        viewModel.removeLocalFiles()
+        XCTAssertEqual(viewModel.libraryMode, .undecided)
+        XCTAssertTrue(viewModel.hasSources)
+
+        viewModel.dismiss()
+        XCTAssertTrue(viewModel.servers.isEmpty)
+        XCTAssertFalse(viewModel.hasSources)
+    }
+
+    func testWithoutServersANewLibraryAsksForStorageMusicAndPlace() {
+        let viewModel = LibrarySetupViewModel(offersServers: false)
+        viewModel.present(.setup(.managed))
+        XCTAssertEqual(viewModel.step, .storage)
+        XCTAssertNil(viewModel.previousStep)
+        viewModel.step = .music
+        XCTAssertEqual(viewModel.previousStep, .storage)
+        viewModel.acceptLocalFiles()
+        XCTAssertEqual(viewModel.step, .library)
+        XCTAssertEqual(viewModel.previousStep, .music)
+        XCTAssertTrue(viewModel.hasSources)
+        XCTAssertEqual(viewModel.libraryMode, .managed)
+        viewModel.dismiss()
+        viewModel.present(.setup(.referenced))
+        XCTAssertEqual(viewModel.step, .storage)
+    }
+
+    func testOnlyARefusedPlainAddressAsksForHTTPS() {
+        XCTAssertEqual(ServerProblem(SourceError.needsSecureAddress), .needsSecureAddress)
+        XCTAssertEqual(ServerProblem(SourceError.setup("not a Subsonic server")), .address)
+        XCTAssertFalse(ServerProblem.address.localizedDescription.contains("https"))
+    }
+
+    func testAServerDraftChecksItsAddresses() throws {
+        let draft = ServerDraft(pluginID: "opensubsonic")
+        draft.address = "https://music.example.com"
+        draft.account = " me "
+        XCTAssertFalse(draft.isComplete)
+        draft.password = "p"
+        XCTAssertTrue(draft.isComplete)
+        XCTAssertEqual(try draft.record().account, "me")
+        draft.otherAddress = "://"
+        XCTAssertThrowsError(try draft.record()) { XCTAssertEqual($0 as? ServerProblem, .otherAddress) }
+        draft.address = ""
+        XCTAssertThrowsError(try draft.record()) { XCTAssertEqual($0 as? ServerProblem, .incompleteAddress) }
     }
 
     func testLibraryOperationCoordinatorCancelsAndWaitsForBackgroundWork() async {

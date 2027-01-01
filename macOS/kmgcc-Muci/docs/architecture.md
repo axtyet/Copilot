@@ -22,6 +22,39 @@ flowchart TD
     Formats["MelismaFormats + Muci 导入策略"] --> Lyrics
 ```
 
+## 模块
+
+App 由主程序和 `Dependencies/` 下的本地 Swift Package 组成。依赖只有一个方向，包不引用主程序。
+
+| 模块 | 职责 |
+| --- | --- |
+| `MuciLibraryPages` | 主页、播放历史与资料库各页面，歌曲列表、菜单、信息编辑与拖放 |
+| `MuciMenuBar` | 菜单栏图标、按钮与滚动歌词的绘制 |
+| `MuciSkins` | 皮肤引擎、内置皮肤、动态背景、频谱与 LED 显示 |
+| `MuciPlayer` | 资料库 session、导入、封面、播放队列与编排、外部播放、正在播放的展示 |
+| `MuciLyrics` | 歌词的整理、歌词配置与窗口、全屏的歌词画面 |
+| `MuciInterface` | 各页面共用的控件、弹窗、玻璃材质、动画与图像处理 |
+| `MuciModels` | 歌曲、歌词与音质等数据类型，用户设置 |
+| `MuciAudio` | 解码、渲染管线、效果处理、响度测量、频谱分析、外部音频捕获 |
+| `MuciTheme` | 当前主题、调色板的发布、封面取色结果的缓存 |
+| `MuciColor` | 从封面推导界面颜色，色彩空间与 HDR 渲染换算 |
+| `MuciMetadata` | 歌词与歌曲信息的在线来源、本地歌词索引、名称比对 |
+| `MuciBackgroundWork` | 空闲时后台工作的排队与让路 |
+| `MuciChristmas` | 圣诞场景的绘制与模拟 |
+| `MuciFoundation` | 日志、当前构建的身份、机型判断、文件标识与指纹 |
+| `MuciLibraryStore` | 资料库的结构、命令、查询与升级 |
+| 主程序 | 窗口与页面、设置界面、自动化、崩溃记录与遥测、更新、各模块的接线 |
+
+上层的依赖顺序是 `MuciLibraryPages`、`MuciMenuBar` → `MuciSkins` → `MuciPlayer` → `MuciLyrics` → `MuciInterface` → `MuciModels`。资料库与播放放在同一个模块：队列、播放快照和曲库页面互相引用，分开只会增加转接。
+
+`MuciAudio` 不认识播放来源、队列和资料库。需要的信息由主程序传入，例如响度测量的暂停检查 `checkpoint`、外部捕获目标 `ExternalAudioTarget`、主程序正忙的提示 `AudioHostActivity`。新增接口时只公开主程序用到的部分。逐样本运算留在同一模块内，避免跨模块调用影响实时性能。音频包的 Debug 构建同样使用 `-O`，否则效果处理跟不上实时播放。
+
+模块需要主程序时，由主程序在 `KmgcccPlayerApp.init` 最开始传入：
+
+- `AppSettings.surroundings` 与 `ThemeStore.surroundings` 提供皮肤默认值、系统外观等信息，并在值写入后立即通知歌词、主题等使用方。顺序影响画面是否同帧更新，新增通知时保持同步调用。
+- `PlayerSurroundings` 提供当前皮肤是否显示电平、是否占用整个播放页，并接收崩溃记录和内存回收的请求。
+- `SkinSurroundings` 登记依赖窗口、菜单与控件的皮肤组件。这些组件留在主程序，皮肤引擎只按名称使用它们。
+
 ## 应用启动
 
 `KmgcccPlayerApp` 是进程入口，`AppSessionHost.setupIfNeeded()` 是应用级组合根。它启动系统状态监视、后台调度等进程期服务，再由 `LibraryManager` 按资料库列表打开上次使用的资料库；没有可用资料库时进入创建或重连界面，旧 JSON 格式的资料库则进入升级流程。
@@ -123,7 +156,7 @@ TTML 歌词文本
 
 全屏设置由 `FullscreenPresentationCoordinator` 持有，包括皮肤、可视化模式和 MiniPlayer 频谱选择。`FullscreenWindowManager` 负责依赖注入、窗口建立和歌词 surface 切换；`FullscreenPlayerView` 同时支持系统 fullscreen space 与主窗口内嵌模式。两种宿主共享内容实现，但窗口生命周期和歌词 surface 要分别处理。
 
-每个宿主持有自己的 `SkinSession`，管理切换 identity 与局部异步任务；它不创建另一套播放、主题、歌词或分析服务。封面异步准备在提交前确认会话 generation，切换时重建皮肤子树，原生歌词保留 manager-owned 渲染器身份。皮肤通过 `releaseCachedResources()` 释放专属派生缓存，`CacheManager` 分发清理并继续管理共享缓存。
+每个宿主持有自己的 `SkinSession`，管理切换 identity 与局部异步任务；它不创建另一套播放、主题、歌词或分析服务。封面异步准备在提交前确认会话 generation，切换时重建皮肤子树，原生歌词保留 manager-owned 渲染器身份。皮肤通过 `releaseCachedResources()` 释放专属派生缓存，`AppCaches` 分发清理并继续管理共享缓存，`CacheManager` 只负责磁盘缓存的预算与清理。
 
 有 `scene` 的皮肤由 `SkinSceneHost` 使用实际视口呈现，作者可以使用任意 SwiftUI 场景或 JSON 原生组合树。`SkinComponentCatalog` 登记可选封面、背景、文字、歌词、播放控制与共享可视化；新增组件不扩充宿主的皮肤 ID 分支。`SkinNativeLyricsMount` 以普通布局容器借用唯一歌词 view，激活和配置仍归原有 manager；作者覆盖叠在 App 配置之后，离开后恢复最新基础设置。
 

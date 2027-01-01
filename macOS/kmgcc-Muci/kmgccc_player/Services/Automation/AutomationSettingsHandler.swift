@@ -1,6 +1,9 @@
 import CryptoKit
 import Foundation
+import MuciAudio
 import MuciLibraryStore
+import MuciModels
+import MuciPlayer
 import PlayerAutomationProtocol
 
 /// Settings a client may read and change, and how audio is played.

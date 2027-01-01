@@ -1,4 +1,5 @@
 import Foundation
+import MuciPlayer
 import SwiftUI
 
 /// A destination always leads to the existing settings view and its real controls.
@@ -98,6 +99,7 @@ extension SettingsCategory {
         case .audio: NSLocalizedString("音频", comment: "")
         case .externalPlayback: NSLocalizedString("外部播放", comment: "")
         case .library: NSLocalizedString("资料库", comment: "")
+        case .plugins: NSLocalizedString("插件", comment: "")
         case .data: NSLocalizedString("存储与维护", comment: "")
         case .automation: NSLocalizedString("自动化与智能", comment: "")
         case .about: NSLocalizedString("settings.section.about", comment: "")
@@ -128,7 +130,7 @@ nonisolated enum SettingsSearchIndex {
         ])
         add(.appearance, nil, nil, "appearance.general", [
             ("动态取色", "主题 颜色 封面"), ("HDR 效果", "显示 亮度"),
-            ("动态封面", "动画 视频 封面"), ("主题明暗", "浅色 深色 外观"),
+            ("动态封面", "动画 视频 封面"), ("歌曲音质", "列表 无损 高品质 Hi-Res SQ HQ LQ 码率 编码"), ("主题明暗", "浅色 深色 外观"),
             ("显示 Dock 图标", "托盘 程序坞 隐藏 常驻"), ("托盘播放进度", "Dock 图标 进度"),
             ("歌词卡片背景", "歌词 背景"), ("主页卡片材质", "主页 透明")
         ])
@@ -212,7 +214,17 @@ nonisolated enum SettingsSearchIndex {
         add(.library, nil, nil, "library.storage", [("音乐存储方式", "资料库 引用 管理")])
         add(.library, nil, nil, "library.libraries", [("资料库", "新建 打开 切换 删除")])
         add(.library, nil, nil, "library.overview", [("资料库概览", "歌曲 专辑 格式")])
-        add(.library, nil, nil, "library.sources", [("音乐来源", "文件夹 添加 扫描 同步")])
+        if MusicServers.areOffered {
+            add(.library, nil, nil, "library.sources", [("音乐来源", "文件夹 添加 扫描 同步 本地 云端 服务器 NAS Navidrome OpenSubsonic Subsonic 账号 地址")])
+            add(.plugins, nil, nil, "plugins.installed", [("已安装的插件", "音乐源 启用 停用 OpenSubsonic Navidrome")])
+            add(.library, nil, nil, "library.serverSongs", [
+                ("网络歌曲", "缓存 下载 离线 喜欢 服务器 同步删除 上限 清除"),
+                ("在线播放音质", "网络音质 原始音质 转码 Opus 码率 320 128 kbps"),
+                ("合并同一首歌的版本", "重复 多个版本 音质 列表")
+            ])
+        } else {
+            add(.library, nil, nil, "library.sources", [("音乐来源", "文件夹 添加 扫描 同步")])
+        }
         add(.library, nil, nil, "library.scan", [("自动扫描资料库", "文件夹 来源 刷新 同步")])
         add(.library, nil, nil, "library.backups", [("自动备份", "资料库 备份 恢复 还原"), ("恢复备份", "资料库 还原 回退 删除备份")])
         add(.library, nil, nil, "library.importPlacement", [("导入歌曲", "复制 移动 原处 音乐文件夹"), ("存放位置", "导入 文件夹 复制 移动")])
@@ -233,6 +245,7 @@ nonisolated enum SettingsSearchIndex {
         add(.data, 0, "后台任务", "background.task.covers", [("封面与颜色", "后台 封面 取色")])
         add(.data, 0, "后台任务", "background.task.metadata-completion", [("歌曲资料与动态封面", "后台 补全 歌词")])
         add(.data, 0, "后台任务", "background.task.motion-alignment", [("MV 时间对齐", "后台 动态封面 视频")])
+        add(.data, 0, "后台任务", "background.task.audio-properties", [("音频信息", "后台 音质 编码 码率")])
         add(.data, 0, "后台任务", "background.task.thumbnails", [("常用页面缩略图", "后台 主页 图片")])
         add(.data, 0, "后台任务", "background.task.next-song", [("下一首预加载", "后台 播放 准备")])
         add(.data, 0, "后台任务", "background.task.lyrics-index", [("歌词库更新", "后台 歌词 索引")])

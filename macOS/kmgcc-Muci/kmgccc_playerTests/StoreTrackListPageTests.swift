@@ -2,6 +2,9 @@ import Foundation
 @testable import MuciLibraryStore
 import XCTest
 @testable import kmgccc_player
+@testable import MuciLibraryPages
+@testable import MuciModels
+@testable import MuciPlayer
 
 /// design §8.1 B: a v2 track list shows the shared row view; rows name
 /// their cover by hash and a queue names the page in v1's format.
@@ -80,6 +83,8 @@ final class StoreTrackListPageTests: XCTestCase {
         XCTAssertEqual(Set(DeletedSongFiles.allCases.map(one.message)).count, 3)
         XCTAssertTrue(one.message(.recycled).contains("废纸篓"))
         XCTAssertFalse(one.message(.kept).contains("不可恢复"))
+        // Without a file here, nothing is said about one.
+        XCTAssertFalse(one.message(nil).contains("文件"))
         let album = StoreCollectionDeletion(kind: .album, id: "B", name: "Record", trackCount: 3)
         XCTAssertTrue(album.message(.recycled).contains("废纸篓"))
     }

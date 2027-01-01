@@ -6,6 +6,8 @@
 //
 
 import Foundation
+import MuciModels
+import MuciPlayer
 import Observation
 import SwiftUI
 
@@ -41,6 +43,10 @@ final class OnboardingController {
         self.modalPresenter = modalPresenter
         self.defaults = defaults
     }
+
+    #if DEBUG
+    var debugModel: OnboardingModel? { model }
+    #endif
 
     private var coordinator: AppPromptCoordinator { appSession.promptCoordinator }
 
@@ -99,7 +105,7 @@ final class OnboardingController {
         modalPresenter.dismiss(id: Self.modalID)
         if entersFullscreen {
             FullscreenWindowManager.shared.showFullscreenPlayerInWindow()
-        } else if model.expectsLocalTracks {
+        } else if model.expectsLibraryTracks {
             inviteToFirstTrack()
         }
         coordinator.finish(.onboarding)

@@ -5,6 +5,8 @@
 //  The card that introduces a feature, and its main-window presenter.
 //
 
+import MuciInterface
+import MuciTheme
 import PopupKit
 import SwiftUI
 

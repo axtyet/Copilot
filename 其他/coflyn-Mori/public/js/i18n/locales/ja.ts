@@ -104,6 +104,8 @@
   "glass-liquid": "リキッドガラス（ベータ）",
   "glass-off": "オフ (単色)",
   "glass-subtle": "控えめ",
+  "guide-discord": "質問や不具合の報告は、Discord サーバーへどうぞ。",
+  "guide-discord-action": "Discord に参加 →",
   "guide-step-1":
     "TikTok、Instagram、YouTube、SoundCloud、Weiboなど18以上のプラットフォームからリンクをコピーします。",
   "guide-step-2":
@@ -413,7 +415,7 @@
   "server-2": "サーバー 2 (バックアップ)",
   "server-ask": "毎回確認",
   "server-desc-instagram":
-    "サーバー 1: InDown (マルチ画質 MP4 / 写真)\nサーバー 2: FastDL (高速 MP4 / ストーリー / リール)",
+    "サーバー 1: InDown (マルチ画質 MP4 / 写真)\nサーバー 2: SnapSave (高速 MP4 / ストーリー / リール)",
   "server-desc-spotify":
     "サーバー 1: SpotiDown (プレイリスト＆単曲)\nサーバー 2: SoundLoaders (プレイリスト＆単曲)",
   "server-desc-tiktok":
@@ -421,7 +423,7 @@
   "server-desc-twitter":
     "サーバー 1: TVD (フルHD 1080p・720p・マルチ解像度)\nサーバー 2: SaveTWT (HD MP4・マルチ解像度)",
   "server-desc-youtube":
-    "サーバー 1: YTMP3.gg (マルチ解像度 1080p - 360p + MP3)\nサーバー 2: YTMP3.click (高速＆安定 MP4 / MP3)",
+    "サーバー 1: YTMP3.gg (マルチ解像度 1080p - 360p + MP3)\nサーバー 2: YTMP3s.sc (高速＆安定 MP4 / MP3)",
   "settings-desc": "アプリの設定",
   "shape-bubbles": "泡",
   "shape-fireflies": "ホタル",
@@ -733,6 +735,7 @@
   "label-diag-errors": "最近のエラー",
   "label-diag-config": "ネットワーク設定",
   "label-diag-bridge": "ネイティブブリッジ",
+  "guide-warning-fake": "Mori は無料です。改変されたものや転売されているものが出回っています。お金を払わず、必ず github.com/coflyn/Mori からダウンロードしてください。",
   "guide-warning-long": "注意：30分以上の長時間動画（YouTubeやBilibiliなど）は、メモリや通信制限により非常に遅くなったり失敗する場合があります。",
   "label-clean-filename": "ファイル名を整理",
   "toast-clean-filename-on": "ファイル名整理を有効にしました",

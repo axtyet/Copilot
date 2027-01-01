@@ -1,8 +1,43 @@
 import XCTest
 @testable import kmgccc_player
+@testable import MuciModels
+@testable import MuciPlayer
+@testable import MuciTheme
 
 @MainActor
 final class NowPlayingPresentationTests: XCTestCase {
+    /// Screens ask the presentation; the answers are those of each source.
+    func testAnswersFollowWhoPlaysTheSong() {
+        for source in PlaybackSource.allCases {
+            var song = NowPlayingPresentation.emptyLocal
+            song.source = source
+            song.externalStableKey = "key"
+            song.externalLyricsTimeOffsetMs = 400
+            song.localLyricsTimeOffsetMs = -20_000
+            song.externalLyricsStatusMessage = "searching"
+            let isExternal = source != .local
+
+            XCTAssertEqual(song.source.usesMuciQueue, !isExternal)
+            XCTAssertEqual(song.canEditExternalInfo, isExternal)
+            XCTAssertEqual(song.lyricsTimeOffsetMs, isExternal ? 400 : -15_000)
+            XCTAssertEqual(song.missingLyricsMessage, isExternal ? "searching" : nil)
+            song.lyricsText = " \n"
+            XCTAssertEqual(song.missingLyricsMessage, isExternal ? "searching" : nil)
+            song.lyricsText = "words"
+            XCTAssertNil(song.missingLyricsMessage)
+            song.externalStableKey = nil
+            XCTAssertFalse(song.canEditExternalInfo)
+        }
+    }
+
+    func testLibraryAbilitiesFollowItsKind() {
+        let managed = LibraryCapabilities(.managed), referenced = LibraryCapabilities(.referenced)
+        XCTAssertTrue(managed.storesAudio)
+        XCTAssertFalse(managed.followsFolders)
+        XCTAssertFalse(referenced.storesAudio)
+        XCTAssertTrue(referenced.followsFolders)
+    }
+
     func testLyricsClockStateParticipatesInPresentationEquality() {
         var preparing = NowPlayingPresentation.emptyLocal
         preparing.isPlaying = true

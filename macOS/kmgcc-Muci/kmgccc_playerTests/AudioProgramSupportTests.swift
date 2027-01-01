@@ -2,6 +2,8 @@ import AppKit
 import AVFoundation
 import XCTest
 @testable import kmgccc_player
+@testable import MuciAudio
+@testable import MuciPlayer
 
 final class AudioProgramSupportTests: XCTestCase {
     func testCueCreatesSeventeenIndependentRangesAndCredits() throws {
@@ -121,6 +123,23 @@ final class AudioProgramSupportTests: XCTestCase {
             let selection = AudioMediaSelection(kind: .cue, groupID: UUID(), trackNumber: 1,
                 start: values.0, length: values.1, timeScale: values.2)
             XCTAssertThrowsError(try selection.decodedRange(sampleRate: 44_100, totalFrames: 44_100))
+        }
+    }
+
+    func testFilesPlayByWhatTheyHoldNotByTheirName() throws {
+        let song = TestSong(seconds: 2)
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let flac = try song.flac()
+        for (name, bytes) in [("a.mp3", song.wav), ("b.mp3", flac), ("c.wv", flac), ("d.m4a", flac), ("e.wav", flac),
+                              ("f.mp3", TestSong.id3(5000) + song.wav), ("g.wav", TestSong.id3(5000) + song.wav)] {
+            let url = folder.appending(path: name)
+            try bytes.write(to: url)
+            let resource = try AudioDecoderFactory.open(url)
+            XCTAssertEqual(resource.length, 88_200, name)
+            try resource.provider.seek(to: 50_000)
+            song.assertEqual(try XCTUnwrap(resource.provider.nextChunk(maxFrames: 1024), name), at: 50_000)
         }
     }
 

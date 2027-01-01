@@ -9,7 +9,18 @@
 import AppKit
 import AVFoundation
 import Combine
+import MuciAudio
+import MuciBackgroundWork
+import MuciFoundation
+import MuciInterface
+import MuciLibraryPages
 import MuciLibraryStore
+import MuciLyrics
+import MuciMetadata
+import MuciModels
+import MuciPlayer
+import MuciSkins
+import MuciTheme
 
 @MainActor
 final class AppSessionHost: ObservableObject {
@@ -18,10 +29,11 @@ final class AppSessionHost: ObservableObject {
     let libraries: LibraryManager
     /// The open library, once its player and pages are in place.
     @Published private(set) var storeSession: StoreLibrarySession?
-    /// What the open library does with music files.
-    var activeLibraryMode: MusicLibraryMode? {
-        storeSession.map { $0.isManaged ? .managed : .referenced }
-    }
+    /// The kind of the open library, to name it. What it can do is in
+    /// `libraryCapabilities`.
+    var activeLibraryMode: MusicLibraryMode? { storeSession?.mode }
+    /// `nil` while no library is open.
+    var libraryCapabilities: LibraryCapabilities? { storeSession?.capabilities }
     /// What the window's playing-track surfaces can do with the active
     /// library's tracks.
     @Published private(set) var trackActions = LibraryTrackActions.inert
@@ -146,6 +158,7 @@ final class AppSessionHost: ObservableObject {
         skinManager = SkinManager(catalog: SkinRegistry.catalog)
         libraries.willClose = { [weak self] in await self?.releaseLibrary() }
         libraries.didOpen = { [weak self] in await self?.publish($0) }
+        libraries.didChooseMode = { [weak self] in self?.objectWillChange.send() }
         libraries.offerUpgrade = { [weak self] in self?.libraryUpgrade.request(at: $0) ?? false }
         libraries.onProblem = { [weak self] in self?.uiState.showSidebarNotice(LibraryManagerError.message(for: $0), style: .warning) }
     }
@@ -153,12 +166,28 @@ final class AppSessionHost: ObservableObject {
     // MARK: - Libraries
 
     /// Makes a library and opens it; its first music comes in the background.
+    /// `servers` have been signed in to already.
     func createLibrary(mode: MusicLibraryMode, in parent: URL, name: String,
-                       importing music: LibraryInitialImportSelection?) async throws -> LibraryManager.Creation {
+                       importing music: LibraryInitialImportSelection?, servers: [PendingServer] = []) async throws -> LibraryManager.Creation {
         let usesDefaultRoot = isAwaitingFirstRunLibrarySetup && LibraryLocationStore.usesFactoryDefaultRoot(forFirstLibraryIn: parent)
         let creation = try await libraries.create(mode: mode, in: parent, name: name, usesDefaultRoot: usesDefaultRoot)
-        if case .created = creation, let music, !music.urls.isEmpty { importInBackground(music.retainedCopy()) }
+        if case .created(let session) = creation {
+            for server in servers { await add(server, to: session) }
+            if let music, !music.urls.isEmpty { importInBackground(music.retainedCopy()) }
+        }
         return creation
+    }
+
+    /// The library is there already, so a server that cannot be kept is only
+    /// told of.
+    private func add(_ server: PendingServer, to session: StoreLibrarySession) async {
+        do {
+            guard let servers = session.servers else { throw StoreLibrarySessionError.closed }
+            try await servers.add(server)
+        } catch {
+            Log.error("[AppSession] server not added: \(error)", category: .library)
+            uiState.showSidebarNotice("未能添加“\(server.record.displayName)”", detail: "可在音乐来源中重新添加。", style: .warning)
+        }
     }
 
     /// Imports into the open library; takes over `selection`.
@@ -501,7 +530,7 @@ final class AppSessionHost: ObservableObject {
         #endif
         hasCompletedInitialSetup = true
         scheduleDeferredLaunchPromptsIfNeeded()
-        DebugUIHooks.installIfEnabled(appSession: self)
+        DebugUIActions.installIfEnabled(appSession: self)
         // Automation is an optional control plane. A stale socket or a
         // transient listener failure must not prevent normal playback and
         // library UI startup; the preference stays for the next launch.
@@ -513,12 +542,12 @@ final class AppSessionHost: ObservableObject {
                 Log.error("[Automation] failed to start IPC server: \(error.localizedDescription)", category: .library)
             }
         }
-        CacheManager.trimProcessMemory()
+        ProcessMemory.trim()
         Task {
             try? await Task.sleep(for: .seconds(1))
-            CacheManager.trimProcessMemory()
+            ProcessMemory.trim()
             try? await Task.sleep(for: .seconds(7))
-            CacheManager.trimRoutinePlaybackMemory()
+            AppCaches.trimRoutinePlaybackMemory()
         }
     }
 
@@ -784,7 +813,7 @@ final class AppSessionHost: ObservableObject {
         playbackCoordinator.onActiveSourceChanged = { [weak self, weak ledMeterProvider, weak lyricsVM, weak audioDSPController, weak audioProcessingGlobalsController] source in
             audioDSPController?.setSourceIsLocal(!source.isExternal)
             audioProcessingGlobalsController?.setSourceIsLocal(!source.isExternal)
-            ledMeterProvider?.playbackSource = source
+            ledMeterProvider?.playsExternally = source.isExternal
             AudioVisualizationService.shared.setExternalMode(source.isExternal)
             ExternalAudioCaptureCoordinator.shared.syncRoutingToConsumers()
             lyricsVM?.refreshConfigFromSettings()
@@ -799,7 +828,7 @@ final class AppSessionHost: ObservableObject {
             context.lastOperationCategory = "library_session_active"
         }
         CrashBreadcrumbRecorder.shared.record(.dependenciesReady)
-        ledMeterProvider.playbackSource = playbackCoordinator.activeSource
+        ledMeterProvider.playsExternally = playbackCoordinator.activeSource.isExternal
         AudioVisualizationService.shared.setExternalMode(playbackCoordinator.activeSource.isExternal)
         ExternalAudioCaptureCoordinator.shared.onStateChanged = { [weak self] state, isProbing in
             self?.externalAudioCaptureGuide?.handleCaptureStateChanged(
@@ -945,7 +974,7 @@ final class AppSessionHost: ObservableObject {
             guard case .memoryPressure(let level) = event, level != .normal else { return }
             let reason = level == .critical ? "critical" : "warning"
             Task { @MainActor in
-                await CacheManager.purgeRebuildableMemoryCaches(
+                await AppCaches.purgeRebuildableMemoryCaches(
                     reason: "system-memory-pressure-\(reason)",
                     cacheServices: self?.cacheServices
                 )
@@ -1032,7 +1061,7 @@ final class AppSessionHost: ObservableObject {
             guard !Task.isCancelled, let self else { return }
             if self.playbackCoordinator?.presentation.isPlaying != true {
                 CATransaction.flush()
-                CacheManager.trimProcessMemory()
+                ProcessMemory.trim()
             }
             // The first library is loaded and the warm-up is over: idle
             // background work may start judging the machine's condition.
@@ -1066,6 +1095,9 @@ final class AppSessionHost: ObservableObject {
             lastSavedQueue = nil
             return
         }
+
+        // Songs that are not in the library cannot be brought back from it.
+        guard playerVM.currentQueueTracks.allSatisfy(\.isInLibrary) else { return }
 
         let currentTime = playerVM.currentTime.isFinite ? max(0, playerVM.currentTime) : 0
         let duration = playerVM.duration.isFinite ? max(0, playerVM.duration) : 0

@@ -1,4 +1,8 @@
 import AppKit
+import MuciFoundation
+import MuciInterface
+import MuciModels
+import MuciPlayer
 import PlayerAutomationProtocol
 import SwiftUI
 
@@ -289,7 +293,7 @@ private struct TrustedAudioRootSettingsSection: View {
 
     var body: some View {
         Group {
-            if appSession.activeLibraryMode == .referenced {
+            if appSession.libraryCapabilities?.followsFolders == true {
                 section
             }
         }

@@ -6,6 +6,11 @@
 //
 
 import AppKit
+import MuciAudio
+import MuciFoundation
+import MuciInterface
+import MuciModels
+import MuciPlayer
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -36,6 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         super.init()
         Self.shared = self
         ProcessFileDescriptorBudget.raiseToHardLimit()
+        AudioHostActivity.report(
+            isShowingSomethingNew: { FirstUseHitchDiagnostics.currentMainOperationDescription() != nil },
+            operations: { FirstUseHitchDiagnostics.currentOperationStack() }
+        )
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

@@ -1,4 +1,8 @@
+import MuciInterface
 import MuciLibraryStore
+import MuciModels
+import MuciPlayer
+import MuciTheme
 import SwiftUI
 
 /// The settings surface uses these two rows everywhere instead of mixing
@@ -82,10 +86,15 @@ struct MusicLibrarySettingsRow: View {
         )
     }
 
-    private var shortModeTitle: String {
-        switch mode {
-        case .managed: return "收集"
-        case .referenced: return "原位"
+    private var shortModeTitle: String { mode.shortTitle }
+}
+
+extension MusicLibraryMode {
+    var shortTitle: String {
+        switch self {
+        case .managed: "收集"
+        case .referenced: "原位"
+        case .undecided: "云端"
         }
     }
 }

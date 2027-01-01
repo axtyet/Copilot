@@ -7,7 +7,17 @@
 //  while the computer is quiet.
 //
 
+import MuciAudio
+import MuciBackgroundWork
+import MuciColor
+import MuciFoundation
+import MuciInterface
+import MuciLibraryPages
 import MuciLibraryStore
+import MuciMetadata
+import MuciModels
+import MuciPlayer
+import MuciTheme
 import SwiftUI
 
 struct BackgroundTasksSettingsView: View {
@@ -119,6 +129,7 @@ struct BackgroundTasksSettingsView: View {
         result.append(lyricsIndexCard)
         result.append(metadataCompletionCard)
         result.append(motionAlignmentCard)
+        result.append(audioPropertiesCard)
         if let source = work?.renovation, source.isVisible {
             result.append(BackgroundTaskCard(
                 id: "artwork-renovation", title: "资料库封面翻新", systemImage: "photo.badge.arrow.down",
@@ -127,6 +138,7 @@ struct BackgroundTasksSettingsView: View {
                 controlledDomains: nil
             ))
         }
+        if let downloads = songDownloadsCard { result.append(downloads) }
         if let update = appUpdateCard { result.append(update) }
         result.append(maintenanceCard)
         if let sources = sourceSyncCard { result.append(sources) }
@@ -214,6 +226,17 @@ struct BackgroundTasksSettingsView: View {
             note: waitNote(.motionAlignment, resources: [.compute, .disk], hasWork: progress.remaining > 0)
                 ?? (progress.failed > 0 ? "\(progress.failed.formatted()) 首分析失败，稍后重试" : nil),
             controlledDomains: [.motionAlignment]
+        )
+    }
+
+    private var audioPropertiesCard: BackgroundTaskCard {
+        let progress = work?.audioProperties.source.progress ?? .empty
+        return BackgroundTaskCard(
+            id: "audio-properties", title: "音频信息", systemImage: "waveform.badge.magnifyingglass",
+            status: "已读取 \(progress.completed.formatted()) 首，剩余 \(progress.remaining.formatted()) 首",
+            note: waitNote(.audioProperties, resources: [.disk], hasWork: progress.remaining > 0)
+                ?? (progress.failed > 0 ? "\(progress.failed.formatted()) 首读取失败" : nil),
+            controlledDomains: [.audioProperties]
         )
     }
 
@@ -361,6 +384,19 @@ struct BackgroundTasksSettingsView: View {
         )
     }
 
+    private var songDownloadsCard: BackgroundTaskCard? {
+        guard let service = appSession.storeSession?.downloads, !service.downloads.songs.isEmpty else { return nil }
+        let waiting = service.waiting.count, failed = service.failed.count
+        let done = "已下载 \(service.arrivedCount.formatted()) 首"
+        let note = service.needsSpace ? "磁盘空间不足，下载已暂停"
+            : waitNote(.songDownloads, resources: [.network], priority: .upcoming, hasWork: waiting > 0)
+                ?? (failed > 0 ? "\(failed.formatted()) 首未能下载" : nil)
+        return BackgroundTaskCard(
+            id: "song-downloads", title: "网络歌曲下载", systemImage: "arrow.down.circle",
+            status: waiting > 0 ? "\(done)，剩余 \(waiting.formatted()) 首" : done, note: note, controlledDomains: nil
+        )
+    }
+
     private var appUpdateCard: BackgroundTaskCard? {
         let status: String
         var note: String?
@@ -404,7 +440,7 @@ struct BackgroundTasksSettingsView: View {
     }
 
     private var sourceSyncCard: BackgroundTaskCard? {
-        guard let session = appSession.storeSession, !session.isManaged, let sync = session.sync else { return nil }
+        guard let session = appSession.storeSession, session.capabilities.followsFolders, let sync = session.sync else { return nil }
         let scanning = !sync.scanning.isEmpty
         let failed = sync.failed.count
         let status: String

@@ -8,6 +8,13 @@
 
 import AppKit
 import MotionKit
+import MuciAudio
+import MuciColor
+import MuciInterface
+import MuciModels
+import MuciPlayer
+import MuciSkins
+import MuciTheme
 import SwiftUI
 
 @MainActor
@@ -112,7 +119,7 @@ struct NowPlayingHostView: View {
             artworkSnapshot = nil
             if !FullscreenWindowManager.shared.isWindowedFullscreenActive {
                 skinSession.perform {
-                    await CacheManager.purgePresentationMemoryCaches(
+                    await AppCaches.purgePresentationMemoryCaches(
                         reason: "now-playing-disappear",
                         cacheServices: cacheServices
                     )

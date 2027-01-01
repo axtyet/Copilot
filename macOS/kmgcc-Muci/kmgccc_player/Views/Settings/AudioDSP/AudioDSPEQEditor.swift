@@ -5,6 +5,10 @@
 //  Ten-band EQ response and directly editable band controls.
 //
 
+import MuciAudio
+import MuciColor
+import MuciInterface
+import MuciTheme
 import SwiftUI
 
 struct AudioDSPEQEditor: View, Equatable {

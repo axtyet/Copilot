@@ -1,4 +1,6 @@
 import Foundation
+import MuciAudio
+import MuciPlayer
 import PlayerAutomationProtocol
 
 @MainActor

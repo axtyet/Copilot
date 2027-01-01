@@ -5,6 +5,8 @@
 //  Puts the release announcement on the main window.
 //
 
+import MuciModels
+import MuciPlayer
 import Observation
 import SwiftUI
 
@@ -42,8 +44,7 @@ final class WhatsNewController {
         switch action {
         case .tryMenuBarPlayer: AppSettings.shared.menuBarEnabled
         case .openSettings: true
-        // A library that keeps its own files has no sources page.
-        case .showMusicSources: appSession.storeSession?.isManaged == false
+        case .showMusicSources: appSession.storeSession?.hasMusicSources == true
         }
     }
 

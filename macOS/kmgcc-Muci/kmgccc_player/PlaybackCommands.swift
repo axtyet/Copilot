@@ -6,17 +6,8 @@
 //
 
 import AppKit
+import MuciPlayer
 import SwiftUI
-
-enum AppPlaybackCommand: Sendable {
-    case play
-    case pause
-    case playPause
-    case next
-    case previous
-    case seekRelative(TimeInterval)
-    case seekTo(TimeInterval)
-}
 
 struct PlaybackSeekStep: Equatable, Sendable {
     let seconds: Double

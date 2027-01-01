@@ -1,5 +1,7 @@
 import Foundation
 import MuciLibraryStore
+import MuciModels
+import MuciPlayer
 import PlayerAutomationProtocol
 
 /// The list of libraries and what changes it: the same `LibraryManager` the
@@ -128,7 +130,7 @@ struct AutomationLibraryLifecycleHandler {
 
         func create() async throws -> AutomationLibraryLifecycleResult {
             let rawMode = try parameters.string("mode", required: true)!
-            guard let mode = MusicLibraryMode(rawValue: rawMode) else { throw AutomationParameterError.invalidValue("mode") }
+            guard let mode = MusicLibraryMode(rawValue: rawMode), mode != .undecided else { throw AutomationParameterError.invalidValue("mode") }
             let name = try name(), parent = try path("parentPath")
             let findsFreeName = try parameters.boolean("allowAlternateDestinationWhenOccupied", default: false)
             if try isDryRun {

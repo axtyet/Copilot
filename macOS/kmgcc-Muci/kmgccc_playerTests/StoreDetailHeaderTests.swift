@@ -2,6 +2,7 @@ import Foundation
 @testable import MuciLibraryStore
 import XCTest
 @testable import kmgccc_player
+@testable import MuciPlayer
 
 /// design §8.1 C: v2 album and artist pages word their header as v1 does,
 /// number album rows as v1 does and play albums in order.
@@ -60,7 +61,7 @@ final class StoreDetailHeaderTests: XCTestCase {
     func testAlbumPagesPlayInOrderAndHideRowCovers() throws {
         // Never opened: the pages only read their selection here.
         let session = StoreLibrarySession(context: LibraryContext(
-            id: UUID(), mode: .referenced, rootURL: URL(fileURLWithPath: "/nonexistent", isDirectory: true), generation: 1))
+            id: UUID(), rootURL: URL(fileURLWithPath: "/nonexistent", isDirectory: true), generation: 1))
         let playback = StoreTrackListPage.Playback(tracks: { _ in [] }, play: { _, _, _ in })
         let album = try XCTUnwrap(StoreTrackListPage(session: session, selection: .album("B1"), playback: playback))
         XCTAssertTrue(album.playsInOrder)

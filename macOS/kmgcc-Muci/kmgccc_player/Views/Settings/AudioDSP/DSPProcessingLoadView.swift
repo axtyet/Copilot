@@ -1,3 +1,6 @@
+import MuciAudio
+import MuciInterface
+import MuciTheme
 import SwiftUI
 
 /// Narrow observation boundaries keep low-frequency measurements out of the

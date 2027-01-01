@@ -2,6 +2,9 @@ import Foundation
 import AVFoundation
 import XCTest
 @testable import kmgccc_player
+@testable import MuciFoundation
+@testable import MuciModels
+@testable import MuciPlayer
 
 private final class BookmarkResolverSpy: BookmarkResolving, @unchecked Sendable {
     var url: URL
@@ -259,7 +262,7 @@ final class AudioLocatorResolutionTests: XCTestCase {
 
         let brokenSourceID = UUID()
         let playableSourceID = UUID()
-        let locator = kmgccc_player.ReferencedFileLocator(
+        let locator = MuciModels.ReferencedFileLocator(
             fileBookmarkData: Data(),
             sourceMemberships: [
                 .init(sourceID: brokenSourceID, relativePath: broken.lastPathComponent)
@@ -267,7 +270,7 @@ final class AudioLocatorResolutionTests: XCTestCase {
             primarySourceID: brokenSourceID,
             lastKnownPath: broken.path,
             alternateLocations: [
-                kmgccc_player.ReferencedTrackLocation(
+                MuciModels.ReferencedTrackLocation(
                     id: UUID(),
                     fileBookmarkData: Data(),
                     sourceMemberships: [
@@ -280,16 +283,16 @@ final class AudioLocatorResolutionTests: XCTestCase {
         let request = AudioPrepRequest(
             trackID: UUID(),
             locator: .referenced(locator),
-            libraryPaths: kmgccc_player.LibraryPaths(rootURL: root),
+            libraryPaths: MuciPlayer.LibraryPaths(rootURL: root),
             authorizedSourceRoots: [
-                brokenSourceID: kmgccc_player.AuthorizedSourceRoot(url: broken, scopeOwner: .none),
-                playableSourceID: kmgccc_player.AuthorizedSourceRoot(url: playable, scopeOwner: .none)
+                brokenSourceID: MuciPlayer.AuthorizedSourceRoot(url: broken, scopeOwner: .none),
+                playableSourceID: MuciPlayer.AuthorizedSourceRoot(url: playable, scopeOwner: .none)
             ],
             titleForLog: "fallback"
         )
 
         let resource = try await AudioFilePreparationActor().prepare(request)
-        XCTAssertEqual(resource.resolvedURL.standardizedFileURL, playable.standardizedFileURL)
+        XCTAssertEqual(resource.resolvedURL?.standardizedFileURL, playable.standardizedFileURL)
         resource.lease.release()
     }
 

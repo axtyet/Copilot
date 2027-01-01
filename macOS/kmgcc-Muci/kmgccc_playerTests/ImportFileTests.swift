@@ -4,6 +4,8 @@ import CommonCrypto
 import CoreMedia
 import XCTest
 @testable import kmgccc_player
+@testable import MuciFoundation
+@testable import MuciPlayer
 
 /// Reading tags and names from files being imported.
 final class ImportMetadataTests: XCTestCase {
@@ -392,7 +394,7 @@ final class ImportFileIdentityTests: XCTestCase {
     }
 }
 
-private final class CountingScopeBookmarkResolver: kmgccc_player.BookmarkResolving, @unchecked Sendable {
+private final class CountingScopeBookmarkResolver: MuciPlayer.BookmarkResolving, @unchecked Sendable {
     private(set) var startedPaths: [String] = []
     private(set) var stoppedPaths: [String] = []
     var startResult = true

@@ -1,5 +1,13 @@
 import AppKit
 import MotionKit
+import MuciAudio
+import MuciFoundation
+import MuciInterface
+import MuciLibraryPages
+import MuciModels
+import MuciPlayer
+import MuciSkins
+import MuciTheme
 import SwiftUI
 
 /// Ephemeral UI belongs to the host, not to each component. Commands still use the

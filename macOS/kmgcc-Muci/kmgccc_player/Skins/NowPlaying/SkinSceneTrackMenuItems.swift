@@ -1,3 +1,7 @@
+import MuciLibraryPages
+import MuciModels
+import MuciPlayer
+import MuciSkins
 import SwiftUI
 
 /// The now-playing track's actions in a scene skin's right-click menus: the items the built-in

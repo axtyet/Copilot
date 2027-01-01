@@ -8,7 +8,15 @@
 
 import AppKit
 import MotionKit
+import MuciAudio
+import MuciColor
+import MuciInterface
+import MuciLibraryPages
 import MuciLibraryStore
+import MuciModels
+import MuciPlayer
+import MuciSkins
+import MuciTheme
 import PopupKit
 import SwiftUI
 
@@ -55,7 +63,7 @@ struct SettingsView: View {
 
     /// Without an open library the pages about it are left out.
     private static func categories(hasLibrary: Bool) -> [SettingsCategory] {
-        SettingsCategory.allCases.filter { hasLibrary || !$0.needsLibrary }
+        SettingsCategory.allCases.filter { $0.isOffered && (hasLibrary || !$0.needsLibrary) }
     }
 
     private var currentSubpage: SettingsSubpage? { subpagePath.last }
@@ -258,6 +266,8 @@ struct SettingsView: View {
                         ExternalPlaybackSettingsView()
                     case .library:
                         LibrarySettingsView()
+                    case .plugins:
+                        PluginSettingsView()
                     case .data:
                         DataManagementSettingsView()
                     case .automation:
@@ -294,8 +304,8 @@ struct SettingsView: View {
         let windowSkin = SkinRegistry.skin(for: settings.selectedNowPlayingSkinID)
         let fullscreenSkin = SkinRegistry.fullscreenSkin(for: settings.fullscreen.skinID)
         let hasFullscreenMiniPlayer = fullscreenSkin.usesBuiltInMiniPlayer
-        let usesReferencedLibrary = hasActiveLibrarySession
-            && appSession.activeLibraryMode == .referenced
+        let followsFolders = hasActiveLibrarySession
+            && appSession.libraryCapabilities?.followsFolders == true
 
         let availableEntries = SettingsSearchIndex.entries.filter { entry in
             switch entry.anchor {
@@ -305,8 +315,10 @@ struct SettingsView: View {
                 return fullscreenSkin.supportsFullscreenPlaybackControlsAutoHide
             case "skin.visual":
                 return FullscreenSkinTabView.supportsArtworkScaleControl(for: settings.fullscreen.skinID)
-            case "library.sources", "library.importPlacement", "library.deletion", "library.missing":
-                return usesReferencedLibrary
+            case "library.importPlacement", "library.deletion", "library.missing":
+                return followsFolders
+            case "library.sources":
+                return followsFolders || MusicServers.areOffered
             case "library.duplicates":
                 return hasDuplicates
             default:
@@ -315,7 +327,7 @@ struct SettingsView: View {
         }
         var liveEntries = skinSearchEntries(for: windowSkin, surface: .window, category: .nowPlaying)
             + skinSearchEntries(for: fullscreenSkin, surface: .fullscreen, category: .fullscreen)
-        if usesReferencedLibrary {
+        if followsFolders {
             liveEntries.append(SettingsSearchEntry(
                 "来源同步", category: .data, tab: 0, tabTitle: "后台任务",
                 anchor: "background.task.source-sync", keywords: "文件夹 扫描 来源"
@@ -447,6 +459,9 @@ struct SettingsView: View {
         case .audioDSP:
             AudioDSPSettingsView()
                 .groupBoxStyle(SettingsWindowGroupBoxStyle())
+        case .plugin(let id):
+            PluginDetailSettingsView(pluginID: id)
+                .groupBoxStyle(SettingsWindowGroupBoxStyle())
         }
     }
 }
@@ -492,6 +507,8 @@ struct AboutWindowRoot: View {
 
 enum SettingsSubpage: Hashable, Sendable {
     case audioDSP
+    /// One installed plugin, by its ID.
+    case plugin(String)
 }
 
 private struct SettingsSubpageActionKey: EnvironmentKey {
@@ -506,44 +523,6 @@ extension EnvironmentValues {
 }
 
 // MARK: - Settings Window GroupBox Style
-
-/// Ensures every GroupBox in the settings detail pane fills the available column width.
-/// Fullscreen/NowPlaying containers override this with their own glass or material style.
-/// Popups that edit settings-like forms (track info editor) reuse it for their section cards.
-struct SettingsWindowGroupBoxStyle: GroupBoxStyle {
-    @Environment(\.fullscreenSettingsPresentationStyle) private var presentationStyle
-    @Environment(\.colorScheme) private var colorScheme
-
-    func makeBody(configuration: Configuration) -> some View {
-        VStack(alignment: .leading, spacing: presentationStyle.sectionLabelSpacing) {
-            configuration.label
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            configuration.content
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(
-                        cornerRadius: presentationStyle.sectionCornerRadius,
-                        style: .continuous
-                    )
-                    .fill(settingsCardBackground)
-                )
-                .clipShape(
-                    RoundedRectangle(
-                        cornerRadius: presentationStyle.sectionCornerRadius,
-                        style: .continuous
-                    )
-                )
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var settingsCardBackground: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.045)
-            : Color.black.opacity(0.035)
-    }
-}
 
 
 

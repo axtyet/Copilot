@@ -9,6 +9,15 @@
 
 import MelismaKit
 import MotionKit
+import MuciColor
+import MuciFoundation
+import MuciInterface
+import MuciLibraryPages
+import MuciLyrics
+import MuciModels
+import MuciPlayer
+import MuciSkins
+import MuciTheme
 import PopupKit
 import SwiftUI
 
@@ -327,13 +336,7 @@ struct LyricsPanelView: View {
     }
 
     private var emptyLyricsMessage: String? {
-        guard playbackCoordinator.stablePresentation.source.isExternal else { return nil }
-        let lyricsText = playbackCoordinator.stablePresentation.lyricsText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard lyricsText.isEmpty else { return nil }
-        if let externalMessage = playbackCoordinator.stablePresentation.externalLyricsStatusMessage {
-            return externalMessage
-        }
-        return NSLocalizedString("lyrics.empty_state", comment: "")
+        playbackCoordinator.stablePresentation.missingLyricsMessage
     }
 
     private func lyricsUnavailableOverlay(message: String) -> some View {

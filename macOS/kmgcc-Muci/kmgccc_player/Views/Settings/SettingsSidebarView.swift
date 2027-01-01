@@ -5,6 +5,9 @@
 //  kmgccc_player - Settings Sidebar Navigation View
 //
 
+import MuciColor
+import MuciPlayer
+import MuciTheme
 import SwiftUI
 
 /// Settings sidebar with category navigation.

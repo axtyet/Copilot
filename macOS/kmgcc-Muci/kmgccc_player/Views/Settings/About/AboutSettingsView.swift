@@ -6,6 +6,11 @@
 //
 
 import MotionKit
+import MuciColor
+import MuciInterface
+import MuciModels
+import MuciPlayer
+import MuciTheme
 import SwiftUI
 
 /// About page with app info, licenses, and social links.
