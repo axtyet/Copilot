@@ -13,17 +13,24 @@ import (
 	"github.com/chenhg5/linker/internal/netinfo"
 )
 
-// The iOS tunnel always has an IPv6 address and route, so iOS tells apps
-// IPv6 works and they connect to IPv6 addresses: their own DNS's, or real
-// answers for names the rules send direct. On a network without IPv6
-// (much home Wi-Fi) DIRECT cannot reach them; the VPN has accepted the
-// connection, so the app sees it dropped rather than refused, and does not
-// fall back to IPv4 (#520 on Android, where the daemon leaves IPv6 off the
-// VPN instead). While the default interface has no global IPv6 address,
-// the tunnel runs its config with compile.NoIPv6Rule first: such
-// connections are refused before the handshake, and apps use IPv4 at
-// once. The route stays, so no IPv6 leaves outside the tunnel when the
-// network gains IPv6 before the tunnel notices.
+// The app's config gives the tunnel an IPv6 address and route, so the
+// system tells apps IPv6 works and they connect to IPv6 addresses: their
+// own DNS's, or real answers for names the rules send direct. On a network
+// without IPv6 (much home Wi-Fi) DIRECT cannot reach them; the VPN has
+// accepted the connection, so the app sees it dropped rather than refused,
+// and does not fall back to IPv4 (#520). While the default interface has
+// no global IPv6 address, the tunnel changes the config it runs:
+//
+//   - iOS: compile.NoIPv6Rule first (withNoIPv6). Such connections are
+//     refused before the handshake, and apps use IPv4 at once. The route
+//     stays, so no IPv6 leaves outside the tunnel when the network gains
+//     IPv6 before the tunnel notices.
+//   - Android: no IPv6 address on the VPN (compile.WithoutTUNIPv6). Android
+//     then refuses IPv6 to the apps itself, as when Linker is off.
+//
+// The tunnel decides, not the app: the system freezes or ends the app's
+// process in the background, and a phone moves from mobile data to Wi-Fi
+// mostly then (#624).
 
 // NoIPv6File marks, in the shared directory, that the network had no
 // IPv6 when the tunnel last looked: the next start begins that way rather
@@ -56,14 +63,16 @@ var ifaceAddrs = func(name string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-// v6Watch decides whether the tunnel refuses public IPv6, from the
-// default interface the platform reports.
+// v6Watch decides whether the tunnel goes without public IPv6, from the
+// default interface (iOS) or its addresses (Android) the platform reports.
 type v6Watch struct {
 	dir    string
 	reload func() // restarts the core with the current choice
+	// without is a config changed to run without public IPv6.
+	without func(cfg []byte) []byte
 
 	mu      sync.Mutex
-	applied bool // the running config refuses public IPv6
+	applied bool // the running config goes without public IPv6
 	want    bool
 	timer   *time.Timer
 }
@@ -71,7 +80,15 @@ type v6Watch struct {
 func newV6Watch(dir string, reload func()) *v6Watch {
 	_, err := os.Stat(filepath.Join(dir, NoIPv6File))
 	none := err == nil
-	return &v6Watch{dir: dir, reload: reload, applied: none, want: none}
+	return &v6Watch{dir: dir, reload: reload, without: withNoIPv6, applied: none, want: none}
+}
+
+// startsOn takes the addresses of the network the tunnel starts on, so
+// that its first start is right; none known leaves the last choice.
+func (w *v6Watch) startsOn(addrs []netip.Prefix) {
+	if len(addrs) > 0 {
+		w.want = !netinfo.Snapshot{Addrs: addrs}.GlobalIPv6()
+	}
 }
 
 // defaultInterface is the platform's report of the default interface
@@ -84,7 +101,12 @@ func (w *v6Watch) defaultInterface(name string) {
 	if err != nil {
 		return
 	}
-	none := !netinfo.Snapshot{Interface: name, Addrs: addrs}.GlobalIPv6()
+	w.network(addrs)
+}
+
+// network is a report of the default network's addresses.
+func (w *v6Watch) network(addrs []netip.Prefix) {
+	none := !netinfo.Snapshot{Addrs: addrs}.GlobalIPv6()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.want = none
@@ -127,6 +149,32 @@ func (w *v6Watch) stop() {
 		w.timer.Stop()
 		w.timer = nil
 	}
+}
+
+// withoutTUNIPv6 is cfg with no IPv6 address on the VPN. A config it cannot
+// read is returned as it is.
+func withoutTUNIPv6(cfg []byte) []byte {
+	out, _, err := compile.WithoutTUNIPv6(cfg)
+	if err != nil {
+		return cfg
+	}
+	return out
+}
+
+// parseAddrs reads a JSON array of addresses with their prefix lengths
+// (["192.168.1.5/24", "fe80::1/64"]), leaving out what it cannot read.
+func parseAddrs(addrsJSON string) []netip.Prefix {
+	var list []string
+	if json.Unmarshal([]byte(addrsJSON), &list) != nil {
+		return nil
+	}
+	var out []netip.Prefix
+	for _, a := range list {
+		if p, err := netip.ParsePrefix(a); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // withNoIPv6 is cfg with compile.NoIPv6Rule first among the route rules.

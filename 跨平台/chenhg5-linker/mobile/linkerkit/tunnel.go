@@ -48,27 +48,46 @@ type Tunnel struct {
 	srv  *http.Server
 	mu   sync.Mutex
 	perf *perfSaver
-	cfg  []byte   // the config the core last started from, as given
-	v6   *v6Watch // iOS: refuse public IPv6 while the network has none
+	cfg  []byte            // the config the core last started from, as given
+	pick map[string]string // lines picked since then, by group
+	v6   *v6Watch          // no public IPv6 while the network has none
 }
 
 // StartTunnel starts the core from dir's ConfigFile with p as its
 // platform, and serves the control socket in dir (the directory NewManager
 // got).
 func StartTunnel(dir string, p Platform) (*Tunnel, error) {
+	return StartTunnelOn(dir, "", p)
+}
+
+// StartTunnelOn is StartTunnel on a network whose addresses the platform
+// knows already, as InterfaceListener.UpdateAddresses takes them ("" when
+// it does not): the VPN starts right, with IPv6 or without.
+func StartTunnelOn(dir, addrsJSON string, p Platform) (*Tunnel, error) {
 	if p == nil {
 		return nil, errors.New("linkerkit: no platform")
 	}
 	pl := newPlatform(p)
 	t := &Tunnel{dir: dir}
-	if runtime.GOOS == "ios" {
+	switch runtime.GOOS {
+	case "ios":
 		debug.SetMemoryLimit(MemoryLimit)
 		debug.SetGCPercent(50)
-		// Android leaves IPv6 off the VPN instead (the daemon).
-		t.v6 = newV6Watch(dir, t.reloadV6)
+		t.v6 = newV6Watch(dir, func() { _ = t.Restart() })
 		pl.onDefault = t.v6.defaultInterface
+	case "android":
+		t.watchAndroidV6(pl, addrsJSON)
 	}
 	return t.start(singbox.NewWithPlatform(pl))
+}
+
+// watchAndroidV6 has the VPN go without IPv6 while the network, as pl
+// reports it, has none.
+func (t *Tunnel) watchAndroidV6(pl *platform, addrsJSON string) {
+	t.v6 = newV6Watch(t.dir, func() { _ = t.Restart() })
+	t.v6.without = withoutTUNIPv6
+	t.v6.startsOn(parseAddrs(addrsJSON))
+	pl.onAddrs = t.v6.network
 }
 
 // loadConfig reads the tunnel config. Tests replace it to swap the TUN
@@ -122,25 +141,33 @@ func (t *Tunnel) Reload() error {
 	return err
 }
 
-// startCore starts the core from cfg, with public IPv6 refused while the
+// startCore starts the core from cfg, without public IPv6 while the
 // network has none (v6Watch). Callers hold t.mu, or own t alone.
 func (t *Tunnel) startCore(cfg []byte) error {
-	t.cfg = cfg
+	t.cfg, t.pick = cfg, nil
 	if t.v6.refuse() {
-		cfg = withNoIPv6(cfg)
+		cfg = t.v6.without(cfg)
 	}
 	return t.core.Start(cfg)
 }
 
-// reloadV6 restarts the core from its config when the network gained or
-// lost IPv6.
-func (t *Tunnel) reloadV6() {
+// Restart starts the core again on the config it runs and the lines picked
+// since, and has the platform open the tunnel again: the network gained or
+// lost IPv6, or the tunnel's routes change (Android: a hotspot started).
+// It does nothing when no core runs.
+func (t *Tunnel) Restart() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.cfg == nil || !t.core.Running() {
-		return
+		return nil
 	}
-	_ = t.startCore(t.cfg)
+	cfg := t.cfg
+	for g, m := range t.pick {
+		if next, err := withSelected(cfg, g, m); err == nil {
+			cfg = next
+		}
+	}
+	return t.startCore(cfg)
 }
 
 // Running reports whether the core runs: after a Reload that failed, the
@@ -196,6 +223,20 @@ func (c tunnelCore) Start(cfg []byte) error {
 	c.t.mu.Lock()
 	defer c.t.mu.Unlock()
 	return c.t.startCore(cfg)
+}
+
+// Select also keeps the pick for a restart of the tunnel's own (Restart).
+func (c tunnelCore) Select(group, member string) error {
+	c.t.mu.Lock()
+	defer c.t.mu.Unlock()
+	if err := c.Core.Select(group, member); err != nil {
+		return err
+	}
+	if c.t.pick == nil {
+		c.t.pick = map[string]string{}
+	}
+	c.t.pick[group] = member
+	return nil
 }
 
 var _ core.Core = tunnelCore{}

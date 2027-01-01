@@ -1,3 +1,4 @@
+diff --git a/crates/mitm/src/jq.jq b/crates/mitm/src/jq.jq
 --- a/crates/mitm/src/jq.jq
 +++ b/crates/mitm/src/jq.jq
 @@ -1,3 +1,10 @@
@@ -11,9 +12,10 @@
  def IN(s): any(s == .; .);
  def IN(src; s): any(src == s; .);
  
+diff --git a/crates/mitm/src/jq.rs b/crates/mitm/src/jq.rs
 --- a/crates/mitm/src/jq.rs
 +++ b/crates/mitm/src/jq.rs
-@@ -6,7 +6,7 @@
+@@ -6,7 +6,7 @@ use concord_config::mitm::{IssueKind, LineError};
  use jaq_core::compile;
  use jaq_core::load::parse::Def;
  use jaq_core::load::{Arena, File, Loader, lex, parse};
@@ -22,7 +24,7 @@
  use jaq_json::{Val, read};
  
  use crate::body::{BoundedText, Charge};
-@@ -110,7 +110,7 @@
+@@ -111,7 +111,7 @@ impl Jq {
              return JqOutcome::NotJson;
          };
          let ctx = Ctx::<data::JustLut<Val>>::new(&filter.lut, Vars::new([]));
@@ -30,8 +32,8 @@
 +        match filter.id.run((ctx, input)).next() {
              None => JqOutcome::Empty,
              Some(Ok(value)) => {
-                 let Ok(mut out) = BoundedText::new(0, max_bytes, lease) else {
-@@ -125,6 +125,7 @@
+                 let mut out = match BoundedText::new(0, max_bytes, lease) {
+@@ -128,6 +128,7 @@ impl Jq {
                  }
                  JqOutcome::Rewritten(out.into_string())
              }

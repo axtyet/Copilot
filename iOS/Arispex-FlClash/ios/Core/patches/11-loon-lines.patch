@@ -1,6 +1,7 @@
+diff --git a/crates/config/src/builtin.rs b/crates/config/src/builtin.rs
 --- a/crates/config/src/builtin.rs
 +++ b/crates/config/src/builtin.rs
-@@ -49,10 +49,10 @@
+@@ -99,10 +99,10 @@ impl Reject {
              "REJECT" => Reject::Reject,
              "REJECT-DROP" => Reject::Drop,
              "REJECT-NO-DROP" => Reject::NoDrop,
@@ -15,9 +16,10 @@
              _ => return None,
          })
      }
+diff --git a/crates/config/src/mitm/module/loon/action.rs b/crates/config/src/mitm/module/loon/action.rs
 --- a/crates/config/src/mitm/module/loon/action.rs
 +++ b/crates/config/src/mitm/module/loon/action.rs
-@@ -206,20 +206,10 @@
+@@ -220,20 +220,10 @@ impl Action<'_> {
          };
          let verb = self.name.rsplit('.').next().unwrap_or_default();
          if self.name.contains(".json.") {
@@ -39,10 +41,10 @@
 +                .map(|at| self.json_edit(verb, &row(at)))
 +                .collect::<Result<Vec<_>, _>>()?
 +                .join(" | ");
-             out.push(self.body(BodyActionDef::Jq(expression)));
-             return Ok(());
+             return self.push(out, || Ok(self.body(BodyActionDef::Jq(expression))));
          }
-@@ -593,9 +583,14 @@
+         if self.name.ends_with(".body.replace") {
+@@ -564,9 +554,14 @@ fn indexes_valid(indexes: &str) -> bool {
  
  /// Loon's JSON edits as jq: `replace` leaves a path that is not there as it is.
  pub(super) fn json_edit(edit: &str, path: &str, value: &str) -> String {
@@ -59,14 +61,15 @@
 +pub(in crate::mitm::module) fn independent(edit: &str) -> String {
 +    format!("(. as $x | try ({edit}) catch $x)")
  }
+diff --git a/crates/config/src/mitm/module/loon/legacy.rs b/crates/config/src/mitm/module/loon/legacy.rs
 --- a/crates/config/src/mitm/module/loon/legacy.rs
 +++ b/crates/config/src/mitm/module/loon/legacy.rs
-@@ -12,67 +12,19 @@
- use super::{Out, Refusal, unreadable};
- use crate::mitm::module::ArgumentDef;
+@@ -12,70 +12,22 @@ use super::{Out, Refusal, unreadable};
+ use crate::mitm::module::arguments::{ArgumentDef, Arguments, Expansion};
+ use crate::mitm::rules::{header_value, mock_status, rewritable_header};
  use crate::mitm::script::split_script_line;
--use crate::mitm::text::{decode_base64, quote};
-+use crate::mitm::text::{decode_base64, quote, split_fields};
+-use crate::mitm::text::{decode_base64, key_value, unquote};
++use crate::mitm::text::{decode_base64, key_value, split_fields, unquote};
  use crate::mitm::{
      BodyActionDef, BodyRewriteDef, HeadConditionsDef, HeaderEditDef, HeaderRewriteDef, LineError,
      MapLocalBody, UrlAction, UrlRewriteDef, parse_url_rewrite,
@@ -121,7 +124,10 @@
 -    Some(tokens)
 -}
 -
- pub(in crate::mitm::module) fn read_legacy(line: &str) -> Result<Vec<Out>, Refusal> {
+ pub(in crate::mitm::module) fn read_legacy(
+     line: &str,
+     expansion: &Expansion,
+ ) -> Result<Vec<Out>, Refusal> {
 -    let tokens = tokens(line).ok_or_else(|| unreadable("unclosed quote"))?;
 +    let tokens = split_fields(line).map_err(|err| unreadable(err.message))?;
      let (Some(first), Some(second)) = (tokens.first(), tokens.get(1)) else {
@@ -133,7 +139,7 @@
      let mut at = 1;
      if matches!(second.text.as_str(), "-" | "_") && tokens.len() > 2 {
          at = 2;
-@@ -84,7 +36,7 @@
+@@ -87,7 +39,7 @@ pub(in crate::mitm::module) fn read_legacy(
          .skip(at + 1)
          .map(|token| token.text.as_str())
          .collect();
@@ -142,7 +148,7 @@
      let matched = Match {
          url: pattern.clone(),
          single_url: true,
-@@ -99,7 +51,7 @@
+@@ -102,7 +54,7 @@ pub(in crate::mitm::module) fn read_legacy(
          Out::Url(Ok(UrlRewriteDef {
              pattern: pattern.clone(),
              head: None,
@@ -151,7 +157,7 @@
              action,
          }))
      };
-@@ -120,7 +72,10 @@
+@@ -118,7 +70,10 @@ pub(in crate::mitm::module) fn read_legacy(
          return Ok(vec![url(&second.text, kind)]);
      }
      if action == "url" {
@@ -161,13 +167,13 @@
 +            read.map(|def| UrlRewriteDef { pattern, ..def }),
 +        )]);
      }
-     if tokens.len() == 2 && !action.contains('-') {
+     if tokens.len() == 2 && second.text.contains("://") {
          return Ok(vec![url(&second.text, UrlAction::Header)]);
-@@ -155,7 +110,10 @@
+@@ -157,7 +112,10 @@ pub(in crate::mitm::module) fn read_legacy(
              }
          }
          "body-replace-regex" => vec![body(replacements(&values))],
--        "body-json-jq" => vec![body(Ok(BodyActionDef::Jq(unquoted(rest).to_string())))],
+-        "body-json-jq" => vec![body(Ok(BodyActionDef::Jq(unquote(rest).to_string())))],
 +        "body-json-jq" => jq_actions(rest)
 +            .into_iter()
 +            .map(|jq| body(Ok(jq)))
@@ -175,7 +181,7 @@
          "body-json-add" | "body-json-replace" | "body-json-del" => {
              let edit = verb.rsplit('-').next().unwrap_or_default();
              vec![body(json_edits(edit, rest).map(BodyActionDef::Jq))]
-@@ -208,28 +166,33 @@
+@@ -206,23 +164,29 @@ fn header_edits(verb: &str, values: &[&str]) -> Result<Vec<HeaderEditDef>, LineE
              "{verb} takes {width} values per header"
          )));
      }
@@ -183,14 +189,10 @@
 +    let edits = values
          .chunks(width)
          .map(|chunk| {
-             let name = name(chunk.first().copied().unwrap_or_default())?;
-             let value = |at: usize| {
-                 let text = chunk.get(at).copied().unwrap_or_default();
--                HeaderValue::from_str(text).map_err(|_| {
-+                HeaderValue::from_str(&spaced(text)).map_err(|_| {
-                     LineError::invalid(format!("invalid header value {}", quote(text)))
-                 })
-             };
+             let name = rewritable_header(chunk.first().copied().unwrap_or_default())?;
+-            let value = |at: usize| header_value(chunk.get(at).copied().unwrap_or_default());
++            let value =
++                |at: usize| header_value(&spaced(chunk.get(at).copied().unwrap_or_default()));
              Ok(match verb {
 -                "header-add" => HeaderEditDef::Add(name, value(1)?),
 -                "header-replace" => HeaderEditDef::Replace(name, value(1)?),
@@ -217,8 +219,8 @@
 +    Ok(edits.into_iter().flatten().collect())
  }
  
- fn name(text: &str) -> Result<HeaderName, LineError> {
-@@ -245,12 +208,43 @@
+ fn replacements(values: &[&str]) -> Result<BodyActionDef, LineError> {
+@@ -234,12 +198,43 @@ fn replacements(values: &[&str]) -> Result<BodyActionDef, LineError> {
              .chunks(2)
              .map(|pair| {
                  let at = |i: usize| pair.get(i).copied().unwrap_or_default().to_string();
@@ -249,7 +251,7 @@
 +            .or_else(|| file.then(|| text.find(char::is_whitespace)).flatten())
 +            .unwrap_or(text.len());
 +        let (one, after) = text.split_at_checked(end).unwrap_or((text, ""));
-+        let one = unquoted(one.trim()).to_string();
++        let one = unquote(one.trim()).to_string();
 +        actions.push(if file {
 +            BodyActionDef::JqFile(one)
 +        } else {
@@ -260,10 +262,10 @@
 +    actions
 +}
 +
- fn unquoted(text: &str) -> &str {
-     for mark in ['\'', '"'] {
-         if text.len() >= 2 && text.starts_with(mark) && text.ends_with(mark) {
-@@ -270,11 +264,11 @@
+ /// `path value path value` or with `del` `path path`, as one jq expression.
+ fn json_edits(edit: &str, rest: &str) -> Result<String, LineError> {
+     let args = json_args(rest).ok_or_else(|| LineError::syntax("unclosed quote or bracket"))?;
+@@ -250,11 +245,11 @@ fn json_edits(edit: &str, rest: &str) -> Result<String, LineError> {
          return Err(LineError::syntax("a key path is missing its value"));
      }
      if edit == "del" {
@@ -279,11 +281,12 @@
      }
      let edits = args
          .chunks(2)
+diff --git a/crates/config/src/mitm/module/loon/mod.rs b/crates/config/src/mitm/module/loon/mod.rs
 --- a/crates/config/src/mitm/module/loon/mod.rs
 +++ b/crates/config/src/mitm/module/loon/mod.rs
-@@ -18,7 +18,7 @@
- use super::rule::Refusal;
- use crate::mitm::{BodyRewriteDef, HeaderRewriteDef, MapLocalDef, Read, ScriptDef, UrlRewriteDef};
+@@ -20,7 +20,7 @@ use crate::mitm::{
+     BodyRewriteDef, HeaderRewriteDef, LineError, MapLocalDef, Read, ScriptDef, UrlRewriteDef,
+ };
  
 -pub(super) use action::jq_path;
 +pub(super) use action::{independent, jq_path};

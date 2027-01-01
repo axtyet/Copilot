@@ -40,5 +40,6 @@ struct DYRelatedSearchScreen: View {
                 }
             }
             .fullScreenCover(item: $web) { t in DouyinWebScreen(start: t.url) }
+            .onChange(of: author != nil || web != nil) { _, open in session?.presentsAuthor = open }
     }
 }

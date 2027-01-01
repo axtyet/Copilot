@@ -1883,16 +1883,19 @@ struct PlayerPage: View {
                 DYLiveModel.log("DDFIRSTFRAME \(tag) ms=\(ms) fallback=vlc st=\(it?.status.rawValue ?? -1) tcs=\(p.timeControlStatus.rawValue) t=\(String(format: "%.2f", pos)) buf=\(String(format: "%.1f", DYPlaybackTelemetry.bufferedAhead(p)))s size=\(Int(it?.presentationSize.width ?? 0))x\(Int(it?.presentationSize.height ?? 0))")
                 startVLC(resumeAt: pos.isFinite && pos > 0.3 ? pos : 0)
             },
-            unfreeze: { again, ms in
-                guard player === p, vlc == nil else { return }
-                let pos = p.currentTime().seconds
-                guard pos.isFinite else { return }
-                // 重建一条只做一次，避免重建后又判卡住来回拆
-                let willRebuild = again && !ffRebuilt
-                DYLiveModel.log("DDUNFREEZE \(tag) ms=\(ms) t=\(String(format: "%.2f", pos)) do=\(willRebuild ? "rebuild" : (again ? "none" : "seek"))")
-                if willRebuild { ffRebuilt = true; rebuild(exact: true) }
-                else if !again { seekTo(pos) }
-            }))
+            unfreeze: { again, ms in unfreeze(p, again: again, ms: ms) }))
+    }
+
+    /// 画面停在旧帧、时间却在走：先原地 seek 冲一次解码器，还不出帧再按原进度重建
+    private func unfreeze(_ p: AVPlayer, again: Bool, ms: Int) {
+        guard player === p, vlc == nil else { return }
+        let pos = p.currentTime().seconds
+        guard pos.isFinite else { return }
+        // 重建一条只做一次，避免重建后又判卡住来回拆
+        let willRebuild = again && !ffRebuilt
+        DYLiveModel.log("DDUNFREEZE \(id.suffix(6)) ms=\(ms) t=\(String(format: "%.2f", pos)) do=\(willRebuild ? "rebuild" : (again ? "none" : "seek"))")
+        if willRebuild { ffRebuilt = true; rebuild(exact: true) }
+        else if !again { seekTo(pos) }
     }
 
     /// 出声权变化：没权立刻断声（不等 isActive 变 false，那要等到新条停住）；回弹 / 提交拿回权且这一条在播就还声
@@ -2362,6 +2365,10 @@ struct PlayerPage: View {
                     }
                 }
                 dmClock.sync(pos, playing: isPlaying && p.rate > 0 && !seeking, rate: Double(playRate))
+                // 播放途中画面卡住、声音照走（音画对不上）：首帧之后也要能救
+                if let again = ffWatch.checkPlaying(p, eligible: playbackIsActive && isPlaying && !userPaused && !seeking && seekInFlight == nil && player === p && vlc == nil) {
+                    unfreeze(p, again: again, ms: -1)
+                }
                 refreshNowPlaying(pos)
                 // 原生声音模式下每 0.25s 拉回锁定倍速（交给 seamAudio：能交接给独立引擎就不走会卡一下的原生变速）；
                 // engaged 模式下由 seamAudio 的 Soft PLL 维护速率

@@ -5414,6 +5414,7 @@ final class DouDuoUITests: XCTestCase {
         app.launchArguments += ["-douyin_muted_v1", "YES"]
         addTeardownBlock { app.terminate() }
         app.launchEnvironment["DOUDUO_TITLETEST"] = "1"
+        app.launchEnvironment["OD_NOTICE_OFF"] = "1"      // 公告弹窗会盖住按钮
         app.launch()
         let short = app.otherElements["title.short"]
         let long = app.otherElements["title.long"]
@@ -5433,6 +5434,9 @@ final class DouDuoUITests: XCTestCase {
         XCTAssertEqual(toggle.label, "展开")
         sleep(1)
         attach(app, "conditional-title")
+        // 点在按钮中心上方 18pt（文字外面）也要能展开，不能漏到视频上变成暂停
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 0, dy: -18)).tap()
+        XCTAssertEqual(toggle.label, "收起", "文字外侧的点按区应生效")
     }
 
     func testCompactLayoutAndAuthorEntry() throws {

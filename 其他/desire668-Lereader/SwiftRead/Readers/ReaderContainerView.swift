@@ -29,6 +29,7 @@ struct ReaderContainerView: View {
     @State private var detailRoute: BookDetailRoute?
     @State private var noteDraft: ReaderNoteDraft?
     @State private var purifyRequest: ReaderPurifyRequest?
+    @State private var paragraphCommentDetail: ParagraphCommentMarker?
     @State private var selectionMenu: ReaderSelectionMenuState?
     @State private var hideTask: Task<Void, Never>?
     @State private var sliderValue: Double = 0
@@ -240,6 +241,17 @@ struct ReaderContainerView: View {
                 .presentationBackground(vm.theme.background)
                 .presentationDragIndicator(.visible)
         }
+        .sheet(item: $paragraphCommentDetail) { marker in
+            ParagraphCommentSheet(marker: marker, theme: vm.theme)
+                .presentationDetents([.medium, .large])
+                .presentationBackground(vm.theme.background)
+                .presentationDragIndicator(.visible)
+        }
+        .alert(item: $vm.paragraphCommentAlert) { notice in
+            Alert(title: Text("提示"),
+                  message: Text(notice.message),
+                  dismissButton: .default(Text("好")))
+        }
     }
 
     // MARK: - 内容
@@ -264,7 +276,8 @@ struct ReaderContainerView: View {
                              },
                              onImageTap: { preview, _ in
                                  presentImage(preview)
-                             })
+                             },
+                             onCommentTap: presentParagraphComment)
                 .padding(.top, insets.top)
                 .padding(.bottom, insets.bottom)
         } else if vm.settings.transitionType == .curl {
@@ -290,6 +303,7 @@ struct ReaderContainerView: View {
                                       onImageTap: { preview, _ in
                                           presentImage(preview)
                                       },
+                                      onCommentTap: presentParagraphComment,
                                       onTapAction: { point in
                                           handleCurlTap(point, size: size)
                                       })
@@ -310,7 +324,7 @@ struct ReaderContainerView: View {
                 if selectionMenu != nil { selectionMenu = nil }
             }, onImageTap: { preview, _ in
                 presentImage(preview)
-            })
+            }, onCommentTap: presentParagraphComment)
         }
     }
 
@@ -576,6 +590,16 @@ struct ReaderContainerView: View {
                                      set: { vm.setPurificationEnabled($0) })) {
                     Label("替换净化", systemImage: "wand.and.stars")
                 }
+                Button {
+                    vm.setParagraphCommentsEnabled(!vm.paragraphCommentsEnabled)
+                } label: {
+                    Label {
+                        Text("段评")
+                    } icon: {
+                        Image(uiImage: paragraphCommentMenuIcon)
+                    }
+                }
+                .accessibilityValue(vm.paragraphCommentsEnabled ? "已开启" : "已关闭")
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .semibold))
@@ -590,6 +614,13 @@ struct ReaderContainerView: View {
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .animation(.easeInOut(duration: 0.24), value: glass)
+    }
+
+    private var paragraphCommentMenuIcon: UIImage {
+        let name = vm.paragraphCommentsEnabled ? "text.bubble.fill" : "text.bubble"
+        guard let image = UIImage(systemName: name) else { return UIImage() }
+        guard vm.paragraphCommentsEnabled else { return image }
+        return image.withTintColor(UIColor(vm.theme.accent), renderingMode: .alwaysOriginal)
     }
 
     private var bottomBar: some View {
@@ -829,6 +860,11 @@ struct ReaderContainerView: View {
             withAnimation(.easeInOut(duration: 0.18)) { vm.showChrome = false }
         }
         imagePreview = preview
+    }
+
+    private func presentParagraphComment(_ marker: ParagraphCommentMarker) {
+        selectionMenu = nil
+        paragraphCommentDetail = marker
     }
 
     private func updateBrightness() {        guard vm.settings.brightnessFollowTheme || appSettings.dimBrightnessInDarkTheme else {

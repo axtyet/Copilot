@@ -13,6 +13,10 @@
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
+# Python mmap holds one fd per mapping on macOS, and dyldex maps every transitive
+# dylib dependency, so the default 256 fd limit runs out on the G9G12 GPU stack.
+ulimit -n 65536 2>/dev/null || ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
+
 if [ $# -lt 3 ]; then
     echo "Usage: $0 <ipad_dsc> <dsc_image_path> <output_macho> [retag_macos_macho.py args...]" >&2
     exit 1
@@ -71,7 +75,7 @@ ensure_ipsw_a2sb() {
         git -C "$gosrc" fetch --quiet --depth 1 https://github.com/blacktop/ipsw.git b7229017247457d7cf310c942dd9910e485624b3
         git -C "$gosrc" checkout --quiet FETCH_HEAD
         cp "$UNCACHE_DIR/dyld_a2sb.go" "$gosrc/cmd/ipsw/cmd/dyld/dyld_a2sb.go"
-        (cd "$gosrc" && go build -o "$VENV/bin/ipsw-a2sb" ./cmd/ipsw)
+        (cd "$gosrc" && GOPATH="$REPO/.cache/go" go build -o "$VENV/bin/ipsw-a2sb" ./cmd/ipsw)
     fi
 }
 

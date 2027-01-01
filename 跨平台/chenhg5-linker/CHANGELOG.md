@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.8.3
+
+**Downloads.**
+- **Windows:** [`Linker_v0.8.3_windows_amd64.exe`](https://github.com/chenhg5/linker/releases/download/v0.8.3/Linker_v0.8.3_windows_amd64.exe). Open it directly; there is nothing to unzip. The `linker_…_windows_….zip` files hold only the command-line tool, which has no window.
+- **Mac:** [`Linker_v0.8.3_macos.dmg`](https://github.com/chenhg5/linker/releases/download/v0.8.3/Linker_v0.8.3_macos.dmg)
+- **Android:** the Android app has releases of its own: [Linker for Android](https://github.com/chenhg5/linker/releases/tag/android-v1.0.0). This release has no APKs.
+- **All files:** `Linker_v0.8.3_macos.dmg` is the Mac app for Apple silicon and Intel (also zipped as `_macos_universal.zip`, `_macos_arm64.zip` and `_macos_amd64.zip`). `Linker_v0.8.3_windows_amd64.exe` and `_windows_arm64.exe` are the Windows app. `Linker_v0.8.3_linux_amd64.deb` / `_arm64.deb`, `.rpm` and `.AppImage` are the Linux app (Ubuntu 24.04, Debian 13, Fedora 39 or newer). `linker_v0.8.3_openwrt_arm64.ipk`, `_armv7.ipk` and `_amd64.ipk` are Linker for OpenWrt 24.10 and older routers, and `linker_v0.8.3_openwrt_arm64.apk`, `_armv7.apk` and `_amd64.apk` are for OpenWrt 25.12 and later (pick your router's CPU). The `linker_v0.8.3_<os>_<arch>` archives hold the command-line tool alone; the Linux ones can also run Linker as a server. `SHA256SUMS` lists checksums.
+
+Fixes Linker on macOS running out of open files after many configuration changes, and cleans up saved choices of deleted groups.
+
+- **macOS, enhanced mode stops working after many configuration changes:** each time the configuration was applied again (changing a setting or a group, an automation picking lines), Linker kept files of its local rule sets open and never gave them back. After a day or two of frequent changes it could not open files any more: rule sets failed with "too many open files" and enhanced mode stopped until the Linker Helper was restarted. Linker now gives these files back. This needs the updated **Linker Helper**: when Linker asks, choose **Update now** on Home. The Mac app without enhanced mode had the same leak and is fixed too. (#641)
+- **Saved choices of deleted groups:** deleting or renaming a policy group, or replacing the configuration, left the group's saved choice in `state.json`. Linker now removes choices of groups that are gone, also those left by earlier versions the first time it starts, and a renamed group keeps its choice. A group that pointed to a renamed group now stays on it instead of going back to its first line. (#639)
+
+**中文**
+
+**下载。**
+- **Windows：** [`Linker_v0.8.3_windows_amd64.exe`](https://github.com/chenhg5/linker/releases/download/v0.8.3/Linker_v0.8.3_windows_amd64.exe)，直接打开，不用解压。`linker_…_windows_….zip` 里只有命令行工具，没有界面。
+- **Mac：** [`Linker_v0.8.3_macos.dmg`](https://github.com/chenhg5/linker/releases/download/v0.8.3/Linker_v0.8.3_macos.dmg)
+- **安卓：** 安卓版单独发布：[Linker 安卓版](https://github.com/chenhg5/linker/releases/tag/android-v1.0.0)。这一版里没有 APK。
+- **全部文件：** `Linker_v0.8.3_macos.dmg` 是 Mac 版，Apple 芯片和 Intel 都能用（也有 `_macos_universal.zip`、`_macos_arm64.zip`、`_macos_amd64.zip`）。`Linker_v0.8.3_windows_amd64.exe` 和 `_windows_arm64.exe` 是 Windows 版。`Linker_v0.8.3_linux_amd64.deb` / `_arm64.deb`、`.rpm` 和 `.AppImage` 是 Linux 版（Ubuntu 24.04、Debian 13、Fedora 39 及更新的版本）。`linker_v0.8.3_openwrt_arm64.ipk`、`_armv7.ipk`、`_amd64.ipk` 是 OpenWrt 24.10 及更早版本的路由器版，`linker_v0.8.3_openwrt_arm64.apk`、`_armv7.apk`、`_amd64.apk` 用于 OpenWrt 25.12 及以后（按路由器的 CPU 选）。`linker_v0.8.3_<系统>_<架构>` 压缩包里只有命令行工具，Linux 的也可以把 Linker 装成服务器。`SHA256SUMS` 是校验和。
+
+修复 macOS 上频繁更改配置后打开的文件数用尽的问题，并清理已删除策略组的选中记录。
+
+- **macOS 增强模式在多次更改配置后失效：** 每次重新应用配置（改设置、改策略组、自动任务选线路）时，Linker 都会多占一批本地规则集的打开文件，而且不再释放。频繁更改一两天后就打不开文件了：规则集报 "too many open files"，增强模式停止工作，直到重启 Linker Helper。现在这些文件会被释放。需要更新后的 **Linker Helper**：Linker 提示时，在首页选「立即更新」。没开增强模式的 Mac 版也有同样的问题，这次一并修复。(#641)
+- **已删除策略组的选中记录：** 删除或改名策略组、替换配置后，state.json 里还留着这个组的选中记录。现在 Linker 会清掉已经不存在的策略组的记录，以前版本留下的会在升级后第一次启动时清掉；改名的策略组保留原来的选择。原来指向被改名策略组的组也会继续指向它，不再退回到第一条线路。(#639)
+
 ## v0.8.2
 
 **Downloads.**

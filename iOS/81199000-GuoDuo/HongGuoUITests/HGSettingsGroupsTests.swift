@@ -24,8 +24,8 @@ final class HGSettingsGroupsTests: XCTestCase {
         XCTAssertTrue(s.waitForExistence(timeout: 20)); s.tap()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5)); sleep(2); shot("home")
         let groups: [(String, String, [String])] = [
-            ("playback", "播放与沉浸", ["hg.settings.quality", "hg.settings.rate", "hg.settings.fill", "hg.settings.ambient", "hg.settings.nowPlayingCard", "hg.settings.autoImmersive", "hg.settings.cameraRing", "hg.settings.ringTint"]),
-            ("danmaku", "弹幕", ["hg.settings.danmakuLines", "hg.settings.danmakuPlacement"]),
+            ("playback", "播放与沉浸", ["hg.settings.quality", "hg.settings.rate", "hg.settings.fill", "hg.settings.ambient", "hg.settings.nowPlayingCard", "hg.settings.watchCare", "hg.settings.autoImmersive", "hg.settings.cameraRing", "hg.settings.ringTint"]),
+            ("danmaku", "弹幕", ["hg.settings.danmakuPlacement", "hg.settings.danmakuLines"]),
             ("menu", "菜单与手势", ["hg.settings.navTint", "hg.settings.capsuleSide", "hg.settings.navInset", "hg.settings.twoUp", "hg.settings.twoDown", "hg.settings.gestureGuide"]),
             ("tv", "电视与壁纸", ["settings.tvnow", "settings.tvInstall", "settings.tvDesktop", "settings.tvWallpaper", "settings.tvPlaza"]),
             ("help", "反馈与通知", ["hg.settings.feedback", "hg.settings.myFeedback", "hg.settings.notices"]),

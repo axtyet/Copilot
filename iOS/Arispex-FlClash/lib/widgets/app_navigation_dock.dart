@@ -30,7 +30,7 @@ class AppNavigationDock extends StatelessWidget {
 
   final bool native;
   final EdgeInsets strip;
-  final List<NavigationDockDestination> destinations;
+  final List<NavigationDestination> destinations;
   final int selectedIndex;
   final ValueChanged<int> onSelected;
 
@@ -137,7 +137,7 @@ class _NativeTabBar extends StatefulWidget {
   });
 
   final bool onLeft;
-  final List<NavigationDockDestination> destinations;
+  final List<NavigationDestination> destinations;
   final int selectedIndex;
   final ValueChanged<int> onSelected;
 

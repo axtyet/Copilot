@@ -21,5 +21,16 @@ final class HGSearchSuggestTests: XCTestCase {
         sleep(4); shot("search-suggest")
         field.typeText("\n")
         sleep(5); shot("search-result")
+        // 搜过的词进「最近搜索」：清空搜索框回到开屏能看到，能单条删
+        app.buttons["hg.search.clear"].tap()
+        let recent = app.buttons.matching(identifier: "hg.search.history").firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 5), "清空后没有最近搜索")
+        XCTAssertEqual(recent.label, "归墟")
+        XCTAssertTrue(app.buttons.matching(identifier: "hg.search.hot").firstMatch.exists, "清空后没回到热门搜索")
+        sleep(1); shot("search-history")
+        app.buttons.matching(identifier: "hg.search.history.remove").firstMatch.tap()
+        sleep(1)
+        XCTAssertFalse(recent.exists, "删掉的词还在最近搜索里")
+        shot("search-history-removed")
     }
 }

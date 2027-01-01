@@ -26,7 +26,7 @@ final class HGLibrary {
     /// 在本机删掉的云端观看记录：剧 id → 删除时间（毫秒）。云端每次都会重新拉回来，靠它把删过的挡掉；删除之后又看了才会重新出现
     private(set) var hiddenCloud: [String: Double] = [:]
     /// 倍速档位：播放页、操作台、设置共用；在哪选都一直记住
-    static let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
+    static let rates: [Float] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0]
     var rate: Float = 1.0 { didSet { UserDefaults.standard.set(rate, forKey: "hg.rate") } }
 
     private let dir: URL
@@ -83,6 +83,7 @@ final class HGLibrary {
         HGFollowStore.shared.clear()
         hiddenCloud = (UserDefaults.standard.dictionary(forKey: "hg.historyHidden.\(space)") as? [String: Double]) ?? [:]
         likedSeries = UserDefaults.standard.data(forKey: "hg.likedSeries.\(space)").flatMap { try? JSONDecoder().decode([HGSeries].self, from: $0) } ?? []
+        likedVids = (UserDefaults.standard.dictionary(forKey: "hg.likedVids.\(space)") as? [String: [String]]) ?? [:]
     }
 
     func progress(for id: String) -> Progress? { history.first { $0.series.id == id } }
@@ -151,10 +152,28 @@ final class HGLibrary {
     func toggleLike(_ vid: String, series: HGSeries? = nil) {
         if liked.contains(vid) {
             liked.remove(vid)
+            // 这部剧点赞过的集都取消了，「我的 → 点赞」里也跟着去掉
+            if let series, var vids = likedVids[series.id] {
+                vids.removeAll { $0 == vid }
+                if vids.isEmpty {
+                    likedVids.removeValue(forKey: series.id)
+                    likedSeries.removeAll { $0.id == series.id }
+                    saveLikedSeries()
+                } else {
+                    likedVids[series.id] = vids
+                }
+                saveLikedVids()
+            }
         } else {
             liked.insert(vid)
             // 「我的 → 点赞」按剧列：点过赞的剧放最前
-            if let series { likedSeries.removeAll { $0.id == series.id }; likedSeries.insert(series, at: 0); saveLikedSeries() }
+            if let series {
+                likedSeries.removeAll { $0.id == series.id }; likedSeries.insert(series, at: 0); saveLikedSeries()
+                var vids = likedVids[series.id] ?? []
+                if !vids.contains(vid) { vids.append(vid) }
+                likedVids[series.id] = vids
+                saveLikedVids()
+            }
         }
         UserDefaults.standard.set(Array(liked.suffix(5000)), forKey: "hg.liked.\(space)")
         // 登录了就同步到红果官方账号（点赞数、官方 App「我的 → 点赞」）
@@ -164,9 +183,28 @@ final class HGLibrary {
     }
     /// 点过赞的剧（新→旧）
     private(set) var likedSeries: [HGSeries] = []
+    /// 剧 id → 这部剧点过赞的集；「我的 → 点赞」里删一部剧时按它撤掉每一集的赞
+    private var likedVids: [String: [String]] = [:]
     private func saveLikedSeries() {
         if likedSeries.count > 300 { likedSeries.removeLast(likedSeries.count - 300) }
         if let d = try? JSONEncoder().encode(likedSeries) { UserDefaults.standard.set(d, forKey: "hg.likedSeries.\(space)") }
+    }
+    private func saveLikedVids() {
+        UserDefaults.standard.set(likedVids, forKey: "hg.likedVids.\(space)")
+    }
+
+    /// 「我的 → 点赞 → 管理」删一部剧：本机去掉，并把这部剧点过赞的集在红果账号上取消
+    func removeLikedSeries(_ seriesID: String) {
+        let vids = likedVids.removeValue(forKey: seriesID) ?? []
+        likedSeries.removeAll { $0.id == seriesID }
+        saveLikedSeries()
+        saveLikedVids()
+        guard !vids.isEmpty else { return }
+        vids.forEach { liked.remove($0) }
+        UserDefaults.standard.set(Array(liked.suffix(5000)), forKey: "hg.liked.\(space)")
+        guard space != "guest" else { return }
+        let sid = seriesID
+        Task.detached { for vid in vids { await HGAPI.syncLike(sid, vid: vid, like: false) } }
     }
 
     private func save() {

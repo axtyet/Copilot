@@ -54,6 +54,28 @@ enum DYStreamPlan {
         return b < preloadYieldBelow
     }
 
+    // MARK: 慢线路
+
+    /// 收了这么久还跟不上播放，才判定这条线路慢
+    static let slowLineAfter: TimeInterval = 3
+    /// 高于这个速度（字节/秒）不算慢：高码率视频偶尔跟不上，换线路也没用
+    static let slowLineBelow: Double = 300 * 1024
+    /// 同一条视频最多换几次；两次之间至少隔多久（本身网慢时不反复重连）
+    static let lineSwitchMax = 2
+    static let lineSwitchGap: TimeInterval = 20
+
+    /// 境外有的 CDN 节点首字节很快、之后每秒只给十几 KB：速度低于播放所需，且剩下的还要等很久，就换线路
+    static func lineTooSlow(received: Int64, remaining: Int64, elapsed: TimeInterval, bytesPerSecond: Double) -> Bool {
+        guard elapsed >= slowLineAfter, remaining > 0 else { return false }
+        let speed = Double(received) / elapsed
+        guard speed < min(slowLineBelow, bytesPerSecond) else { return false }
+        return Double(remaining) > speed * slowLineAfter
+    }
+
+    static func maySwitchLine(switches: Int, sinceLast: TimeInterval) -> Bool {
+        switches < lineSwitchMax && sinceLast >= lineSwitchGap
+    }
+
     // MARK: 区间
 
     /// 合并后的有序不重叠区间 [lower, upper)

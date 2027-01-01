@@ -16,6 +16,7 @@ import 'package:bilisail/core/network/api_requests.dart';
 import 'package:bilisail/core/platform/window_service.dart';
 import 'package:bilisail/core/platform/window_size_policy.dart';
 import 'package:bilisail/core/storage/credential_store.dart';
+import 'package:bilisail/domain/app_failure.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/features/playback/data/api_playback_repository.dart';
@@ -39,6 +40,7 @@ import 'package:window_manager/window_manager.dart' show windowManager;
 import 'support/multi_view_binding.dart';
 
 import '../test/support/input_test_app.dart';
+import '../test/support/system_media_playback_fixture.dart';
 import 'support/native_playback_window.dart';
 
 void main() {
@@ -605,24 +607,91 @@ void main() {
   });
 
   testWidgets(
-    'Windows native progress: cloud fallback, local precedence and heartbeat',
+    'Windows native progress: local fallback reports only after playback advances',
     (tester) async {
       initializePlayerBackend();
       final fixturePath = Platform.environment['BILI_TEST_MEDIA_DIR'];
       expect(fixturePath, isNotNull, reason: 'Use tool/test-windows-media.ps1');
       final engine = MediaKitEngine();
-      final history = _FixtureHistory()..nextRead = Completer<Duration?>();
-      final cloudReady = history.nextRead!;
+      final history = _FixtureHistory()..failMetadata = true;
+      final progress = _FixtureProgress()
+        ..position = const Duration(seconds: 2);
+      final session = PlaybackSession(
+        engine: engine,
+        repository: SystemMediaFixtureRepository(directory: fixturePath),
+        progress: progress,
+        historyRepository: history,
+        metadataRepository: history,
+        accountScope: () => 'user:1',
+      );
+      final video = systemMediaVideo('Local fallback');
+      try {
+        await tester.pumpWidget(
+          MaterialApp(home: VideoSurface(engine: engine)),
+        );
+        await session.open(
+          video,
+          systemMediaPart,
+          desiredPlaying: false,
+          volume: 0,
+        );
+        expect(session.auxiliaryMessage, contains('本地进度'));
+        await session.stop();
+        expect(history.reports, isEmpty);
+
+        await session.open(
+          video,
+          systemMediaPart,
+          desiredPlaying: true,
+          volume: 0,
+        );
+        await _until(tester, () => history.reports.isNotEmpty);
+        final first = history.reports.first.position.inSeconds;
+        expect(first, greaterThan(2));
+        await _until(
+          tester,
+          () => engine.currentSnapshot.position.inSeconds > first,
+        );
+        await session.pause();
+        await _until(
+          tester,
+          () => history.reports.last.position.inSeconds > first,
+        );
+        expect(
+          history.reports.last.position.inSeconds,
+          progress.position?.inSeconds,
+        );
+        debugPrint(
+          'NATIVE_FALLBACK immediateStop=false first=$first pause=${history.reports.last.position.inSeconds}',
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await session.close();
+      }
+    },
+  );
+
+  testWidgets(
+    'Windows native progress: cloud fallback, playurl precedence and heartbeat',
+    (tester) async {
+      initializePlayerBackend();
+      final fixturePath = Platform.environment['BILI_TEST_MEDIA_DIR'];
+      expect(fixturePath, isNotNull, reason: 'Use tool/test-windows-media.ps1');
+      final engine = MediaKitEngine();
+      final history = _FixtureHistory();
       final progress = _FixtureProgress();
+      Duration? playurlPosition;
       final session = PlaybackSession(
         engine: engine,
         repository: _FakePlaybackRepository(
           File('$fixturePath/video.mp4').uri,
           File('$fixturePath/audio.m4a').uri,
+          cloudPosition: () => playurlPosition,
         ),
         progress: progress,
         historyRepository: history,
-        accountScope: () => 'user:fixture',
+        metadataRepository: history,
+        accountScope: () => 'user:1',
       );
       const part = VideoPart(
         cid: '123',
@@ -660,7 +729,8 @@ void main() {
         expect(progress.position, isNull);
         await session.pause();
         final generation = engine.currentSnapshot.generation;
-        cloudReady.complete(const Duration(seconds: 2));
+        expect(history.metadataReads, 1);
+        history.cloudReady.complete(const Duration(seconds: 2));
         await _until(
           tester,
           () =>
@@ -681,29 +751,33 @@ void main() {
         final saved = progress.position;
         expect(saved, isNotNull);
         expect(saved, greaterThanOrEqualTo(const Duration(seconds: 3)));
-        expect(history.reads, 1);
+        expect(history.reads, 0);
         await tester.pump(const Duration(milliseconds: 100));
         expect(
           history.reports.any((r) => r.position >= const Duration(seconds: 3)),
           isTrue,
         );
         await session.stop();
+        playurlPosition = const Duration(seconds: 1);
         await session.open(detail, part, desiredPlaying: false);
         expect(
-          (engine.currentSnapshot.position - saved!).inMilliseconds.abs(),
+          (engine.currentSnapshot.position - playurlPosition).inMilliseconds
+              .abs(),
           lessThan(400),
         );
-        expect(history.reads, 1);
+        expect(history.metadataReads, 2);
+        expect(history.reads, 0);
         session.configureSettings(AppSettings(resumePlayback: false));
         await session.open(detail, part, force: true, desiredPlaying: false);
         expect(
           engine.currentSnapshot.position,
           lessThan(const Duration(milliseconds: 400)),
         );
-        expect(history.reads, 1);
+        expect(history.metadataReads, 3);
+        expect(history.reads, 0);
         expect(session.error, isNull);
         debugPrint(
-          'NATIVE_PROGRESS cloudFallback=true nonBlocking=true preservesPause=true localPrecedence=true rememberOff=true heartbeat=true',
+          'NATIVE_PROGRESS cloudFallback=true sharedMetadata=true nonBlocking=true preservesPause=true playurlPrecedence=true rememberOff=true heartbeat=true',
         );
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
@@ -1926,7 +2000,13 @@ void main() {
 }
 
 final class _FakePlaybackRepository implements PlaybackRepository {
-  const _FakePlaybackRepository(this.videoUri, this.audioUri, {this.lowVideo});
+  const _FakePlaybackRepository(
+    this.videoUri,
+    this.audioUri, {
+    this.lowVideo,
+    this.cloudPosition,
+  });
+  final Duration? Function()? cloudPosition;
   final Uri videoUri;
   final Uri audioUri;
   final Uri? lowVideo;
@@ -1939,6 +2019,7 @@ final class _FakePlaybackRepository implements PlaybackRepository {
     VideoCodecPreference preferredCodec = VideoCodecPreference.h264,
     required RequestCancellation cancellation,
   }) async => PlaybackMedia(
+    cloudPosition: cloudPosition?.call(),
     video: PlaybackTrack(
       urls: [quality == 64 ? lowVideo ?? videoUri : videoUri],
       codec: 'avc1',
@@ -1972,10 +2053,38 @@ final class _FakePlaybackRepository implements PlaybackRepository {
   }) async => const [];
 }
 
-final class _FixtureHistory implements PlaybackHistoryRepository {
+final class _FixtureHistory
+    implements PlaybackHistoryRepository, PlaybackMetadataRepository {
   int reads = 0;
-  Completer<Duration?>? nextRead;
+  int metadataReads = 0;
+  bool failMetadata = false;
+  final cloudReady = Completer<Duration>();
   final reports = <PlaybackHistoryRecord>[];
+  @override
+  Future<PlaybackMetadata> metadata(
+    VideoDetail video,
+    VideoPart part, {
+    required RequestCancellation cancellation,
+  }) async {
+    metadataReads++;
+    if (failMetadata) {
+      throw const AppFailure(AppFailureKind.network, 'offline');
+    }
+    return PlaybackMetadata(
+      loginMid: '1',
+      cloudPosition: await cloudReady.future,
+      chapters: const [],
+      subtitles: const [],
+    );
+  }
+
+  @override
+  Future<VideoStoryboard?> storyboard(
+    VideoId video,
+    String cid, {
+    required RequestCancellation cancellation,
+  }) async => null;
+
   @override
   Future<Duration?> read(
     PlaybackHistoryTarget target, {
@@ -1983,9 +2092,7 @@ final class _FixtureHistory implements PlaybackHistoryRepository {
     required RequestCancellation cancellation,
   }) async {
     reads++;
-    final pending = nextRead;
-    nextRead = null;
-    return pending == null ? const Duration(seconds: 2) : await pending.future;
+    return null;
   }
 
   @override

@@ -19,7 +19,7 @@ struct HGUpdateSheet: View {
                     } else {
                         HGMarkdownView(markdown: update.notes)
                     }
-                    Text("打开电脑上的一键签就会自动装上新版，观看记录和收藏会保留。还没装一键签的点下面按钮去 oneduo.app 下载。")
+                    Text("用一键签的，打开电脑上的一键签就会自动装上新版；用全能签的，在软件源里更新。也可以点下面按钮去 GitHub 下载安装包，自己签名安装。")
                         .font(.footnote).foregroundStyle(HGTheme.textTertiary)
                         .padding(.top, 4)
                 }
@@ -51,7 +51,7 @@ struct HGUpdateSheet: View {
             Button {
                 onClose(); dismiss(); openURL(update.pageURL)
             } label: {
-                Text("去一键签更新").fontWeight(.semibold).frame(maxWidth: .infinity).padding(.vertical, 6)
+                Text("去 GitHub 下载").fontWeight(.semibold).frame(maxWidth: .infinity).padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent).tint(HGTheme.accent)
             .accessibilityIdentifier("hg.update.open")

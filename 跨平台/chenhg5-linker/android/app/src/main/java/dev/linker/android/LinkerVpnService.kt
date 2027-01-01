@@ -3,6 +3,7 @@ package dev.linker.android
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -26,6 +27,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * The VPN: runs in its own process (:vpn) with only the core
@@ -34,11 +37,18 @@ import java.net.InetSocketAddress
  * without the app.
  */
 class LinkerVpnService : VpnService() {
-    private var tunnel: Tunnel? = null
+    @Volatile private var tunnel: Tunnel? = null
     // The VPN interface. Go works on a duplicate of its descriptor; the VPN
     // stays up until this one is closed too.
     private var tunFd: ParcelFileDescriptor? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var hotspotReceiver: BroadcastReceiver? = null
+    // What the VPN running now was built with: its IPv4 addresses, and the
+    // hotspot networks left out of its routes.
+    @Volatile private var ownNets = emptyList<Hotspot.Net4>()
+    @Volatile private var hotspotNets = emptyList<Hotspot.Net4>()
+    // Rebuilding the VPN takes a moment: off the main thread.
+    private val worker = Executors.newSingleThreadScheduledExecutor()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -93,7 +103,8 @@ class LinkerVpnService : VpnService() {
             return
         }
         try {
-            tunnel = Linkerkit.startTunnel(filesDir.absolutePath, CorePlatform())
+            tunnel = Linkerkit.startTunnelOn(filesDir.absolutePath, startAddresses(), CorePlatform())
+            watchHotspot()
             VpnState.setWanted(this, true)
             WidgetState.setRunning(this, true)
             saveSystemState()
@@ -116,6 +127,7 @@ class LinkerVpnService : VpnService() {
         Log.i(TAG, "stop (lockdown: $lockdown)")
         if (forget) VpnState.setWanted(this, false)
         VpnState.setSystem(this, null)
+        unwatchHotspot()
         try {
             tunnel?.close()
         } catch (e: Exception) {
@@ -137,11 +149,55 @@ class LinkerVpnService : VpnService() {
     override fun onDestroy() {
         // Not forgetting: the phone shutting down or the system stopping
         // the process is not the person turning the VPN off.
+        unwatchHotspot()
+        worker.shutdown()
         tunnel?.let { runCatching { it.close() } }
         tunnel = null
         VpnState.setSystem(this, null)
         closeTun()
         super.onDestroy()
+    }
+
+    /**
+     * Builds the VPN again when the phone starts sharing its connection on a
+     * network the VPN does not leave out yet. Open connections start again,
+     * so not when sharing stops: the next build puts its network back.
+     */
+    private fun watchHotspot() {
+        if (hotspotReceiver != null) return
+        hotspotReceiver = Hotspot.watch(this) {
+            // Its address can come a moment after the news.
+            worker.schedule({
+                val t = tunnel
+                if (t != null && !hotspotNets.containsAll(Hotspot.current(this, ownNets))) {
+                    Log.i(TAG, "hotspot: building the VPN around it")
+                    runCatching { t.restart() }.onFailure {
+                        Log.e(TAG, "hotspot: ${it.message}")
+                        // As a reload that fails: no VPN rather than one
+                        // with nothing behind it.
+                        if (!t.running()) {
+                            Handler(Looper.getMainLooper()).post { if (tunnel === t) stop(forget = false, warnLockdown = true) }
+                        }
+                    }
+                }
+            }, 1, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun unwatchHotspot() {
+        hotspotReceiver?.let { unregisterReceiver(it) }
+        hotspotReceiver = null
+    }
+
+    /**
+     * The addresses of the network the VPN starts on, "" when not known
+     * (offline, or another VPN still runs): the core reports changes later.
+     */
+    private fun startAddresses(): String {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val n = cm.activeNetwork ?: return ""
+        if (cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != false) return ""
+        return cm.getLinkProperties(n)?.let { addressesJSON(it) } ?: ""
     }
 
     /** Always-on and lockdown, for Settings (Android 10+ can say). */
@@ -206,12 +262,23 @@ class LinkerVpnService : VpnService() {
             val b = Builder().setSession(getString(R.string.app_name))
             o.optInt("mtu").takeIf { it > 0 }?.let { b.setMtu(it) }
             val has6 = addPrefixes(o.optJSONArray("inet6_address")) { a, n -> b.addAddress(a, n) }
-            addPrefixes(o.optJSONArray("inet4_address")) { a, n -> b.addAddress(a, n) }
+            val own = mutableListOf<Hotspot.Net4>()
+            addPrefixes(o.optJSONArray("inet4_address")) { a, n ->
+                b.addAddress(a, n)
+                Hotspot.net4(InetAddress.getByName(a), n)?.let { own += it }
+            }
+            val hotspot = Hotspot.current(this@LinkerVpnService, own)
             if (o.optBoolean("auto_route")) {
                 // No routes listed means the default route.
-                if (!addPrefixes(o.optJSONArray("inet4_routes")) { a, n -> b.addRoute(a, n) }) b.addRoute("0.0.0.0", 0)
+                if (!addPrefixes(o.optJSONArray("inet4_routes")) { a, n -> b.addRoute(a, n) }) {
+                    // Android 12 and earlier cannot exclude a route: route
+                    // everything else instead.
+                    val routes = if (Build.VERSION.SDK_INT >= 33) emptyList() else hotspot
+                    Hotspot.routesAround(routes).forEach { b.addRoute(it.inet, it.bits) }
+                }
                 if (has6 && !addPrefixes(o.optJSONArray("inet6_routes")) { a, n -> b.addRoute(a, n) }) b.addRoute("::", 0)
                 if (Build.VERSION.SDK_INT >= 33) {
+                    hotspot.forEach { b.excludeRoute(android.net.IpPrefix(it.inet, it.bits)) }
                     for (key in listOf("inet4_route_excludes", "inet6_route_excludes")) {
                         addPrefixes(o.optJSONArray(key)) { a, n ->
                             b.excludeRoute(android.net.IpPrefix(InetAddress.getByName(a), n))
@@ -246,7 +313,7 @@ class LinkerVpnService : VpnService() {
                     }
                 }
             }
-            Log.i(TAG, "tun: mtu ${o.optInt("mtu")}, include $included app(s), exclude ${if (include.isEmpty()) exclude.size else 0} app(s)")
+            Log.i(TAG, "tun: mtu ${o.optInt("mtu")}, include $included app(s), exclude ${if (include.isEmpty()) exclude.size else 0} app(s), hotspots left out ${hotspot.size}")
             b.setBlocking(false)
             if (Build.VERSION.SDK_INT >= 29) b.setMetered(false)
             val pfd = b.establish() ?: throw IllegalStateException(getString(R.string.vpn_permission_denied))
@@ -254,6 +321,8 @@ class LinkerVpnService : VpnService() {
             // (a reload opens a new interface and replaces it).
             closeTun()
             tunFd = pfd
+            ownNets = own
+            hotspotNets = hotspot
             return pfd.fd
         }
 
@@ -289,6 +358,8 @@ class LinkerVpnService : VpnService() {
                     // The core's "local" DNS server asks these: Go cannot
                     // read Android's resolvers itself.
                     l.updateDNSServers(dnsJSON(lp))
+                    // The VPN goes without IPv6 while this network has none.
+                    l.updateAddresses(addressesJSON(lp))
                     l.updateDefaultInterface(name, metered, false)
                 }
 
@@ -354,6 +425,9 @@ class LinkerVpnService : VpnService() {
         private const val NOTIFICATION_ID = 1
         private const val NOTICE_ID = 2
         private const val TAG = "LinkerVpn"
+
+        private fun addressesJSON(lp: LinkProperties): String =
+            JSONArray(lp.linkAddresses.map { "${it.address.hostAddress?.substringBefore('%')}/${it.prefixLength}" }).toString()
 
         /** Calls add with each "address/bits" of a; true if there was any. */
         private fun addPrefixes(a: JSONArray?, add: (String, Int) -> Unit): Boolean {

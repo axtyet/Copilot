@@ -63,6 +63,8 @@ import 'package:bilisail/core/platform/window_service.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/features/playback/application/playback_session.dart';
+import 'package:bilisail/features/playback/application/danmaku_interaction_controller.dart';
+import 'package:bilisail/features/playback/domain/danmaku_interaction.dart';
 import 'package:bilisail/features/playback/application/playback_manager.dart';
 import 'package:bilisail/features/playback/domain/playback_repository.dart';
 import 'package:bilisail/features/playback/domain/high_energy_trend.dart';
@@ -90,10 +92,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 part 'television_playback_cases.dart';
+part 'danmaku_interaction_cases.dart';
 
 final _composerScopeProvider = Provider<String>((ref) => 'root');
 
 void main() {
+  _danmakuInteractionCases();
   testWidgets(
     'mobile handover offers a voluntary downgrade only for the current network',
     (tester) async {
@@ -7046,22 +7050,7 @@ void main() {
     tester.view.physicalSize = const Size(400, 800);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
-    final orientations = <Object?>[];
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      SystemChannels.platform,
-      (call) async {
-        if (call.method == 'SystemChrome.setPreferredOrientations') {
-          orientations.add(call.arguments);
-        }
-        return null;
-      },
-    );
-    addTearDown(
-      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform,
-        null,
-      ),
-    );
+    final orientations = _recordOrientationRequests(tester);
     MockStreamHandlerEventSink? events;
     tester.binding.defaultBinaryMessenger.setMockStreamHandler(
       const EventChannel('bilisail/device_orientation'),
@@ -7198,6 +7187,72 @@ void main() {
         expect(events.hasListener, isFalse);
         expect(tester.takeException(), isNull);
       },
+    );
+  }
+
+  for (final (display, direction, followsVideo) in [
+    (const Size(412, 915), FullScreenDirection.automatic, true),
+    (const Size(1200, 800), FullScreenDirection.automatic, false),
+    (const Size(1200, 800), FullScreenDirection.video, true),
+  ]) {
+    testWidgets(
+      'Android multi-window before manual fullscreen on $display with $direction',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.display.size = display;
+        tester.view.physicalSize = const Size(360, 640);
+        addTearDown(tester.view.reset);
+        addTearDown(tester.view.display.resetSize);
+        final orientations = _recordOrientationRequests(tester);
+        final window = _MobileWindowService();
+        await window.initialize();
+        addTearDown(window.dispose);
+        await window.updateDisplaySize(display);
+        await _sendMultiWindowMode(tester, true);
+        final engine = _FakeEngine();
+        final session = _session(engine);
+        addTearDown(session.close);
+        await tester.pumpWidget(
+          _app(session, window, AppSettings(fullScreenDirection: direction)),
+        );
+        await _pumpFrames(tester);
+        engine._emit(
+          engine.currentSnapshot.copyWith(
+            videoDimensions: const VideoDimensions(1920, 1080),
+          ),
+        );
+        await _pumpFrames(tester);
+        await _showControls(tester);
+        expect(window.isFullScreen, isFalse);
+        orientations.clear();
+        await tester.tap(findMaterialTooltip('全屏（F）'));
+        await _pumpFrames(tester);
+        const landscape = [
+          'DeviceOrientation.landscapeLeft',
+          'DeviceOrientation.landscapeRight',
+        ];
+        expect(orientations, followsVideo ? [landscape] : isEmpty);
+        expect(window.multiWindowMode.value, isTrue);
+        expect(window.isFullScreen, isTrue);
+        expect(tester.getSize(find.byType(Dialog)), const Size(360, 640));
+
+        engine._emit(
+          engine.currentSnapshot.copyWith(
+            videoDimensions: const VideoDimensions(1080, 1920),
+          ),
+        );
+        await _pumpFrames(tester);
+        const portrait = ['DeviceOrientation.portraitUp'];
+        expect(orientations, followsVideo ? [landscape, portrait] : isEmpty);
+        await tester.binding.handlePopRoute();
+        await _pumpFrames(tester);
+        expect(window.isFullScreen, isFalse);
+        expect(window.multiWindowMode.value, isTrue);
+        expect(engine.opens, 1);
+        await tester.pumpWidget(const SizedBox());
+        await _pumpFrames(tester);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
     );
   }
 
@@ -7431,22 +7486,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.display.resetSize);
     addTearDown(tester.view.resetPhysicalSize);
-    final orientations = <Object?>[];
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      SystemChannels.platform,
-      (call) async {
-        if (call.method == 'SystemChrome.setPreferredOrientations') {
-          orientations.add(call.arguments);
-        }
-        return null;
-      },
-    );
-    addTearDown(
-      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform,
-        null,
-      ),
-    );
+    final orientations = _recordOrientationRequests(tester);
     final engine = _FakeEngine();
     final session = _session(engine);
     final window = _MobileWindowService();
@@ -14944,6 +14984,21 @@ Future<void> _reportStatusBarHeight(WidgetTester tester, double pixels) async {
   await _pumpFrames(tester);
 }
 
+List<Object?> _recordOrientationRequests(WidgetTester tester) {
+  final orientations = <Object?>[];
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    if (call.method == 'SystemChrome.setPreferredOrientations') {
+      orientations.add(call.arguments);
+    }
+    return null;
+  });
+  addTearDown(
+    () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+  );
+  return orientations;
+}
+
 Future<void> _sendMultiWindowMode(WidgetTester tester, bool active) async {
   const channel = MethodChannel('bilisail/mobile_window');
   await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
@@ -15076,6 +15131,7 @@ Widget _app(
   PlaybackSession session,
   WindowService window,
   AppSettings settings, {
+  DanmakuInteractionRepository? interactions,
   PlayerScreenshot? screenshot,
   double textScale = 1,
   double width = 800,
@@ -15099,6 +15155,8 @@ Widget _app(
   ContentLink link = const ContentLink(),
 }) => ProviderScope(
   overrides: [
+    if (interactions != null)
+      danmakuInteractionRepositoryProvider.overrideWithValue(interactions),
     playbackSessionProvider.overrideWithValue(session),
     settingsRepositoryProvider.overrideWithValue(
       settingsRepository ?? _Settings(),
@@ -15613,6 +15671,7 @@ final class _FakeSurfaceState extends State<_FakeSurface> {
 final class _FakePlaybackRepository implements PlaybackRepository {
   _FakePlaybackRepository([this.gate]);
 
+  List<TimedComment> danmaku = const [];
   final Completer<void>? gate;
   Completer<void>? nextResolve;
 
@@ -15650,7 +15709,7 @@ final class _FakePlaybackRepository implements PlaybackRepository {
     String cid,
     int segment, {
     required RequestCancellation cancellation,
-  }) async => [];
+  }) async => danmaku;
 
   @override
   Future<List<SubtitleTrack>> subtitles(

@@ -1,8 +1,8 @@
 diff --git a/core/src/cenc/mp4.rs b/core/src/cenc/mp4.rs
-index 01bb0d2..616a71d 100644
+index 3a4b8c3..d67cb54 100644
 --- a/core/src/cenc/mp4.rs
 +++ b/core/src/cenc/mp4.rs
-@@ -232,6 +232,12 @@ fn patch_parameter_set_level(d: &mut [u8], hvcc: BoxRef, level: u8) {
+@@ -396,6 +396,12 @@ fn patch_parameter_set_level(d: &mut [u8], hvcc: BoxRef, level: u8) {
  }
  
  fn patch_hevc_level(d: &mut [u8]) -> Option<(usize, u8)> {
@@ -15,7 +15,7 @@ index 01bb0d2..616a71d 100644
      let top = find_box(d, 0, d.len(), T_MOOV)?;
      let mut patched: Option<(usize, u8)> = None;
      for trak in boxes(d, top.pay_start, top.end) {
-@@ -763,6 +769,7 @@ mod tests {
+@@ -990,6 +996,7 @@ mod tests {
      }
  
      #[test]
@@ -23,11 +23,19 @@ index 01bb0d2..616a71d 100644
      fn patches_bogus_hevc_level() {
          // 最小 SPS：NAL 头 2 字节 + RBSP 13 字节（level 在 RBSP 第 13 字节）。
          let mut sps = vec![
-@@ -816,6 +823,7 @@ mod tests {
+@@ -1050,6 +1057,7 @@ mod tests {
      }
  
      #[test]
 +    #[cfg(not(target_vendor = "apple"))]
      fn patches_hvcc_and_inband_sps_consistently() {
+         let sps_init = vec![
+             0x42, 0x01, 0x01, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBA,
+@@ -1114,6 +1122,7 @@ mod tests {
+     }
+ 
+     #[test]
++    #[cfg(not(target_vendor = "apple"))]
+     fn skips_hevc_patch_when_disabled() {
          let sps_init = vec![
              0x42, 0x01, 0x01, 0x01, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xBA,

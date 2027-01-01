@@ -17,7 +17,13 @@ class OrientationLock(unittest.TestCase):
         self.assertLess(live, mine, "直播间的方向锁要排在「更多」的锁前面")
 
     def test_live_room_exit_returns_to_user_lock(self):
-        self.assertIn("mask ?? DYOrientationLock.current.mask ?? DYOrientationLock.systemDefault", LAND)
+        a = LAND.index("private func apply(_ mask")
+        body = LAND[a:LAND.index("static var keyScene", a)]
+        self.assertIn("if let forced = mask ?? DYOrientationLock.current.mask {", body)
+        # 没锁时只有刚从强制横屏交还才转回，其余不主动请求旋转（否则会无视系统的竖排方向锁定）
+        self.assertIn("else if previous == .landscape {", body)
+        self.assertIn("DYOrientationLock.releaseForcedLandscape(scene)", body)
+        self.assertNotIn("systemDefault", body)
 
     def test_toggle_landscape_lock(self):
         # 只有「自动」和「锁横屏」两档：竖屏时点一下锁横屏，解锁回系统自动
@@ -38,7 +44,14 @@ class OrientationLock(unittest.TestCase):
         self.assertNotIn("DYHiddenWhilePlaying", block[:block.index("douyin.orientation.unlock")])
 
     def test_unlock_follows_physical_orientation(self):
-        self.assertIn("current.mask ?? physicalMask ?? systemDefault", LAND)
+        a = LAND.index("static func apply()")
+        self.assertIn("releaseForcedLandscape(scene)", LAND[a:LAND.index("static func releaseForcedLandscape", a)])
+        b = LAND.index("static func releaseForcedLandscape")
+        body = LAND[b:LAND.index("private static var physicalMask", b)]
+        # 界面本来就是竖的不动；手机横着拿就留在横屏；其余回竖屏
+        self.assertIn("guard scene.interfaceOrientation.isLandscape else { return }", body)
+        self.assertIn("if physicalMask != nil, physicalMask != .portrait { return }", body)
+        self.assertIn("interfaceOrientations: .portrait", body)
 
     def test_every_more_menu_has_it(self):
         # 所有「更多」都是概念同款对话框：概念 / 经典共用一份格子，概念视频页一份，默认 / 简洁 / 极简一份

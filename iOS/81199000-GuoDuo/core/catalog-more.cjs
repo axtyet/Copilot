@@ -191,7 +191,7 @@ async function info({ sid, signal } = {}) {
   return { series_id: idOf(v.series_id_str || v.series_id), plays: Number(v.series_play_cnt) || 0, followers: Number(v.followed_cnt) || 0,
     heat: Number(v.hot_score) || 0, badge: cleanTitle(v.video_tag_info?.text) || undefined, tags, actors: actors || undefined,
     season: Number(v.season_index) || 0, episodes: Number(v.episode_cnt) || 0, status: cleanTitle(v.episode_right_text) || undefined,
-    album: idOf(v.related_album_id) || undefined };
+    album: idOf(v.related_album_id) || undefined, intro: cleanTitle(v.series_intro) || undefined };
 }
 
 /** 系列剧选季：同一系列的各季（去掉已下架的）；不是系列剧回空 */

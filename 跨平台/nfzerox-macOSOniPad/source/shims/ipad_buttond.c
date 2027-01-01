@@ -97,8 +97,9 @@ extern CFIndex IOHIDEventGetIntegerValue(IOHIDEventRef event, uint32_t field);
 #define SHORT_PRESS_MAX_NS  (1000ULL * 1000000ULL)
 #define SLEEP_COOLDOWN_NS   (2500ULL * 1000000ULL)
 #define WAKE_GRACE_NS       (3000ULL * 1000000ULL)
-#define USAGE_PAGE_COVER    0xFF09
-#define USAGE_COVER_CLOSED  0x02    /* magnet of a closed cover; usage 1 is always on */
+#define USAGE_PAGE_COVER      0xFF09
+#define USAGE_COVER_ATTACHED  0x01    /* halleffect: 1 when closed over front (or Magic Keyboard attached), 0 when folded behind */
+#define USAGE_COVER_CLOSED    0x02    /* halleffect1: 1 when closed over front OR folded behind */
 #define USAGE_PAGE_DESKTOP  0x01
 #define USAGE_KEYBOARD      0x06
 #define USAGE_PAGE_KEYS     0x07
@@ -355,9 +356,9 @@ static void display_off(void) {
 /* Reads the sensor from the button driver: bit n of ButtonStateMask is entry n of ButtonUsagePairs.
  * If the driver does not tell, the cover counts as open: display and input must not stay off. */
 static bool cover_is_closed(void) {
-    bool closed = false;
+    bool closed = false, has_attached = false, attached = false;
     io_service_t buttons = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleM68Buttons"));
-    if (!buttons) return closed;
+    if (!buttons) return false;
     CFArrayRef pairs = IORegistryEntryCreateCFProperty(buttons, CFSTR("ButtonUsagePairs"), kCFAllocatorDefault, 0);
     CFDictionaryRef debug = IORegistryEntryCreateCFProperty(buttons, CFSTR("DebugState"), kCFAllocatorDefault, 0);
     IOObjectRelease(buttons);
@@ -367,15 +368,20 @@ static bool cover_is_closed(void) {
         if (number && CFGetTypeID(number) == CFNumberGetTypeID() && CFNumberGetValue(number, kCFNumberSInt64Type, &mask)) {
             for (CFIndex i = 0; i < CFArrayGetCount(pairs) && i < 32; i++) {
                 CFNumberRef entry = CFArrayGetValueAtIndex(pairs, i);
-                if (CFGetTypeID(entry) == CFNumberGetTypeID() && CFNumberGetValue(entry, kCFNumberSInt64Type, &pair) &&
-                    pair == ((int64_t)USAGE_PAGE_COVER << 32 | USAGE_COVER_CLOSED))
+                if (CFGetTypeID(entry) != CFNumberGetTypeID() || !CFNumberGetValue(entry, kCFNumberSInt64Type, &pair))
+                    continue;
+                if (pair == ((int64_t)USAGE_PAGE_COVER << 32 | USAGE_COVER_CLOSED))
                     closed = (mask >> i) & 1;
+                else if (pair == ((int64_t)USAGE_PAGE_COVER << 32 | USAGE_COVER_ATTACHED)) {
+                    has_attached = true;
+                    attached = (mask >> i) & 1;
+                }
             }
         }
     }
     if (pairs) CFRelease(pairs);
     if (debug) CFRelease(debug);
-    return closed;
+    return closed && (!has_attached || attached);
 }
 
 /* Sleeps while the cover stays closed, again if something else wakes the iPad */
@@ -566,9 +572,9 @@ static bool on_button_filter(void *target, void *refcon, void *sender, IOHIDEven
     (void)sender;
     if (!event || IOHIDEventGetType(event) != kIOHIDEventTypeKeyboard ||
         IOHIDEventGetIntegerValue(event, kIOHIDEventFieldKeyboardUsagePage) != USAGE_PAGE_COVER) return false;
-    if (IOHIDEventGetIntegerValue(event, kIOHIDEventFieldKeyboardUsage) == USAGE_COVER_CLOSED) {
-        bool closed = IOHIDEventGetIntegerValue(event, kIOHIDEventFieldKeyboardDown) != 0;
-        dispatch_async(dispatch_get_main_queue(), ^{ cover_event(closed); });
+    CFIndex usage = IOHIDEventGetIntegerValue(event, kIOHIDEventFieldKeyboardUsage);
+    if (usage == USAGE_COVER_CLOSED || usage == USAGE_COVER_ATTACHED) {
+        dispatch_async(dispatch_get_main_queue(), ^{ cover_event(cover_is_closed()); });
     }
     return true;
 }
@@ -583,8 +589,8 @@ static void on_hid_event(void *target, void *refcon, IOHIDServiceClientRef servi
     uint32_t usage = (uint32_t)IOHIDEventGetIntegerValue(event, kIOHIDEventFieldKeyboardUsage);
     CFIndex down = IOHIDEventGetIntegerValue(event, kIOHIDEventFieldKeyboardDown);
 
-    if (page == USAGE_PAGE_COVER && usage == USAGE_COVER_CLOSED) {
-        cover_event(down != 0);
+    if (page == USAGE_PAGE_COVER && (usage == USAGE_COVER_CLOSED || usage == USAGE_COVER_ATTACHED)) {
+        cover_event(cover_is_closed());
         return;
     }
     if (page != USAGE_PAGE_CONSUMER) return;

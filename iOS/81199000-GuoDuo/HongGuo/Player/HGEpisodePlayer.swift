@@ -13,6 +13,8 @@ struct HGPlayerRequest: Identifiable {
     var handoff: HGPlayerHandoff? = nil
     /// 从专辑架点进来的：关掉时把播放器还给盒面接着放（盒面没在放、点进来是新起的也一样）
     var fromShelf = false
+    /// NAS / 影视接口的片：地址现取，进度记回各自那边
+    var external: HGExternalPlayback? = nil
 }
 
 /// 专辑架盒面 ↔ 播放页共用的一台播放器
@@ -155,6 +157,13 @@ enum HGNowPlaying {
 final class HGPlaybackSession {
     let series: HGSeries
     let episodes: [HGEpisode]
+    let external: HGExternalPlayback?
+    /// 片子自带的字幕 / 音轨（只有我的片源会读）
+    private(set) var subtitles: AVMediaSelectionGroup?
+    private(set) var audios: AVMediaSelectionGroup?
+    private(set) var subtitle: AVMediaSelectionOption?
+    private(set) var audio: AVMediaSelectionOption?
+    private var externalObs2: NSKeyValueObservation?
     private(set) var index: Int
     /// 当前集的播放器。DouDuo 同款：下一集提前开好自己的播放器（standby）挂在它那一页上，
     /// 滑过去只是把它「转正」，画面层和环境光都不拆不装；滑走的那集留着当 previous，往回滑那页还是它的画面
@@ -203,6 +212,7 @@ final class HGPlaybackSession {
     var danmaku: [DYDanmaku] = []
     var danmakuNotice: String?
     var clock = DYDanmakuClock()
+    @ObservationIgnored let danmakuCarry = DYDanmakuCarry()
     var lockedBoost = false
     /// 官方统计（App 详情接口）：本剧追剧数 / 播放量，每集评论数 / 点赞数
     var stats: HGSeriesStats?
@@ -269,6 +279,7 @@ final class HGPlaybackSession {
     init(_ r: HGPlayerRequest, feedMode: Bool = false) {
         requestID = feedMode ? nil : r.id
         self.feedMode = feedMode
+        external = r.external
         series = r.series; episodes = r.episodes; index = r.index; startAt = r.startAt
         // 从专辑架点进来：盒面那台播放器当作「预备好的当前集」，start 时直接转正接着放
         if !feedMode, let h = r.handoff, r.episodes.indices.contains(r.index), r.episodes[r.index].vid == h.vid {
@@ -358,7 +369,8 @@ final class HGPlaybackSession {
     }
 
     var episode: HGEpisode { episodes[index] }
-    var title: String { "\(series.series_title) · 第 \(episode.number) 集" }
+    var title: String { external != nil && episodes.count == 1 ? series.series_title : "\(series.series_title) · \(episodeName)" }
+    var episodeName: String { external?.names[index] ?? "第 \(episode.number) 集" }
     var hasNext: Bool { index + 1 < episodes.count }
     var rate: Float { library.rate }
     var effectiveRate: Float { boosting || lockedBoost ? 2 : library.rate }
@@ -449,6 +461,7 @@ final class HGPlaybackSession {
 
     func go(to i: Int) {
         guard episodes.indices.contains(i), i != index else { return }
+        external?.stopped(index, position: position)   // 先报停再存：反过来 NAS 会在停止后又收到一条进度
         save(force: true)
         lockedBoost = false
         sleepHold = false
@@ -590,7 +603,10 @@ final class HGPlaybackSession {
         HGTrace.log("player stop ep\(index + 1) pos=\(Int(position))")
         awakeObs?.invalidate(); awakeObs = nil
         HGScreenAwake.set(awakeKey, false)
+        externalObs2?.invalidate(); externalObs2 = nil
+        external?.stopped(index, position: position)
         save(force: true)
+        external?.onClose?()
         loadTask?.cancel(); danmakuTask?.cancel(); aheadTask?.cancel()
         primeObs?.invalidate(); primeObs = nil
         let handsBack = returnsToShelf && !pip.active && !pip.starting && player.currentItem != nil
@@ -687,6 +703,7 @@ final class HGPlaybackSession {
         }
         startAtForDanmaku = offset
         loadDanmaku(vid)
+        if external != nil { loadExternal(i, at: offset, attempt: 0); return }
         loadTask = Task { [weak self] in
             do {
                 // 边下边播：文件头一到就开播（HGStream.swift）；整集已在缓存就直接放本地文件
@@ -720,6 +737,73 @@ final class HGPlaybackSession {
                 if self.feedMode && !self.sleepHold { self.onFeedEnd?() }
             }
         }
+    }
+
+    // MARK: 我的片源
+
+    /// 放不了就换下一个办法（NAS 重转 / 换线路），都不行才报错
+    private func loadExternal(_ i: Int, at offset: Double, attempt: Int) {
+        guard let external else { return }
+        loadTask?.cancel()
+        externalObs2?.invalidate(); externalObs2 = nil
+        subtitles = nil; audios = nil; subtitle = nil; audio = nil
+        status = "正在加载…"
+        loadTask = Task { [weak self] in
+            let url: URL
+            do { url = try await external.resolve(i, attempt: attempt) } catch {
+                guard let self, !Task.isCancelled, self.index == i else { return }
+                self.status = nil; self.failed = error.localizedDescription; return
+            }
+            guard let self, !Task.isCancelled, self.index == i, !self.stopped else { return }
+            self.player.automaticallyWaitsToMinimizeStalling = true
+            self.attach(AVURLAsset(url: url), offset: offset)
+            guard let item = self.player.currentItem else { return }
+            self.status = "正在加载…"
+            self.externalObs2 = item.observe(\.status, options: [.initial, .new]) { [weak self] it, _ in
+                Task { @MainActor in
+                    guard let self, self.player.currentItem === it else { return }
+                    if it.status == .readyToPlay {
+                        self.loadTask?.cancel()
+                        if self.status == "正在加载…" { self.status = nil }
+                        external.started(i, at: offset)
+                        await self.loadTracks(it)
+                    } else if it.status == .failed { self.externalFailed(i, offset, attempt, it.error) }
+                }
+            }
+            try? await Task.sleep(for: .seconds(25))
+            guard !Task.isCancelled, self.player.currentItem === item, item.status == .unknown else { return }
+            self.externalFailed(i, offset, attempt, nil)
+        }
+    }
+
+    private func externalFailed(_ i: Int, _ offset: Double, _ attempt: Int, _ error: Error?) {
+        guard let external, index == i, !stopped else { return }
+        let at = position > 1 ? position : offset
+        HGTrace.log("source ep\(i + 1) 第 \(attempt + 1) 次放不了 \(error?.localizedDescription ?? "超时")")
+        externalObs2?.invalidate(); externalObs2 = nil
+        player.pause(); player.replaceCurrentItem(with: nil)
+        isPlaying = false
+        if external.canRetry(i, attempt: attempt, timedOut: error == nil) { loadExternal(i, at: at, attempt: attempt + 1); return }
+        position = at   // 点「重试」从这里接着放
+        status = nil
+        failed = error.map { "放不出来：\($0.localizedDescription)" } ?? "连接超时，这个地址现在没有响应"
+    }
+
+    private func loadTracks(_ item: AVPlayerItem) async {
+        let s = try? await item.asset.loadMediaSelectionGroup(for: .legible)
+        let a = try? await item.asset.loadMediaSelectionGroup(for: .audible)
+        guard player.currentItem === item else { return }
+        subtitles = s; audios = a
+        subtitle = s.flatMap { item.currentMediaSelection.selectedMediaOption(in: $0) }
+        audio = a.flatMap { item.currentMediaSelection.selectedMediaOption(in: $0) }
+    }
+    func pickSubtitle(_ o: AVMediaSelectionOption?) {
+        guard let subtitles else { return }
+        player.currentItem?.select(o, in: subtitles); subtitle = o
+    }
+    func pickAudio(_ o: AVMediaSelectionOption) {
+        guard let audios else { return }
+        player.currentItem?.select(o, in: audios); audio = o
     }
 
     /// 把预备好的播放器转正：旧的当前集变成 previous（停在原画面），更早的 previous 回收
@@ -816,7 +900,7 @@ final class HGPlaybackSession {
     /// 边下边播后：海报只要下一集的文件头 + 第一帧那点数据就能出，不等整集；一集下完再下下一集，不跟正在看的抢带宽
     private func prefetchAhead(from i: Int) {
         aheadTask?.cancel()
-        guard !feedMode else { return }
+        guard !feedMode, external == nil else { return }
         let vids = episodes.dropFirst(i + 1).prefix(Self.aheadCount).filter { $0.locked != true }.map(\.vid)
         let keep = Set([episodes[i].vid] + vids)
         posters = posters.filter { keep.contains($0.key) }
@@ -862,7 +946,7 @@ final class HGPlaybackSession {
     private func loadDanmaku(_ vid: String) {
         danmakuTask?.cancel()
         danmakuVid = vid
-        guard series.source == .hongguo else { danmakuNotice = "该来源没有弹幕"; return }
+        guard series.source == .hongguo else { danmakuNotice = external == nil ? "该来源没有弹幕" : nil; return }
         let sid = series.series_id
         danmakuTask = Task { [weak self] in
             // 时长：先等播放器给出（最多 8 秒），拿不到按 1 小时
@@ -945,15 +1029,15 @@ final class HGPlaybackSession {
             player.pause()
             isPlaying = false
             userPaused = true
-            clock.seek(offset, playing: false, rate: Double(effectiveRate))
+            clock.begin(offset, playing: false, rate: Double(effectiveRate))
         } else if suspended {
             isPlaying = false
-            clock.seek(offset, playing: false, rate: Double(effectiveRate))
+            clock.begin(offset, playing: false, rate: Double(effectiveRate))
             prime(item)
         } else {
             player.playImmediately(atRate: effectiveRate)
             isPlaying = true
-            clock.seek(offset, playing: true, rate: Double(effectiveRate))
+            clock.begin(offset, playing: true, rate: Double(effectiveRate))
         }
         save(force: true)
         updateNowPlaying()
@@ -1041,6 +1125,10 @@ final class HGPlaybackSession {
         if let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { duration = d }
         isPlaying = player.timeControlStatus != .paused
         clock.sync(t, playing: isPlaying, rate: Double(player.rate > 0 ? player.rate : effectiveRate))
+        // 久看提醒只算真的在看的时间：退到后台听书不算，小窗算
+        if player.timeControlStatus == .playing, !suspended, pip.active || UIApplication.shared.applicationState == .active {
+            HGWatchCare.shared.watching()
+        }
         save(force: false)
         if Int(t * 4) % 4 == 0 { updateNowPlaying() }
     }
@@ -1049,6 +1137,12 @@ final class HGPlaybackSession {
         guard !feedMode else { return }
         guard force || Date().timeIntervalSince(lastSaved) > 5 else { return }
         lastSaved = Date()
+        if let external {
+            // 还没放出来时位置是 0，记下去会冲掉原来的进度
+            guard let item = player.currentItem, item.status == .readyToPlay, position > 0 else { return }
+            external.progress(index, position: finished ? duration : position, duration: duration, paused: !isPlaying)
+            return
+        }
         let pos = finished ? 0 : (duration > 0 && position > duration - 2 ? 0 : position)
         library.record(series, episode: index, position: pos)
         if finished || (duration > 0 && position >= duration * 0.9) { library.markWatched(series.id, episode: index) }
@@ -1093,7 +1187,7 @@ final class HGPlaybackSession {
         }
         if !remoteArmed { setupRemoteCommands() }
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: "第 \(episode.number) 集",
+            MPMediaItemPropertyTitle: external != nil ? title : "第 \(episode.number) 集",
             MPMediaItemPropertyAlbumTitle: series.series_title,
             MPMediaItemPropertyArtist: series.series_title,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,

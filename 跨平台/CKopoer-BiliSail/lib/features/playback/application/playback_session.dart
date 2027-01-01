@@ -23,6 +23,7 @@ import '../domain/high_energy_trend.dart';
 import '../domain/subtitle_cue_index.dart';
 import '../domain/content_playback.dart';
 import '../domain/comment_window.dart';
+import '../domain/danmaku_interaction.dart';
 import '../domain/featured_playback_limits.dart';
 import '../domain/sponsor_repository.dart';
 import '../domain/playback_history_repository.dart';
@@ -42,6 +43,15 @@ part 'featured_session_preparation.dart';
 part 'playback_session_audio.dart';
 
 enum SponsorLoadState { idle, disabled, loading, loaded, failed }
+
+Duration? _cloudStart(Duration? position, Duration duration) {
+  if (position == null || position.isNegative) return null;
+  if (duration > Duration.zero) {
+    if (position > duration + const Duration(seconds: 1)) return null;
+    if (position >= duration - const Duration(seconds: 5)) return Duration.zero;
+  }
+  return position;
+}
 
 final playbackSessionProvider = Provider<PlaybackSession>(
   (ref) => throw UnimplementedError('PlaybackSession'),
@@ -584,6 +594,7 @@ class PlaybackSession extends ChangeNotifier {
   final _prefetchFailedSegments = <int>{};
   RequestCancellation? _sourceCancellation;
   RequestCancellation? _cloudResumeCancellation;
+  Duration? _unverifiedStart;
   int _resumeRevision = 0;
   RequestCancellation? _subtitleCancellation;
   int _generation = 0;
@@ -940,6 +951,35 @@ class PlaybackSession extends ChangeNotifier {
 
   bool get danmakuEnabled => _settings.danmakuEnabled;
 
+  /// Resolve just the selected millisecond in the existing segment indexes.
+  /// A paint ID by itself is not evidence of a writable remote comment.
+  DanmakuTarget? danmakuTarget(DanmakuHit hit) {
+    final at = hit.at;
+    final cid = danmakuCid;
+    final positiveId = RegExp(r'^[1-9]\d*$');
+    if (at == null ||
+        cid == null ||
+        !sourceMatchesAccount ||
+        (contentTarget != null && contentTarget is! PgcPlaybackTarget) ||
+        !positiveId.hasMatch(cid) ||
+        !positiveId.hasMatch(hit.id)) {
+      return null;
+    }
+    bool matches(TimedComment event) =>
+        event.id == hit.id && event.text == hit.text && event.position == at;
+    if (_sentComments.any((event) => event.id == hit.id)) {
+      return (cid: cid, dmid: hit.id, own: true);
+    }
+    for (final segment in _segments.values) {
+      for (final event in segment.between(at, at)) {
+        if (matches(event) && event.interactionCid?.toString() == cid) {
+          return (cid: cid, dmid: hit.id, own: false);
+        }
+      }
+    }
+    return null;
+  }
+
   String? get danmakuCid => switch (contentTarget) {
     LivePlaybackTarget() => null,
     PgcPlaybackTarget(:final cid) => cid ?? part?.cid,
@@ -997,7 +1037,9 @@ class PlaybackSession extends ChangeNotifier {
       target: contentTarget,
       scope: _scope,
       epoch: _epoch,
-      position: finishedClip
+      position: _cloudResumeCancellation != null || _unverifiedStart != null
+          ? null
+          : finishedClip
           ? Duration.zero
           : preparing
           ? _openingPosition ?? previous?.position
@@ -1461,15 +1503,23 @@ class PlaybackSession extends ChangeNotifier {
       _saveProgress,
     );
     _localResumeFailed = false;
-    _cancelCloudResume();
-    final resumeRevision = _resumeRevision;
-    final mediaReady = Completer<bool>();
-    final cancellation = RequestCancellation();
-    _sourceCancellation = cancellation;
     final samePart =
         detail?.summary.id == video?.summary.id &&
         part?.playbackKey == selected?.playbackKey &&
         contentTarget == target;
+    // A quality/voice switch or retry can keep the provisional position, but
+    // cancelling its read does not make that position safe to upload.
+    _cancelCloudResume(
+      keepUnverified:
+          samePart &&
+          !useRouteAttribution &&
+          position != null &&
+          sourceMatchesAccount,
+    );
+    final resumeRevision = _resumeRevision;
+    final mediaReady = Completer<bool>();
+    final cancellation = RequestCancellation();
+    _sourceCancellation = cancellation;
     if (!samePart) _superResolutionOverride = null;
     if (!samePart || requestedAudioOnly) _suppressedVolume = null;
     _audioQuality = audioQuality ?? (samePart ? _audioQuality : null);
@@ -1695,6 +1745,24 @@ class PlaybackSession extends ChangeNotifier {
         },
       );
       final resolution = resolveMedia();
+      // Start the existing subtitle/chapter request behind playurl. Never
+      // include it in the operations required to open the native source.
+      final metadata = metadataRepository;
+      Future<PlaybackMetadata>? openingMetadata;
+      PlaybackMetadata? readyMetadata;
+      if (readResume &&
+          target == null &&
+          scope.startsWith('user:') &&
+          metadata != null) {
+        openingMetadata = Future.sync(
+          () => metadata.metadata(video, selected, cancellation: cancellation),
+        );
+        // Observe errors immediately, even if resolution fails or the source
+        // changes. Both consumers still see the original result or failure.
+        openingMetadata.then<void>((value) {
+          readyMetadata = value;
+        }).ignore();
+      }
       // Resolution initializes the repository's source context synchronously.
       // Fetch the preview index alongside it, without delaying playback.
       unawaited(ensureStoryboard());
@@ -1779,11 +1847,19 @@ class PlaybackSession extends ChangeNotifier {
                 (_settings.resumePlayback && video != null && selected != null
                     ? _resumePosition(
                         localResume,
-                        resolved.duration,
+                        resolved,
                         generation,
                         cancellation,
                         mediaReady.future,
                         resumeRevision,
+                        metadataPosition: readyMetadata?.positionFor(scope),
+                        readMetadata: target == null && metadata != null
+                            ? () => openingMetadata ??= metadata.metadata(
+                                video,
+                                selected,
+                                cancellation: cancellation,
+                              )
+                            : null,
                       )
                     : Duration.zero);
       if (!isCurrent()) return;
@@ -2152,7 +2228,13 @@ class PlaybackSession extends ChangeNotifier {
       _ensureComments(engine.currentSnapshot.position);
       if (!isLive && video != null && selected != null) {
         unawaited(
-          _loadSubtitleTracks(generation, video, selected, cancellation),
+          _loadSubtitleTracks(
+            generation,
+            video,
+            selected,
+            cancellation,
+            openingMetadata,
+          ),
         );
       }
       unawaited(_loadSponsorSegments());
@@ -2384,6 +2466,13 @@ class PlaybackSession extends ChangeNotifier {
       _syncDanmaku(value);
     }
     if (!_resolving && media != null) {
+      // Remember real playback even while the resume read is pending. History
+      // is sent in whole seconds, so do not echo the original local second.
+      final start = _unverifiedStart;
+      if (start != null &&
+          (enteredEnded || _advancedFromLocal(start, previous, value))) {
+        _unverifiedStart = null;
+      }
       if (value.phase == PlaybackPhase.playing ||
           enteredEnded ||
           value.phase == PlaybackPhase.paused &&
@@ -2402,8 +2491,27 @@ class PlaybackSession extends ChangeNotifier {
     }
   }
 
+  bool _advancedFromLocal(
+    Duration start,
+    PlaybackSnapshot previous,
+    PlaybackSnapshot current,
+  ) =>
+      current.position.inSeconds > start.inSeconds &&
+      current.position.inSeconds > previous.position.inSeconds &&
+      current.generation == previous.generation &&
+      previous.phase == PlaybackPhase.playing &&
+      previous.desiredPlaying &&
+      (current.phase == PlaybackPhase.playing ||
+          current.phase == PlaybackPhase.paused) &&
+      !previous.isBuffering &&
+      !current.isBuffering &&
+      !previous.isSeeking &&
+      !current.isSeeking &&
+      !_sponsorSeeking &&
+      _seekTarget == null;
+
   Future<void> _saveProgress({bool report = true}) async {
-    // A temporary start-at-zero position must not replace the resume record.
+    // Neither the provisional local position nor zero is a confirmed resume.
     if (_cloudResumeCancellation != null) return;
     if (_localResumeFailed && snapshots.value.position == Duration.zero) return;
     if (report) _reportProgress(force: true);
@@ -2472,15 +2580,16 @@ class PlaybackSession extends ChangeNotifier {
 
   Duration _resumePosition(
     Duration? local,
-    Duration duration,
+    PlaybackMedia resolved,
     int generation,
     RequestCancellation cancellation,
     Future<bool> mediaReady,
-    int resumeRevision,
-  ) {
+    int resumeRevision, {
+    Duration? metadataPosition,
+    Future<PlaybackMetadata> Function()? readMetadata,
+  }) {
     final scope = _scope;
     final epoch = _epoch;
-    if (local != null) return local;
     if (generation != _generation ||
         cancellation.isCancelled ||
         scope != accountScope() ||
@@ -2489,21 +2598,34 @@ class PlaybackSession extends ChangeNotifier {
     }
     final history = historyRepository;
     final target = _historyTarget;
-    if (history == null ||
-        target == null ||
+    if (target == null ||
         !scope.startsWith('user:') ||
         !_settings.resumePlayback ||
         resumeRevision != _resumeRevision) {
-      return Duration.zero;
+      return local ?? Duration.zero;
     }
+    final cloud =
+        _cloudStart(resolved.cloudPosition, resolved.duration) ??
+        _cloudStart(metadataPosition, resolved.duration);
+    if (cloud != null) return cloud;
+    final Future<Duration?> Function() read;
     final cloudCancellation = RequestCancellation();
+    if (readMetadata != null) {
+      read = () async => (await readMetadata()).positionFor(scope);
+    } else if (history != null) {
+      read = () =>
+          history.read(target, scope: scope, cancellation: cloudCancellation);
+    } else {
+      return local ?? Duration.zero;
+    }
     cancellation.onCancel(cloudCancellation.cancel);
     _cloudResumeCancellation = cloudCancellation;
+    _unverifiedStart = local ?? Duration.zero;
     unawaited(
       _resumeFromCloud(
-        history,
-        target,
-        duration,
+        read,
+        local ?? Duration.zero,
+        resolved.duration,
         generation,
         scope,
         epoch,
@@ -2512,18 +2634,19 @@ class PlaybackSession extends ChangeNotifier {
         resumeRevision,
       ),
     );
-    return Duration.zero;
+    return local ?? Duration.zero;
   }
 
-  void _cancelCloudResume() {
+  void _cancelCloudResume({bool keepUnverified = false}) {
     _resumeRevision++;
     _cloudResumeCancellation?.cancel();
     _cloudResumeCancellation = null;
+    if (!keepUnverified) _unverifiedStart = null;
   }
 
   Future<void> _resumeFromCloud(
-    PlaybackHistoryRepository history,
-    PlaybackHistoryTarget target,
+    Future<Duration?> Function() read,
+    Duration provisional,
     Duration duration,
     int generation,
     String scope,
@@ -2542,52 +2665,59 @@ class PlaybackSession extends ChangeNotifier {
         resumeRevision == _resumeRevision &&
         !cancellation.isCancelled &&
         identical(_cloudResumeCancellation, cancellation);
+    void readFailed() {
+      if (!current()) return;
+      auxiliaryMessage = provisional == Duration.zero
+          ? '云端进度读取失败，本次从头播放'
+          : '云端进度读取失败，本次使用本地进度';
+    }
+
+    var timedOut = false;
     try {
-      final remote = await history.read(
-        target,
-        scope: scope,
-        cancellation: cancellation,
-      );
-      if (!current() ||
-          remote == null ||
-          remote <= Duration.zero ||
-          duration > Duration.zero &&
-              remote >= duration - const Duration(seconds: 5)) {
-        return;
-      }
+      final remote = await read().timeout(const Duration(seconds: 3));
+      if (!current() || remote == null) return;
       if (!await mediaReady ||
           !current() ||
           _mediaGeneration != generation ||
           media == null ||
           error != null ||
-          snapshots.value.phase == PlaybackPhase.ended ||
-          remote <= snapshots.value.position) {
+          snapshots.value.phase == PlaybackPhase.ended) {
         return;
       }
-      final confirmedDuration = snapshots.value.duration;
-      if (confirmedDuration > Duration.zero &&
-          remote >= confirmedDuration - const Duration(seconds: 5)) {
+      final snapshot = snapshots.value;
+      final start = _cloudStart(
+        remote,
+        snapshot.duration > Duration.zero ? snapshot.duration : duration,
+      );
+      if (start == null) return;
+      // A rewind on another device beats a stale local start. Do not rewind
+      // time already played here when we started at or before that position.
+      if (start >= provisional && start <= snapshot.position) {
+        _unverifiedStart = null;
         return;
       }
       // Seeking preserves the latest play/pause intent. Manual seeks cancel
       // this request before entering the engine's serial command queue.
-      await engine.seek(remote);
+      await engine.seek(start);
       if (!current()) return;
+      _unverifiedStart = null;
       danmaku.seekConfirmed(engine.currentSnapshot.position);
       _commentWindowEnd = null;
       _ensureComments(engine.currentSnapshot.position);
+    } on TimeoutException {
+      timedOut = true;
+      readFailed();
     } on AppFailure catch (failure) {
-      if (current() && failure.kind != AppFailureKind.cancelled) {
-        auxiliaryMessage = '云端进度读取失败，本次从头播放';
-      }
+      if (failure.kind != AppFailureKind.cancelled) readFailed();
     } on PlayerFailure {
       if (current()) auxiliaryMessage = '云端续播定位失败，继续当前播放';
     } catch (_) {
-      if (current()) auxiliaryMessage = '云端进度读取失败，本次从头播放';
+      readFailed();
     } finally {
       if (identical(_cloudResumeCancellation, cancellation)) {
         final stillCurrent = current();
         _cloudResumeCancellation = null;
+        if (timedOut) cancellation.cancel();
         if (stillCurrent) {
           _reportProgress();
           if (media != null) unawaited(_saveProgress(report: false));
@@ -2620,6 +2750,7 @@ class PlaybackSession extends ChangeNotifier {
         snapshot.duration <= Duration.zero ||
         _resolving ||
         _cloudResumeCancellation != null ||
+        _unverifiedStart != null ||
         snapshot.isSeeking ||
         _epoch != sessionEpoch() ||
         _scope != accountScope()) {
@@ -2713,7 +2844,9 @@ class PlaybackSession extends ChangeNotifier {
     } else if (!previous.highEnergyProgressEnabled) {
       unawaited(ensureHighEnergy());
     }
-    if (!_settings.resumePlayback) _cancelCloudResume();
+    if (!_settings.resumePlayback && previous.resumePlayback) {
+      _cancelCloudResume(keepUnverified: true);
+    }
     final presentationChanged =
         !_commentsConfigured ||
         _commentPresentationSettings(previous) !=
@@ -2918,6 +3051,7 @@ class PlaybackSession extends ChangeNotifier {
     final sponsor = currentSponsor;
     if (sponsor == null ||
         !_isAutomaticSponsor(sponsor) ||
+        _cloudResumeCancellation != null ||
         _resolving ||
         media == null ||
         _skippedSponsors.contains(sponsor.id) ||
@@ -2962,11 +3096,12 @@ class PlaybackSession extends ChangeNotifier {
       return;
     }
     _skippedSponsors.add(segment.id);
-    _cancelCloudResume();
+    _cancelCloudResume(keepUnverified: true);
     _sponsorSeeking = true;
     try {
       await engine.seek(segment.end);
       if (_disposed || generation != _generation) return;
+      if (!_isAutomaticSponsor(segment)) _unverifiedStart = null;
       danmaku.seekConfirmed(engine.currentSnapshot.position);
       _commentWindowEnd = null;
       _ensureComments(engine.currentSnapshot.position);
@@ -3254,15 +3389,14 @@ class PlaybackSession extends ChangeNotifier {
     VideoDetail video,
     VideoPart selected,
     RequestCancellation token,
+    Future<PlaybackMetadata>? openingMetadata,
   ) async {
     try {
       final List<SubtitleTrack> tracks;
       if (metadataRepository case final repository?) {
-        final metadata = await repository.metadata(
-          video,
-          selected,
-          cancellation: token,
-        );
+        final metadata =
+            await (openingMetadata ??
+                repository.metadata(video, selected, cancellation: token));
         if (!_acceptMetadata(generation, token)) return;
         chapters = normalizeChapters(
           metadata.chapters,
@@ -3726,19 +3860,24 @@ class PlaybackSession extends ChangeNotifier {
       _automaticRepeat = null;
       _desiredPlaying = false;
     }
-    _cancelCloudResume();
+    _cancelCloudResume(keepUnverified: _awaitingOpen != generation);
     if (_awaitingOpen == generation) {
       _openingPosition = target;
       return;
     }
+    var confirmed = false;
     try {
-      await _command(() => engine.seek(target));
+      await _command(() async {
+        await engine.seek(target);
+        confirmed = true;
+      });
     } finally {
       if (generation == _generation && revision == _seekRevision) {
         _seekTarget = null;
       }
     }
-    if (_disposed ||
+    if (!confirmed ||
+        _disposed ||
         _closing ||
         generation != _generation ||
         revision != _seekRevision ||
@@ -3746,6 +3885,7 @@ class PlaybackSession extends ChangeNotifier {
         engine.currentSnapshot.phase == PlaybackPhase.failed) {
       return;
     }
+    _unverifiedStart = null;
     danmaku.seekConfirmed(engine.currentSnapshot.position);
     _commentWindowEnd = null;
     _ensureComments(engine.currentSnapshot.position);

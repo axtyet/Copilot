@@ -1,5 +1,5 @@
 {% if page.timeline %}
-  <section class="worked">
+  <section class="worked"{% if page.view == 'summaries' %} id="example"{% endif %}>
     <h2>{{ page.illustration | escape }}</h2>
     <dl class="sequence">
       {% for i in (0..2) %}
@@ -9,7 +9,15 @@
         <dd>{{ page.timeline[message] | escape }}</dd>
       {% endfor %}
     </dl>
-    <p>{{ page.timeline[6] | escape }}</p>
+    {% if page.view == 'summaries' %}
+      <p>{{ page.example | escape }}</p>
+      <details>
+        <summary>{{ ui.appCheck | escape }}</summary>
+        <p>{{ page.timeline[6] | escape }}</p>
+      </details>
+    {% else %}
+      <p>{{ page.timeline[6] | escape }}</p>
+    {% endif %}
   </section>
 {% elsif page.network %}
   <section class="worked">

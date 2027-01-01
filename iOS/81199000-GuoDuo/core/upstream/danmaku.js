@@ -264,7 +264,11 @@ function parsePage(payload, vid) {
       if (colorRaw !== undefined) break;
     }
 
-    items.push({ text, timeRaw, color: normalizeColor(colorRaw), mode: normalizeMode(raw, comment) });
+    // 点弹幕要用：弹幕编号、发的人、赞数
+    const stat = comment.stat && typeof comment.stat === 'object' ? comment.stat : {};
+    const user = common.user_info && typeof common.user_info === 'object' ? common.user_info : {};
+    items.push({ text, timeRaw, color: normalizeColor(colorRaw), mode: normalizeMode(raw, comment),
+      id: asText(comment.comment_id) || asText(common.comment_id), uid: asText(user.user_id), likes: Number(stat.digg_count) || 0 });
   }
 
   if (nextMs !== null && nextMs <= 0) nextMs = null;

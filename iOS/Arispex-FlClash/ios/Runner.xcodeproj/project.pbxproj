@@ -13,28 +13,49 @@
 		7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
-		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
-		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
-		F1C1A5000000000000000003 /* PacketTunnel.appex in Embed Extensions */ = {isa = PBXBuildFile; fileRef = F1C1A5000000000000000002 /* PacketTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		F1C1A5000000000000000032 /* ConcordCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F1C1A5000000000000000031 /* ConcordCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		F1C1A5000000000000000012 /* ConcordTsnet.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F1C1A5000000000000000011 /* ConcordTsnet.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		F1C1A5000000000000000022 /* Controls.appex in Embed Extensions */ = {isa = PBXBuildFile; fileRef = F1C1A5000000000000000021 /* Controls.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		97C146FE1CF9000F007C117D /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* AppIcon.icon */; };
+		F51B71050000000000000020 /* Concord.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F51B71050000000000000004 /* Concord.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		F51B71050000000000000021 /* PacketTunnel.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F51B71050000000000000003 /* PacketTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		F51B71050000000000000022 /* Concord.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F51B71050000000000000004 /* Concord.framework */; };
+		F51B71050000000000000023 /* Concord.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F51B71050000000000000004 /* Concord.framework */; };
+		F51B71050000000000000024 /* Widget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F51B71050000000000000005 /* Widget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
-		F1C1A5000000000000000004 /* PBXContainerItemProxy */ = {
+		F51B71050000000000000030 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 97C146E61CF9000F007C117D /* Project object */;
 			proxyType = 1;
-			remoteGlobalIDString = F1C1A5000000000000000001;
+			remoteGlobalIDString = F51B71050000000000000001;
 			remoteInfo = PacketTunnel;
 		};
-		F1C1A5000000000000000023 /* PBXContainerItemProxy */ = {
+		F51B71050000000000000031 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 97C146E61CF9000F007C117D /* Project object */;
 			proxyType = 1;
-			remoteGlobalIDString = F1C1A5000000000000000020;
-			remoteInfo = Controls;
+			remoteGlobalIDString = F51B71050000000000000002;
+			remoteInfo = Concord;
+		};
+		F51B71050000000000000032 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 97C146E61CF9000F007C117D /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F51B71050000000000000002;
+			remoteInfo = Concord;
+		};
+		F51B71050000000000000033 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 97C146E61CF9000F007C117D /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F51B71050000000000000002;
+			remoteInfo = Concord;
+		};
+		F51B71050000000000000034 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 97C146E61CF9000F007C117D /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F51B71050000000000000006;
+			remoteInfo = Widget;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -45,22 +66,21 @@
 			dstPath = "";
 			dstSubfolderSpec = 10;
 			files = (
-				F1C1A5000000000000000032 /* ConcordCore.framework in Embed Frameworks */,
-				F1C1A5000000000000000012 /* ConcordTsnet.framework in Embed Frameworks */,
+				F51B71050000000000000020 /* Concord.framework in Embed Frameworks */,
 			);
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		F1C1A5000000000000000006 /* Embed Extensions */ = {
+		F51B71050000000000000050 /* Embed Foundation Extensions */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
 			dstPath = "";
 			dstSubfolderSpec = 13;
 			files = (
-				F1C1A5000000000000000003 /* PacketTunnel.appex in Embed Extensions */,
-				F1C1A5000000000000000022 /* Controls.appex in Embed Extensions */,
+				F51B71050000000000000021 /* PacketTunnel.appex in Embed Foundation Extensions */,
+				F51B71050000000000000024 /* Widget.appex in Embed Foundation Extensions */,
 			);
-			name = "Embed Extensions";
+			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -68,6 +88,7 @@
 /* Begin PBXFileReference section */
 		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
+		331C8081294A63A400263BE5 /* RunnerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RunnerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = AppFrameworkInfo.plist; path = Flutter/AppFrameworkInfo.plist; sourceTree = "<group>"; };
 		74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Runner-Bridging-Header.h"; sourceTree = "<group>"; };
 		74858FAE1ED2DC5600515810 /* AppDelegate.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
@@ -78,23 +99,91 @@
 		9740EEB31CF90195004384FC /* Generated.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Generated.xcconfig; path = Flutter/Generated.xcconfig; sourceTree = "<group>"; };
 		97C146EE1CF9000F007C117D /* Runner.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Runner.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		97C146FB1CF9000F007C117D /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
-		97C146FD1CF9000F007C117D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		97C147001CF9000F007C117D /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
+		97C146FD1CF9000F007C117D /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		97C147021CF9000F007C117D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		F1C1A5000000000000000002 /* PacketTunnel.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PacketTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-		F1C1A5000000000000000010 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = App.xcconfig; path = Config/App.xcconfig; sourceTree = "<group>"; };
-		F1C1A5000000000000000031 /* ConcordCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ConcordCore.framework; path = "../build/concord/$(PLATFORM_NAME)/ConcordCore.framework"; sourceTree = "<group>"; };
-		F1C1A5000000000000000011 /* ConcordTsnet.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ConcordTsnet.framework; path = "../build/concord/$(PLATFORM_NAME)/ConcordTsnet.framework"; sourceTree = "<group>"; };
-		F1C1A5000000000000000021 /* Controls.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Controls.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		F51B71050000000000000016 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
+		F51B71050000000000000003 /* PacketTunnel.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PacketTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		F51B71050000000000000004 /* Concord.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Concord.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		F51B71050000000000000017 /* Runner.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Runner.entitlements; sourceTree = "<group>"; };
+		F51B71050000000000000005 /* Widget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Widget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		F51B71050000000000000018 /* Exceptions for "PacketTunnel" folder in "PacketTunnel" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = F51B71050000000000000001 /* PacketTunnel */;
+		};
+		F51B71050000000000000019 /* Exceptions for "Concord" folder in "Concord" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			publicHeaders = (
+				Concord.h,
+			);
+			target = F51B71050000000000000002 /* Concord */;
+		};
+		F51B7105000000000000001A /* Exceptions for "Widget" folder in "Widget" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = F51B71050000000000000006 /* Widget */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		F1C1A500000000000000000D /* Host */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Host; sourceTree = "<group>"; };
-		F1C1A500000000000000000E /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; };
-		F1C1A500000000000000000F /* PacketTunnel */ = {isa = PBXFileSystemSynchronizedRootGroup; path = PacketTunnel; sourceTree = "<group>"; };
-		F1C1A500000000000000002C /* Controls */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Controls; sourceTree = "<group>"; };
-		F1C1A5000000000000000035 /* Switch */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Switch; sourceTree = "<group>"; };
+		331C8082294A63A400263BE5 /* RunnerTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = RunnerTests;
+			sourceTree = "<group>";
+		};
+		F51B71050000000000000010 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		F51B71050000000000000011 /* TunnelRun */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = TunnelRun;
+			sourceTree = "<group>";
+		};
+		F51B71050000000000000012 /* PacketTunnel */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				F51B71050000000000000018 /* PBXFileSystemSynchronizedBuildFileExceptionSet */,
+			);
+			path = PacketTunnel;
+			sourceTree = "<group>";
+		};
+		F51B71050000000000000013 /* Concord */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				F51B71050000000000000019 /* PBXFileSystemSynchronizedBuildFileExceptionSet */,
+			);
+			path = Concord;
+			sourceTree = "<group>";
+		};
+		F51B71050000000000000014 /* Plugins */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Plugins;
+			sourceTree = "<group>";
+		};
+		F51B7105000000000000001C /* Fork */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Fork;
+			sourceTree = "<group>";
+		};
+		F51B7105000000000000001B /* Widget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				F51B7105000000000000001A /* PBXFileSystemSynchronizedBuildFileExceptionSet */,
+			);
+			path = Widget;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
+
 
 /* Begin PBXFrameworksBuildPhase section */
 		97C146EB1CF9000F007C117D /* Frameworks */ = {
@@ -105,17 +194,19 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		F1C1A5000000000000000008 /* Frameworks */ = {
+		F51B71050000000000000051 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F51B71050000000000000022 /* Concord.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		F1C1A5000000000000000026 /* Frameworks */ = {
+		F51B71050000000000000052 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F51B71050000000000000023 /* Concord.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -138,25 +229,35 @@
 			isa = PBXGroup;
 			children = (
 				9740EEB11CF90186004384FC /* Flutter */,
-				F1C1A5000000000000000010 /* App.xcconfig */,
+				F51B71050000000000000015 /* Config */,
 				97C146F01CF9000F007C117D /* Runner */,
-				F1C1A500000000000000000D /* Host */,
-				F1C1A500000000000000000E /* Shared */,
-				F1C1A500000000000000000F /* PacketTunnel */,
-				F1C1A500000000000000002C /* Controls */,
-				F1C1A5000000000000000035 /* Switch */,
-				F1C1A5000000000000000031 /* ConcordCore.framework */,
-				F1C1A5000000000000000011 /* ConcordTsnet.framework */,
+				F51B71050000000000000010 /* Shared */,
+				F51B71050000000000000011 /* TunnelRun */,
+				F51B71050000000000000012 /* PacketTunnel */,
+				F51B7105000000000000001C /* Fork */,
+				F51B7105000000000000001B /* Widget */,
+				F51B71050000000000000013 /* Concord */,
 				97C146EF1CF9000F007C117D /* Products */,
+				331C8082294A63A400263BE5 /* RunnerTests */,
 			);
+			sourceTree = "<group>";
+		};
+		F51B71050000000000000015 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				F51B71050000000000000016 /* App.xcconfig */,
+			);
+			path = Config;
 			sourceTree = "<group>";
 		};
 		97C146EF1CF9000F007C117D /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				97C146EE1CF9000F007C117D /* Runner.app */,
-				F1C1A5000000000000000002 /* PacketTunnel.appex */,
-				F1C1A5000000000000000021 /* Controls.appex */,
+				331C8081294A63A400263BE5 /* RunnerTests.xctest */,
+				F51B71050000000000000003 /* PacketTunnel.appex */,
+				F51B71050000000000000005 /* Widget.appex */,
+				F51B71050000000000000004 /* Concord.framework */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -165,9 +266,10 @@
 			isa = PBXGroup;
 			children = (
 				97C146FA1CF9000F007C117D /* Main.storyboard */,
-				97C146FD1CF9000F007C117D /* Assets.xcassets */,
-				97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */,
+				97C146FD1CF9000F007C117D /* AppIcon.icon */,
 				97C147021CF9000F007C117D /* Info.plist */,
+				F51B71050000000000000017 /* Runner.entitlements */,
+				F51B71050000000000000014 /* Plugins */,
 				1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */,
 				1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */,
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
@@ -179,7 +281,39 @@
 		};
 /* End PBXGroup section */
 
+/* Begin PBXHeadersBuildPhase section */
+		F51B71050000000000000055 /* Headers */ = {
+			isa = PBXHeadersBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXHeadersBuildPhase section */
+
 /* Begin PBXNativeTarget section */
+		331C8080294A63A400263BE5 /* RunnerTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 331C8087294A63A400263BE5 /* Build configuration list for PBXNativeTarget "RunnerTests" */;
+			buildPhases = (
+				331C807D294A63A400263BE5 /* Sources */,
+				F51B71050000000000000052 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F51B71050000000000000043 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				331C8082294A63A400263BE5 /* RunnerTests */,
+				F51B71050000000000000011 /* TunnelRun */,
+				F51B71050000000000000010 /* Shared */,
+			);
+			name = RunnerTests;
+			productName = RunnerTests;
+			productReference = 331C8081294A63A400263BE5 /* RunnerTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		97C146ED1CF9000F007C117D /* Runner */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 97C147051CF9000F007C117D /* Build configuration list for PBXNativeTarget "Runner" */;
@@ -188,22 +322,21 @@
 				97C146EA1CF9000F007C117D /* Sources */,
 				97C146EB1CF9000F007C117D /* Frameworks */,
 				97C146EC1CF9000F007C117D /* Resources */,
-				F1C1A5000000000000000034 /* Rule Data */,
 				9705A1C41CF9048500538489 /* Embed Frameworks */,
-				F1C1A5000000000000000006 /* Embed Extensions */,
-				F1C1A5000000000000000033 /* Core Symbols */,
+				F51B71050000000000000050 /* Embed Foundation Extensions */,
 				3B06AD1E1E4923F5004D2608 /* Thin Binary */,
 			);
 			buildRules = (
 			);
 			dependencies = (
-				F1C1A5000000000000000005 /* PBXTargetDependency */,
-				F1C1A5000000000000000024 /* PBXTargetDependency */,
+				F51B71050000000000000040 /* PBXTargetDependency */,
+				F51B71050000000000000041 /* PBXTargetDependency */,
+				F51B71050000000000000044 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
-				F1C1A500000000000000000D /* Host */,
-				F1C1A500000000000000000E /* Shared */,
-				F1C1A5000000000000000035 /* Switch */,
+				F51B7105000000000000001C /* Fork */,
+				F51B71050000000000000014 /* Plugins */,
+				F51B71050000000000000010 /* Shared */,
 			);
 			name = Runner;
 			packageProductDependencies = (
@@ -213,45 +346,66 @@
 			productReference = 97C146EE1CF9000F007C117D /* Runner.app */;
 			productType = "com.apple.product-type.application";
 		};
-		F1C1A5000000000000000001 /* PacketTunnel */ = {
+		F51B71050000000000000001 /* PacketTunnel */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = F1C1A5000000000000000009 /* Build configuration list for PBXNativeTarget "PacketTunnel" */;
+			buildConfigurationList = F51B71050000000000000060 /* Build configuration list for PBXNativeTarget "PacketTunnel" */;
 			buildPhases = (
-				F1C1A5000000000000000007 /* Sources */,
-				F1C1A5000000000000000008 /* Frameworks */,
+				F51B71050000000000000053 /* Sources */,
+				F51B71050000000000000051 /* Frameworks */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				F51B71050000000000000042 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
-				F1C1A500000000000000000E /* Shared */,
-				F1C1A500000000000000000F /* PacketTunnel */,
+				F51B71050000000000000012 /* PacketTunnel */,
+				F51B71050000000000000011 /* TunnelRun */,
+				F51B71050000000000000010 /* Shared */,
 			);
 			name = PacketTunnel;
 			productName = PacketTunnel;
-			productReference = F1C1A5000000000000000002 /* PacketTunnel.appex */;
+			productReference = F51B71050000000000000003 /* PacketTunnel.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
-		F1C1A5000000000000000020 /* Controls */ = {
+		F51B71050000000000000002 /* Concord */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = F1C1A5000000000000000028 /* Build configuration list for PBXNativeTarget "Controls" */;
+			buildConfigurationList = F51B71050000000000000061 /* Build configuration list for PBXNativeTarget "Concord" */;
 			buildPhases = (
-				F1C1A5000000000000000025 /* Sources */,
-				F1C1A5000000000000000026 /* Frameworks */,
-				F1C1A5000000000000000027 /* Resources */,
+				F51B71050000000000000055 /* Headers */,
+				F51B71050000000000000056 /* Build Core */,
+				F51B71050000000000000054 /* Sources */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				F1C1A500000000000000002C /* Controls */,
-				F1C1A5000000000000000035 /* Switch */,
+				F51B71050000000000000013 /* Concord */,
 			);
-			name = Controls;
-			productName = Controls;
-			productReference = F1C1A5000000000000000021 /* Controls.appex */;
+			name = Concord;
+			productName = Concord;
+			productReference = F51B71050000000000000004 /* Concord.framework */;
+			productType = "com.apple.product-type.framework";
+		};
+		F51B71050000000000000006 /* Widget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F51B71050000000000000062 /* Build configuration list for PBXNativeTarget "Widget" */;
+			buildPhases = (
+				F51B71050000000000000057 /* Sources */,
+				F51B71050000000000000058 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				F51B7105000000000000001B /* Widget */,
+				F51B71050000000000000010 /* Shared */,
+			);
+			name = Widget;
+			productName = Widget;
+			productReference = F51B71050000000000000005 /* Widget.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
@@ -264,6 +418,9 @@
 				LastUpgradeCheck = 1510;
 				ORGANIZATIONNAME = "";
 				TargetAttributes = {
+					331C8080294A63A400263BE5 = {
+						CreatedOnToolsVersion = 14.0;
+					};
 					97C146ED1CF9000F007C117D = {
 						CreatedOnToolsVersion = 7.3.1;
 						LastSwiftMigration = 1100;
@@ -271,24 +428,32 @@
 				};
 			};
 			buildConfigurationList = 97C146E91CF9000F007C117D /* Build configuration list for PBXProject "Runner" */;
-			preferredProjectObjectVersion = 77;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
 				Base,
+				es,
+				fr,
+				ja,
+				ko,
+				ru,
+				"zh-Hans",
 			);
 			mainGroup = 97C146E51CF9000F007C117D;
 			packageReferences = (
 				781AD8BC2B33823900A9FFBB /* XCLocalSwiftPackageReference "Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage" */,
 			);
 			productRefGroup = 97C146EF1CF9000F007C117D /* Products */;
+			preferredProjectObjectVersion = 77;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
 				97C146ED1CF9000F007C117D /* Runner */,
-				F1C1A5000000000000000001 /* PacketTunnel */,
-				F1C1A5000000000000000020 /* Controls */,
+				331C8080294A63A400263BE5 /* RunnerTests */,
+				F51B71050000000000000001 /* PacketTunnel */,
+				F51B71050000000000000002 /* Concord */,
+				F51B71050000000000000006 /* Widget */,
 			);
 		};
 /* End PBXProject section */
@@ -298,14 +463,13 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */,
 				3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */,
-				97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */,
+				97C146FE1CF9000F007C117D /* AppIcon.icon in Resources */,
 				97C146FC1CF9000F007C117D /* Main.storyboard in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		F1C1A5000000000000000027 /* Resources */ = {
+		F51B71050000000000000058 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -346,7 +510,7 @@
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh \"$FLUTTER_ROOT/packages/flutter_tools/bin/xcode_backend.sh\" build";
 		};
-		F1C1A5000000000000000033 /* Core Symbols */ = {
+		F51B71050000000000000056 /* Build Core */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
@@ -354,34 +518,25 @@
 			);
 			inputPaths = (
 			);
-			name = "Core Symbols";
+			name = "Build Core";
 			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 1;
-			shellPath = /bin/sh;
-			shellScript = "rsync -a --delete \"$CONCORD_LIB_DIR/ConcordCore.framework.dSYM\" \"$CONCORD_LIB_DIR/ConcordTsnet.framework.dSYM\" \"$DWARF_DSYM_FOLDER_PATH/\"\n";
-		};
-		F1C1A5000000000000000034 /* Rule Data */ = {
-			isa = PBXShellScriptBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputPaths = (
-				"${PROJECT_DIR}/../assets/data/GEOIP.metadb",
-				"${PROJECT_DIR}/../assets/data/GEOSITE.dat",
-			);
-			name = "Rule Data";
-			outputPaths = (
-				"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/GEOIP.metadb.xz",
-				"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/GEOSITE.dat.xz",
+				"$(SRCROOT)/Libraries/$(PLATFORM_NAME)/libconcord_ios.a",
+				"$(SRCROOT)/Libraries/$(PLATFORM_NAME)/libtunnel.a",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\ncompression_tool -encode -a lzma -i \"$SCRIPT_INPUT_FILE_0\" -o \"$SCRIPT_OUTPUT_FILE_0\"\ncompression_tool -encode -a lzma -i \"$SCRIPT_INPUT_FILE_1\" -o \"$SCRIPT_OUTPUT_FILE_1\"\n";
+			shellScript = "root=\"$SRCROOT/..\"\nexec \"$FLUTTER_ROOT/bin/dart\" --packages=\"$root/.dart_tool/package_config.json\" \"$root/plugins/setup/setup_hooks/bin/ios_core.dart\" \"$root\" \"$PLATFORM_NAME\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		331C807D294A63A400263BE5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		97C146EA1CF9000F007C117D /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -392,14 +547,21 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		F1C1A5000000000000000007 /* Sources */ = {
+		F51B71050000000000000053 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		F1C1A5000000000000000025 /* Sources */ = {
+		F51B71050000000000000054 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F51B71050000000000000057 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -409,15 +571,30 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		F1C1A5000000000000000005 /* PBXTargetDependency */ = {
+		F51B71050000000000000040 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = F1C1A5000000000000000001 /* PacketTunnel */;
-			targetProxy = F1C1A5000000000000000004 /* PBXContainerItemProxy */;
+			target = F51B71050000000000000001 /* PacketTunnel */;
+			targetProxy = F51B71050000000000000030 /* PBXContainerItemProxy */;
 		};
-		F1C1A5000000000000000024 /* PBXTargetDependency */ = {
+		F51B71050000000000000041 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = F1C1A5000000000000000020 /* Controls */;
-			targetProxy = F1C1A5000000000000000023 /* PBXContainerItemProxy */;
+			target = F51B71050000000000000002 /* Concord */;
+			targetProxy = F51B71050000000000000031 /* PBXContainerItemProxy */;
+		};
+		F51B71050000000000000042 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F51B71050000000000000002 /* Concord */;
+			targetProxy = F51B71050000000000000032 /* PBXContainerItemProxy */;
+		};
+		F51B71050000000000000043 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F51B71050000000000000002 /* Concord */;
+			targetProxy = F51B71050000000000000033 /* PBXContainerItemProxy */;
+		};
+		F51B71050000000000000044 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F51B71050000000000000006 /* Widget */;
+			targetProxy = F51B71050000000000000034 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -428,14 +605,6 @@
 				97C146FB1CF9000F007C117D /* Base */,
 			);
 			name = Main.storyboard;
-			sourceTree = "<group>";
-		};
-		97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */ = {
-			isa = PBXVariantGroup;
-			children = (
-				97C147001CF9000F007C117D /* Base */,
-			);
-			name = LaunchScreen.storyboard;
 			sourceTree = "<group>";
 		};
 /* End PBXVariantGroup section */
@@ -470,7 +639,6 @@
 				CLANG_WARN_SUSPICIOUS_MOVE = YES;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
-				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -484,7 +652,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -498,14 +666,12 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = SwiftIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
 				ENABLE_BITCODE = NO;
-				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				INFOPLIST_FILE = Runner/Info.plist;
-				FRAMEWORK_SEARCH_PATHS = "$(inherited) $(CONCORD_LIB_DIR)";
-				OTHER_LDFLAGS = "$(inherited) $(CONCORD_LDFLAGS)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -515,6 +681,59 @@
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Profile;
+		};
+		331C8088294A63A400263BE5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 9740EEB21CF90195004384FC /* Debug.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = "-lresolv";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).RunnerTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_OBJC_BRIDGING_HEADER = "TunnelRun/TunnelRun-Bridging-Header.h";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		331C8089294A63A400263BE5 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = "-lresolv";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).RunnerTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = "TunnelRun/TunnelRun-Bridging-Header.h";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		331C808A294A63A400263BE5 /* Profile */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = "-lresolv";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).RunnerTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = "TunnelRun/TunnelRun-Bridging-Header.h";
+				SWIFT_VERSION = 6.0;
 			};
 			name = Profile;
 		};
@@ -547,7 +766,6 @@
 				CLANG_WARN_SUSPICIOUS_MOVE = YES;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
-				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -567,7 +785,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
@@ -605,7 +823,6 @@
 				CLANG_WARN_SUSPICIOUS_MOVE = YES;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
-				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -619,7 +836,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -635,14 +852,12 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 9740EEB21CF90195004384FC /* Debug.xcconfig */;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = SwiftIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
 				ENABLE_BITCODE = NO;
-				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				INFOPLIST_FILE = Runner/Info.plist;
-				FRAMEWORK_SEARCH_PATHS = "$(inherited) $(CONCORD_LIB_DIR)";
-				OTHER_LDFLAGS = "$(inherited) $(CONCORD_LDFLAGS)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -660,14 +875,12 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = SwiftIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
 				ENABLE_BITCODE = NO;
-				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				INFOPLIST_FILE = Runner/Info.plist;
-				FRAMEWORK_SEARCH_PATHS = "$(inherited) $(CONCORD_LIB_DIR)";
-				OTHER_LDFLAGS = "$(inherited) $(CONCORD_LDFLAGS)";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -680,119 +893,240 @@
 			};
 			name = Release;
 		};
-		F1C1A500000000000000000A /* Debug */ = {
+		F51B71050000000000000070 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 9740EEB21CF90195004384FC /* Debug.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				CODE_SIGN_ENTITLEMENTS = PacketTunnel/PacketTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
-				INFOPLIST_FILE = "Config/PacketTunnel-Info.plist";
-				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../../Frameworks";
-				FRAMEWORK_SEARCH_PATHS = "$(CONCORD_LIB_DIR)";
-				OTHER_LDFLAGS = "$(CONCORD_LDFLAGS)";
-				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).tunnel";
-				PRODUCT_NAME = PacketTunnel;
+				INFOPLIST_FILE = PacketTunnel/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
+				OTHER_LDFLAGS = (
+					"$(SRCROOT)/Libraries/$(PLATFORM_NAME)/libtunnel.a",
+					"-lresolv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TUNNEL_BUNDLE_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
-				SWIFT_OBJC_BRIDGING_HEADER = "PacketTunnel/PacketTunnel-Bridging-Header.h";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OBJC_BRIDGING_HEADER = "TunnelRun/TunnelRun-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
 		};
-		F1C1A500000000000000000B /* Release */ = {
+		F51B71050000000000000071 /* Release */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				CODE_SIGN_ENTITLEMENTS = PacketTunnel/PacketTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
-				INFOPLIST_FILE = "Config/PacketTunnel-Info.plist";
-				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../../Frameworks";
-				FRAMEWORK_SEARCH_PATHS = "$(CONCORD_LIB_DIR)";
-				OTHER_LDFLAGS = "$(CONCORD_LDFLAGS)";
-				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).tunnel";
-				PRODUCT_NAME = PacketTunnel;
+				INFOPLIST_FILE = PacketTunnel/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
+				OTHER_LDFLAGS = (
+					"$(SRCROOT)/Libraries/$(PLATFORM_NAME)/libtunnel.a",
+					"-lresolv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TUNNEL_BUNDLE_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
-				SWIFT_OBJC_BRIDGING_HEADER = "PacketTunnel/PacketTunnel-Bridging-Header.h";
-				SWIFT_VERSION = 5.0;
+				SWIFT_OBJC_BRIDGING_HEADER = "TunnelRun/TunnelRun-Bridging-Header.h";
+				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
 		};
-		F1C1A500000000000000000C /* Profile */ = {
+		F51B71050000000000000072 /* Profile */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				CODE_SIGN_ENTITLEMENTS = PacketTunnel/PacketTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
-				INFOPLIST_FILE = "Config/PacketTunnel-Info.plist";
-				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../../Frameworks";
-				FRAMEWORK_SEARCH_PATHS = "$(CONCORD_LIB_DIR)";
-				OTHER_LDFLAGS = "$(CONCORD_LDFLAGS)";
-				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).tunnel";
-				PRODUCT_NAME = PacketTunnel;
+				INFOPLIST_FILE = PacketTunnel/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
+				OTHER_LDFLAGS = (
+					"$(SRCROOT)/Libraries/$(PLATFORM_NAME)/libtunnel.a",
+					"-lresolv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(TUNNEL_BUNDLE_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
-				SWIFT_OBJC_BRIDGING_HEADER = "PacketTunnel/PacketTunnel-Bridging-Header.h";
-				SWIFT_VERSION = 5.0;
+				SWIFT_OBJC_BRIDGING_HEADER = "TunnelRun/TunnelRun-Bridging-Header.h";
+				SWIFT_VERSION = 6.0;
 			};
 			name = Profile;
 		};
-		F1C1A5000000000000000029 /* Debug */ = {
+		F51B71050000000000000073 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 9740EEB21CF90195004384FC /* Debug.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = Config/Controls.entitlements;
+				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
-				INFOPLIST_FILE = "Config/Controls-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../../Frameworks";
-				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).widget";
-				PRODUCT_NAME = Controls;
+				DEFINES_MODULE = YES;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				EXPORTED_SYMBOLS_FILE = Config/Concord.exports;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
+				OTHER_LDFLAGS = (
+					"$(SRCROOT)/Libraries/$(PLATFORM_NAME)/libconcord_ios.a",
+					"-lc++",
+					"-lresolv",
+					"-framework",
+					Security,
+					"-framework",
+					SystemConfiguration,
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).Concord";
+				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
-				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
-				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
 		};
-		F1C1A500000000000000002A /* Release */ = {
+		F51B71050000000000000074 /* Release */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = Config/Controls.entitlements;
+				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
-				INFOPLIST_FILE = "Config/Controls-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../../Frameworks";
-				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).widget";
-				PRODUCT_NAME = Controls;
+				DEFINES_MODULE = YES;
+				DEPLOYMENT_POSTPROCESSING = YES;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				EXPORTED_SYMBOLS_FILE = Config/Concord.exports;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
+				OTHER_LDFLAGS = (
+					"$(SRCROOT)/Libraries/$(PLATFORM_NAME)/libconcord_ios.a",
+					"-lc++",
+					"-lresolv",
+					"-framework",
+					Security,
+					"-framework",
+					SystemConfiguration,
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).Concord";
+				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 5.0;
+				STRIP_STYLE = "non-global";
 			};
 			name = Release;
 		};
-		F1C1A500000000000000002B /* Profile */ = {
+		F51B71050000000000000075 /* Profile */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				CODE_SIGN_ENTITLEMENTS = Config/Controls.entitlements;
+				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
-				INFOPLIST_FILE = "Config/Controls-Info.plist";
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../../Frameworks";
-				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).widget";
-				PRODUCT_NAME = Controls;
+				DEFINES_MODULE = YES;
+				DEPLOYMENT_POSTPROCESSING = YES;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				EXPORTED_SYMBOLS_FILE = Config/Concord.exports;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
+				OTHER_LDFLAGS = (
+					"$(SRCROOT)/Libraries/$(PLATFORM_NAME)/libconcord_ios.a",
+					"-lc++",
+					"-lresolv",
+					"-framework",
+					Security,
+					"-framework",
+					SystemConfiguration,
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).Concord";
+				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 5.0;
+				STRIP_STYLE = "non-global";
+			};
+			name = Profile;
+		};
+		F51B71050000000000000076 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 9740EEB21CF90195004384FC /* Debug.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Widget/Widget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
+				INFOPLIST_FILE = Widget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WIDGET_BUNDLE_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		F51B71050000000000000077 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Widget/Widget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
+				INFOPLIST_FILE = Widget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WIDGET_BUNDLE_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		F51B71050000000000000078 /* Profile */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Widget/Widget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
+				INFOPLIST_FILE = Widget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WIDGET_BUNDLE_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 6.0;
 			};
 			name = Profile;
 		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		331C8087294A63A400263BE5 /* Build configuration list for PBXNativeTarget "RunnerTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				331C8088294A63A400263BE5 /* Debug */,
+				331C8089294A63A400263BE5 /* Release */,
+				331C808A294A63A400263BE5 /* Profile */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		97C146E91CF9000F007C117D /* Build configuration list for PBXProject "Runner" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -813,22 +1147,32 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		F1C1A5000000000000000009 /* Build configuration list for PBXNativeTarget "PacketTunnel" */ = {
+		F51B71050000000000000060 /* Build configuration list for PBXNativeTarget "PacketTunnel" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				F1C1A500000000000000000A /* Debug */,
-				F1C1A500000000000000000B /* Release */,
-				F1C1A500000000000000000C /* Profile */,
+				F51B71050000000000000070 /* Debug */,
+				F51B71050000000000000071 /* Release */,
+				F51B71050000000000000072 /* Profile */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		F1C1A5000000000000000028 /* Build configuration list for PBXNativeTarget "Controls" */ = {
+		F51B71050000000000000061 /* Build configuration list for PBXNativeTarget "Concord" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				F1C1A5000000000000000029 /* Debug */,
-				F1C1A500000000000000002A /* Release */,
-				F1C1A500000000000000002B /* Profile */,
+				F51B71050000000000000073 /* Debug */,
+				F51B71050000000000000074 /* Release */,
+				F51B71050000000000000075 /* Profile */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F51B71050000000000000062 /* Build configuration list for PBXNativeTarget "Widget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F51B71050000000000000076 /* Debug */,
+				F51B71050000000000000077 /* Release */,
+				F51B71050000000000000078 /* Profile */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -8101,6 +8101,60 @@ def patch_dext_virtual_devices(fk: FilesetKernel) -> None:
         )
 
 
+def patch_dext_userclient_access(fk: FilesetKernel) -> None:
+    """Use macOS userclient-access checks for third-party DriverKit drivers.
+
+    In IOUserServer::serviceNewUserClient(), iPadOS branches on the driver's
+    fIsPlatformBinary bit (`ldrb wR, [x23, #0x120]; tbz wR, #0, ipad_third_party`):
+    platform dexts fall through to the macOS `com.apple.developer.driverkit.userclient-access`
+    bundle-ID allowlist check, whereas third-party dexts jump to the iPadOS-only path that
+    demands `com.apple.developer.driverkit.communicates-with-drivers` (which macOS clients
+    such as Karabiner-VirtualHIDDevice-Daemon do not carry). NOP that `tbz` so third-party
+    DriverKit drivers use the standard macOS `userclient-access` entitlement check.
+    """
+    kernel = "com.apple.kernel"
+    req_va = fk.find_cstring(b"DK: %s-0x%qx:UC failed required entitlement check\n\x00", kernel)
+    req_refs = fk.find_adrp_add_xrefs(req_va, kernel)
+    if len(req_refs) != 1:
+        raise LookupError(f"Expected 1 xref to UC required entitlement check log, found {len(req_refs)}")
+    comm_va = fk.find_cstring(
+        b"DK: %s-0x%qx:UC entitlement check failed, app does not have %s entitlement\n\x00",
+        kernel,
+    )
+    comm_refs = fk.find_adrp_add_xrefs(comm_va, kernel)
+    if len(comm_refs) != 1:
+        raise LookupError(f"Expected 1 xref to UC communicates-with-drivers log, found {len(comm_refs)}")
+
+    req_xr, comm_xr = req_refs[0], comm_refs[0]
+    hits: list[tuple[int, int, int]] = []
+    for va in range(req_xr + 8, req_xr + 0x40, 4):
+        w = fk.read_u32(va)
+        w_prev = fk.read_u32(va - 4)
+        # ldrb wR, [xM, #imm]; tbz wR, #0, ipad_third_party
+        if (w_prev & 0xFFC00000) != 0x39400000 or (w & 0xFFF80000) != 0x36000000:
+            continue
+        if (w_prev & 0x1F) != (w & 0x1F):
+            continue
+        imm14 = (w >> 5) & 0x3FFF
+        if imm14 & (1 << 13):
+            imm14 -= 1 << 14
+        target = va + imm14 * 4
+        if va < target < comm_xr and comm_xr - target < 0x200:
+            hits.append((va, w, target))
+    if len(hits) != 1:
+        raise LookupError(
+            f"Expected 1 platform-dext tbz in IOUserServer::serviceNewUserClient near {req_xr:#x}, found {len(hits)}"
+        )
+    va, w, target = hits[0]
+    fk.patch_u32(
+        "iokit.dext_userclient_access",
+        va,
+        NOP,
+        expected_insn=w,
+        note=f"Use macOS userclient-access check for third-party DriverKit dexts (skip iPadOS branch {target:#x})",
+    )
+
+
 def patch_aks_lock_state_unlocked(fk: FilesetKernel) -> None:
     """Return keybag_state_been_unlocked (0x4) from AKS selector 7 on AP-only (no-SEP) boots.
 
@@ -15373,6 +15427,7 @@ def _apply_all_kernel_patches_inner(
     patch_iogpu_background_priority(fk)
     patch_iokit_disable_dext_crash_panic(fk)
     patch_dext_virtual_devices(fk)
+    patch_dext_userclient_access(fk)
     patch_multitouch_hid_plugin(fk)
     if os.environ.get("MACOSONIPAD_ENABLE_STYLUS", "1") == "1":
         patch_stylus_hid_plugin(fk)
@@ -15486,8 +15541,8 @@ def _apply_all_kernel_patches_inner(
     patch_bsd_use_kernelmanagerd(fk)
     patch_bsd_desktop_limits(fk)
     patch_exec_argument_size(fk)
-    patch_vm_enable_swap(fk, use_vm_vol=not single_volume)
     if not restore_ramdisk:
+        patch_vm_enable_swap(fk, use_vm_vol=not single_volume)
         patch_memorystatus_desktop_swap(fk)
     patch_nosys_no_sigsys(fk, sc_map)
     patch_audit_and_csrctl_cave(
@@ -15554,6 +15609,10 @@ def _apply_all_kernel_patches_inner(
             f"(text_used={kp_res['text_used']:#x}, exec_used={kp_res['exec_used']:#x}, "
             f"data_grow={kp_res['data_grow']:#x}, fixups={kp_ver['fixups_verified']})"
         )
+    else:
+        from .kextport import drop_cave_hosts
+
+        drop_cave_hosts(fk)
 
     sr_info = hotreload_meta.get("softreboot", {})
     if sr_info.get("enabled") and sr_info.get("kc_size_slot_va"):

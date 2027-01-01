@@ -5,18 +5,28 @@ import UIKit
 // 右下（或左下）一根竖玻璃胶囊，按住滑动有放大镜，「更多」就地弹出漫画对话框面板；
 // 胶囊颜色、靠左 / 靠右在设置里改。点赞 / 评论 / 收藏放到底部一排（TikTok 摆法）。
 
-enum HGNavMetrics {
-    static let width: CGFloat = 50
+@MainActor enum HGNavMetrics {
+    /// iPad 按窗口短边放大：mini 1.2，13 寸 1.45；分屏变窄（短边不到 600）和手机都是 1
+    static var scale: CGFloat {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return 1 }
+        let size = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.bounds.size
+            ?? UIScreen.main.bounds.size
+        let short = min(size.width, size.height)
+        return short < 600 ? 1 : min(1.45, max(1.2, 1.2 + (short - 744) / 288 * 0.25))
+    }
+    /// 放大后取整：落在半个像素上图标边缘会发虚
+    static func snap(_ v: CGFloat) -> CGFloat { (v * scale).rounded() }
+    static var width: CGFloat { (25 * scale).rounded() * 2 }
     static let edge: CGFloat = 6
-    static let itemHeight: CGFloat = 36
-    static let padding: CGFloat = 4
-    static let moreTile: CGFloat = 70
+    static var itemHeight: CGFloat { snap(36) }
+    static var padding: CGFloat { snap(4) }
+    static var moreTile: CGFloat { snap(70) }
     static let bubbleTail: CGFloat = 12
-    static let bubbleTailBottom: CGFloat = 34
+    static var bubbleTailBottom: CGFloat { snap(34) }
     /// 黑色档的玻璃着色浓度（DouDuo DYConceptMetrics.navTint）
-    static let blackTint: Double = 0.45
+    nonisolated static let blackTint: Double = 0.45
     /// 设置「菜单栏位置」：胶囊靠左
-    static let leftKey = "hg.player.capsuleLeft.v1"
+    nonisolated static let leftKey = "hg.player.capsuleLeft.v1"
     static func height(items: Int) -> CGFloat { itemHeight * CGFloat(items) + padding * 2 }
 }
 
@@ -386,7 +396,7 @@ struct HGNavCapsule: View {
                 }
                 .onEnded { v in
                     let from = index(v.startLocation.y, list.count), to = index(v.location.y, list.count)
-                    guard from != to, abs(v.location.x - HGNavMetrics.width / 2) < 70 else { return }
+                    guard from != to, abs(v.location.x - HGNavMetrics.width / 2) < 70 * HGNavMetrics.scale else { return }
                     list[to].action()
                 }
         )
@@ -401,10 +411,12 @@ struct HGNavCapsule: View {
     }
 
     @ViewBuilder private func cell(_ e: HGNavEntry, index i: Int) -> some View {
+        // 大屏上图标放大后，细线加半透明会显得灰、不清楚：加粗一档、提亮
+        let big = HGNavMetrics.scale > 1
         Button(action: e.action) {
             Image(systemName: e.icon)
-                .font(.system(size: 19, weight: e.selected ? .semibold : .regular, design: .rounded))
-                .foregroundStyle(navGlyph.opacity(e.selected ? 1 : 0.62))
+                .font(.system(size: HGNavMetrics.snap(19), weight: e.selected ? .semibold : big ? .medium : .regular, design: .rounded))
+                .foregroundStyle(navGlyph.opacity(e.selected ? 1 : big ? 0.85 : 0.62))
                 .shadow(color: .black.opacity(glyphShadow ? 0.5 : 0), radius: 1.5, y: 0.5)
                 .opacity(touch?.current == i ? 0 : 1)
                 .frame(width: HGNavMetrics.width, height: HGNavMetrics.itemHeight)
@@ -419,7 +431,7 @@ struct HGNavCapsule: View {
     @ViewBuilder private func lens(_ list: [HGNavEntry]) -> some View {
         if let t = touch {
             let e = list[t.current]
-            let d: CGFloat = 54
+            let d: CGFloat = HGNavMetrics.snap(54)
             HStack(spacing: 6) {
                 if onLeft { lensIcon(e, d: d); lensTitle(e) } else { lensTitle(e); lensIcon(e, d: d) }
             }
@@ -443,7 +455,7 @@ struct HGNavCapsule: View {
 
     private func lensIcon(_ e: HGNavEntry, d: CGFloat) -> some View {
         Image(systemName: e.icon)
-            .font(.system(size: 30, weight: .semibold, design: .rounded))
+            .font(.system(size: HGNavMetrics.snap(30), weight: .semibold, design: .rounded))
             .foregroundStyle(.white)
             .frame(width: d, height: d)
             .hgTintedGlass(nil, in: Circle())
@@ -453,6 +465,7 @@ struct HGNavCapsule: View {
     /// 「更多」玻璃对话框：三列图标格，尖角指向「更多」那格
     private var panel: some View {
         let columns = Array(repeating: GridItem(.fixed(HGNavMetrics.moreTile), spacing: 6), count: 3)
+        let k = HGNavMetrics.scale
         return VStack(alignment: .trailing, spacing: 10) {
             HStack {
                 if let sub {
@@ -471,9 +484,9 @@ struct HGNavCapsule: View {
                 }
                 Spacer()
                 Button { set(false) } label: {
-                    Image(systemName: "xmark").font(.system(size: 13, weight: .bold))
+                    Image(systemName: "xmark").font(.system(size: HGNavMetrics.snap(13), weight: .bold))
                         .foregroundStyle(DDMedia.onMediaSecondary)
-                        .frame(width: 30, height: 30).contentShape(Circle())
+                        .frame(width: HGNavMetrics.snap(30), height: HGNavMetrics.snap(30)).contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("收起")
@@ -510,6 +523,8 @@ struct HGNavCapsule: View {
                        in: DYSpeechBubble(radius: 26, tail: HGNavMetrics.bubbleTail,
                                           tailBottom: HGNavMetrics.bubbleTailBottom, tailOnLeading: onLeft))
         .environment(\.colorScheme, .dark)
+        // 面板里的文字用系统字号，跟着放大一档
+        .dynamicTypeSize(k > 1.3 ? .xxLarge ... .accessibility5 : k > 1 ? .xLarge ... .accessibility5 : .xSmall ... .accessibility5)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("hg.nav.morePanel")
     }
@@ -523,16 +538,16 @@ struct HGNavCapsule: View {
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: item.icon)
-                    .font(.system(size: 20, weight: .medium, design: .rounded))
+                    .font(.system(size: HGNavMetrics.snap(20), weight: .medium, design: .rounded))
                     .foregroundStyle(on ? accent : .white)
-                    .frame(width: 46, height: 46)
+                    .frame(width: HGNavMetrics.snap(46), height: HGNavMetrics.snap(46))
                     .background(Circle().fill(on ? accent.opacity(0.22) : Color.white.opacity(0.1)))
                 Text(item.title)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white.opacity(on ? 1 : 0.85))
                     .lineLimit(1).minimumScaleFactor(0.8)
             }
-            .frame(width: HGNavMetrics.moreTile, height: 74)
+            .frame(width: HGNavMetrics.moreTile, height: HGNavMetrics.snap(74))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

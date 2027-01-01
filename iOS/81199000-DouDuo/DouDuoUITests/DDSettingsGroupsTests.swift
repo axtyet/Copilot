@@ -94,4 +94,116 @@ final class DDSettingsGroupsTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["反馈与通知"].waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.navigationBars["设置"].exists, "完成只退了一层")
     }
+
+    // MARK: 「更多」自定义显示 + 画中画
+
+    private func openMoreSettings(_ app: XCUIApplication) {
+        openMore(app)
+        let settings = app.buttons["douyin.settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 8), "「更多」里没有设置")
+        for _ in 0..<4 where !settings.isHittable { app.swipeUp() }
+        settings.tap()
+        let row = app.buttons["settings.group.more"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8), "设置里没有「更多」菜单"); sleep(1)
+        row.tap()
+        XCTAssertTrue(app.navigationBars["「更多」菜单"].waitForExistence(timeout: 5)); sleep(1)
+    }
+
+    private func flip(_ app: XCUIApplication, _ id: String, to on: Bool) {
+        let sw = app.switches["settings.more." + id].firstMatch
+        for _ in 0..<12 where !(sw.exists && sw.isHittable) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(sw.exists, "没有开关 \(id)")
+        if (sw.value as? String == "1") != on { sw.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); sleep(1) }
+        XCTAssertEqual(sw.value as? String, on ? "1" : "0", "\(id) 没切过去")
+    }
+
+    private func moreMenuCustomize(_ mode: String) {
+        var app = launch(mode)
+        openMore(app)
+        XCTAssertTrue(app.buttons["douyin.quick.pip"].firstMatch.waitForExistence(timeout: 8), "\(mode)「更多」里没有画中画")
+        XCTAssertTrue(app.buttons["douyin.quick.bgplay"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["douyin.extra.letterbox"].firstMatch.exists, "设置项默认不该出现")
+        sleep(1); shot(app, "more-default-\(mode)")
+        app.terminate()
+
+        app = launch(mode)
+        openMoreSettings(app); shot(app, "more-settings-\(mode)")
+        flip(app, "douyin.quick.bgplay", to: false)
+        flip(app, "douyin.extra.letterbox", to: true); shot(app, "more-settings-extra-\(mode)")
+        app.terminate()
+
+        app = launch(mode)   // 重启后还记得
+        openMore(app)
+        let extra = app.buttons["douyin.extra.letterbox"].firstMatch
+        XCTAssertTrue(extra.waitForExistence(timeout: 8), "\(mode) 加进来的设置项没出现")
+        XCTAssertFalse(app.buttons["douyin.quick.bgplay"].firstMatch.exists, "\(mode) 藏掉的听书还在")
+        sleep(1); shot(app, "more-custom-\(mode)")
+        let before = extra.value as? String
+        extra.tap(); sleep(1)
+        XCTAssertNotEqual(extra.value as? String, before, "\(mode) 面板里点设置项没变")
+        extra.tap(); sleep(1)
+        app.terminate()
+
+        app = launch(mode)
+        openMoreSettings(app)
+        let reset = app.buttons["settings.more.reset"].firstMatch
+        for _ in 0..<12 where !(reset.exists && reset.isHittable) { app.swipeUp() }
+        reset.tap(); sleep(1)
+        XCTAssertFalse(reset.isEnabled)
+        app.terminate()
+
+        app = launch(mode)
+        openMore(app)
+        XCTAssertTrue(app.buttons["douyin.quick.bgplay"].firstMatch.waitForExistence(timeout: 8), "\(mode) 恢复默认没生效")
+        XCTAssertFalse(app.buttons["douyin.extra.letterbox"].firstMatch.exists)
+        app.terminate()
+    }
+    func testMoreMenuCustomizeConcept() throws {
+        guard #available(iOS 27.1, *) else { throw XCTSkip("概念界面要 iOS 27.1") }
+        moreMenuCustomize("conceptRail")
+    }
+    func testMoreMenuCustomizeRail() { moreMenuCustomize("rail") }
+
+    /// 要先把 search-playback-fixture.mp4 放进 App 的 Documents
+    func testPictureInPictureSwitch() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["DOUDUO_CHROME_MODE": "rail", "OD_NOTICE_OFF": "1", "DOUDUO_HASHTAG_FIXTURE": "1", "DOUDUO_PLAYBACK_FIXTURE": "1"]
+        app.launchArguments = ["-douyin_muted_v1", "NO", "-douyin_autoplay_v1", "NO", "-douduo_dismissed_update_v1", "9.9.9"]
+        app.launch()
+        let news = app.buttons["whatsnew.close"].firstMatch
+        if news.waitForExistence(timeout: 8) { news.tap(); _ = news.waitForNonExistence(timeout: 5) }
+        for _ in 0..<3 {   // 手势说明盖在上面时，点「更多」只会关掉它
+            let ok = app.buttons["知道了"].firstMatch
+            guard ok.waitForExistence(timeout: 4) else { break }
+            ok.tap(); sleep(1)
+        }
+        let pip = app.staticTexts["douyin.video.pipState"].firstMatch, play = app.staticTexts["douyin.video.playback"].firstMatch
+        XCTAssertTrue(pip.waitForExistence(timeout: 30))
+        func wait(_ e: XCUIElement, _ label: String, _ t: TimeInterval = 10) -> Bool {
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: e)], timeout: t) == .completed
+        }
+        try XCTSkipIf(pip.label == "unsupported", "这台模拟器不支持画中画")
+        XCTAssertTrue(wait(play, "playing", 20), "测试视频没播起来")
+        func set(_ on: Bool) {
+            openMore(app)
+            let item = app.buttons["douyin.quick.pip"].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 5)); XCTAssertEqual(item.value as? String, on ? "关" : "开")
+            item.tap(); sleep(2)
+            XCTAssertEqual(item.value as? String, on ? "开" : "关", "开关没切过去")
+            XCTAssertNotEqual(pip.label, "active", "点开关不该当场开小窗")
+            shot(app, "pip-switch-\(on)")
+            app.buttons["douyin.more.close"].firstMatch.tap()
+            XCTAssertTrue(item.waitForNonExistence(timeout: 5)); sleep(1)
+            XCTAssertEqual(play.label, "playing")
+        }
+        func leaveAndReturn(_ name: String) {
+            XCUIDevice.shared.press(.home); sleep(5)
+            let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a)
+            app.activate(); sleep(3)
+            XCTAssertNotEqual(pip.label, "active", "回到 App 小窗没收回")
+        }
+        set(true); leaveAndReturn("pip-home-on")
+        XCTAssertEqual(play.label, "playing", "回到 App 后视频停了")
+        set(false); leaveAndReturn("pip-home-off")
+    }
 }

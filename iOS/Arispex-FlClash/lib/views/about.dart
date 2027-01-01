@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/host/app_update.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
@@ -21,12 +22,13 @@ class Contributor {
 }
 
 class AboutView extends ConsumerWidget {
+  static const _tileVerticalPadding = 11.0;
+  static const _iosRepository = 'Arispex/FlClash';
+  static const _iosTelegram = 't.me/SwiftFlClashCommunity';
+
   final bool isIOS;
 
   const AboutView({super.key, this.isIOS = false});
-
-  static const _iosRepository = 'Arispex/FlClash';
-  static const _iosTelegram = 't.me/SwiftFlClashCommunity';
 
   static const _contributors = [
     Contributor(avatar: 'assets/images/avatar/june2.jpg', name: 'June2'),
@@ -62,14 +64,15 @@ class AboutView extends ConsumerWidget {
   Widget _buildUpdateSection(
     BuildContext context,
     Widget Function(Glyph) buildLeading,
-    double? badgeRowHeight,
+    double? minVerticalPadding,
   ) {
+    final appLocalizations = context.appLocalizations;
     return generateSection(
-      title: context.appLocalizations.update,
+      title: appLocalizations.update,
       items: [
         ConfigToggleItem(
           leading: buildLeading(AppGlyphs.autoCheckUpdate),
-          minHeight: badgeRowHeight,
+          minVerticalPadding: minVerticalPadding,
           title: (l) => l.autoCheckUpdate,
           selector: appSettingProvider.select((state) => state.autoCheckUpdate),
           onChanged: (ref, value) => ref
@@ -78,7 +81,7 @@ class AboutView extends ConsumerWidget {
         ),
         ConfigOptionsItem<UpdateChannel>(
           leading: buildLeading(AppGlyphs.updateChannel),
-          minHeight: badgeRowHeight,
+          minVerticalPadding: minVerticalPadding,
           title: (l) => l.updateChannel,
           options: UpdateChannel.values,
           textBuilder: (channel) => channel.label,
@@ -138,14 +141,9 @@ class AboutView extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
     final isLoading = ref.watch(
-      appUpdateStateProvider.select((state) => state is UpdateChecking),
+      appUpdateStateProvider.select((state) => state is AppUpdateStateChecking),
     );
     final filledPrefixIcons = ListLeadingStyle.maybeOf(context)?.toneOf != null;
-    final badgeRowHeight = filledPrefixIcons
-        ? null
-        : MeasureScope.of(
-            context,
-          ).listTwoLineRowHeight(ListTextScope.of(context));
 
     Widget buildLeading(Glyph glyph) {
       if (filledPrefixIcons) return GlyphIcon(glyph);
@@ -172,6 +170,9 @@ class AboutView extends ConsumerWidget {
       );
     }
 
+    final selfUpdate = ref
+        .watch(hostFeaturesProvider)
+        .contains(HostFeature.selfUpdate);
     return Scaffold(
       isLoading: isLoading,
       title: appLocalizations.about,
@@ -183,7 +184,7 @@ class AboutView extends ConsumerWidget {
         children: [
           _AboutHero(
             isIOS: isIOS,
-            onCheckUpdate: isIOS ? null : () => _checkUpdate(context, ref),
+            onCheckUpdate: selfUpdate ? () => _checkUpdate(context, ref) : null,
             onEnterDeveloperMode: () {
               ref
                   .read(appSettingProvider.notifier)
@@ -194,9 +195,14 @@ class AboutView extends ConsumerWidget {
               );
             },
           ),
-          const SizedBox(height: 8),
-          if (!isIOS)
-            _buildUpdateSection(context, buildLeading, badgeRowHeight),
+          if (selfUpdate) ...[
+            const SizedBox(height: 8),
+            _buildUpdateSection(
+              context,
+              buildLeading,
+              filledPrefixIcons ? null : _tileVerticalPadding,
+            ),
+          ],
           _buildMoreSection(context, buildLeading),
           generateSection(
             title: appLocalizations.otherContributors,

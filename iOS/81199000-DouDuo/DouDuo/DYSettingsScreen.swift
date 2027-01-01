@@ -45,6 +45,11 @@ struct DYSettingsScreen: View {
                                      subtitle: "位置、大小、颜色、进度圈、时间电池") { EmptyView() }
                     }
                     .accessibilityIdentifier("settings.group.capsule")
+                    NavigationLink { DYMoreMenuScreen() } label: {
+                        DDSettingRow(icon: "ellipsis.circle", tint: DDSettingTint.gray, title: "「更多」菜单",
+                                     subtitle: "选择哪些按钮要显示，也能加入常用设置") { EmptyView() }
+                    }
+                    .accessibilityIdentifier("settings.group.more")
                 } header: { Text("界面") }
 
                 Section {

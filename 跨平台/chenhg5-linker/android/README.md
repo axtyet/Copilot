@@ -46,6 +46,7 @@ are current. Android-only texts are in `res/values*/strings.xml`.
 | `LinkerApi.kt` | Calls the daemon's HTTP API in process (`Manager.call`), see `docs/api.md` |
 | `LinkerHost.kt` | What the daemon asks of the app: start and stop the VPN service |
 | `LinkerVpnService.kt` | The VPN, in its own `:vpn` process: runs the core (`Linkerkit.startTunnel`) from `tunnel.json` and implements `Platform` (tun, `protect`, connection owner, network monitor) |
+| `Hotspot.kt` | The networks of devices the phone shares its connection with, which stay out of the VPN's routes |
 | `MainActivity.kt` | The app shell: bottom bar (Home, Lines, Apps, Requests, Settings), the theme from Linker's accent, VPN consent, notification permission |
 | `AppState.kt` | What the screens show, polled from the daemon while visible; runs changes |
 | `Model.kt` | The API's status, traffic and latency, parsed; the line in use (as `web/src/simple.ts`) |

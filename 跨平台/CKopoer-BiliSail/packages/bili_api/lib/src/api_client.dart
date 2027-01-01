@@ -19,6 +19,7 @@ import 'models/dynamic_composer_models.dart';
 import 'models/pgc_models.dart';
 import 'mappers/video_access_parser.dart';
 import 'mappers/dash_audio_parser.dart';
+import 'mappers/player_progress.dart';
 import 'mappers/web_comment_target.dart';
 import 'transport.dart';
 import 'wbi.dart';
@@ -815,6 +816,8 @@ final class BiliApiClient {
       '/x/web-interface/feedback/dislike/cancel',
       '/x/click-interface/web/heartbeat',
       '/x/v2/dm/post',
+      '/x/v2/dm/thumbup/add',
+      '/x/dm/report/add',
       '/x/v2/reply/action',
       '/x/v2/reply/add',
       '/x/v2/reply/del',
@@ -3224,7 +3227,7 @@ final class BiliApiClient {
       if (trial || descriptions is List && descriptions.contains('试看')) {
         throw await _videoPlaybackFailure(readAccess, trial: true);
       }
-      return _progressivePlayInfo(data, _map(segments.single, 'playurl'));
+      return _progressivePlayInfo(data, _map(segments.single, 'playurl'), cid);
     }
     final dash = _optionalMap(data['dash']);
     if (dash == null || dash['video'] == null) {
@@ -3268,6 +3271,7 @@ final class BiliApiClient {
         ? _int(data['timelength']) ?? 0
         : (dashSeconds * 1000).round();
     return ApiPlayInfo(
+      cloudPosition: preview || trial ? null : playerProgress(data, cid),
       duration: Duration(milliseconds: durationMs),
       dashVideo: List.unmodifiable(videos),
       isDrm: data['is_drm'] == true || _int(data['is_drm']) == 1,
@@ -3290,6 +3294,7 @@ final class BiliApiClient {
   static ApiPlayInfo _progressivePlayInfo(
     Map<String, Object?> data,
     Map<String, Object?> segment,
+    String cid,
   ) {
     Uri? mediaUrl(Object? value) {
       final url = _uri(value);
@@ -3307,6 +3312,7 @@ final class BiliApiClient {
     final backups = segment['backup_url'];
     final format = _string(data['format']) ?? '';
     return ApiPlayInfo(
+      cloudPosition: playerProgress(data, cid),
       duration: Duration(milliseconds: durationMs),
       dashVideo: const [],
       dashAudio: const [],
@@ -4604,6 +4610,9 @@ List<ApiDanmakuItem> decodeDanmakuSegment(Uint8List bytes) {
     if (tag >> 3 == 1 && tag & 7 == 2) {
       final element = _ProtoReader(reader.bytes(4096));
       String id = '';
+      Uint8List? stringId;
+      int? oid;
+      var ordinary = true;
       var progress = 0, mode = 1, fontSize = 25, color = 0xffffff;
       var weight = 0, colorful = 0;
       String content = '';
@@ -4628,9 +4637,15 @@ List<ApiDanmakuItem> decodeDanmakuSegment(Uint8List bytes) {
               weight = value.clamp(0, 10);
             case 24:
               colorful = value;
+            case 25: // type
+            case 27: // dmFrom
+              ordinary = ordinary && value == 1;
+            case 26:
+              oid = value;
           }
         } else if (wire == 2) {
           final value = element.bytes(1024);
+          if (number == 12) stringId = value;
           if (number == 7) {
             try {
               content = utf8.decode(value);
@@ -4646,9 +4661,28 @@ List<ApiDanmakuItem> decodeDanmakuSegment(Uint8List bytes) {
         }
       }
       if (content.isNotEmpty && (mode == 1 || mode == 4 || mode == 5)) {
+        // Keep the numeric decode on the hot path. Only allocate another
+        // string if the segment supplies no numeric ID.
+        if (stringId != null) {
+          if (id.isEmpty &&
+              stringId.length <= 20 &&
+              stringId.every((byte) => byte >= 48 && byte <= 57)) {
+            id = String.fromCharCodes(stringId);
+          } else if (id.length != stringId.length) {
+            ordinary = false;
+          } else {
+            for (var i = 0; i < id.length; i++) {
+              if (id.codeUnitAt(i) != stringId[i]) {
+                ordinary = false;
+                break;
+              }
+            }
+          }
+        }
         items.add(
           ApiDanmakuItem(
             id: id,
+            interactionCid: ordinary ? oid : null,
             progress: Duration(milliseconds: progress),
             mode: mode,
             fontSize: fontSize,

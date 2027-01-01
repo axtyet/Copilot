@@ -1,6 +1,7 @@
+diff --git a/crates/mitm/src/quickjs/fetch.rs b/crates/mitm/src/quickjs/fetch.rs
 --- a/crates/mitm/src/quickjs/fetch.rs
 +++ b/crates/mitm/src/quickjs/fetch.rs
-@@ -21,6 +21,19 @@
+@@ -23,6 +23,19 @@ use crate::target::path_and_query;
  
  const MAX_REDIRECTS: usize = 20;
  
@@ -20,9 +21,9 @@
  pub(crate) struct Fetch {
      pub method: String,
      pub url: String,
-@@ -187,13 +200,14 @@
-         }
-         let mut request = Request::builder().method(method.clone()).uri(path);
+@@ -185,13 +198,14 @@ impl Client {
+             .method(method.clone())
+             .uri(path_and_query(url));
          let mut has_host = false;
 -        let mut has_encoding = false;
          for (name, values) in headers {
@@ -37,7 +38,7 @@
              for value in values {
                  if let Ok(value) = HeaderValue::from_str(value) {
                      request = request.header(header.clone(), value);
-@@ -207,9 +221,7 @@
+@@ -205,9 +219,7 @@ impl Client {
              };
              request = request.header(HOST, authority);
          }
@@ -45,10 +46,10 @@
 -            request = request.header(ACCEPT_ENCODING, "gzip");
 -        }
 +        request = request.header(ACCEPT_ENCODING, "gzip");
-         let data = Bytes::copy_from_slice(body.unwrap_or_default());
+         let data = body.cloned().unwrap_or_default();
          let request = request
              .body(Full::new(data))
-@@ -221,8 +233,11 @@
+@@ -219,8 +231,11 @@ impl Client {
          let (parts, incoming) = response.into_parts();
          let mut headers = parts.headers;
          let mut encodings = headers.get_all(CONTENT_ENCODING).iter();

@@ -1,4 +1,6 @@
 import 'package:fl_clash/common/app_localizations.dart';
+import 'package:fl_clash/common/system.dart';
+import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/views/about.dart';
 import 'package:flutter/widgets.dart';
@@ -25,6 +27,11 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       ProviderScope(
+        overrides: [
+          hostFeaturesProvider.overrideWithValue(
+            HostFeature.of(isIOS ? HostKind.tunnelExtension : HostKind.desktop),
+          ),
+        ],
         child: TestApp(child: AboutView(isIOS: isIOS)),
       ),
     );

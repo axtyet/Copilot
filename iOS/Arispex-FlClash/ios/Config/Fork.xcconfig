@@ -1,0 +1,4 @@
+// What this fork's builds are called. The identifiers are those a saved VPN configuration names.
+APP_NAME = SwiftFlClash
+TUNNEL_BUNDLE_ID = $(APP_BUNDLE_ID).tunnel
+WIDGET_BUNDLE_ID = $(APP_BUNDLE_ID).widget

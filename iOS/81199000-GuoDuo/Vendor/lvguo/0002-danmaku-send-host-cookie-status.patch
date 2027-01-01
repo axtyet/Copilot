@@ -1,0 +1,70 @@
+diff --git a/core/src/runtime.rs b/core/src/runtime.rs
+index d7bb464..8189176 100644
+--- a/core/src/runtime.rs
++++ b/core/src/runtime.rs
+@@ -2484,9 +2484,14 @@ impl AppCore {
+             .unwrap_or(0);
+         let color = pstr(params, "color");
+         let mode = pstr(params, "mode");
+-        let item = self
++        // GuoDuo：宿主自己管登录时，登录态由参数带进来；不带就用核心自己的账号
++        let cookie = {
++            let c = pstr(params, "cookie");
++            if c.is_empty() { cookie_of(&acct.user) } else { c }
++        };
++        let (item, status) = self
+             .content
+-            .danmaku_send(&cookie_of(&acct.user), &id, &vid, &text, offset_ms, &color, &mode)
++            .danmaku_send(&cookie, &id, &vid, &text, offset_ms, &color, &mode)
+             .await?;
+         if !item.id.is_empty() {
+             self.my_danmaku_ids
+@@ -2496,7 +2501,7 @@ impl AppCore {
+                 .or_default()
+                 .insert(item.id.clone());
+         }
+-        Ok(json!({ "ok": true, "item": item }))
++        Ok(json!({ "ok": true, "item": item, "status": status }))
+     }
+ 
+     async fn act_danmaku_like(
+diff --git a/core/src/upstream/content.rs b/core/src/upstream/content.rs
+index 5142af5..f648e23 100644
+--- a/core/src/upstream/content.rs
++++ b/core/src/upstream/content.rs
+@@ -3588,7 +3588,7 @@ impl Content {
+         offset_ms: i64,
+         color: &str,
+         mode: &str,
+-    ) -> Result<DanmakuItem, String> {
++    ) -> Result<(DanmakuItem, i64), String> {
+         let series_id = series_id.trim();
+         let ep_vid = ep_vid.trim();
+         let clean_text = clean_danmaku_text(text);
+@@ -3658,6 +3658,8 @@ impl Content {
+         } else {
+             d
+         };
++        // GuoDuo：把红果回的可见状态带回去（1 所有人可见 / 2 仅自己可见；没回就是 -1），宿主照实提示
++        let status = if c["common"]["status"].is_null() { -1 } else { jnum(&c["common"]["status"]) as i64 };
+         let id = first_val_str(&[
+             &c["comment_id"],
+             &d["comment_id"],
+@@ -3670,7 +3672,7 @@ impl Content {
+             if ts > 0 { ts } else { now_ms() / 1000 }
+         };
+         self.invalidate_danmaku_cache(Some(ep_vid));
+-        Ok(DanmakuItem {
++        Ok((DanmakuItem {
+             id,
+             text: clean_text,
+             offset_ms: pos_ms,
+@@ -3681,7 +3683,7 @@ impl Content {
+             color: norm_color,
+             mode: norm_mode,
+             created_at,
+-        })
++        }, status))
+     }
+ 
+     fn cached_episode_duration_ms(&self, series_id: &str, ep_vid: &str) -> Option<i64> {

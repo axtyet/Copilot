@@ -27,7 +27,8 @@ LDFLAGS := -framework UIKit \
 
 .PHONY: all clean run
 
-all: $(BIN) $(ICON) Keyboard.entitlements
+all: $(BIN) $(ICON) Keyboard.entitlements ../tools/gen_control_l10n.py
+	python3 ../tools/gen_control_l10n.py keyboard "$(RES)"
 	codesign -f -s - --timestamp=none --entitlements Keyboard.entitlements "$(APP)"
 	@echo "[OK] Built $(APP)"
 

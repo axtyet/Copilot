@@ -1,5 +1,15 @@
 # API、鉴权与数据边界
 
+[弹幕互动](playback-and-danmaku.md#弹幕互动)使用 `api.bilibili.com` 的 Web Cookie 通道，响应为 JSON，无分页，无 WBI 或 App 签名。分段中按十进制字符串保留 DMID，核对字段 1、12 以及类型、来源 OID 和来源标识。仅登录后选中一条可操作的弹幕才查询点赞状态。
+
+| 方法和路径 | 请求与响应 |
+| --- | --- |
+| `GET /x/v2/dm/thumbup/stats` | 查询参数 `oid=cid`、`ids=dmid`。按 DMID 取值并核对 `id_str`，读取 `likes`、`user_like`。沿用 Web 读取的总时限和重试预算 |
+| `POST /x/v2/dm/thumbup/add` | `oid=cid`、`dmid`、`op=1/2`（点赞／取消）、`platform=web_player`。成功后更新本地状态，重复或结果不明时只回读状态 |
+| `POST /x/dm/report/add` | `cid`、`dmid`、`reason`、`originCid=cid`、`block=false`。原因 11 必填 `content`，确认后提交，36204 提示已举报，结果不明时告知用户 |
+
+两项 POST 均由 `submitForm` 以 form-urlencoded 编码附加 CSRF，按 JSON 业务码判断结果。同一账号会话和目标只允许一个写请求在途，不自动重发或切换协议。复制只使用本地剪贴板。
+
 2026-12-26 [统一登录](unified-login-design.md)支持 Android 手机和 Android 平板（HD）。`ApiAppProfile` 统一选择签名、UA、请求头、版本和统计参数。手机沿用 9.21.0／9210300、`android`、请求头 `android64`、appId 1 和专用扫码签名。HD 使用 2.0.1／2001100、`android_hd`、请求头 `android_hd` 和 appId 5。Passport、[App 推荐](app-recommendation-design.md)、视频互动、移动历史与心跳、消息 gRPC 跟随凭据。投屏 `/x/tv/playurl` 保留专用签名和 UA，携带账号凭据时按来源设置 `mobi_app`。现有端点、鉴权通道、分页和重试约束不变。
 
 2026-12-24 [动态抽奖](validation/dynamic-interactions.md#动态抽奖)在隔离网页中打开官方抽奖结果，沿用 Web Cookie 会话与既有动态转发接口。
@@ -184,7 +194,7 @@ ApiPage<T> { items, nextCursor, hasMore }
 | UP 空间直播入口 M3 | `/room/v1/Room/getRoomInfoOld` | U `LiveRoomAPI` / `UserInfoPage` | Web GET、Cookie 可选、无签名；以 `mid` 独立查询 `roomStatus`／`roomid`／`liveStatus`，见 [入口验证](validation/profile-live-entry.md) |
 | 收藏/稍后再看 M3 | `/x/v3/fav/folder/*`、`/x/v3/fav/resource/list`、`/x/v2/history/toview` | PiliPlus FavHttp、K FavoriteService | Web Cookie，账号隔离、分页、删除操作反馈，见[收藏夹登记](validation/favorites-tabs.md) |
 | 稍后再看批量清理 | `api.bilibili.com/x/v2/history/toview/clear` | PiliPlus `lib/http/user.dart` 的 `toViewClear`，见[稍后再看队列](validation/watch-later-queue.md) | Web POST 表单，Cookie 和 CSRF，无 WBI、无分页。清空全部省略 `clean_type`，仅清理已看完传 `clean_type=2`。确认后单次提交，JSON 的 `code=0` 表示成功，结果不明不自动重试。 |
-| 历史/进度 M2/M3 | `/x/v2/history/report`、`/x/click-interface/web/heartbeat` | K `Services/Services.User/Core/ViewHistoryClient.cs`、PlayerClient；[客户端观看历史](#客户端观看历史与播放心跳) | 本地优先续播，按设置选择云端写入接口 |
+| 历史/进度 M2/M3 | `/x/v2/history/report`、`/x/click-interface/web/heartbeat` | K `Services/Services.User/Core/ViewHistoryClient.cs`、PlayerClient；[客户端观看历史](#客户端观看历史与播放心跳) | 登录后云端优先续播，按设置选择上报接口 |
 | 评论 M3 | CommentClient 中的读取及写入方法 | K `Services/Services.Comment/Core/CommentClient.cs` | CommentRepository；root/rpid、游标，先读后写 |
 | 评论发送扩展 | Web `mention/search`、`upload_bfs`、`reply/add` | PiliPlus 指定提交的发布页与 HTTP 字段 | 共享 CommentsController；@映射、图片 multipart 单次上传、显式同步动态，见 [协议与验证](validation/comment-composer-2026-10-31.md) |
 | 动态/用户 M3 | MomentClient、MyClient、RelationshipService | K Services.Moment、Services.User | 各模块单独登记可用协议，MVP 不承诺完整 gRPC 迁移 |
@@ -253,7 +263,7 @@ Web／桌面端推荐使用 `api.bilibili.com` POST `/x/web-interface/feedback/d
 
 ## 5. 会话与凭据
 
-普通视频云端进度使用 Web GET `/x/player/wbi/v2`；2026-11-09 修复影视续播，PGC 改读 GET `/pgc/view/web/season` 的 `user_status.progress`（`last_ep_id` 十进制 ID，`last_time` 秒），仅恢复匹配剧集的位置。两类点播均优先使用本地续播位置，仅在本地缺失时读取云端。进度通过[客户端或网页接口](#客户端观看历史与播放心跳)单次写入。字段单位、容量、取消和验证边界见[云端播放进度](validation/cloud-playback-progress.md)和[番剧续播修复](validation/pgc-resume-2026-11-09.md)。
+登录点播优先读取普通视频 WBI GET `/x/player/wbi/playurl` 的 `last_play_time`（毫秒），仅接受匹配当前分 P 的 `last_play_cid`。自动续播时并行请求字幕和章节的 `/x/player/wbi/v2`，在取流缺少进度时复用其响应。若响应含 `login_mid`，只采用当前账号的位置。两个进度字段均为零时还需确认登录账号匹配，避免误用游客响应。影视及课程分别从 `/pgc/player/web/playurl` 和 `/pugv/player/web/playurl` 读取当前集的 `watch_progress`（毫秒），缺失时异步读取对应 `/pgc/view/web/season` 或 `/pugv/view/web/season` 的 `user_status.progress`（`last_ep_id` 匹配，`last_time` 秒）。沿用各 Web GET 的 Cookie、签名、解码与重试约定。进度通过[客户端或网页接口](#客户端观看历史与播放心跳)单次写入。详见[云端播放进度](validation/cloud-playback-progress.md)。
 
 观看历史页面另由 `WatchHistoryClient` / `ApiLibraryRepository` 读取 Web Cookie GET `/x/web-interface/history/cursor`，使用服务端三字段游标分页，直接使用历史响应中的 `progress`、`duration` 和 `view_at` 显示观看进度与日期，不逐条请求视频详情。卡片菜单用 POST `/x/v2/history/delete` 按原始 `history.business + "_" + kid` 删除记录；顶部清空按钮经确认后用 POST `/x/v2/history/clear` 清空当前账号全部云端历史。两项写入均为 Web Cookie/CSRF 表单、JSON 响应，无 WBI/分页，单次提交不自动重试。该列表和写操作不改本地续播记录；端点、容量、来源和验证边界见 [云端观看历史](validation/cloud-watch-history.md)。
 

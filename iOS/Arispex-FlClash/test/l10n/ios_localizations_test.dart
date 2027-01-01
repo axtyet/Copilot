@@ -2,29 +2,42 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:fl_clash/common/ios_localizations.dart';
-import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/l10n/l10n.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Names the app in text iOS never shows, or names FlClash on another device.
 const _keptKeys = {
+  'cliPackaged',
   'coreBlockedByPolicyTip',
   'coreBlockedBySmartAppControlTip',
   'helperCorruptTip',
-  'helperInsecureDirTip',
+  'hostStopped',
+  'mcpKeepsOn',
+  'mcpNote',
   'mitmInstallSystemCaTip',
   'mitmOldSystemCertificateLeftTip',
   'mitmRemoveSystemCertificateTip',
+  'portableCopying',
+  'portableInUse',
+  'portableNotCopied',
+  'portableNotWritable',
+  'portableTunUnavailable',
   'sendFromPhonePageTitle',
-  'sendFromPhonePermissionDenied',
   'shareQrcodeTip',
+  'systemProxyOffDesc',
+  'systemProxyOnDesc',
+  'tunHelperMissingDesc',
+  'tunOffDesc',
+  'tunOnDesc',
   'updateInstallPermissionDesc',
   'updateRestartTip',
 };
 
 final _renamed = <String, String Function(AppLocalizations)>{
+  'captureTurnOnTip': (l) => l.captureTurnOnTip,
   'disclaimerDesc': (l) => l.disclaimerDesc,
   'initFailedTip': (l) => l.initFailedTip,
+  'mcpNoteTunnel': (l) => l.mcpNoteTunnel,
   'mitmClientSourceRisk': (l) => l.mitmClientSourceRisk('192.0.2.1'),
   'mitmDecryptHostTip': (l) => l.mitmDecryptHostTip('example.com'),
   'mitmEnableTip': (l) => l.mitmEnableTip,
@@ -33,7 +46,7 @@ final _renamed = <String, String Function(AppLocalizations)>{
   'mitmSkipDeviceRule': (l) => l.mitmSkipDeviceRule,
   'mitmSkipManagedCa': (l) => l.mitmSkipManagedCa,
   'mitmSkipReflect': (l) => l.mitmSkipReflect,
-  'regenerateCertificateTip': (l) => l.regenerateCertificateTip,
+  'settingsNotCleared': (l) => l.settingsNotCleared('no'),
   'tailnetStartHint': (l) => l.tailnetStartHint,
   'tailnetSuspendedDesc': (l) => l.tailnetSuspendedDesc,
 };
@@ -80,7 +93,7 @@ void main() {
     );
 
     final catalog = jsonDecode(
-      File('ios/Host/InfoPlist.xcstrings').readAsStringSync(),
+      File('ios/Fork/InfoPlist.xcstrings').readAsStringSync(),
     );
     final asked = {
       for (final MapEntry(:key, :value) in (catalog['strings'] as Map).entries)
@@ -94,9 +107,8 @@ void main() {
     });
 
     for (final path in const [
-      'ios/Controls/Localizable.xcstrings',
-      'ios/Host/Localizable.xcstrings',
-      'ios/Switch/VPNSwitch.xcstrings',
+      'ios/Fork/Localizable.xcstrings',
+      'ios/Fork/VPNSwitch.xcstrings',
     ]) {
       final strings = jsonDecode(File(path).readAsStringSync())['strings'];
       for (final MapEntry(:key, :value) in (strings as Map).entries) {
@@ -112,7 +124,7 @@ void main() {
       for (final match
           in RegExp('^"(.*?)" = ".+";\$', multiLine: true).allMatches(
             File(
-              'ios/Host/$language.lproj/AppShortcuts.strings',
+              'ios/Fork/$language.lproj/AppShortcuts.strings',
             ).readAsStringSync(),
           ))
         match.group(1)!,
@@ -144,30 +156,4 @@ void main() {
       }
     });
   }
-
-  test('every language names and explains always on', () {
-    final texts = {
-      for (final locale in AppLocalizations.supportedLocales)
-        iosAlwaysOn(localizationsOf(locale, isIOS: true)),
-    };
-
-    expect(texts, hasLength(AppLocalizations.supportedLocales.length));
-  });
-
-  test(
-    'every language says how to install, trust and remove the certificate',
-    () {
-      final tips = {
-        for (final locale in AppLocalizations.supportedLocales)
-          for (final trust in [
-            MitmTrust.notInstalled,
-            MitmTrust.untrusted,
-            MitmTrust.ready,
-          ])
-            iosCertificateTip(localizationsOf(locale, isIOS: true), trust),
-      };
-
-      expect(tips, hasLength(AppLocalizations.supportedLocales.length * 3));
-    },
-  );
 }

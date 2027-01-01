@@ -47,4 +47,7 @@ check("rescueFrozen(c, item: item, ms: ms)" in watch, "画面层停在旧帧时�
 check("timeControlStatus == .playing" in rescue and "minBuffered" in rescue and "unfreezeStep < 2" in rescue,
       "只在真在播、数据够时救，且最多两步")
 check("again && !ffRebuilt" in player and "ffRebuilt = true; rebuild(exact: true)" in player, "画面卡住一条只重建一次")
+mid = watch[watch.index("func checkPlaying"):watch.index("private func hasFrame")]
+check("hasFrame(item)" in mid and "timeControlStatus == .playing" in mid and "midStep < 2" in mid, "播放途中画面卡住也会救，最多两步")
+check("ffWatch.checkPlaying(p" in player and "unfreeze(p, again: again, ms: -1)" in player, "进度回调里接上途中卡画面检查")
 sys.exit(1 if fails else 0)

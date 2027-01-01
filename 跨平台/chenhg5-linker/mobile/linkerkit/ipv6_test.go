@@ -18,6 +18,7 @@ import (
 	"github.com/chenhg5/linker/internal/core"
 	"github.com/chenhg5/linker/internal/core/singbox"
 	"github.com/chenhg5/linker/internal/profile"
+	tun "github.com/sagernet/sing-tun"
 )
 
 // The watch reloads once the default interface loses or gains global IPv6
@@ -159,7 +160,7 @@ func TestTunnelFollowsIPv6(t *testing.T) {
 
 	c := singbox.New()
 	tun := &Tunnel{dir: dir}
-	tun.v6 = newV6Watch(dir, tun.reloadV6)
+	tun.v6 = newV6Watch(dir, func() { _ = tun.Restart() })
 	if _, err := tun.start(c); err != nil {
 		t.Fatal(err)
 	}
@@ -181,6 +182,171 @@ func TestTunnelFollowsIPv6(t *testing.T) {
 	_ = connectVia(t, port, "[2001:db8::2]:443")
 	if got := refusedV6(t, c, 0); slices.Contains(got, "2001:db8::2") {
 		t.Fatalf("still refusing: %v", got)
+	}
+}
+
+// #624: on Android the tunnel itself takes IPv6 off the VPN when the phone
+// moves from mobile data with IPv6 to Wi-Fi without, and puts it back on
+// the way out. The app takes no part: it may be suspended. A line picked
+// meanwhile stays picked.
+func TestAndroidTunnelFollowsIPv6(t *testing.T) {
+	dir, err := os.MkdirTemp("", "lk") // unix sockets want a short path
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	oldSettle, oldLoad := v6Settle, loadConfig
+	t.Cleanup(func() { v6Settle, loadConfig = oldSettle, oldLoad })
+	v6Settle = 50 * time.Millisecond
+	port := freePort(t)
+	cfg := fmt.Sprintf(`{"log":{"level":"error"},"inbounds":[{"type":"mixed","tag":"tun-in","listen":"127.0.0.1","listen_port":%d}],"outbounds":[{"type":"selector","tag":"Proxy","outbounds":["A","B"],"default":"A"},{"type":"direct","tag":"A"},{"type":"direct","tag":"B"}],"route":{"final":"Proxy"}}`, port)
+	loadConfig = func(string) ([]byte, error) { return []byte(cfg), nil }
+
+	const (
+		mobile   = `["2409:8900:1:2::5/64"]`
+		wifi4    = `["fe80::1/64","192.168.1.23/24","fd00::23/64"]`
+		wifiBoth = `["192.168.1.23/24","2001:db8::23/64"]`
+	)
+	pl := newPlatform(checkOnly{})
+	c := singbox.New()
+	tun := &Tunnel{dir: dir}
+	tun.watchAndroidV6(pl, mobile)
+	// The core here listens on a port rather than a VPN: count the starts
+	// without IPv6.
+	var without atomic.Int32
+	tun.v6.without = func(cfg []byte) []byte {
+		without.Add(1)
+		return withoutTUNIPv6(cfg)
+	}
+	var reloads atomic.Int32
+	reload := tun.v6.reload
+	tun.v6.reload = func() { reload(); reloads.Add(1) }
+	if _, err := tun.start(c); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tun.Close() })
+	if without.Load() != 0 {
+		t.Fatal("started without IPv6 on a network with it")
+	}
+	if err := (tunnelCore{c, tun}).Select("Proxy", "B"); err != nil {
+		t.Fatal(err)
+	}
+	report := pl.CreateDefaultInterfaceMonitor(nil).(InterfaceListener).UpdateAddresses
+	settled := func(what string, wantReloads, wantWithout int32) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); reloads.Load() < wantReloads && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(4 * v6Settle)
+		if r, w := reloads.Load(), without.Load(); r != wantReloads || w != wantWithout {
+			t.Fatalf("%s: %d reloads and %d starts without IPv6, want %d and %d", what, r, w, wantReloads, wantWithout)
+		}
+		if !tun.Running() {
+			t.Fatalf("%s: the core stopped", what)
+		}
+	}
+
+	report(mobile)
+	settled("mobile data", 0, 0)
+	report(`[]`) // the Wi-Fi is still coming up
+	report(wifi4)
+	settled("Wi-Fi without IPv6", 1, 1)
+	groups, err := c.Groups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(groups, func(g core.GroupState) bool { return g.Name == "Proxy" }); i < 0 || groups[i].Now != "B" {
+		t.Fatalf("the line picked before the move is gone: %+v", groups)
+	}
+	report(wifi4)
+	settled("the same Wi-Fi", 1, 1)
+	report(mobile)
+	settled("mobile data again", 2, 1)
+	// Wi-Fi with IPv6, whose IPv6 address comes a moment after IPv4.
+	report(wifi4)
+	report(wifiBoth)
+	settled("Wi-Fi with IPv6", 2, 1)
+}
+
+// The network the VPN starts on decides its first start; when it is not
+// known, the last choice holds.
+func TestTunnelStartsOnItsNetwork(t *testing.T) {
+	dir := t.TempDir()
+	for _, c := range []struct {
+		addrs   string
+		without bool
+	}{{"", false}, {`["192.168.1.5/24"]`, true}, {"", true}, {`["2001:db8::5/64"]`, false}, {"[]", false}} {
+		tun := &Tunnel{dir: dir}
+		tun.watchAndroidV6(newPlatform(checkOnly{}), c.addrs)
+		if got := tun.v6.refuse(); got != c.without {
+			t.Fatalf("on %q: without IPv6 %v, want %v", c.addrs, got, c.without)
+		}
+	}
+}
+
+// What the VPN is built from (TunOptions) has no trace of IPv6 when the
+// tunnel leaves it out: Android would take an excluded IPv6 route as a VPN
+// that carries IPv6.
+func TestAndroidVPNWithoutIPv6(t *testing.T) {
+	p, err := profile.Parse([]byte("tun_preserve_tailscale: true\nrules: [\"MATCH,DIRECT\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := compile.SingBox(r, compile.Options{Platform: compile.PlatformAndroid, SelfUID: 10123})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := func(cfg []byte) TunOptions {
+		t.Helper()
+		if err := newVPNCore(t.TempDir(), nil).Check(cfg); err != nil {
+			t.Fatal(err)
+		}
+		var c struct {
+			Inbounds []struct {
+				Type    string         `json:"type"`
+				Address []netip.Prefix `json:"address"`
+				Exclude []netip.Prefix `json:"route_exclude_address"`
+			} `json:"inbounds"`
+		}
+		if err := json.Unmarshal(cfg, &c); err != nil {
+			t.Fatal(err)
+		}
+		o := tun.Options{AutoRoute: true}
+		for _, in := range c.Inbounds {
+			if in.Type != "tun" {
+				continue
+			}
+			for _, a := range in.Address {
+				if a.Addr().Is4() {
+					o.Inet4Address = append(o.Inet4Address, a)
+				} else {
+					o.Inet6Address = append(o.Inet6Address, a)
+				}
+			}
+			for _, a := range in.Exclude {
+				if a.Addr().Is4() {
+					o.Inet4RouteExcludeAddress = append(o.Inet4RouteExcludeAddress, a)
+				} else {
+					o.Inet6RouteExcludeAddress = append(o.Inet6RouteExcludeAddress, a)
+				}
+			}
+		}
+		to, err := tunOptionsFor(&o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return to
+	}
+	if o := options(res.JSON()); len(o.Inet6Address) != 1 || len(o.Inet6Excludes) != 1 {
+		t.Fatalf("with IPv6: %+v", o)
+	}
+	o := options(withoutTUNIPv6(res.JSON()))
+	if len(o.Inet4Address) != 1 || len(o.Inet4Excludes) != 1 || len(o.Inet6Address)+len(o.Inet6Routes)+len(o.Inet6Excludes) != 0 {
+		t.Fatalf("without IPv6: %+v", o)
 	}
 }
 

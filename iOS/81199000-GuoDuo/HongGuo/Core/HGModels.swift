@@ -29,10 +29,12 @@ struct HGSeries: Codable, Identifiable, Hashable {
 }
 
 enum HGSourceKind: String, CaseIterable, Identifiable {
-    case hongguo, xifan, hema
-    init(id: String) { self = id.hasPrefix("xifan:") ? .xifan : id.hasPrefix("hema:") ? .hema : .hongguo }
+    case hongguo, xifan, hema, external
+    /// 搜索里能选的来源；external = 「我的片源」里的 NAS / 影视接口
+    static let allCases: [HGSourceKind] = [.hongguo, .xifan, .hema]
+    init(id: String) { self = id.hasPrefix("nas:") || id.hasPrefix("vod:") ? .external : id.hasPrefix("xifan:") ? .xifan : id.hasPrefix("hema:") ? .hema : .hongguo }
     var id: String { rawValue }
-    var title: String { switch self { case .hongguo: "红果"; case .xifan: "西饭"; case .hema: "河马" } }
+    var title: String { switch self { case .hongguo: "红果"; case .xifan: "西饭"; case .hema: "河马"; case .external: "我的片源" } }
 }
 
 struct HGGenre: Codable, Hashable, Identifiable {
@@ -100,6 +102,9 @@ struct HGDanmakuItem: Codable {
     let text: String
     let color: String?
     let mode: String?
+    let id: String?
+    let uid: String?
+    let likes: Int?
 }
 
 struct HGReview: Codable, Hashable, Identifiable {
@@ -107,9 +112,33 @@ struct HGReview: Codable, Hashable, Identifiable {
     let avatar: String?
     let content: String
     let created_at: Double?
-    let likes: Int?
-    var id: String { "\(author)|\(created_at ?? 0)|\(content.prefix(24))" }
+    var likes: Int?
+    /// 下面几项只有绿果核心给，有编号才能点赞、回复
+    var cid: String? = nil
+    var uid: String? = nil
+    var liked: Bool? = nil
+    var replies: Int? = nil
+    var images: [HGReviewImage]? = nil
+    var replyTo: String? = nil
+    var id: String { cid ?? "\(author)|\(created_at ?? 0)|\(content.prefix(24))" }
 }
+
+struct HGReviewImage: Codable, Hashable { let url: String; let width: Double; let height: Double }
+
+extension HGReview {
+    init(core x: [String: Any]) {
+        func s(_ k: String) -> String? { (x[k] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+        func n(_ v: Any?) -> Double { (v as? NSNumber)?.doubleValue ?? 0 }
+        let pics = (x["images"] as? [[String: Any]] ?? []).compactMap { i in
+            (i["url"] as? String).flatMap { $0.isEmpty ? nil : HGReviewImage(url: $0, width: n(i["width"]), height: n(i["height"])) }
+        }
+        self.init(author: s("user") ?? "", avatar: s("avatar"), content: s("text") ?? "", created_at: n(x["created"]) * 1000,
+                  likes: Int(n(x["likes"])), cid: s("id"), uid: s("userId"), liked: x["liked"] as? Bool ?? false,
+                  replies: Int(n(x["replyCount"])), images: pics, replyTo: s("replyTo"))
+    }
+}
+
+struct HGCommentPage { var items: [HGReview]; var total: Int?; var cursor: String; var hasMore: Bool }
 
 struct HGComments: Codable {
     let total: Int?
@@ -195,6 +224,8 @@ struct HGSeriesInfo: Codable, Hashable {
     let season: Int?
     let status: String?
     let album: String?
+    /// 真正的剧情简介（片单里的 description 有时是热评）
+    var intro: String?
 }
 /// 系列剧的一季
 struct HGSeason: Codable, Hashable, Identifiable {
@@ -316,11 +347,21 @@ enum HGAPI {
         #else
         let skipLV = false
         #endif
+        var verifying = false
         if !skipLV {
             do { return try await LVCore.shared.source(vid) }
-            catch { HGTrace.log("lvcore source \(vid) 失败，退回 JS：\(error.localizedDescription)") }
+            catch {
+                HGTrace.log("lvcore source \(vid) 失败，退回 JS：\(error.localizedDescription)")
+                // 取源接口的「内容审核中」错误码（红果 App 自己的定义）
+                verifying = error.localizedDescription.range(of: #"业务错误码 (101137|101002)\b"#, options: .regularExpression) != nil
+            }
         }
-        return try await jsSource(vid)
+        do { return try await jsSource(vid) }
+        catch {
+            // 备用线路也没有：原始错误码用户看不懂，换成能看懂的话
+            if verifying, !(error is CancellationError) { throw HGError.message("这一集还在审核中，暂时放不了，过一会儿再点重试") }
+            throw error
+        }
     }
 
     /// 只走 JS 核心取源（直连片源）：绿果核心本地流放不出来时换线路用
@@ -332,7 +373,12 @@ enum HGAPI {
     static func danmaku(series: String, vid: String, startMs: Int, durationMs: Int) async throws -> (items: [DYDanmaku], next: Int?) {
         struct R: Codable { let items: [HGDanmakuItem]; let next: Int? }
         let r = try core.decode(R.self, try await core.call("danmaku", [series, vid, startMs, durationMs]))
-        let items = r.items.enumerated().map { i, d in DYDanmaku(id: "\(vid)-\(i)-\(Int(d.time * 1000))", text: d.text, offset: d.time) }
+        let hidden = HGDanmakuHidden.all
+        let items = r.items.enumerated().compactMap { i, d -> DYDanmaku? in
+            let cid = d.id.flatMap { $0.isEmpty ? nil : $0 }
+            if let cid, hidden.contains(cid) { return nil }
+            return DYDanmaku(id: "\(vid)-\(i)-\(Int(d.time * 1000))", text: d.text, offset: d.time, cid: cid, uid: d.uid, likes: d.likes ?? 0)
+        }
         return (items, r.next)
     }
 
@@ -346,8 +392,82 @@ enum HGAPI {
     static func postComment(series: String, vid: String, text: String) async throws -> PostResult {
         try core.decode(PostResult.self, try await core.call("postComment", [series, vid, text]))
     }
-    static func postDanmaku(series: String, vid: String, text: String, offsetMs: Int) async throws {
-        _ = try await core.call("postDanmaku", [series, vid, text, offsetMs])
+    /// 发弹幕交给绿果核心，跟它发出去的请求保持一致；登录态从钥匙串取，只交给核心
+    @discardableResult
+    static func postDanmaku(series: String, vid: String, text: String, offsetMs: Int, addOneParent: String? = nil) async throws -> PostResult {
+        let login = try danmakuLogin()
+        let r = try await LVCore.shared.sendDanmaku(series: series, vid: vid, text: text, offsetMs: offsetMs, cookie: login.cookie, device: login.device, addOneParent: addOneParent)
+        return PostResult(commentId: r.id, verified: nil, status: r.status)
+    }
+
+    /// 对一条弹幕做操作：like / dislike / addOne / report / reply
+    static func danmakuAct(_ kind: String, on: Bool = true, danmaku d: DYDanmaku, series: String, vid: String, extra: [String: Any] = [:]) async throws {
+        guard let cid = d.cid else { throw HGError.message("这条弹幕不能操作") }
+        let login = try danmakuLogin()
+        var params: [String: Any] = ["kind": kind, "on": on, "commentId": cid, "id": series, "vid": vid, "text": d.text]
+        params.merge(extra) { $1 }
+        try await LVCore.shared.danmakuAct(params, cookie: login.cookie, device: login.device)
+    }
+
+    static var hasLogin: Bool { (try? danmakuLogin()) != nil }
+
+    /// 评论都走绿果核心；登录了就带上账号和登录时那台设备
+    private static func commentCall(_ action: String, _ base: [String: Any], needsLogin: Bool = true) async throws -> [String: Any] {
+        var p = base
+        do {
+            let login = try danmakuLogin()
+            p["cookie"] = login.cookie
+            if let d = login.device { p["deviceId"] = d.id; p["installId"] = d.iid; p["cdid"] = d.cdid }
+        } catch { if needsLogin { throw error } }
+        do {
+            let r = try await LVCore.shared.call(action, p) as? [String: Any] ?? [:]
+            if needsLogin { HGTrace.log("lvcore \(action) 成功") }
+            return r
+        } catch {
+            HGTrace.log("lvcore \(action) 失败：\(error.localizedDescription)")
+            throw error
+        }
+    }
+
+    private static func commentPage(_ r: [String: Any]) -> HGCommentPage {
+        let cursor = r["cursor"] as? String ?? ""
+        return HGCommentPage(items: (r["items"] as? [[String: Any]] ?? []).map(HGReview.init(core:)),
+                             total: (r["total"] as? NSNumber)?.intValue, cursor: cursor,
+                             hasMore: r["has_more"] as? Bool == true && !cursor.isEmpty)
+    }
+
+    static func commentList(series: String, vid: String, cursor: String = "") async throws -> HGCommentPage {
+        commentPage(try await commentCall("comments", ["id": series, "vid": vid, "cursor": cursor], needsLogin: false))
+    }
+
+    static func commentReplies(series: String, vid: String, comment: String, cursor: String = "") async throws -> HGCommentPage {
+        commentPage(try await commentCall("comments.replies", ["seriesId": series, "vid": vid, "commentId": comment, "cursor": cursor], needsLogin: false))
+    }
+
+    static func likeComment(_ id: String, liked: Bool, isReply: Bool) async throws {
+        _ = try await commentCall("comments.like", ["commentId": id, "id": id, "liked": liked, "isReply": isReply])
+    }
+
+    /// comment 有值 = 回复这条评论；reply 是楼里被回复的那一条
+    static func sendComment(series: String, vid: String, text: String, jpeg: Data?, comment: String? = nil, reply: HGReview? = nil) async throws -> HGReview {
+        var p: [String: Any] = ["id": series, "seriesId": series, "vid": vid, "text": text]
+        if let jpeg {
+            p["images"] = [try await commentCall("comments.upload", ["data": jpeg.base64EncodedString(), "name": "comment.jpg", "mime": "image/jpeg"])]
+        }
+        guard let comment else { return HGReview(core: try await commentCall("comments.send", p)) }
+        p["commentId"] = comment
+        if let reply { p["replyId"] = reply.cid ?? ""; p["userId"] = reply.uid ?? "" }
+        return HGReview(core: try await commentCall("comments.reply", p))
+    }
+
+    private static func danmakuLogin() throws -> (cookie: String, device: (id: String, iid: String, cdid: String)?) {
+        guard let raw = HGKeychain.get("hg.account.session"),
+              let saved = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+              let cookie = saved["cookie"] as? String, !cookie.isEmpty else { throw HGError.message("请先登录红果账号") }
+        var device: (id: String, iid: String, cdid: String)?
+        if let id = saved["deviceId"] as? String, let iid = saved["installId"] as? String, let cdid = saved["cdid"] as? String,
+           !id.isEmpty, !iid.isEmpty, !cdid.isEmpty { device = (id, iid, cdid) }
+        return (cookie, device)
     }
 
     static func stats(series: String) async throws -> HGSeriesStats {

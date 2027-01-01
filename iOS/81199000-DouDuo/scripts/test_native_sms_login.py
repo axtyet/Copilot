@@ -17,7 +17,8 @@ sms = login[login.index("func smsLogin"):login.index("func cancel()")]
 check('("service", DYPassport.host)' in sms and 'Self.xor5Hex(code)' in sms, "sms_login 表单：service + code=xor5")
 check("bindKey: true" in sms, "sms_login 带 bd-ticket-guard-ree-public-key（公钥在这一步绑定）")
 check("completeLogin(" in sms and "pushToWebKit()" in sms, "登录后跟扫码一样坐实会话并灌进网页")
-check('"+86 " + phone' in login, "手机号按官方格式「+86 1xxxxxxxxxx」再 XOR")
+check('"+\\(area) " + phone' in login and 'area: String = "86"' in login, "手机号按官方格式「+区号 号码」再 XOR，默认 86")
+check("web-login-area-code-input" in ui and 'return \'no-area-input\'' in ui, "网页登录会填区号；找不到区号框时不拿 +86 去发")
 check("DYNativeTicket.prepareLogin()" in login[login.index("func prepareSms"):], "手机号登录前同样生成并登记 App 自己的密钥")
 q = pp[pp.index("static func smsQuery"):]
 q = q[:q.index("\n    }\n")]

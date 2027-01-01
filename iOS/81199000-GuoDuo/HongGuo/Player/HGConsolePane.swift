@@ -19,6 +19,7 @@ struct HGConsolePane: View {
     @Binding var titleShown: Bool
     @Binding var danmakuOn: Bool
     @Binding var danmakuInConsole: Bool
+    let danmakuMenu: HGDanmakuMenuModel
     /// 折痕带落在本面板顶部的那一截，内容从它下面开始
     var creaseTop: CGFloat
     /// 上半屏视频窗格高度（倒影按它算画面实际显示宽度）
@@ -31,6 +32,7 @@ struct HGConsolePane: View {
     var onBack: () -> Void
     var onEpisodes: () -> Void
     var onComments: () -> Void = {}
+    var onSendDanmaku: () -> Void = {}
     var onLikeBurst: () -> Void = {}
     var onToggleImmersive: () -> Void = {}
     var onToggleFill: () -> Void = {}
@@ -66,8 +68,13 @@ struct HGConsolePane: View {
     @AppStorage(DYDanmakuPolicy.densityKey) private var danmakuDensity = DYDanmakuPolicy.Density.standard.rawValue
     @AppStorage(DYDanmakuStyle.opacityKey) private var danmakuOpacity = 1.0
     @AppStorage(DYDanmakuStyle.fontKey) private var danmakuFont = 17.0
-    @AppStorage(DYDanmakuPolicy.linesKey) private var danmakuLines = 0
-    @AppStorage(DYDanmakuPolicy.placementKey) private var danmakuPlacement = DYDanmakuPolicy.Placement.top.rawValue
+    @AppStorage(DYDanmakuPolicy.styleKey) private var danmakuStyleRaw = DYDanmakuPolicy.Style.top.rawValue
+    @AppStorage(DYDanmakuPolicy.topLinesKey) private var danmakuTopLines = DYDanmakuPolicy.Style.top.defaultLines
+    @AppStorage(DYDanmakuPolicy.bubbleLinesKey) private var danmakuBubbleLines = DYDanmakuPolicy.Style.bubble.defaultLines
+    private var danmakuStyle: DYDanmakuPolicy.Style { .init(rawValue: danmakuStyleRaw) ?? .top }
+    /// 行数跟着当前样式走：读写的都是这个样式自己那一份
+    private var danmakuLines: Int { danmakuStyle == .top ? danmakuTopLines : danmakuBubbleLines }
+    private func setDanmakuLines(_ v: Int) { if danmakuStyle == .top { danmakuTopLines = v } else { danmakuBubbleLines = v } }
 
     enum Sub { case quality, rate, danmaku, sleep }
     enum Adjust { case brightness, volume }
@@ -82,7 +89,7 @@ struct HGConsolePane: View {
             ZStack {
                 background
                 if danmakuOn && danmakuInConsole && !seeking && !locked {
-                    HGConsoleDanmaku(items: session.danmaku, clock: session.clock, top: creaseTop + 8)
+                    HGConsoleDanmaku(items: session.danmaku, clock: session.clock, top: creaseTop + 8, carry: session.danmakuCarry)
                         .padding(.bottom, showButtons ? bottomPad + 200 : 0)   // 别压在常驻按钮上
                         .accessibilityElement()
                         .accessibilityIdentifier("hg.console.danmaku")
@@ -166,6 +173,10 @@ struct HGConsolePane: View {
 
     private var surface: some View {
         HGTrackpadSurface(
+            onTapDanmaku: { p, v in
+                danmakuMenu.touch(p, in: v, carry: session.danmakuCarry)
+                return danmakuMenu.tap()
+            },
             onTap: {
                 tapToggled = false
                 if locked { showLockHint(); return }
@@ -178,6 +189,7 @@ struct HGConsolePane: View {
                 guard tapToggled, !locked else { return }
                 tapToggled = false
                 if tapGuard { hideTapKey() } else { session.togglePlay() }   // 撤回第一下的暂停
+                if session.external != nil { return }
                 if !library.isLiked(session.episode.vid) { library.toggleLike(session.episode.vid, series: session.series) }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 onLikeBurst()
@@ -319,15 +331,15 @@ struct HGConsolePane: View {
     private var morePanel: some View {
         VStack(spacing: 10) {
             if let sub { subPanel(sub).transition(.opacity.combined(with: .move(edge: .bottom))) }
-            socialRow
+            if session.external == nil { socialRow }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    tile("list.number", "选集", id: "hg.console.episodes") { onEpisodes() }
-                    tile("sparkles.tv", quality == .auto ? "清晰度" : quality.title, on: sub == .quality, id: "hg.console.quality") { toggleSub(.quality) }
+                    if session.external == nil || session.episodes.count > 1 { tile("list.number", "选集", id: "hg.console.episodes") { onEpisodes() } }
+                    if session.external == nil { tile("sparkles.tv", quality == .auto ? "清晰度" : quality.title, on: sub == .quality, id: "hg.console.quality") { toggleSub(.quality) } }
                     tile("gauge.with.dots.needle.33percent", session.rate == 1 ? "倍速" : String(format: "%g×", session.rate),
                          on: sub == .rate, id: "hg.console.rate") { toggleSub(.rate) }
-                    tile(danmakuOn ? "text.bubble" : "text.bubble.badge.xmark", danmakuOn ? "弹幕" : "弹幕关",
-                         on: sub == .danmaku, id: "hg.console.danmakuButton") { toggleSub(.danmaku) }
+                    if session.external == nil { tile(danmakuOn ? "text.bubble" : "text.bubble.badge.xmark", danmakuOn ? "弹幕" : "弹幕关",
+                         on: sub == .danmaku, id: "hg.console.danmakuButton") { toggleSub(.danmaku) } }
                     tile("timer", sleepTimer.title, on: sub == .sleep || sleepTimer.active, id: "hg.console.sleep") { toggleSub(.sleep) }
                     tile(fillWidth ? "rectangle.arrowtriangle.2.inward" : "rectangle.arrowtriangle.2.outward",
                          fillWidth ? "完整画面" : "铺满", id: "hg.console.fill") { onToggleFill() }
@@ -343,7 +355,7 @@ struct HGConsolePane: View {
                         withAnimation(.easeOut(duration: 0.3)) { deskLight.toggle() }
                         flash(deskLight ? "环境光投影：开" : "环境光投影：关")
                     }
-                    tile("tv", castActive ? "停止投屏" : "投到电视", on: castActive, id: "hg.console.tv") { onCast() }
+                    if session.external == nil { tile("tv", castActive ? "停止投屏" : "投到电视", on: castActive, id: "hg.console.tv") { onCast() } }
                     VStack(spacing: 4) {
                         HGAirPlayButton().frame(width: 30, height: 26)
                         Text("隔空播放").font(.system(size: 11, weight: .medium)).lineLimit(1)
@@ -441,6 +453,9 @@ struct HGConsolePane: View {
                 Toggle(isOn: $danmakuOn) { Text("弹幕").font(.subheadline.weight(.semibold)) }
                     .tint(.green)
                     .accessibilityIdentifier("hg.console.danmaku.toggle")
+                if session.series.source == .hongguo {
+                    choice("发一条弹幕", on: false, id: "hg.console.danmaku.send") { onSendDanmaku() }
+                }
                 Group {
                     optionRow("位置") {
                         choice("影片区", on: !danmakuInConsole, id: "hg.console.danmaku.video") { danmakuInConsole = false }
@@ -461,14 +476,14 @@ struct HGConsolePane: View {
                             choice(f.title, on: abs(danmakuFont - f.size) < 0.1, id: "hg.console.danmaku.font.\(Int(f.size))") { danmakuFont = f.size }
                         }
                     }
-                    optionRow("显示行数") {
-                        ForEach(DYDanmakuPolicy.lineOptions, id: \.value) { o in
-                            choice(o.title, on: danmakuLines == o.value, id: "hg.console.danmaku.lines.\(o.value)") { danmakuLines = o.value }
+                    optionRow("显示位置") {
+                        ForEach(DYDanmakuPolicy.Style.allCases) { st in
+                            choice(st.title, on: danmakuStyle == st, id: "hg.console.danmaku.style.\(st.rawValue)") { danmakuStyleRaw = st.rawValue }
                         }
                     }
-                    optionRow("显示位置") {
-                        ForEach(DYDanmakuPolicy.Placement.allCases) { p in
-                            choice(p.title, on: danmakuPlacement == p.rawValue, id: "hg.console.danmaku.placement.\(p.rawValue)") { danmakuPlacement = p.rawValue }
+                    optionRow("显示行数") {
+                        ForEach(danmakuStyle.lineOptions, id: \.value) { o in
+                            choice(o.title, on: danmakuLines == o.value, id: "hg.console.danmaku.lines.\(o.value)") { setDanmakuLines(o.value) }
                         }
                     }
                 }
@@ -642,7 +657,7 @@ struct HGConsolePane: View {
                     Text(fmt(target)).font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
                     Text("/ " + fmt(session.duration)).font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.6))
                 }
-                Text("第 \(session.episode.number) 集").font(.footnote).foregroundStyle(.white.opacity(0.85))
+                Text(session.episodeName).font(.footnote).foregroundStyle(.white.opacity(0.85))
             }
             .foregroundStyle(.white)
             Spacer(minLength: 6)
@@ -732,6 +747,8 @@ struct HGConsolePane: View {
 /// 单指 tap（双击在这里按 0.35 秒内同一处判定）、单指 pan（起手定轴）、长按、双指 pan（一次只认一个方向）、双指双击。
 struct HGTrackpadSurface: UIViewRepresentable {
     enum Swipe { case up, down, left, right }
+    /// 单击先问它：返回 true 表示点的是弹幕（或收起弹幕菜单），不再走 onTap
+    var onTapDanmaku: (CGPoint, UIView) -> Bool = { _, _ in false }
     var onTap: () -> Void
     var onDoubleTap: () -> Void
     var onPanBegan: (Axis, CGPoint, CGSize) -> Void
@@ -790,6 +807,7 @@ struct HGTrackpadSurface: UIViewRepresentable {
             // 长按松手系统会补一个单击，吞掉
             if holding || Date().timeIntervalSince(holdEnd) < 0.6 { return }
             let pt = g.location(in: view), now = Date()
+            if let v = view, now.timeIntervalSince(lastTap) >= 0.35, parent.onTapDanmaku(pt, v) { return }
             if now.timeIntervalSince(lastTap) < 0.35, hypot(pt.x - lastTapAt.x, pt.y - lastTapAt.y) < 60 {
                 lastTap = .distantPast
                 parent.onDoubleTap()
@@ -1104,12 +1122,12 @@ private struct HGConsoleDanmaku: View {
     let items: [DYDanmaku]
     let clock: DYDanmakuClock
     let top: CGFloat
+    let carry: DYDanmakuCarry
     @AppStorage(DYDanmakuPolicy.deduplicateKey) private var deduplicate = true
     @AppStorage(DYDanmakuPolicy.densityKey) private var densityRaw = DYDanmakuPolicy.Density.standard.rawValue
     @AppStorage(DYDanmakuStyle.opacityKey) private var opacity = 1.0
     @AppStorage(DYDanmakuStyle.fontKey) private var font = 17.0
-    @AppStorage(DYDanmakuPolicy.linesKey) private var lineLimit = 0
-    @AppStorage(DYDanmakuPolicy.placementKey) private var placementRaw = DYDanmakuPolicy.Placement.top.rawValue
+    @AppStorage(DYDanmakuPolicy.topLinesKey) private var lineLimit = DYDanmakuPolicy.Style.top.defaultLines
     var body: some View {
         GeometryReader { g in
             let density = DYDanmakuPolicy.Density(rawValue: densityRaw) ?? .standard
@@ -1118,12 +1136,10 @@ private struct HGConsoleDanmaku: View {
             // 整块下半屏能放的更多：简约 3 / 正常 5 / 密集 8 条
             let cap = [3, 5, 8][density.rawValue]
             let lanes = min(cap, Int(height / lane))
-            let block = DYDanmakuPolicy.block(top: top, bottom: top + height, lanes: lanes, laneHeight: lane,
-                                              lineLimit: lineLimit,
-                                              placement: DYDanmakuPolicy.Placement(rawValue: placementRaw) ?? .top)
-            DYDanmakuLiveSurface(items: items, clock: clock, regionTop: block.top, regionHeight: block.height,
+            let block = DYDanmakuPolicy.block(lanes: lanes, laneHeight: lane, lineLimit: lineLimit)
+            DYDanmakuLiveSurface(items: items, clock: clock, regionTop: top, regionHeight: block.height,
                                  lanes: block.lanes, density: .dense, deduplicate: deduplicate,
-                                 opacity: opacity, fontSize: CGFloat(font > 0 ? font : 17))
+                                 opacity: opacity, fontSize: CGFloat(font > 0 ? font : 17), consoleCarry: carry)
                 .frame(width: g.size.width, height: g.size.height)
         }
         .allowsHitTesting(false)

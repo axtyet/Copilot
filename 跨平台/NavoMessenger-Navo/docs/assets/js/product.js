@@ -10,9 +10,13 @@
   const mobile = matchMedia('(max-width: 680px)');
 
   function normalize(word) {
-    return word.trim().toLocaleLowerCase(document.documentElement.lang)
+    const lang = document.documentElement.lang;
+    return word.trim().toLocaleLowerCase(lang)
       .normalize('NFKD').replace(/\p{M}/gu, '').replaceAll('ي', 'ی')
-      .replaceAll('ك', 'ک').replaceAll('‌', ' ')
+      .replaceAll('ك', 'ک').replace(/[‌ـ]/gu, '')
+      .replace(/[’‘]/gu, "'")
+      .replace(/[¿?？؟。！!]/gu, '')
+      .replace(/([a-z])'(?=[a-z])/gu, '$1')
       .replace(/电报|телеграм(м)?/gu, 'telegram');
   }
 
@@ -21,7 +25,11 @@
     input.parentElement.hidden = false;
     const links = [...root.querySelectorAll('[data-match]')];
     const jumps = root.querySelector('.guide-jumps');
-    const texts = links.map(a => normalize(a.textContent + ' ' + a.dataset.match));
+    const compact = /^(zh-CN|ja|fa)$/.test(document.documentElement.lang);
+    const texts = links.map(a => {
+      const text = normalize(a.textContent + ' ' + a.dataset.match);
+      return compact ? text.replace(/\s+/g, '') : text;
+    });
     input.addEventListener('input', () => {
       const terms = normalize(input.value).split(/\s+/);
       if (jumps) jumps.hidden = input.value.trim().length > 0;

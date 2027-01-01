@@ -11,6 +11,16 @@ const fail = (m, code) => Object.assign(new Error(m), { code });
 const xor5 = s => { const b = Buffer.from(String(s), 'utf8'); let h = ''; for (const x of b) h += (x ^ 5).toString(16).padStart(2, '0'); return h; };
 const hexRand = n => require('node:crypto').randomBytes(n).toString('hex');
 
+/** 带 + 的按国际号码（如 +819012345678，国码后误填的 0 去掉），不带的按大陆 11 位 */
+function normalizePhone(raw) {
+  const t = String(raw || '').trim();
+  if (!t.startsWith('+')) return normalizeCN(t);
+  let d = t.replace(/\D/g, '');
+  if (d.startsWith('86')) return d.length === 13 ? normalizeCN(d) : '';
+  d = d.replace(/^(886|81|82|44|61)0+/, '$1');
+  return /^[1-9][0-9]{6,14}$/.test(d) ? `+${d}` : '';
+}
+
 function normalizeCN(raw) {
   let s = String(raw || '').replace(/\D/g, '');
   if (s.startsWith('86') && s.length === 13) s = s.slice(2);
@@ -72,8 +82,8 @@ function failure(p, fallback) {
 const form = phone => ({ mobile: xor5(phone), account_sdk_source: 'app', passport_support_flow: 'captcha,verify', mix_mode: '1' });
 
 async function sendCode(phone) {
-  const n = normalizeCN(phone);
-  if (!n) throw fail('请输入正确的 11 位手机号', 'INPUT');
+  const n = normalizePhone(phone);
+  if (!n) throw fail('请输入正确的手机号', 'INPUT');
   if (!state || state.phone !== n) {
     const id = await registerPlaybackDevice(requestJson);   // 每次登录一台新设备（同绿果）
     state = { device: { ...id, openudid: hexRand(8) }, cookies: new Map([['install_id', id.iid]]), token: '', phone: n, code: '', mfa: null };
@@ -147,4 +157,4 @@ async function verifyOnce() {
 
 function cancel() { state = null; }
 
-module.exports = { normalizeCN, sendCode, login, verifyMFA, cancel, _probe: { post, setState: s => { state = s; }, xor5, form } };
+module.exports = { normalizeCN, normalizePhone, sendCode, login, verifyMFA, cancel, _probe: { post, setState: s => { state = s; }, xor5, form } };

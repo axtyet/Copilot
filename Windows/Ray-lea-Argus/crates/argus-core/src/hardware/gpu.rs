@@ -10,7 +10,7 @@
 #[cfg(windows)]
 use std::collections::HashSet;
 use std::sync::Arc;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,8 @@ use super::nvml::Nvml;
 #[cfg(windows)]
 use super::query::Retry;
 use super::vendor_gpu::GpuPowerSource;
+#[cfg(all(test, not(windows)))]
+use super::vendor_gpu::Pci;
 #[cfg(windows)]
 use super::vendor_gpu::{Pci, VendorGpu, VendorSlot};
 #[cfg(windows)]
@@ -52,6 +54,8 @@ mod name;
 #[cfg(windows)]
 pub(super) mod power;
 pub use metadata::DirectXInfo;
+#[cfg(windows)]
+pub(super) use metadata::compute_drivers;
 #[cfg(windows)]
 use power::Access;
 
@@ -98,10 +102,10 @@ impl GpuUtilSource {
 }
 
 /// Each node owns its baseline: zero is valid and a failed query breaks the pair.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 #[derive(Default)]
 pub(super) struct NodeCounter(Option<(i64, Instant)>);
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 impl NodeCounter {
     pub(super) fn sample(&mut self, running: Option<i64>, now: Instant) -> Option<f32> {
         const MAX_INTERVAL_SECS: f64 = 35.0;
@@ -320,7 +324,7 @@ struct Adapter {
 /// driver is not asked, powered down or idle between reads, and while the
 /// query fails. Unknown until the driver first reports it; an adapter that
 /// starts powered down shows it once woken.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn hold(kept: &mut Option<f32>, read: Option<f32>) -> Option<f32> {
     if read.is_some() {
         *kept = read;
@@ -800,7 +804,7 @@ pub(super) fn luid_key(luid: LUID) -> u64 {
 }
 
 #[cfg(windows)]
-fn statistics_query(
+pub(super) fn statistics_query(
     kind: windows::Wdk::Graphics::Direct3D::D3DKMT_QUERYSTATISTICS_TYPE,
     luid: LUID,
 ) -> D3DKMT_QUERYSTATISTICS {
@@ -1034,7 +1038,7 @@ fn describe(
         .then_some(ids.DeviceIds.VendorID);
     let driver = metadata.driver(luid);
     let (name, reported_name) = name::resolve(name, vendor, || driver.names(luid));
-    let has_location = driver.has_location;
+    let has_location = driver.location.is_some();
     let powers_down = power::powers_down(adapter_type);
     // Answers "why are there no sensor readings" for a GPU that was asleep.
     log::info!(target: "argus::gpu", "gpu adapter: vendor=0x{:04X}; type=0x{adapter_type:08X}; powers down when idle: {}; power state: {}", vendor.unwrap_or(0), if powers_down { "yes" } else { "not reported" }, match driver.device.as_ref().map(power::Device::working) {

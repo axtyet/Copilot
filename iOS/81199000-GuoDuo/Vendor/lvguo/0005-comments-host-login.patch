@@ -1,0 +1,229 @@
+diff --git a/core/src/runtime.rs b/core/src/runtime.rs
+index d9fe910..252f299 100644
+--- a/core/src/runtime.rs
++++ b/core/src/runtime.rs
+@@ -5,6 +5,7 @@
+ //!   避免多套独立线程池叠加导致额外线程栈内存消耗与调度上下文切换；
+ //! - 所有业务动作均通过统一 `dispatch(action, params)` 异步并发执行，C-ABI、JNI 与内嵌 HTTP 共用同一条代码路径。
+ 
++use crate::upstream::content::HOST_DEVICE;
+ use crate::accounts::{AccountVault, GUEST_ACCOUNT_ID};
+ use crate::config::{
+     default_playback_config, CoreInitConfig, CoreOptions, SeriesReviewsMode, SuggestMode,
+@@ -760,13 +761,13 @@ impl AppCore {
+             "related.works" => self.act_related_works(&acct, &params).await,
+             "creator.works" => self.act_creator_works(&acct, &params).await,
+             "creator.profile" => self.act_creator_profile(&acct, &params).await,
+-            "comments" => self.act_comments(sid, &acct, &params).await,
+-            "comments.send" => self.act_comment_send(sid, &acct, &params).await,
+-            "comments.like" => self.act_comment_like(&acct, &params).await,
++            "comments" => HOST_DEVICE.scope(host_auth(&acct, &params).1, self.act_comments(sid, &acct, &params)).await,
++            "comments.send" => HOST_DEVICE.scope(host_auth(&acct, &params).1, self.act_comment_send(sid, &acct, &params)).await,
++            "comments.like" => HOST_DEVICE.scope(host_auth(&acct, &params).1, self.act_comment_like(&acct, &params)).await,
+             "comments.delete" => self.act_comment_delete(&acct, &params).await,
+-            "comments.reply" => self.act_comment_reply(sid, &acct, &params).await,
++            "comments.reply" => HOST_DEVICE.scope(host_auth(&acct, &params).1, self.act_comment_reply(sid, &acct, &params)).await,
+             "comments.upload" => self.act_comment_upload(&acct, &params).await,
+-            "comments.replies" => self.act_comment_replies(sid, &acct, &params).await,
++            "comments.replies" => HOST_DEVICE.scope(host_auth(&acct, &params).1, self.act_comment_replies(sid, &acct, &params)).await,
+             "danmaku" | "danmaku.list" => self.act_danmaku(sid, &acct, &params).await,
+             "danmaku.send" => self.act_danmaku_send(sid, &acct, &params).await,
+             "danmaku.like" => self.act_danmaku_like(&acct, &params).await,
+@@ -2212,12 +2213,12 @@ impl AppCore {
+             };
+             let mode = SeriesReviewsMode::parse_str(&mode_str);
+             self.content
+-                .series_reviews_with_mode(&cookie_of(&acct.user), &id, offset, count, mode)
++                .series_reviews_with_mode(&host_auth(acct, params).0, &id, offset, count, mode)
+                 .await?
+         } else {
+             let cursor = pstr(params, "cursor");
+             self.content
+-                .comments(&cookie_of(&acct.user), &id, &vid, &cursor)
++                .comments(&host_auth(acct, params).0, &id, &vid, &cursor)
+                 .await?
+         };
+         let mine = self
+@@ -2245,13 +2246,15 @@ impl AppCore {
+         let res = self
+             .content
+             .comment_add_ext(
+-                &cookie_of(&acct.user),
++                &host_auth(acct, params).0,
+                 &pstr(params, "id"),
+                 &pstr(params, "vid"),
+                 &pstr(params, "text"),
+                 &images,
+                 emoji_scene,
+                 None,
++                "",
++                "",
+             )
+             .await?;
+         let id = res["id"].as_str().unwrap_or("").to_string();
+@@ -2275,13 +2278,15 @@ impl AppCore {
+         };
+         let mut res = self.content
+             .comment_reply_add(
+-                &cookie_of(&acct.user),
++                &host_auth(acct, params).0,
+                 &pstr(params, "seriesId"),
+                 &pstr(params, "vid"),
+                 &target,
+                 &pstr(params, "text"),
+                 &images,
+                 emoji_scene,
++                &pstr(params, "replyId"),
++                &pstr(params, "userId"),
+             )
+             .await?;
+         if res["user"].as_str().unwrap_or("").is_empty() || res["avatar"].as_str().unwrap_or("").is_empty() {
+@@ -2322,7 +2327,7 @@ impl AppCore {
+             if m.is_empty() { "image/jpeg".to_string() } else { m }
+         };
+         self.content
+-            .upload_picture(&cookie_of(&acct.user), bytes, &name, &mime)
++            .upload_picture(&host_auth(acct, params).0, bytes, &name, &mime)
+             .await
+     }
+ 
+@@ -2335,7 +2340,7 @@ impl AppCore {
+             .or_else(|| opt_bool(params, "like"))
+             .unwrap_or(true);
+         self.content
+-            .comment_like(&cookie_of(&acct.user), &comment_id, liked)
++            .comment_like(&host_auth(acct, params).0, &comment_id, liked, params["isReply"].as_bool().unwrap_or(false))
+             .await
+     }
+ 
+@@ -2357,7 +2362,7 @@ impl AppCore {
+             let mode = SeriesReviewsMode::parse_str(&mode_str);
+             self.content
+                 .series_review_replies_with_mode(
+-                    &cookie_of(&acct.user),
++                    &host_auth(acct, params).0,
+                     &pstr(params, "seriesId"),
+                     &comment_id,
+                     offset,
+@@ -2369,7 +2374,7 @@ impl AppCore {
+         } else {
+             self.content
+                 .comment_replies(
+-                    &cookie_of(&acct.user),
++                    &host_auth(acct, params).0,
+                     &pstr(params, "seriesId"),
+                     &vid,
+                     &comment_id,
+diff --git a/core/src/upstream/content.rs b/core/src/upstream/content.rs
+index 5a2b4b9..6786b5c 100644
+--- a/core/src/upstream/content.rs
++++ b/core/src/upstream/content.rs
+@@ -745,7 +745,11 @@ impl Content {
+         extra_query: &[(String, String)],
+         extra_body: Option<&Value>,
+     ) -> Result<Value, String> {
+-        let dev = self.devices.get().await?;
++        // GuoDuo：宿主带了登录设备就用那台，跟登录态对得上
++        let dev = match HOST_DEVICE.try_with(|d| d.clone()).ok().flatten() {
++            Some(d) => d,
++            None => self.devices.get().await?,
++        };
+         self.call_dynamic_api_with_device(
+             &dev,
+             cookie,
+@@ -2675,7 +2679,7 @@ impl Content {
+         ep_vid: &str,
+         text: &str,
+     ) -> Result<Value, String> {
+-        self.comment_add_ext(cookie, series_id, ep_vid, text, &[], 0, None).await
++        self.comment_add_ext(cookie, series_id, ep_vid, text, &[], 0, None, "", "").await
+     }
+ 
+     /// 发表评论/回复，支持附图（本地图片或表情对象）与表情场景标记。
+@@ -2689,6 +2693,8 @@ impl Content {
+         images: &[Value],
+         emoji_scene: i64,
+         reply_to: Option<&str>,
++        reply_to_reply: &str,
++        reply_to_user: &str,
+     ) -> Result<Value, String> {
+         let series_id = series_id.trim();
+         let ep_vid = ep_vid.trim();
+@@ -2739,6 +2745,13 @@ impl Content {
+         let target = reply_to.map(|s| s.trim()).filter(|s| is_digits(s));
+         if let Some(cid) = target {
+             body["reply_to_comment_id"] = serde_json::json!(cid);
++            // GuoDuo：回复的是楼里某条回复时，带上那条回复和它的作者
++            if is_digits(reply_to_reply) {
++                body["reply_to_replyid"] = serde_json::json!(reply_to_reply);
++            }
++            if is_digits(reply_to_user) {
++                body["reply_to_userid"] = serde_json::json!(reply_to_user);
++            }
+         }
+         let endpoint = if target.is_some() { "comment_reply_add" } else { "comment_add" };
+         let m = self
+@@ -2790,8 +2803,10 @@ impl Content {
+         text: &str,
+         images: &[Value],
+         emoji_scene: i64,
++        reply_to_reply: &str,
++        reply_to_user: &str,
+     ) -> Result<Value, String> {
+-        self.comment_add_ext(cookie, series_id, ep_vid, text, images, emoji_scene, Some(target_comment))
++        self.comment_add_ext(cookie, series_id, ep_vid, text, images, emoji_scene, Some(target_comment), reply_to_reply, reply_to_user)
+             .await
+     }
+ 
+@@ -2920,7 +2935,7 @@ impl Content {
+     }
+ 
+     /// 评论点赞 / 取消（comment_type=4、object_type=8）。
+-    pub async fn comment_like(&self, cookie: &str, comment_id: &str, liked: bool) -> Result<Value, String> {
++    pub async fn comment_like(&self, cookie: &str, comment_id: &str, liked: bool, is_reply: bool) -> Result<Value, String> {
+         let comment_id = comment_id.trim();
+         if !is_digits(comment_id) {
+             return Err("评论编号无效".into());
+@@ -2939,7 +2954,7 @@ impl Content {
+             },
+             "comment_type": 4,
+             "object_id": comment_id,
+-            "object_type": 8
++            "object_type": if is_reply { 8 } else { 2 }
+         });
+         let m = self
+             .call_dynamic_api_ext(cookie, "comment_action", None, COMMENT_HEADERS, &[], Some(&body))
+@@ -6236,6 +6251,11 @@ const DANMAKU_HEADERS: &[(&str, &str)] = &[
+     ("Sdk-Version", "2"),
+ ];
+ 
++tokio::task_local! {
++    /// GuoDuo：宿主传进来的登录设备，只在一次评论动作里有效
++    pub static HOST_DEVICE: Option<Device>;
++}
++
+ const COMMENT_HEADERS: &[(&str, &str)] = &[
+     ("Comment-Source", "4"),
+     ("Server-Channel", "18"),
+@@ -6515,6 +6535,7 @@ fn render_comment(c: &Value, force_mine: bool) -> Value {
+         "id": first_val_str(&[&c["comment_id"], &c["reply_id"], &c["id"]]),
+         "text": text,
+         "user": first_val_str(&[&base["user_name"], &common["user_info"]["user_name"]]),
++        "userId": first_val_str(&[&common["user_info"]["user_id"], &base["user_id"]]),
+         "avatar": comment_avatar(base),
+         "likes": (jnum(&c["stat"]["digg_count"]) as i64).max(0),
+         "liked": c["user_action"]["user_digg"].as_bool().unwrap_or(false)
+@@ -6537,6 +6558,13 @@ fn render_reply(row: &Value) -> Value {
+         "id": first_val_str(&[&c["reply_id"], &c["comment_id"]]),
+         "text": comment_text(&common["content"]).trim().to_string(),
+         "user": first_val_str(&[&base["user_name"], &common["user_info"]["user_name"]]),
++        "userId": first_val_str(&[&common["user_info"]["user_id"], &base["user_id"]]),
++        // GuoDuo：楼里回复某条回复时，带上被回复的人
++        "replyTo": if is_digits(&jstr(&c["reply_to_reply_id"])) && jstr(&c["reply_to_reply_id"]) != "0" {
++            first_val_str(&[&c["reply_to_user_info"]["base_info"]["user_name"], &c["reply_to_user_info"]["user_name"]])
++        } else {
++            String::new()
++        },
+         "avatar": comment_avatar(base),
+         "likes": (jnum(&c["stat"]["digg_count"]) as i64).max(0),
+         "liked": c["user_action"]["user_digg"].as_bool().unwrap_or(false),

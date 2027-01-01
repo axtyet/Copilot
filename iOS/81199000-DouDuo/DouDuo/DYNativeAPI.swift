@@ -341,6 +341,14 @@ private struct DYRawCommentPage: Decodable {
 fileprivate struct DYRawURL: Decodable { let url_list: [String]?; let width: Double?; let height: Double? }
 fileprivate struct DYRawImage: Decodable { let origin_url: DYRawURL?; let medium_url: DYRawURL?; let thumb_url: DYRawURL?; let crop_url: DYRawURL? }
 fileprivate struct DYRawSticker: Decodable { let static_url: DYRawURL?; let animate_url: DYRawURL?; let width: Double?; let height: Double? }
+fileprivate struct DYRawTextExtra: Decodable {
+    let start: Int?; let end: Int?; let sec_uid: String?; let user_id: DYFlexID?; let hashtag_name: String?
+    var mention: DYMention? {
+        guard (hashtag_name ?? "").isEmpty, let s = start, let e = end,
+              (sec_uid ?? "").isEmpty == false else { return nil }
+        return DYMention(start: s, end: e, sec: sec_uid, uid: user_id?.value)
+    }
+}
 fileprivate struct DYRawUser: Decodable { let nickname: String?; let sec_uid: String?; let uid: DYFlexID?; let avatar_thumb: DYRawURL? }
 
 /// 抖音的 id 有时是字符串、有时是数字；数字超出安全整数范围时视为无效（与网页脚本 ddStableID 口径一致）
@@ -369,6 +377,7 @@ fileprivate struct DYRawComment: Decodable {
     let reply_to_reply_id: DYFlexID?
     let reply_to_username: String?
     let reply_comment: [DYRawComment]?
+    let text_extra: [DYRawTextExtra]?
 
     private static func pick(_ o: DYRawURL?) -> (u: String, w: Double, h: Double)? {
         guard let u = o?.url_list?.first, !u.isEmpty else { return nil }
@@ -391,7 +400,7 @@ fileprivate struct DYRawComment: Decodable {
                          time: create_time ?? 0, replies: topLevel ? (reply_comment_total ?? 0) : 0, ip: ip_label,
                          sec: user?.sec_uid, userDigged: user_digged ?? 0, images: images, sticker: stk,
                          pinned: nil, parent: reply_id?.value, uid: user?.uid?.value, replyTo: reply_to_reply_id?.value,
-                         replyToName: reply_to_username)
+                         replyToName: reply_to_username, mentions: text_extra?.compactMap(\.mention))
     }
 }
 

@@ -6,6 +6,13 @@ struct DYDanmaku: Identifiable, Decodable, Equatable {
     let id: String
     let text: String
     let offset: Double      // 秒
+    /// 红果的弹幕编号、发的人、赞数；没有编号的点不了
+    var cid: String? = nil
+    var uid: String? = nil
+    var likes = 0
+    /// 自己刚发的：不参与去重，一定出一次
+    var mine = false
+    private enum CodingKeys: String, CodingKey { case id, text, offset }
 }
 
 extension DYDanmaku {
@@ -52,31 +59,57 @@ enum DYDanmakuPolicy {
             switch self { case .sparse: 1; case .standard: 2; case .dense: 4 }
         }
     }
-    static let linesKey = "hg.danmaku.lines.v1"
-    static let placementKey = "hg.danmaku.placement.v1"
-    /// 显示行数上限：0 = 不限（按密度），其余为最多几行
-    static let lineOptions: [(title: String, value: Int)] = [("不限", 0), ("1行", 1), ("2行", 2), ("3行", 3), ("4行", 4)]
-
-    /// 弹幕在可用区域里靠上 / 居中 / 靠下
-    enum Placement: Int, CaseIterable, Identifiable {
-        case top = 0, middle = 1, bottom = 2
-        var id: Int { rawValue }
-        var title: String {
-            switch self { case .top: "顶部"; case .middle: "中部"; case .bottom: "底部" }
+    /// 弹幕怎么出。选了哪种就一直用哪种，不看横竖屏和片子方向；两种各记各的行数
+    enum Style: String, CaseIterable, Identifiable {
+        /// 从画面上方横着飘过
+        case top
+        /// 一条一个气泡，从左下角进来往上顶
+        case bubble
+        var id: String { rawValue }
+        var title: String { switch self { case .top: "顶部飘入"; case .bubble: "气泡弹幕" } }
+        var linesKey: String { switch self { case .top: DYDanmakuPolicy.topLinesKey; case .bubble: DYDanmakuPolicy.bubbleLinesKey } }
+        var defaultLines: Int { switch self { case .top: 2; case .bubble: 5 } }
+        /// 这种位置能选的行数。0 = 自动：顶部飘入按密度；气泡按屏幕高度算能放几行
+        var lineOptions: [(title: String, value: Int)] {
+            switch self {
+            case .top: [("自动", 0), ("1行", 1), ("2行", 2), ("3行", 3), ("4行", 4), ("5行", 5)]
+            case .bubble: [("自动", 0), ("3行", 3), ("5行", 5), ("7行", 7)]
+            }
+        }
+        /// 存着的行数不在可选项里（旧版本留下的）就靠到最近的一档，往多了靠
+        func snapped(_ v: Int) -> Int {
+            let all = lineOptions.map(\.value)
+            return all.contains(v) ? v : (all.first { $0 >= v } ?? all.last ?? 0)
+        }
+        var note: String {
+            switch self {
+            case .top: "顶部飘入：弹幕从画面上方横着飘过。"
+            case .bubble: "气泡弹幕：不管横屏竖屏，弹幕都从左下角一条条往上顶；横屏看竖屏剧时放在画面左边的空白处。"
+            }
+        }
+    }
+    static let styleKey = "hg.danmaku.style.v1"
+    static let topLinesKey = "hg.danmaku.lines.top.v1"
+    static let bubbleLinesKey = "hg.danmaku.lines.bubble.v1"
+    /// 旧设置搬过来：气泡选过「一直开」的换成气泡弹幕；两边选过的行数各归各位
+    static func migrateStyle(_ d: UserDefaults = .standard) {
+        if d.object(forKey: styleKey) == nil, d.string(forKey: "hg.danmaku.bubble.v1") == "always" {
+            d.set(Style.bubble.rawValue, forKey: styleKey)
+        }
+        for (old, new) in [("hg.danmaku.lines.v1", topLinesKey), ("hg.danmaku.bubble.rows.v1", bubbleLinesKey)]
+        where d.object(forKey: new) == nil && d.object(forKey: old) != nil {
+            d.set(max(0, d.integer(forKey: old)), forKey: new)
+        }
+        for st in Style.allCases where d.object(forKey: st.linesKey) != nil {
+            let v = d.integer(forKey: st.linesKey), fixed = st.snapped(v)
+            if fixed != v { d.set(fixed, forKey: st.linesKey) }
         }
     }
 
-    /// 在可用区域 [top, bottom] 里按行数上限和位置排出实际的弹幕块：返回块的顶、高和轨道数
-    static func block(top: CGFloat, bottom: CGFloat, lanes: Int, laneHeight: CGFloat,
-                      lineLimit: Int, placement: Placement) -> (top: CGFloat, height: CGFloat, lanes: Int) {
+    /// 从可用区域顶部往下，按行数上限排出实际的弹幕块：返回块的高和轨道数
+    static func block(lanes: Int, laneHeight: CGFloat, lineLimit: Int) -> (height: CGFloat, lanes: Int) {
         let n = max(0, lineLimit > 0 ? min(lanes, lineLimit) : lanes)
-        let height = CGFloat(n) * laneHeight
-        let free = max(0, bottom - top - height)
-        switch placement {
-        case .top: return (top, height, n)
-        case .middle: return (top + free / 2, height, n)
-        case .bottom: return (top + free, height, n)
-        }
+        return (CGFloat(n) * laneHeight, n)
     }
 
     struct Region { let top: CGFloat; let bottom: CGFloat; let lanes: Int }
@@ -133,6 +166,16 @@ enum DYDanmakuPolicy {
 
 /// 弹幕时钟：播放器每 0.25 秒报一次进度，弹幕按帧插值出「现在」的视频时间，否则位置一跳一跳。
 /// 播放器报一次就校准一次（锚点 = 报的时间 + 报的时刻），中间按播放速率往前推。
+/// 换集交接：每一集的弹幕层是各自那一页上新建的，这里记着眼下在用的那一层，
+/// 下一集的层建出来时把屏上还在的弹幕接过去接着走，不清屏重来
+@MainActor final class DYDanmakuCarry {
+    var fly: DYDanmakuEngineView?
+    var side: HGSideDanmakuView?
+    /// 触控板上那一层，不参与换集交接，只用来认点中了哪条
+    weak var console: DYDanmakuEngineView?
+    var tappables: [any DYDanmakuTappable] { [fly, side, console].compactMap { $0 as? any DYDanmakuTappable } }
+}
+
 struct DYDanmakuClock {
     var anchorTime: Double = 0
     var anchorDate = Date()
@@ -155,6 +198,12 @@ struct DYDanmakuClock {
         anchorTime = t; anchorDate = Date(); playing = p; rate = r; slew = 0
         settleUntil = Date().addingTimeInterval(2.5)
         epoch += 1
+    }
+
+    /// 一集开始放（换集、片源重新接上）：对齐到起点，但不算用户跳转，屏上的弹幕不清
+    mutating func begin(_ t: Double, playing p: Bool, rate r: Double) {
+        anchorTime = t; anchorDate = Date(); playing = p; rate = r; slew = 0
+        settleUntil = Date().addingTimeInterval(2.5)
     }
 
     /// 用户点了暂停/播放：立刻生效
@@ -211,12 +260,12 @@ struct DYDanmakuLayer: View {
     /// 竖屏半折叠：视频只有上半块（~370pt），默认「上 1/3、顶部再让 64」的区域高度为 0、一条轨道都没有 →
     /// 改用整块视频窗格，从顶部开始往下排，底部留 12%
     var fullPane = false
+    var carry: DYDanmakuCarry? = nil
     @AppStorage(DYDanmakuPolicy.densityKey) private var densityRaw = DYDanmakuPolicy.Density.standard.rawValue
     @AppStorage(DYDanmakuPolicy.deduplicateKey) private var deduplicate = true
     @AppStorage(DYDanmakuStyle.opacityKey) private var opacity = 1.0
     @AppStorage(DYDanmakuStyle.fontKey) private var font = 17.0
-    @AppStorage(DYDanmakuPolicy.linesKey) private var lineLimit = 0
-    @AppStorage(DYDanmakuPolicy.placementKey) private var placementRaw = DYDanmakuPolicy.Placement.top.rawValue
+    @AppStorage(DYDanmakuPolicy.topLinesKey) private var lineLimit = DYDanmakuPolicy.Style.top.defaultLines
 
     private var renderItems: [DYDanmaku] {
         #if DEBUG
@@ -235,17 +284,11 @@ struct DYDanmakuLayer: View {
                 : DYDanmakuPolicy.region(height: g.size.height, topInset: topInset, density: density)
             // 字号变大后轨道变高：按新行高重算这块区域能放几条轨道
             let lanes = min(density.maxLanes, Int(max(0, (region.bottom - region.top) / DYDanmakuStyle.laneHeight)))
-            let placement = DYDanmakuPolicy.Placement(rawValue: placementRaw) ?? .top
-            // 非半折叠时「中部 / 下部」在整块视频的上 88% 里排；默认「顶部」保持原来的区域
-            let area = fullPane ? region.bottom : (placement == .top ? region.bottom : g.size.height * 0.88)
-            let areaLanes = min(density.maxLanes, Int(max(0, (area - region.top) / DYDanmakuStyle.laneHeight)))
-            let block = DYDanmakuPolicy.block(top: region.top, bottom: area, lanes: areaLanes,
-                                              laneHeight: DYDanmakuStyle.laneHeight,
-                                              lineLimit: lineLimit, placement: placement)
-            DYDanmakuLiveSurface(items: renderItems, clock: clock, regionTop: block.top,
+            let block = DYDanmakuPolicy.block(lanes: lanes, laneHeight: DYDanmakuStyle.laneHeight, lineLimit: lineLimit)
+            DYDanmakuLiveSurface(items: renderItems, clock: clock, regionTop: region.top,
                                  regionHeight: block.height, lanes: block.lanes,
                                  density: density, deduplicate: deduplicate,
-                                 opacity: opacity, fontSize: CGFloat(font > 0 ? font : 17))
+                                 opacity: opacity, fontSize: CGFloat(font > 0 ? font : 17), carry: carry)
                 .frame(width: g.size.width, height: g.size.height)
         }
         .allowsHitTesting(false)

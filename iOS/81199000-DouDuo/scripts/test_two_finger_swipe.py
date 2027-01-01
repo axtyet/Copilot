@@ -120,6 +120,11 @@ class TwoFingerSwipeTests(unittest.TestCase):
         self.assertIn("cancelsTouchesInView = false", host, "不能吞单指的点按")
         self.assertRegex(host, r"shouldRecognizeSimultaneouslyWith[^\n]*true", "和其他手势同时识别，不抢单指")
 
+    def test_host_skips_photo_viewer(self):
+        host = HOST.read_text(encoding="utf-8")
+        self.assertIn("enabled && !photoViewerCovering()", host, "看大图盖在上面时双指不当成首页滑动")
+        self.assertIn("is DYPhotoPagerController", host)
+
     def test_first_launch_guide(self):
         guide = GUIDE.read_text(encoding="utf-8")
         # 只弹一次：记在本机，关掉时写入

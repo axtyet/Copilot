@@ -172,7 +172,8 @@ func freeGroupName(r *profile.Resolved, base string) string {
 }
 
 // renameGroup replaces group old with g, under g's new name, and points
-// what names old at it. Its saved choice (a select group's pick) moves too.
+// what names old at it. Its saved choice (a select group's pick) moves too
+// (pruneSelections).
 func (s *Service) renameGroup(old string, g profile.Group, dry bool) (ch api.Change, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -198,43 +199,16 @@ func (s *Service) renameGroup(old string, g profile.Group, dry bool) (ch api.Cha
 	}
 	s.goneRenames = maps.Clone(renamed)
 	defer func() { s.goneRenames = nil }()
-	delete(renamed, old) // its own pick moves below
 	defer func() {
 		if len(renamed) > 0 && err == nil && ch.Applied {
-			s.renameSelections(renamed) // picks of chains renamed with it
+			s.renameSelections(renamed) // picks of it, and of chains renamed with it
 		}
 	}()
 	if wasMain && g.Type != profile.GroupSelect {
-		ch, err = s.applyMainAuto(p, i, "", dry)
-		if err == nil && ch.Applied {
-			delete(s.st.Selected, old)
-			delete(s.wantSel, old)
-			s.saveState()
-		}
-		return ch, err
+		return s.applyMainAuto(p, i, "", dry)
 	}
 	sm := sum(api.SumGroupRenamed, "group %s renamed to %s", "name", old, "to", g.Name)
-	ch, err = s.applyConfig(p, dry, sm, sm.text)
-	if err != nil || dry {
-		return ch, err
-	}
-	// The reload kept choices under the old name: move the group's own,
-	// live, as the subscription rename does for its nodes.
-	if m, ok := s.st.Selected[old]; ok {
-		delete(s.st.Selected, old)
-		s.st.Selected[g.Name] = m
-		if s.core.Running() {
-			_ = s.core.Select(g.Name, m)
-		}
-		s.saveState()
-	}
-	if s.wantSel != nil {
-		if m, ok := s.wantSel[old]; ok {
-			delete(s.wantSel, old)
-			s.wantSel[g.Name] = m
-		}
-	}
-	return ch, nil
+	return s.applyConfig(p, dry, sm, sm.text)
 }
 
 // groupNameFree says whether name can be a group's name in p, other than

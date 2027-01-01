@@ -330,7 +330,7 @@ struct DYFeedLivePage: View {
             if let openSettings {
                 out.append(DYConceptMoreItem(id: "douyin.settings", title: "设置", icon: "gearshape", action: openSettings))
             }
-            return out
+            return DYMoreMenu.arrange(out, addsExtras: false)
         }
     }
 

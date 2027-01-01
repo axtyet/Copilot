@@ -9,7 +9,7 @@ import UIKit
 // 跟红果版首页（旧发现页）在「我的 → 设置 → 首页主题」里切换。
 
 enum HGHomeStyle: String {
-    case netflix, classic, shelf
+    case netflix, classic, shelf, wall
     static let key = "hg.home.style.v1"
 }
 

@@ -325,7 +325,7 @@ final class DYDanmakuEngineView: UIView {
         CATransaction.commit()
         // 屏上没有在飞的：队列排完就停；下一条还早（>0.4s）就停掉、到点前再起（不在等待期间 120 帧空转）
         if flying.isEmpty {
-            if cursor >= queue.count { stop() }
+            if cursor >= queue.count || lanes <= 0 { stop() }
             else {
                 let wait = (queue[cursor].offset - t) / max(clock.rate, 0.1)
                 if wait > 0.4 { stop(); scheduleWake(after: wait - 0.15) }
@@ -335,7 +335,8 @@ final class DYDanmakuEngineView: UIView {
 
     /// 让到点的弹幕出场：找右侧空出来、而且不会被追尾的轨道
     private func spawn(upTo t: Double, screen: CGFloat) {
-        guard lanes > 0 else { cursor = queue.count; return }
+        // 轨道数暂时为 0（回前台时容器尺寸还没恢复）：只暂缓出场，不能把待出场队列直接翻到末尾，否则尺寸恢复后整条视频都不再出弹幕
+        guard lanes > 0 else { return }
         spawnedAt.removeAll { t - $0 > 1 }
         while cursor < queue.count, queue[cursor].offset <= t {
             let d = queue[cursor]

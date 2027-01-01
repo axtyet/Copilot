@@ -1,6 +1,7 @@
+diff --git a/crates/config/src/mitm/mod.rs b/crates/config/src/mitm/mod.rs
 --- a/crates/config/src/mitm/mod.rs
 +++ b/crates/config/src/mitm/mod.rs
-@@ -34,6 +34,7 @@
+@@ -34,6 +34,7 @@ pub use rules::{
      parse_map_local, parse_url_rewrite,
  };
  pub use script::{
@@ -8,34 +9,31 @@
      EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, EVENT_PROFILE_RELOADED, ScriptBodyMode, ScriptDef,
      ScriptKind, parse_script,
  };
+diff --git a/crates/config/src/mitm/module/loon/script.rs b/crates/config/src/mitm/module/loon/script.rs
 --- a/crates/config/src/mitm/module/loon/script.rs
 +++ b/crates/config/src/mitm/module/loon/script.rs
-@@ -8,7 +8,9 @@
+@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
  use super::lexer::{Part, Token};
  use super::{Cursor, Refusal, Scope, condition, unreadable};
- use crate::mitm::script::EVENT_NETWORK_CHANGED;
+ use crate::mitm::script::{EVENT_NETWORK_CHANGED, is_timeout};
 -use crate::mitm::{HeadConditionsDef, ScriptBodyMode, ScriptDef, ScriptKind};
-+use crate::mitm::{
-+    HeadConditionsDef, ScriptApp, ScriptBodyMode, ScriptDef, ScriptKind, ScriptOrigin,
-+};
++use crate::mitm::{HeadConditionsDef, ScriptApp, ScriptBodyMode, ScriptDef, ScriptKind};
  
  /// `None` when the line's arguments turn it off.
  pub(super) fn read(
-@@ -112,6 +114,10 @@
-         event: String::new(),
-         timeout: None,
-         argument: None,
-+        origin: ScriptOrigin {
-+            app: ScriptApp::Loon,
-+            source: String::new(),
-+        },
+@@ -86,6 +86,7 @@ pub(super) fn read(
+     if !cursor.done() {
+         return Err(unreadable("unexpected text after the script"));
      }
++    def.origin.app = ScriptApp::Loon;
+     Ok(Some(def.named()))
  }
  
+diff --git a/crates/config/src/mitm/module/qx.rs b/crates/config/src/mitm/module/qx.rs
 --- a/crates/config/src/mitm/module/qx.rs
 +++ b/crates/config/src/mitm/module/qx.rs
-@@ -12,7 +12,8 @@
- use crate::mitm::text::quote;
+@@ -12,7 +12,8 @@ use crate::mitm::script::EVENT_NETWORK_CHANGED;
+ use crate::mitm::text::{quote, unquote};
  use crate::mitm::{
      BodyActionDef, BodyRewriteDef, HeadConditionsDef, HeaderEditDef, HeaderRewriteDef,
 -    MapLocalBody, MapLocalDef, ScriptBodyMode, ScriptDef, ScriptKind, UrlAction, UrlRewriteDef,
@@ -44,7 +42,7 @@
  };
  
  /// The forms a line of Quantumult X takes.
-@@ -154,7 +155,13 @@
+@@ -154,7 +155,13 @@ pub(super) fn rewrite(line: &str) -> Result<Out, Refusal> {
          },
      };
      if let Some((_, script_kind, body)) = SCRIPTS.iter().find(|(name, ..)| *name == kind) {
@@ -57,22 +55,23 @@
 +        }
 +        return Ok(read);
      }
-     match kind.as_str() {
-         "reject" | "reject-200" | "reject-img" | "reject-dict" | "reject-array"
-@@ -308,6 +315,10 @@
-         event: String::new(),
-         timeout: None,
-         argument: None,
+     let action = match kind.as_str() {
+         "header" | "reject-tinygif" => None,
+@@ -273,6 +280,10 @@ impl Rule {
+ fn script(path: &str, kind: ScriptKind) -> ScriptDef {
+     ScriptDef {
+         body_mode: ScriptBodyMode::Quantumult,
 +        origin: ScriptOrigin {
 +            app: ScriptApp::QuantumultX,
 +            source: String::new(),
 +        },
+         ..ScriptDef::new(String::new(), path.to_string(), kind)
      }
  }
- 
+diff --git a/crates/config/src/mitm/module/stash/http.rs b/crates/config/src/mitm/module/stash/http.rs
 --- a/crates/config/src/mitm/module/stash/http.rs
 +++ b/crates/config/src/mitm/module/stash/http.rs
-@@ -16,7 +16,8 @@
+@@ -19,7 +19,8 @@ use crate::mitm::script::{max_size, timeout};
  use crate::mitm::text::quote;
  use crate::mitm::{
      BodyActionDef, BodyRewriteDef, HeadConditionsDef, HeaderEditDef, HeaderRewriteDef,
@@ -81,30 +80,32 @@
 +    UrlAction, UrlRewriteDef,
      host_items,
  };
- use crate::yaml::SourceLines;
-@@ -399,6 +400,10 @@
-             event: String::new(),
-             timeout: number("timeout").filter(|seconds| seconds.is_finite() && *seconds > 0.0),
+ use crate::yaml::KeyLines;
+@@ -391,6 +392,10 @@ fn script<'p>(
+             },
+             timeout,
              argument: field("argument").map(Value::String),
 +            origin: ScriptOrigin {
 +                app: ScriptApp::Stash,
 +                source: String::new(),
 +            },
+             ..ScriptDef::new(name, String::new(), kind)
          },
-         payload,
-     ))
+         provided,
+diff --git a/crates/config/src/mitm/module/surge.rs b/crates/config/src/mitm/module/surge.rs
 --- a/crates/config/src/mitm/module/surge.rs
 +++ b/crates/config/src/mitm/module/surge.rs
-@@ -23,7 +23,7 @@
-     EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, EVENT_PROFILE_RELOADED, split_script_line,
+@@ -22,7 +22,8 @@ use crate::mitm::script::{
  };
+ use crate::mitm::text::unquote;
  use crate::mitm::{
--    BodyActionDef, MapLocalBody, MapLocalDef, Read, host_items, parse_body_rewrite,
-+    BodyActionDef, MapLocalBody, MapLocalDef, Read, ScriptApp, host_items, parse_body_rewrite,
+-    BodyActionDef, MapLocalBody, MapLocalDef, Read, ScriptKind, host_items, parse_body_rewrite,
++    BodyActionDef, MapLocalBody, MapLocalDef, Read, ScriptApp, ScriptKind, host_items,
++    parse_body_rewrite,
      parse_header_rewrite, parse_map_local, parse_script, parse_url_rewrite, source_items,
  };
  
-@@ -483,7 +483,7 @@
+@@ -560,7 +561,7 @@ impl<'a> Reader<'a> {
              }
              Out::Script(mut def) => {
                  if let Some(file) = self.locate(&def.path, ResourceKind::Script, number) {
@@ -113,8 +114,8 @@
                      self.def.lists.script.push(at(number, Ok(def)));
                  }
              }
-@@ -575,7 +575,7 @@
-                 self.read_legacy_script(script, raw);
+@@ -653,7 +654,7 @@ impl<'a> Reader<'a> {
+                 return;
              }
              match self.locate(&script.path.clone(), ResourceKind::Script, number) {
 -                Some(file) => script.path = file,
@@ -122,10 +123,10 @@
                  None => return,
              }
          }
-@@ -585,6 +585,13 @@
-     /// Loon's legacy script: its URL regex ignores case (Script/script_v2), and its plugin
-     /// arguments may be handed on as an object.
-     fn read_legacy_script(&self, script: &mut crate::mitm::ScriptDef, raw: &str) {
+@@ -667,6 +668,13 @@ impl<'a> Reader<'a> {
+         script: &mut crate::mitm::ScriptDef,
+         raw: &str,
+     ) -> Result<(), Refusal> {
 +        // Surge once wrote its lines this way too, though never with a tag.
 +        let tagged = raw
 +            .split(',')
@@ -136,9 +137,10 @@
          if let Some(pattern) = &mut script.pattern {
              pattern.insert_str(0, "(?i)");
          }
+diff --git a/crates/config/src/mitm/script.rs b/crates/config/src/mitm/script.rs
 --- a/crates/config/src/mitm/script.rs
 +++ b/crates/config/src/mitm/script.rs
-@@ -78,6 +78,41 @@
+@@ -83,6 +83,41 @@ impl ScriptBodyMode {
      }
  }
  
@@ -180,35 +182,37 @@
  /// A `script` line; the file at `path` in the resources directory and the cron expression
  /// are read where the script runs.
  #[derive(Clone, Debug, PartialEq)]
-@@ -98,6 +133,7 @@
+@@ -103,6 +138,7 @@ pub struct ScriptDef {
      /// Seconds as written, positive and finite; the caller caps them for the kind.
      pub timeout: Option<f64>,
      pub argument: Option<serde_json::Value>,
 +    pub origin: ScriptOrigin,
  }
  
- type Params = HashMap<String, String>;
-@@ -147,6 +183,7 @@
-         event: String::new(),
-         timeout: None,
-         argument: None,
-+        origin: ScriptOrigin::default(),
-     };
-     match kind {
-         ScriptKind::HttpRequest | ScriptKind::HttpResponse => {
+ impl ScriptDef {
+@@ -122,6 +158,7 @@ impl ScriptDef {
+             event: String::new(),
+             timeout: None,
+             argument: None,
++            origin: ScriptOrigin::default(),
+         }
+         .named()
+     }
+diff --git a/crates/mitm/src/engine.rs b/crates/mitm/src/engine.rs
 --- a/crates/mitm/src/engine.rs
 +++ b/crates/mitm/src/engine.rs
-@@ -325,6 +325,7 @@
-             .map_err(|reason| ScriptError(reason.into()))?;
+@@ -444,6 +444,7 @@ impl Core {
+         };
          invocation.name.clone_from(&script.name);
          invocation.path.clone_from(&script.path);
 +        invocation.origin.clone_from(&script.origin);
-         invocation.kind = script.kind.name().to_string();
          invocation.argument.clone_from(&script.argument);
          invocation.body_mode = script.body_mode;
+         invocation.full_header = script.full_header;
+diff --git a/crates/mitm/src/quickjs/bytecode.rs b/crates/mitm/src/quickjs/bytecode.rs
 --- a/crates/mitm/src/quickjs/bytecode.rs
 +++ b/crates/mitm/src/quickjs/bytecode.rs
-@@ -74,12 +74,21 @@
+@@ -74,12 +74,21 @@ pub(super) fn compile_script(source: &str, memory_limit: usize) -> Result<Vec<u8
      match compile(source, memory_limit) {
          Err(err) if err.0.contains(TOP_LEVEL_RETURN) => {
              let body = format!("(function(){{{source}\n}})()");
@@ -231,9 +235,10 @@
  /// Runs bytecode from [compile] as a global script of `ctx`.
  #[allow(
      unsafe_code,
+diff --git a/crates/mitm/src/quickjs/fetch.rs b/crates/mitm/src/quickjs/fetch.rs
 --- a/crates/mitm/src/quickjs/fetch.rs
 +++ b/crates/mitm/src/quickjs/fetch.rs
-@@ -43,6 +43,7 @@
+@@ -45,6 +45,7 @@ pub(crate) struct Fetch {
      pub redirect: bool,
      pub binary: bool,
      pub insecure: bool,
@@ -241,19 +246,19 @@
  }
  
  pub(crate) struct Fetched {
-@@ -102,7 +103,7 @@
+@@ -104,7 +105,7 @@ impl Client {
          let mut redirects = 0;
          loop {
              let fetched = self
--                .once(&method, &url, &headers, body.as_deref(), request.insecure)
-+                .once(&method, &url, &headers, body.as_deref(), &request)
+-                .once(&method, &url, &headers, body.as_ref(), request.insecure)
++                .once(&method, &url, &headers, body.as_ref(), &request)
                  .await?;
              let moved = is_redirect_status(fetched.status);
              let location = fetched
-@@ -142,19 +143,23 @@
+@@ -143,19 +144,23 @@ impl Client {
          url: &Url,
          headers: &[(String, Vec<String>)],
-         body: Option<&[u8]>,
+         body: Option<&Bytes>,
 -        insecure: bool,
 +        request: &Fetch,
      ) -> Result<Fetched, String> {
@@ -278,9 +283,10 @@
          let name = ServerName::try_from(host.to_string()).map_err(|err| err.to_string())?;
          let secured = TlsConnector::from(config)
              .connect(name, stream)
+diff --git a/crates/mitm/src/quickjs/mod.rs b/crates/mitm/src/quickjs/mod.rs
 --- a/crates/mitm/src/quickjs/mod.rs
 +++ b/crates/mitm/src/quickjs/mod.rs
-@@ -30,12 +30,20 @@
+@@ -26,12 +26,20 @@ const COMPILE_THREADS: usize = 2;
  const QUANTUMULT_APIS: [&str; 3] = ["$task.fetch", "$prefs.", "$notify("];
  const SURGE_APIS: [&str; 3] = ["$httpClient", "$persistentStore", "$notification"];
  
@@ -301,15 +307,16 @@
 +
  pub struct QuickJs {
      store: Arc<Store>,
-     trust: Arc<ArcSwap<TrustStore>>,
-@@ -79,6 +87,7 @@
+ }
+@@ -61,6 +69,7 @@ impl QuickJs {
              compiled: Arc::new(run::Compiled {
-                 bytecode: run::web::kept(text, bytecode),
+                 bytecode,
                  quantumult: quantumult_only(text),
 +                never_quantumult: never_quantumult(text),
              }),
              store: self.store.clone(),
-             trust: self.trust.clone(),
+         }))
+diff --git a/crates/mitm/src/quickjs/prelude.js b/crates/mitm/src/quickjs/prelude.js
 --- a/crates/mitm/src/quickjs/prelude.js
 +++ b/crates/mitm/src/quickjs/prelude.js
 @@ -6,6 +6,10 @@
@@ -471,12 +478,12 @@
    };
    global.$httpClient = {};
    for (const method of ['get', 'post', 'put', 'delete', 'head', 'options', 'patch']) global.$httpClient[method] = httpMethod(method.toUpperCase());
-@@ -393,25 +433,61 @@
+@@ -391,25 +431,61 @@
+       pending.callback(result.error);
+       return;
      }
-     const header = {};
-     for (const [name, values] of result.headers) header[name] = values;
--    const response = { status: result.status, statusCode: result.status, headers: headerObject(header) };
-+    const response = { status: result.status, statusCode: result.status, headers: pending.full ? headerArray(header) : headerObject(header) };
+-    const response = { status: result.status, statusCode: result.status, headers: headerObject(result.headers) };
++    const response = { status: result.status, statusCode: result.status, headers: pending.full ? headerArray(result.headers) : headerObject(result.headers) };
      pending.callback(null, response, body);
    };
  
@@ -543,7 +550,7 @@
  
    // Text is encoded only for a script that reads `bodyBytes`, as the copy counts against its memory.
    const showBody = (message) => {
-@@ -446,18 +522,20 @@
+@@ -444,18 +520,20 @@
        request.path = input.request.path;
      }
      if (messageBody !== undefined && !isResponse) showBody(request);
@@ -565,6 +572,7 @@
    if (input.rule) global.$request = input.rule;
    if (input.domain !== undefined) global.$domain = input.domain;
  })(globalThis);
+diff --git a/crates/mitm/src/quickjs/quantumult.js b/crates/mitm/src/quickjs/quantumult.js
 --- a/crates/mitm/src/quickjs/quantumult.js
 +++ b/crates/mitm/src/quickjs/quantumult.js
 @@ -1,6 +1,7 @@
@@ -591,19 +599,19 @@
 +  delete global.$persistentStore;
    global.$notify = (title, subtitle, message, options) => $notification.post(title, subtitle, message, options);
  })(globalThis);
+diff --git a/crates/mitm/src/quickjs/run.rs b/crates/mitm/src/quickjs/run.rs
 --- a/crates/mitm/src/quickjs/run.rs
 +++ b/crates/mitm/src/quickjs/run.rs
-@@ -9,8 +9,8 @@
- 
- use bytes::Bytes;
+@@ -11,7 +11,7 @@ use bytes::Bytes;
  use concord_common::ScriptNotification;
+ use concord_common::console::console_line;
+ use concord_common::http_text::canonical_header;
 -use concord_config::mitm::ScriptBodyMode;
- use concord_config::mitm::text::canonical_header;
 +use concord_config::mitm::{ScriptApp, ScriptBodyMode};
- use concord_tls::TrustStore;
  use rand::Rng;
  
-@@ -77,6 +77,7 @@
+ use crate::body_pool::{BodyLease, BodyPool};
+@@ -74,6 +74,7 @@ impl Drop for Cancel {
  
  struct Setup {
      program: Arc<Compiled>,
@@ -611,7 +619,7 @@
      input: String,
      body: Option<Body>,
      store: Arc<Store>,
-@@ -214,6 +215,8 @@
+@@ -227,6 +228,8 @@ struct ResponsePayload<'a> {
  #[derive(Serialize)]
  struct InputPayload<'a> {
      name: &'a str,
@@ -620,7 +628,7 @@
      kind: &'a str,
      binary: bool,
      body_bytes: bool,
-@@ -237,7 +240,10 @@
+@@ -250,7 +253,10 @@ struct InputPayload<'a> {
      response: Option<ResponsePayload<'a>>,
  }
  
@@ -632,7 +640,7 @@
      let mut session = [0u8; 4];
      rand::rng().fill_bytes(&mut session);
      let started = SystemTime::now()
-@@ -274,6 +280,11 @@
+@@ -283,6 +289,11 @@ pub(super) fn build_input(invocation: &ScriptInvocation) -> Result<String, Scrip
          });
      let payload = InputPayload {
          name: &invocation.name,
@@ -641,10 +649,10 @@
 +            "" => &invocation.path,
 +            source => source,
 +        },
-         kind: &invocation.kind,
+         kind: invocation.kind.name(),
          binary: invocation.body_mode == ScriptBodyMode::Binary,
          body_bytes: invocation.body_mode == ScriptBodyMode::Quantumult,
-@@ -318,6 +329,20 @@
+@@ -321,6 +332,20 @@ fn input_body(
  pub(super) struct Compiled {
      pub(super) bytecode: Vec<u8>,
      pub(super) quantumult: bool,
@@ -665,7 +673,7 @@
  }
  
  pub(super) async fn execute(
-@@ -337,9 +362,11 @@
+@@ -339,9 +364,11 @@ pub(super) async fn execute(
          flag: cancel.clone(),
          wake: wake.clone(),
      };
@@ -675,10 +683,10 @@
 -        input: build_input(&invocation)?,
 +        quantumult: app.is_quantumult(),
 +        input: build_input(&invocation, app)?,
-         body: input_body(&invocation, pool)?,
+         body: input_body(&invocation, &grant.bodies)?,
          store,
          name: invocation.name.clone(),
-@@ -405,6 +432,8 @@
+@@ -399,6 +426,8 @@ struct RequestJson {
      #[serde(default)]
      binary: bool,
      insecure: bool,
@@ -687,7 +695,7 @@
  }
  
  /// The request a script's `$httpClient` call sent, as the prelude wrote it.
-@@ -424,6 +453,7 @@
+@@ -418,6 +447,7 @@ pub(super) fn fetch_of(json: &str, body: Option<Bytes>) -> serde_json::Result<Fe
          redirect: request.redirect,
          binary: request.binary,
          insecure: request.insecure,
@@ -695,7 +703,7 @@
      })
  }
  
-@@ -614,7 +644,7 @@
+@@ -593,7 +623,7 @@ fn call(ctx: &Ctx<'_>, name: &str, id: u32, reply: Option<CallbackArgs>) -> Resu
  
  fn run_thread(mut setup: Setup) -> Result<ScriptResult, ScriptError> {
      let fail = |message: String| ScriptError(message);
@@ -703,19 +711,20 @@
 +    let prelude = super::bytecode::prelude(setup.quantumult).map_err(|e| fail(e.into()))?;
  
      let runtime = Runtime::new().map_err(|err| fail(err.to_string()))?;
-     // `Program::run` keeps it within a script slot, which is a `usize`.
+     runtime.set_memory_limit(setup.memory_limit as usize);
+diff --git a/crates/mitm/src/script.rs b/crates/mitm/src/script.rs
 --- a/crates/mitm/src/script.rs
 +++ b/crates/mitm/src/script.rs
-@@ -10,7 +10,7 @@
+@@ -9,7 +9,7 @@ use async_trait::async_trait;
  use bytes::Bytes;
  use concord_common::sync::lock;
  use concord_common::{BoxStream, ScriptNotification, Tasks};
 -use concord_config::mitm::{IssueKind, LineError, ScriptBodyMode, ScriptDef};
 +use concord_config::mitm::{IssueKind, LineError, ScriptBodyMode, ScriptDef, ScriptOrigin};
+ use concord_tls::TrustStore;
  
  pub use concord_config::mitm::{
-     EVENT_ENGINE_STARTED, EVENT_NETWORK_CHANGED, EVENT_PROFILE_RELOADED, ScriptKind,
-@@ -70,7 +72,8 @@
+@@ -72,7 +72,8 @@ pub struct ScriptEvent {
  
  #[async_trait]
  pub trait ScriptDial: Send + Sync {
@@ -725,23 +734,23 @@
  
      /// Where the script's own requests run; the run ends them with itself.
      fn tasks(&self) -> Tasks;
-@@ -82,6 +85,7 @@
+@@ -84,6 +85,7 @@ pub type NotifySink = Arc<dyn Fn(ScriptNotification) + Send + Sync>;
  pub struct ScriptInvocation {
      pub name: String,
      pub path: String,
 +    pub origin: ScriptOrigin,
-     pub kind: String,
+     pub kind: ScriptKind,
      pub argument: Option<serde_json::Value>,
      pub body_mode: ScriptBodyMode,
-@@ -121,6 +125,7 @@
+@@ -131,6 +133,7 @@ impl ScriptInvocation {
          ScriptInvocation {
              name: String::new(),
              path: String::new(),
 +            origin: ScriptOrigin::default(),
-             kind: String::new(),
+             kind: ScriptKind::Generic,
              argument: None,
              body_mode: ScriptBodyMode::Text,
-@@ -310,6 +315,7 @@
+@@ -301,6 +304,7 @@ impl ScriptHost {
  pub struct Script {
      pub name: String,
      pub path: String,
@@ -749,7 +758,7 @@
      pub kind: ScriptKind,
      pattern: Option<Pattern>,
      pub(crate) conditions: HeadConditions,
-@@ -449,6 +462,7 @@
+@@ -449,6 +453,7 @@ impl<'a> CheckedScript<'a> {
          Ok(Script {
              name: def.name.clone(),
              path: def.path.clone(),
@@ -757,17 +766,18 @@
              kind: def.kind,
              pattern: self.pattern,
              conditions: self.conditions,
+diff --git a/crates/mitm/src/session.rs b/crates/mitm/src/session.rs
 --- a/crates/mitm/src/session.rs
 +++ b/crates/mitm/src/session.rs
-@@ -30,6 +30,7 @@
+@@ -31,6 +31,7 @@ use crate::body::Body;
  use crate::capture::Cap;
  use crate::engine::{ALPN_H2, ALPN_HTTP1, Core, HANDSHAKE_TIMEOUT};
  use crate::script::ScriptDial;
 +use crate::task::dial_for_script;
  
- const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
- const MAX_IDLE_PER_HOST: usize = 2;
-@@ -622,20 +623,9 @@
+ mod connect;
+ 
+@@ -614,21 +615,9 @@ pub(crate) struct SessionDial {
  
  #[async_trait]
  impl ScriptDial for SessionDial {
@@ -781,6 +791,7 @@
 -            .dial(UpstreamRequest {
 -                flow,
 -                hold: false,
+-                retry: false,
 -                http: None,
 -            })
 -            .await
@@ -790,6 +801,7 @@
      }
  
      fn tasks(&self) -> Tasks {
+diff --git a/crates/mitm/src/session_script.rs b/crates/mitm/src/session_script.rs
 --- a/crates/mitm/src/session_script.rs
 +++ b/crates/mitm/src/session_script.rs
 @@ -1,7 +1,7 @@
@@ -798,10 +810,10 @@
  use bytes::Bytes;
 -use concord_config::mitm::ScriptBodyMode;
 +use concord_config::mitm::{ScriptApp, ScriptBodyMode};
- use http::header::{CONTENT_ENCODING, HOST};
+ use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, HOST};
  use http::{HeaderMap, HeaderValue, Method, StatusCode};
  
-@@ -512,7 +512,12 @@
+@@ -514,7 +514,12 @@ fn apply_response_script_result(
          );
          return Err(ReplyError::Abort);
      }
@@ -813,11 +825,12 @@
 +    }
 +    if result.body.is_some() && !script.requires_body && script.origin.app == ScriptApp::Surge {
          tracing::warn!(
-             "[MITM] script {} returned a body without requires-body; the response of {address} is aborted",
-             script.name
+             "[MITM] {} returned a body without requires-body; the response of {address} is aborted",
+             script.label()
+diff --git a/crates/mitm/src/task.rs b/crates/mitm/src/task.rs
 --- a/crates/mitm/src/task.rs
 +++ b/crates/mitm/src/task.rs
-@@ -6,8 +6,11 @@
+@@ -6,8 +6,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
  
  use async_trait::async_trait;
  use concord_common::intercept::{InterceptFlow, UpstreamRequest};
@@ -830,7 +843,7 @@
  pub use concord_proto::types::MitmScriptOutput as ScriptOutput;
  use tokio_util::sync::CancellationToken;
  
-@@ -43,24 +46,53 @@
+@@ -44,25 +47,54 @@ pub(crate) fn task_flow(host: &str, port: u16) -> InterceptFlow {
      InterceptFlow::to_dst(meta, ConnTiming::start())
  }
  
@@ -844,6 +857,7 @@
 +    let request = |flow| UpstreamRequest {
 +        flow,
 +        hold: false,
++        retry: false,
 +        http: None,
 +    };
 +    if let Some(name) = policy {
@@ -886,6 +900,7 @@
 -            .dial(UpstreamRequest {
 -                flow: task_flow(host, port),
 -                hold: false,
+-                retry: false,
 -                http: None,
 -            })
 -            .await

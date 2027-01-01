@@ -20,6 +20,7 @@ struct DYFeedLifecycle<Host: DYRecommendFeedHost>: ViewModifier {
     @AppStorage(DYFeedExtras.adKey) private var feedAdsOn = true
 
     func body(content: Content) -> some View {
+        let _ = DYMoreMenuState.shared.tick   // 从「更多」里改了横竖屏规则：重算下面的 onChange
         content
         .task {
             guard !host.initialized else { return }

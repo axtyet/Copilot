@@ -279,7 +279,7 @@ private struct DYEdgeBottomPanel<Panel: View>: View {
             }
         }
         // Respect the keyboard, while the glass reaches the physical edges.
-        .ignoresSafeArea(.container)
+        .ignoresSafeArea(kind == .comments ? .all : .container)
         .dyDisableVerticalToolbar()
     }
 }

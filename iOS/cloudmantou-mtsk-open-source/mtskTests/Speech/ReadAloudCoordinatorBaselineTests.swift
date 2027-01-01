@@ -437,4 +437,73 @@ struct ReadAloudCoordinatorBaselineTests {
         }
         #expect(provider.synthesisCount == 2)
     }
+
+    // MARK: - PR-20：预取保留键升代与迟到回调
+
+    /// 预取回调记录器：在回调闭包内同步追加，保证句柄收尾后即可断言（不依赖额外调度）。
+    private final class PrefetchReadyRecorder: @unchecked Sendable {
+        struct Entry: Equatable, Sendable {
+            let segmentID: String
+            let cacheKey: String
+            let generation: UInt64
+        }
+
+        private let lock = NSLock()
+        private var storage: [Entry] = []
+
+        var entries: [Entry] { lock.withLock { storage } }
+
+        func record(segmentID: String, cacheKey: String, generation: UInt64) {
+            lock.withLock {
+                storage.append(Entry(segmentID: segmentID, cacheKey: cacheKey, generation: generation))
+            }
+        }
+    }
+
+    /// 预取保留键升代后：保留任务回调携带升代后的最新代际（会话可按当前代际接受）；
+    /// 被取消任务不回调、不残留预取条目。
+    @Test func resetGenerationRaisesPreservedPrefetchGenerationAndDropsCancelledCallback() async throws {
+        let temporaryCache = TTSRefactorFixtures.makeTemporaryAudioCache()
+        defer { temporaryCache.cleanup() }
+        let coordinator = makeCoordinator(cache: temporaryCache.cache)
+        let gate = SynthesisGate()
+        let provider = ControlledTTSProvider(responder: { request in
+            await gate.wait()
+            return .audio(TTSAudioArtifact(audioData: Self.opaqueAudioBytes, format: request.format))
+        })
+        let profile = makeProfile(voice: "voice-a")
+        let segmentA = makeSegment(id: "seg-a", text: "预取保留句。")
+        let segmentB = makeSegment(id: "seg-b", text: "预取取消句。")
+        let keyA = ReadAloudCoordinator.synthesisPlan(for: segmentA, profile: profile, provider: provider).cacheKey
+
+        let recorder = PrefetchReadyRecorder()
+        await coordinator.schedulePrefetch(
+            segments: [segmentA, segmentB],
+            from: -1,
+            profile: profile,
+            provider: provider,
+            sessionGeneration: 1,
+            onSegmentReady: { segmentID, cacheKey, _, readyGeneration in
+                recorder.record(segmentID: segmentID, cacheKey: cacheKey, generation: readyGeneration)
+            }
+        )
+        await waitUntil("两段预取请求进入 Provider") { provider.synthesisCount == 2 }
+        let pendingHandles = await coordinator.debugPrefetchCompletionHandles()
+        #expect(pendingHandles.count == 2)
+
+        // 只保留 A 的键：A 条目升代保留，B 条目取消移除。
+        await coordinator.resetGeneration(to: 2, preservingKeys: [keyA])
+        await gate.open()
+        for handle in pendingHandles {
+            await handle.waitForCompletion()
+        }
+
+        let ready = recorder.entries
+        #expect(ready.count == 1)
+        #expect(ready.first?.segmentID == "seg-a")
+        #expect(ready.first?.cacheKey == keyA)
+        #expect(ready.first?.generation == 2)
+        let remaining = await coordinator.debugPrefetchCount()
+        #expect(remaining == 0)
+    }
 }

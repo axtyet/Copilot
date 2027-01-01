@@ -34,7 +34,7 @@ private func writeRotationLocked(_ locked: Bool) {
 @available(macOS 26.0, *)
 struct SetRotationLockIntent: SetValueIntent {
     static var title: LocalizedStringResource = "Rotation Lock"
-    static var description = IntentDescription("Lock or unlock automatic screen rotation.")
+    static var description = IntentDescription("Toggle automatic screen rotation lock.")
 
     @Parameter(title: "Locked")
     var value: Bool
@@ -69,19 +69,19 @@ struct RotationLockControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: kControlKind, provider: RotationLockProvider()) { isLocked in
             ControlWidgetToggle(
-                "Rotation Lock",
+                LocalizedStringKey("Rotation Lock"),
                 isOn: isLocked,
                 action: SetRotationLockIntent()
             ) { locked in
                 Label(
-                    locked ? "On" : "Off",
+                    LocalizedStringKey(locked ? "On" : "Off"),
                     systemImage: locked ? "lock.rotation" : "lock.open.rotation"
                 )
             }
             .tint(Color(red: 1.0, green: 0.378, blue: 0.3914))
         }
-        .displayName("Rotation Lock")
-        .description("Toggle automatic screen rotation lock.")
+        .displayName(LocalizedStringResource("Rotation Lock"))
+        .description(LocalizedStringResource("Toggle automatic screen rotation lock."))
     }
 }
 

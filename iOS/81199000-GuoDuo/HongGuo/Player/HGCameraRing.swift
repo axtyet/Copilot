@@ -105,6 +105,37 @@ struct HGCameraRing: View {
     }
 }
 
+/// iPad 没有灵动岛：沉浸式播放时右上角显示时间，外圈按播放进度走一圈（跟电视版同款）。「更多」里开关，默认开
+enum HGPadClock {
+    static let key = "hg.padClock.v1"
+    @MainActor static var supported: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+}
+
+struct HGPadClockPill: View {
+    let session: HGPlaybackSession
+    private static let format: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "HH:mm"; return f
+    }()
+
+    var body: some View {
+        let k = HGNavMetrics.scale
+        TimelineView(.everyMinute) { t in
+            Text(Self.format.string(from: t.date))
+                .font(.system(size: 17 * k, weight: .bold)).monospacedDigit()
+                .foregroundStyle(.white.opacity(0.95))
+                .accessibilityIdentifier("hg.player.clock")
+        }
+        .padding(.horizontal, 17 * k).padding(.vertical, 8 * k)
+        .background(.black.opacity(0.5), in: Capsule())
+        .overlay { HGCameraRingStroke(session: session, circle: false, lineWidth: 2).accessibilityHidden(true) }
+        .padding(.top, 24).padding(.trailing, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .transition(.opacity)
+    }
+}
+
 /// 只有这一小块读播放进度，每 0.25 秒只重画这一圈
 private struct HGCameraRingStroke: View {
     let session: HGPlaybackSession

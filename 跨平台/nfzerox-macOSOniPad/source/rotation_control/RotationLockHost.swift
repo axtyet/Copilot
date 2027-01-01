@@ -126,9 +126,9 @@ private func seedControlCenter(force: Bool) -> Bool {
             "ControlType": 1,
             "PromptsForUserConfiguration": false,
             "ControlSize": 0,
-            "DisplayName": "Rotation Lock",
+            "DisplayName": NSLocalizedString("Rotation Lock", comment: ""),
             "OverrideSizeForMenuBar": false,
-            "ControlDescription": "Toggle automatic screen rotation lock.",
+            "ControlDescription": NSLocalizedString("Toggle automatic screen rotation lock.", comment: ""),
             "Identifier": [instUUID],
         ]
         controls.append(newEntry)

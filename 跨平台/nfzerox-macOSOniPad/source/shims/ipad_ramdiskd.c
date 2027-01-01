@@ -560,8 +560,10 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
             unlink(full);
             /* Path and data of a sparse entry are encoded, written as they are the file is useless */
             int fd = entry_sparse ? -1 : open(full, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (fd >= 0) (void)fcntl(fd, F_NOCACHE, 1);
             int werr = entry_sparse ? ENOTSUP : fd < 0 ? errno : 0;
             uint64_t rem = size;
+            uint64_t since_sync = 0;
             while (rem > 0) {
                 size_t chunk = rem > sizeof(iobuf) ? sizeof(iobuf) : (size_t)rem;
                 if (read_exact(cfd, iobuf, chunk) != (ssize_t)chunk) {
@@ -572,6 +574,14 @@ static int handle_untar(int cfd, const char *root, uint64_t expected_bytes) {
                 if (!werr && write_all(fd, iobuf, chunk) < 0) werr = errno;
                 rem -= chunk;
                 bytes_done += chunk;
+                since_sync += chunk;
+                if (fd >= 0 && !werr && since_sync >= (16ULL * 1024 * 1024)) {
+                    (void)fsync(fd);
+                    since_sync = 0;
+                }
+                if ((bytes_done & 0x1FFFFFFULL) < chunk) {
+                    sync();
+                }
                 if (expected_bytes > 0 && (bytes_done & 0x7FFFFF) < chunk) {
                     int pm = (int)((bytes_done * 1000ULL) / expected_bytes);
                     fb_draw_progress(pm);

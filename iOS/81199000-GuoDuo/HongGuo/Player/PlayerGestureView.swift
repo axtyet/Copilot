@@ -8,6 +8,10 @@ import UIKit
 //   · 纵向主导 → return false，手势漏给外层 ScrollView 分页切视频
 // 起手那一帧定轴，整段锁死，中途不改（=你说的"一发力就定方向"）。
 struct PlayerGestureView: UIViewRepresentable {
+    /// 手指刚落下（只报单指点击那一路），用来先认下碰到哪条弹幕
+    var onTouchDown: (CGPoint, UIView) -> Void = { _, _ in }
+    /// 单击先问它：返回 true 表示点的是弹幕（或收起弹幕菜单），不再走 onSingleTap
+    var onTapDanmaku: () -> Bool = { false }
     var onSingleTap: () -> Void
     var onDoubleTap: (CGFloat, CGFloat) -> Void          // (触点x, 宽度)
     var onLongPress: (Bool) -> Void                       // pressing
@@ -57,6 +61,7 @@ struct PlayerGestureView: UIViewRepresentable {
         let single = UITapGestureRecognizer(target: c, action: #selector(Coordinator.handleSingle(_:)))
         single.numberOfTapsRequired = 1
         single.delegate = c
+        c.single = single
 
         let double = UITapGestureRecognizer(target: c, action: #selector(Coordinator.handleDouble(_:)))
         double.numberOfTapsRequired = 2
@@ -102,6 +107,12 @@ struct PlayerGestureView: UIViewRepresentable {
         return v
     }
 
+    /// 按住 2 倍速 / 捏合时把外层分页停了：这一集放完自动换下一部，这一页整个被拆掉，
+    /// 松手的回调再也收不到——拆的时候把外层滑动还回去，否则推荐页再也滑不动
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.releaseFrozenScroll()
+    }
+
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.parent = self   // 刷新闭包，回调读到最新 @State
         // 双指竖滑要留给「沉浸 / 更多」：外层分页只认单指，两根手指不再翻集
@@ -123,6 +134,7 @@ struct PlayerGestureView: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: PlayerGestureView
         weak var view: UIView?
+        weak var single: UITapGestureRecognizer?
         weak var pan: UIPanGestureRecognizer?
         weak var edge: UIScreenEdgePanGestureRecognizer?
         weak var long: UILongPressGestureRecognizer?
@@ -143,9 +155,15 @@ struct PlayerGestureView: UIViewRepresentable {
         private weak var frozenScroll: UIScrollView?
         init(_ p: PlayerGestureView) { parent = p }
 
+        func releaseFrozenScroll() {
+            frozenScroll?.panGestureRecognizer.isEnabled = true; frozenScroll = nil
+            releaseTwoFingerScroll()
+        }
+
         @objc func handleSingle(_ g: UITapGestureRecognizer) {
             // UIKit may deliver a tap when a recognized hold ends.
             if longActive || Date().timeIntervalSince(lastLongEnd) < 0.8 { return }
+            if parent.onTapDanmaku() { return }
             parent.onSingleTap()
         }
 
@@ -343,6 +361,11 @@ struct PlayerGestureView: UIViewRepresentable {
 
         // 方向仲裁：Pan 起手定轴。横向偏置——除非竖向明显主导才让给 ScrollView 切视频，
         // 否则都判为快进，避免快进时带点下滑分量被误识别成切视频。
+
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if g === single, let v = view { parent.onTouchDown(touch.location(in: v), v) }
+            return true
+        }
 
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
             if g is UIPinchGestureRecognizer { return true }

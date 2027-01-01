@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import CryptoKit
+import ImageIO
 
 /// 封面 / 头像缓存。
 /// AsyncImage 每次出现都先显示占位、再走网络/URLCache 解码一遍，翻回来就是一闪一闪重新加载。
@@ -84,6 +85,40 @@ final class HGImageCache: @unchecked Sendable {
         return img
     }
 
+    // MARK: 小图（片塔）
+
+    private func thumbKey(_ url: URL, _ longest: CGFloat) -> NSString { "\(key(url))@\(Int(longest))" as NSString }
+    func cachedThumb(_ url: URL, longest: CGFloat) -> UIImage? { memory.object(forKey: thumbKey(url, longest)) }
+
+    /// 只解码到最长边 longest 像素；跟原图共用一份磁盘缓存。滑走了（任务取消）就不再下
+    func thumb(_ url: URL, longest: CGFloat) async -> UIImage? {
+        let k = thumbKey(url, longest)
+        if let hit = memory.object(forKey: k) { return hit }
+        let file = directory.appendingPathComponent(key(url))
+        let work = Task.detached(priority: .userInitiated) { [self] () -> UIImage? in
+            var bytes = try? Data(contentsOf: url.isFileURL ? url : file)
+            if bytes != nil {
+                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+            } else if !url.isFileURL {
+                var req = URLRequest(url: url)
+                req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+                if let (d, resp) = try? await session.data(for: req), (resp as? HTTPURLResponse)?.statusCode == 200, !d.isEmpty {
+                    bytes = d
+                    try? d.write(to: file, options: .atomic)
+                }
+            }
+            guard !Task.isCancelled, let bytes, let src = CGImageSourceCreateWithData(bytes as CFData, nil),
+                  let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                      kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                      kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: longest
+                  ] as CFDictionary) else { return nil }
+            let img = UIImage(cgImage: cg)
+            memory.setObject(img, forKey: k, cost: cg.bytesPerRow * cg.height)
+            return img
+        }
+        return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+    }
+
     /// 清理：内存 + 磁盘全部
     @discardableResult
     func removeAll() -> Bool {
@@ -117,6 +152,8 @@ final class HGImageCache: @unchecked Sendable {
 /// AsyncImage 的替身：内存命中第一帧就出图（不闪占位），否则磁盘 / 网络加载后淡入
 struct HGCachedImage<Placeholder: View>: View {
     let url: URL?
+    /// true = 完整显示不裁切（台标）；默认铺满
+    var fit = false
     @ViewBuilder var placeholder: () -> Placeholder
     @State private var loaded: UIImage?
     @State private var loadedURL: URL?
@@ -125,7 +162,7 @@ struct HGCachedImage<Placeholder: View>: View {
         let now = (loadedURL == url ? loaded : nil) ?? url.flatMap { HGImageCache.shared.cached($0) }
         ZStack {
             if let now {
-                Image(uiImage: now).resizable().scaledToFill()
+                Image(uiImage: now).resizable().aspectRatio(contentMode: fit ? .fit : .fill)
             } else {
                 placeholder()
             }

@@ -722,11 +722,23 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
         id btn = ((id (*)(id, SEL))objc_msgSend)(item, sel_registerName("button"));
         if (btn) {
             Class imgCls = objc_getClass("NSImage");
+            Class cfgCls = objc_getClass("NSImageSymbolConfiguration");
+            NSString *tip = NSLocalizedString(@"Touch Keyboard", nil);
             id img = nil;
             if (imgCls && [imgCls respondsToSelector:sel_registerName("imageWithSystemSymbolName:accessibilityDescription:")]) {
                 img = ((id (*)(id, SEL, id, id))objc_msgSend)(
                     imgCls, sel_registerName("imageWithSystemSymbolName:accessibilityDescription:"),
-                    @"keyboard", @"Touch Keyboard");
+                    @"keyboard", tip);
+                // Enlarged ~17.5pt Regular weight for crisp, native-sized menu bar keyboard icon
+                if (img && cfgCls && [cfgCls respondsToSelector:sel_registerName("configurationWithPointSize:weight:")]) {
+                    id symCfg = ((id (*)(id, SEL, CGFloat, CGFloat))objc_msgSend)(
+                        cfgCls, sel_registerName("configurationWithPointSize:weight:"), 17.5, 0.0);
+                    if (symCfg && [img respondsToSelector:sel_registerName("imageWithSymbolConfiguration:")]) {
+                        id sized = ((id (*)(id, SEL, id))objc_msgSend)(
+                            img, sel_registerName("imageWithSymbolConfiguration:"), symCfg);
+                        if (sized) img = sized;
+                    }
+                }
             }
             if (img) {
                 ((void (*)(id, SEL, BOOL))objc_msgSend)(img, sel_registerName("setTemplate:"), YES);
@@ -734,10 +746,10 @@ static __weak TKKeyboardHostVC *g_sharedHostVC = nil;
             } else {
                 ((void (*)(id, SEL, id))objc_msgSend)(btn, sel_registerName("setTitle:"), @"⌨");
             }
-            ((void (*)(id, SEL, id))objc_msgSend)(btn, sel_registerName("setToolTip:"), @"Touch Keyboard");
+            ((void (*)(id, SEL, id))objc_msgSend)(btn, sel_registerName("setToolTip:"), tip);
         }
 
-        id menu = ((id (*)(id, SEL, id))objc_msgSend)([menuCls alloc], sel_registerName("initWithTitle:"), @"Keyboard");
+        id menu = ((id (*)(id, SEL, id))objc_msgSend)([menuCls alloc], sel_registerName("initWithTitle:"), NSLocalizedString(@"Keyboard", nil));
         ((void (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("setDelegate:"), self);
         ((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setMenu:"), menu);
         self.statusMenu = menu;

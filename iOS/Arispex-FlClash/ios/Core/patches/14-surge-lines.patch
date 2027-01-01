@@ -1,38 +1,39 @@
+diff --git a/crates/config/src/mitm/module/network.rs b/crates/config/src/mitm/module/network.rs
 --- a/crates/config/src/mitm/module/network.rs
 +++ b/crates/config/src/mitm/module/network.rs
-@@ -6,7 +6,7 @@
- use ipnetwork::IpNetwork;
- use serde::Serialize;
- 
--use super::source::{ListMark, list_mark};
-+use super::source::{ListMark, list_mark, unquote};
+@@ -10,7 +10,7 @@ use serde::Serialize;
+ use super::source::{ListMark, list_mark};
+ use crate::dns::{UpstreamScheme, parse_upstream};
  use crate::hosts::SCRIPT_PREFIX;
- use crate::mitm::text::quote;
+-use crate::mitm::text::quote;
++use crate::mitm::text::{quote, unquote};
  
-@@ -159,9 +159,15 @@
-                 self.edit(Key::EncryptedDns, mark, read(dns_server)?)
+ /// How a module changes one of the profile's lists: `before` goes ahead of it, `after` behind
+ /// it, and with `replace` the profile's own entries are dropped.
+@@ -166,9 +166,15 @@ impl NetworkEdits {
+                 self.edit(Key::EncryptedDns, mark, read(dns_server)?)?
              }
-             "skip-proxy" => self.edit(Key::Bypass, mark, plain(&items)),
+             "skip-proxy" => self.edit(Key::Bypass, mark, plain(&items))?,
 -            "tun-excluded-routes" | "bypass-tun" => {
--                self.edit(Key::RouteExclude, mark, read(route)?)
+-                self.edit(Key::RouteExclude, mark, read(route)?)?
 +            "bypass-tun" => {
 +                // Loon takes domains here too, which no route is for.
 +                let routes: Vec<String> = items.iter().filter_map(|item| route(item)).collect();
 +                if routes.is_empty() && !items.is_empty() {
 +                    return Err(Refused::Setting);
 +                }
-+                self.edit(Key::RouteExclude, mark, routes)
++                self.edit(Key::RouteExclude, mark, routes)?
              }
-+            "tun-excluded-routes" => self.edit(Key::RouteExclude, mark, read(route)?),
++            "tun-excluded-routes" => self.edit(Key::RouteExclude, mark, read(route)?)?,
              "tun-included-routes" | "include-tun" => {
                  let routes = read(route)?;
                  self.def.route_address.extend(routes);
-@@ -189,15 +195,32 @@
+@@ -201,16 +207,33 @@ impl NetworkEdits {
              .filter(|head| head.eq_ignore_ascii_case("server:"))
              .and_then(|_| value.get(7..))
          {
 -            let server = dns_server(server).ok_or_else(|| Refused::Unreadable(quote(server)))?;
--            put(&mut self.def.nameserver_policy, host, vec![server], line);
+-            self.policy.insert(host.to_string(), (vec![server], line));
 +            let servers = unquote(server.trim())
 +                .split(',')
 +                .map(|item| {
@@ -41,14 +42,15 @@
 +                    dns_server(server).ok_or_else(|| Refused::Unreadable(quote(server)))
 +                })
 +                .collect::<Result<Vec<_>, _>>()?;
-+            put(&mut self.def.nameserver_policy, host, servers, line);
++            self.policy.insert(host.to_string(), (servers, line));
 +        } else if ["ip-mode:", "ssid:"]
 +            .iter()
 +            .any(|mode| value.starts_with(mode))
 +        {
 +            return Err(Refused::Setting);
          } else if value.starts_with(SCRIPT_PREFIX) {
-             put(&mut self.def.hosts, host, vec![value.to_string()], line);
+             let script = vec![value.to_string()];
+             self.hosts.insert(host.to_string(), (script, line));
          } else {
              let targets: Vec<String> = value
                  .split(',')
@@ -63,57 +65,60 @@
                  .map(String::from)
                  .collect();
              if let Some(bad) = targets
-@@ -290,6 +313,9 @@
-         let mark = if rest.contains('#') { '&' } else { '#' };
-         return Some(format!("https://{rest}{mark}h3=true"));
+@@ -298,6 +321,9 @@ pub(super) fn dns_server(server: &str) -> Option<String> {
+     if value == "system" || value == "syslib" {
+         return Some("system://".to_string());
      }
 +    if let Some(rest) = value.strip_prefix("doq://") {
-+        return (!rest.is_empty()).then(|| format!("quic://{rest}"));
++        return dns_server(&format!("quic://{rest}"));
 +    }
-     if let Some((scheme, rest)) = value.split_once("://")
-         && [
-             "udp", "tcp", "tls", "https", "http", "quic", "system", "dhcp", "rcode",
+     let written = match value.strip_prefix("h3://") {
+         Some(rest) => {
+             let mark = if rest.contains('#') { '&' } else { '#' };
+diff --git a/crates/config/src/mitm/module/rule.rs b/crates/config/src/mitm/module/rule.rs
 --- a/crates/config/src/mitm/module/rule.rs
 +++ b/crates/config/src/mitm/module/rule.rs
-@@ -228,7 +228,10 @@
+@@ -230,7 +230,10 @@ impl<'a> RuleReader<'a> {
              }
              _ => {}
          }
--        let (rule, resolves) = translate(&kind, payload, false)?;
-+        let (rule, resolves) = translate(&kind, payload, &mut |set, domain| {
+-        let (rule, resolves) = translate(&kind, payload, 0)?;
++        let (rule, resolves) = translate(&kind, payload, 0, &mut |set, domain| {
 +            self.rule_set(unquote(set), "DIRECT", &[], domain)
 +                .map(|read| read.rule)
 +        })?;
          Ok(ModuleRule {
              rule,
              policy: policy_of(policy)?,
-@@ -345,8 +348,11 @@
-         if DEVICE_TYPES.contains(&kind.as_str()) {
-             return Err(refuse(IgnoreReason::DeviceRule));
+@@ -351,7 +354,9 @@ impl<'a> RuleReader<'a> {
+         if kind == "RULE-SET" || kind == "DOMAIN-SET" {
+             return Err(refuse(IgnoreReason::NestedRuleSet));
          }
--        let (mut rule, resolves) =
--            translate(&kind, parts.get(1).copied().unwrap_or_default(), false)?;
-+        let (mut rule, resolves) = translate(
-+            &kind,
-+            parts.get(1).copied().unwrap_or_default(),
-+            &mut |_, _| Err(refuse(IgnoreReason::NestedRuleSet)),
-+        )?;
-         if resolves && has(parts.get(2..).unwrap_or_default(), "no-resolve") {
-             rule.push_str(",no-resolve");
-         }
-@@ -514,17 +520,23 @@
+-        operand(&parts, 0)
++        operand(&parts, 0, &mut |_, _| {
++            Err(refuse(IgnoreReason::NestedRuleSet))
++        })
+     }
+ 
+     /// A line of the `[Ruleset]` section whose [inline_set] is `name`: a rule without a policy.
+@@ -495,17 +500,28 @@ fn split_rule(text: &str, nested: bool) -> Vec<&str> {
      parts
  }
  
 +/// Gives the rule for a set a logical rule names, a `DOMAIN-SET` with `true`.
 +type NamedSet<'a> = dyn FnMut(&str, bool) -> Result<String, Refusal> + 'a;
 +
- /// A condition in Concord's syntax, and whether `no-resolve` means anything to it.
--fn translate(kind: &str, payload: &str, nested: bool) -> Result<(String, bool), Refusal> {
-+fn translate(kind: &str, payload: &str, set: &mut NamedSet<'_>) -> Result<(String, bool), Refusal> {
+ /// Also whether `no-resolve` means anything to the condition.
+-fn translate(kind: &str, payload: &str, depth: usize) -> Result<(String, bool), Refusal> {
++fn translate(
++    kind: &str,
++    payload: &str,
++    depth: usize,
++    set: &mut NamedSet<'_>,
++) -> Result<(String, bool), Refusal> {
      match kind {
--        "AND" | "OR" | "NOT" => return logical(kind, payload),
-+        "AND" | "OR" | "NOT" => return logical(kind, payload, set),
+-        "AND" | "OR" | "NOT" => return logical(kind, payload, depth + 1),
++        "AND" | "OR" | "NOT" => return logical(kind, payload, depth + 1, set),
 +        "RULE-SET" | "DOMAIN-SET" if !payload.is_empty() => {
 +            return Ok((set(payload, kind == "DOMAIN-SET")?, false));
 +        }
@@ -124,12 +129,12 @@
 -                "TLS" => "TLS",
 +                "TLS" | "HTTPS" => "TLS",
                  "HTTP" => "HTTP",
--                "QUIC" if nested => "UDP",
+-                "QUIC" if depth > 0 => "UDP",
 +                "QUIC" => return Ok(("AND,((NETWORK,UDP),(DST-PORT,443))".to_string(), false)),
                  _ => return Err((IgnoreReason::RuleType, Some(format!("PROTOCOL,{payload}")))),
              };
              return Ok((format!("NETWORK,{network}"), false));
-@@ -552,7 +564,13 @@
+@@ -533,7 +549,13 @@ fn translate(kind: &str, payload: &str, depth: usize) -> Result<(String, bool),
              }
              ports
          }
@@ -144,27 +149,51 @@
          "NETWORK" => match value.to_ascii_uppercase().as_str() {
              network @ ("TCP" | "UDP") => network.to_string(),
              _ => return Err(invalid()),
-@@ -570,7 +588,7 @@
+@@ -551,7 +573,7 @@ fn translate(kind: &str, payload: &str, depth: usize) -> Result<(String, bool),
+ }
+ 
+ /// A condition that carries its own `no-resolve`.
+-fn operand(parts: &[&str], depth: usize) -> Result<String, Refusal> {
++fn operand(parts: &[&str], depth: usize, set: &mut NamedSet<'_>) -> Result<String, Refusal> {
+     let kind = parts
+         .first()
+         .copied()
+@@ -561,7 +583,7 @@ fn operand(parts: &[&str], depth: usize) -> Result<String, Refusal> {
+         return Err(refuse(IgnoreReason::DeviceRule));
+     }
+     let payload = parts.get(1).copied().unwrap_or_default();
+-    let (mut rule, resolves) = translate(&kind, payload, depth)?;
++    let (mut rule, resolves) = translate(&kind, payload, depth, set)?;
+     if resolves && has(parts.get(2..).unwrap_or_default(), "no-resolve") {
+         rule.push_str(",no-resolve");
+     }
+@@ -569,7 +591,12 @@ fn operand(parts: &[&str], depth: usize) -> Result<String, Refusal> {
  }
  
  /// `AND,((A,a),(B,b))`; `NOT` takes one operand.
--fn logical(kind: &str, payload: &str) -> Result<(String, bool), Refusal> {
-+fn logical(kind: &str, payload: &str, set: &mut NamedSet<'_>) -> Result<(String, bool), Refusal> {
+-fn logical(kind: &str, payload: &str, depth: usize) -> Result<(String, bool), Refusal> {
++fn logical(
++    kind: &str,
++    payload: &str,
++    depth: usize,
++    set: &mut NamedSet<'_>,
++) -> Result<(String, bool), Refusal> {
      let unreadable = || (IgnoreReason::Unreadable, Some(format!("{kind},{payload}")));
-     let inner = payload
-         .trim()
-@@ -596,7 +614,7 @@
-             "AND" | "OR" | "NOT" => operand.get(kind.len() + 1..).unwrap_or_default(),
-             _ => parts.get(1).copied().unwrap_or_default(),
-         };
--        operands.push(translate(&kind, payload, true)?.0);
-+        operands.push(translate(&kind, payload, set)?.0);
+     if depth >= MAX_RULE_NESTING {
+         return Err(unreadable());
+@@ -585,7 +612,7 @@ fn logical(kind: &str, payload: &str, depth: usize) -> Result<(String, bool), Re
+             .strip_prefix('(')
+             .and_then(|text| text.strip_suffix(')'))
+             .ok_or_else(unreadable)?;
+-        operands.push(operand(&rule_parts(text), depth)?);
++        operands.push(operand(&rule_parts(text), depth, set)?);
      }
      if operands.is_empty() || (kind == "NOT" && operands.len() != 1) {
          return Err(unreadable());
+diff --git a/crates/config/src/mitm/module/source.rs b/crates/config/src/mitm/module/source.rs
 --- a/crates/config/src/mitm/module/source.rs
 +++ b/crates/config/src/mitm/module/source.rs
-@@ -28,6 +28,10 @@
+@@ -28,6 +28,10 @@ pub(super) fn numbered(text: &str) -> impl Iterator<Item = (u32, &str)> {
  
  /// The name of a `[Section]` line, trimmed.
  pub(super) fn section_name(line: &str) -> Option<&str> {
@@ -175,27 +204,46 @@
      let inner = line.strip_prefix('[')?.strip_suffix(']')?;
      (!inner.contains(']')).then(|| inner.trim())
  }
+diff --git a/crates/config/src/mitm/module/surge.rs b/crates/config/src/mitm/module/surge.rs
 --- a/crates/config/src/mitm/module/surge.rs
 +++ b/crates/config/src/mitm/module/surge.rs
-@@ -3,7 +3,7 @@
- use std::borrow::Cow;
- use std::collections::HashMap;
+@@ -1,5 +1,6 @@
+ //! The sectioned text Surge and Loon write, a section's lines read the way that section is.
  
--use super::arguments::{read_loon, read_surge, substitute_loon, substitute_surge};
-+use super::arguments::{ArgumentDef, read_loon, read_surge, substitute_loon, substitute_surge};
- use super::loon::{self, Out};
- use super::network::{NetworkEdits, Refused};
- use super::qx;
-@@ -168,7 +168,7 @@
++use std::borrow::Cow;
+ use std::collections::{HashMap, HashSet};
+ 
+ use super::arguments::{Arguments, read_loon, read_surge};
+@@ -23,8 +24,8 @@ use crate::mitm::script::{
+ use crate::mitm::text::unquote;
+ use crate::mitm::{
+     BodyActionDef, MapLocalBody, MapLocalDef, Read, ScriptApp, ScriptKind, host_items,
+-    parse_body_rewrite,
+-    parse_header_rewrite, parse_map_local, parse_script, parse_url_rewrite, source_items,
++    parse_body_rewrite, parse_header_rewrite, parse_map_local, parse_script, parse_url_rewrite,
++    source_items,
+ };
+ 
+ /// Surge's stand-in for the router of the network in use, which only a redirect can name.
+@@ -76,7 +77,7 @@ fn declarations<'l>(
+         let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
+         if in_arguments
+             && section_name(line).is_none()
+-            && let Some(declared) = required(line, input)
++            && let Some(declared) = required(line, input, None)
+         {
+             let read = declared.and_then(|line| {
+                 read_loon(line, number)
+@@ -195,7 +196,7 @@ pub(super) fn read_lines(lines: &[&str], input: &ModuleInput<'_>) -> ModuleDef {
+         {
              continue;
          }
-         if let Some(requirement) = requirement
--            && let Some(reason) = unmet(requirement, input)
-+            && let Some(reason) = unmet(requirement, &reader.def.arguments, input)
-         {
-             reader.ignore(number, reason, None);
-             continue;
-@@ -191,7 +191,7 @@
+-        let line = match required(trimmed, input) {
++        let line = match required(trimmed, input, Some(&reader.arguments)) {
+             Some(Ok(line)) => line,
+             Some(Err((reason, detail))) => {
+                 reader.ignore(number, reason, detail);
+@@ -219,7 +220,7 @@ pub(super) fn read_lines(lines: &[&str], input: &ModuleInput<'_>) -> ModuleDef {
          if lower == "script" || new_script {
              reader.declare_script(line, number, new_script);
          }
@@ -204,9 +252,9 @@
              reader.read_new(line, number, new_script);
              continue;
          }
-@@ -203,7 +203,10 @@
-             ),
-             _ => line,
+@@ -231,7 +232,10 @@ pub(super) fn read_lines(lines: &[&str], input: &ModuleInput<'_>) -> ModuleDef {
+                 continue;
+             }
          };
 -        let line = line.trim();
 +        let mut line = line.trim();
@@ -216,11 +264,10 @@
          if line.is_empty() || is_comment(line) {
              continue;
          }
-@@ -213,9 +216,44 @@
-     reader.finish()
+@@ -243,8 +247,40 @@ pub(super) fn read_lines(lines: &[&str], input: &ModuleInput<'_>) -> ModuleDef {
+     def
  }
  
--fn unmet(requirement: LineRequirement<'_>, input: &ModuleInput<'_>) -> Option<IgnoreReason> {
 +/// The sections whose lines may end in a ` // ` note; a rule's reader takes off its own.
 +const COMMENTED_SECTIONS: [&str; 9] = [
 +    "general",
@@ -249,21 +296,48 @@
 +    line
 +}
 +
+ /// `line` without its requirement, or why that keeps it out; `None` for one that says nothing.
+-fn required<'l>(line: &'l str, input: &ModuleInput<'_>) -> Option<Result<&'l str, Refusal>> {
++fn required<'l>(
++    line: &'l str,
++    input: &ModuleInput<'_>,
++    arguments: Option<&Arguments<'_>>,
++) -> Option<Result<&'l str, Refusal>> {
+     if is_comment(line) && !line.starts_with("#!REQUIREMENT") {
+         return None;
+     }
+@@ -253,13 +289,27 @@ fn required<'l>(line: &'l str, input: &ModuleInput<'_>) -> Option<Result<&'l str
+     if says_nothing && requirement != Some(LineRequirement::Unreadable) {
+         return None;
+     }
+-    let refused = requirement.and_then(|requirement| unmet(requirement, input));
++    let refused = requirement.and_then(|requirement| unmet(requirement, input, arguments));
+     Some(refused.map_or(Ok(line), Err))
+ }
+ 
+-fn unmet(requirement: LineRequirement<'_>, input: &ModuleInput<'_>) -> Option<Refusal> {
 +fn unmet(
 +    requirement: LineRequirement<'_>,
-+    arguments: &[ArgumentDef],
 +    input: &ModuleInput<'_>,
-+) -> Option<IgnoreReason> {
++    arguments: Option<&Arguments<'_>>,
++) -> Option<Refusal> {
++    let filled = match (requirement, arguments) {
++        (LineRequirement::Expression(expression), Some(arguments)) => {
++            match arguments.fill(expression, false) {
++                Ok(filled) => filled,
++                Err(refusal) => return Some(refusal),
++            }
++        }
++        (LineRequirement::Expression(expression), None) => Cow::Borrowed(expression),
++        _ => Cow::Borrowed(""),
++    };
      let holds = match requirement {
 -        LineRequirement::Expression(expression) => evaluate(expression, input.environment),
-+        LineRequirement::Expression(expression) => evaluate(
-+            &substitute_surge(expression, arguments, input.arguments),
-+            input.environment,
-+        ),
-         LineRequirement::System(system) => Some(input.environment.system == system),
++        LineRequirement::Expression(_) => evaluate(&filled, input.environment),
+         LineRequirement::System(system) => Some(Ok(input.environment.system == system)),
+         LineRequirement::Unreadable => None,
      };
-     match holds {
-@@ -369,6 +407,10 @@
+@@ -447,6 +497,10 @@ impl<'a> Reader<'a> {
          let lists = &mut self.def.lists;
          match key.as_str() {
              "hostname" => {
@@ -274,7 +348,7 @@
                  let (mark, value) = list_mark(value);
                  lists.hostname.push(ModuleLine {
                      line: number,
-@@ -602,6 +644,9 @@
+@@ -685,6 +739,9 @@ impl<'a> Reader<'a> {
      }
  
      pub(super) fn finish(mut self) -> ModuleDef {
@@ -284,23 +358,10 @@
          self.finish_skip_verify();
          let loon = self.def.format == ModuleFormat::Loon;
          self.def.network = std::mem::take(&mut self.network).finish(loon);
+diff --git a/crates/config/src/mitm/rules.rs b/crates/config/src/mitm/rules.rs
 --- a/crates/config/src/mitm/rules.rs
 +++ b/crates/config/src/mitm/rules.rs
-@@ -23,11 +23,11 @@
- 
- impl UrlAction {
-     fn named(text: &str) -> Option<UrlAction> {
--        Some(match text {
-+        Some(match text.to_ascii_lowercase().as_str() {
-             "header" => UrlAction::Header,
-             "302" => UrlAction::Redirect302,
-             "307" => UrlAction::Redirect307,
--            "reject" => UrlAction::Reject,
-+            "reject" | "reject-drop" | "reject-no-drop" => UrlAction::Reject,
-             "reject-200" => UrlAction::Reject200,
-             "reject-img" | "reject-tinygif" => UrlAction::RejectImg,
-             "reject-dict" => UrlAction::RejectDict,
-@@ -528,7 +528,10 @@
+@@ -462,7 +462,10 @@ fn parse_map_local_header(text: &str, header: &mut HeaderMap) -> Result<(), Line
      let (text, separator) = if text.contains(':') {
          (text, '|')
      } else {
@@ -312,7 +373,7 @@
          decoded = String::from_utf8_lossy(&bytes).into_owned();
          (decoded.as_str(), '\n')
      };
-@@ -537,9 +540,9 @@
+@@ -471,9 +474,9 @@ fn parse_map_local_header(text: &str, header: &mut HeaderMap) -> Result<(), Line
          if line.is_empty() {
              continue;
          }
@@ -322,22 +383,13 @@
 +        let Some((name, value)) = line.split_once(':') else {
 +            continue;
 +        };
-         let name = HeaderName::from_bytes(name.trim().as_bytes()).map_err(|_| {
-             LineError::invalid(format!("invalid header name {}", quote(name.trim())))
-         })?;
+         header.append(header_name(name.trim())?, header_value(value.trim())?);
+     }
+     Ok(())
+diff --git a/crates/mitm/src/rules.rs b/crates/mitm/src/rules.rs
 --- a/crates/mitm/src/rules.rs
 +++ b/crates/mitm/src/rules.rs
-@@ -4,8 +4,8 @@
- 
- use bytes::Bytes;
- 
--use concord_config::mitm::text::{decode_base64, quote};
- use concord_config::mitm::speaks_of;
-+use concord_config::mitm::text::{decode_base64, quote};
- use concord_config::mitm::{
-     BodyActionDef, BodyRewriteDef, HeaderEditDef, HeaderRewriteDef, LineError, MapLocalBody,
-     MapLocalDef, UrlRewriteDef,
-@@ -131,11 +131,24 @@
+@@ -133,6 +133,19 @@ pub fn tiny_gif() -> Vec<u8> {
      decode_base64(TINY_GIF_BASE64).unwrap_or_default()
  }
  
@@ -354,12 +406,32 @@
 +    out
 +}
 +
- pub(crate) fn compile_url_rewrite(def: &UrlRewriteDef) -> Result<UrlRewrite, LineError> {
+ pub(crate) fn compile_url_rewrite(
+     def: &UrlRewriteDef,
+     regexes: &Arc<Regexes>,
+@@ -141,7 +154,7 @@ pub(crate) fn compile_url_rewrite(
      Ok(UrlRewrite {
-         pattern: Pattern::new(&def.pattern)?,
-         head: def.head.as_deref().map(Pattern::new).transpose()?,
+         pattern: Pattern::new(&def.pattern, regexes)?,
+         head: head.map(|p| Pattern::new(p, regexes)).transpose()?,
 -        replacement: def.replacement.clone(),
 +        replacement: unescaped(&def.replacement),
          action: def.action,
          module: None,
      })
+diff --git a/crates/proto/src/types/mitm.rs b/crates/proto/src/types/mitm.rs
+--- a/crates/proto/src/types/mitm.rs
++++ b/crates/proto/src/types/mitm.rs
+@@ -187,11 +187,11 @@ pub enum MitmUrlAction {
+ 
+ impl MitmUrlAction {
+     pub fn named(text: &str) -> Option<MitmUrlAction> {
+-        Some(match text {
++        Some(match text.to_ascii_lowercase().as_str() {
+             "header" => MitmUrlAction::Header,
+             "302" => MitmUrlAction::Redirect302,
+             "307" => MitmUrlAction::Redirect307,
+-            "reject" => MitmUrlAction::Reject,
++            "reject" | "reject-drop" | "reject-no-drop" => MitmUrlAction::Reject,
+             "reject-200" => MitmUrlAction::Reject200,
+             "reject-img" | "reject-tinygif" => MitmUrlAction::RejectImg,
+             "reject-dict" => MitmUrlAction::RejectDict,

@@ -1,5 +1,6 @@
 // 私信聊天记录原生显示：消息由 imapi 原生读取（get_by_conversation），气泡由 App 自己画。
 // 输入框仍是原生 DYChatComposer，发送经后台私信网页的输入框（抖音只放行网页输入框发出的私信）。
+import AVFoundation
 import CryptoKit
 import SwiftUI
 
@@ -41,6 +42,7 @@ final class DYNativeChatModel: ObservableObject {
 
     func close() {
         poller?.cancel(); poller = nil
+        DYVoicePlayer.shared.stop()
     }
 
     private func loadSenders() async {
@@ -381,6 +383,9 @@ struct DYNativeChatView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("视频 " + title)
+        case .voice(let urls, let skey, let ms, let key, let said):
+            DYVoiceBubble(urls: urls, skey: skey, durationMS: ms, key: key, text: said, mine: mine,
+                          tint: mine ? theme.accent.color(for: scheme) : Color(.secondarySystemBackground))
         case .recalled:
             Text("消息已撤回").font(.caption).foregroundStyle(.secondary)
         case .system(let t):
@@ -538,6 +543,122 @@ struct DYSendStateBadge: View {
             guard status == DYIMMessage.sending else { return }
             try? await Task.sleep(for: .milliseconds(600))
             if !Task.isCancelled { withAnimation(.easeIn(duration: 0.15)) { slow = true } }
+        }
+    }
+}
+
+/// 私信语音播放：同一时间只放一条，点同一条再点就停；离开聊天页时停止。
+/// 加密语音（带 skey）先下载再按图片同款 AES-256-GCM 解密，明文语音直接下载后播放。
+@MainActor
+final class DYVoicePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    static let shared = DYVoicePlayer()
+    @Published private(set) var playingKey: String?
+    @Published private(set) var loadingKey: String?
+    @Published private(set) var failedKeys: Set<String> = []
+    private var player: AVAudioPlayer?
+    private var task: Task<Void, Never>?
+    private static let cache = NSCache<NSString, NSData>()
+
+    func toggle(key: String, urls: [URL], skey: String) {
+        if playingKey == key || loadingKey == key { stop(); return }
+        stop()
+        guard !urls.isEmpty else { failedKeys.insert(key); return }
+        loadingKey = key
+        failedKeys.remove(key)
+        task = Task { [weak self] in
+            let data = await Self.fetch(key: key, urls: urls, skey: skey)
+            guard let self, !Task.isCancelled, self.loadingKey == key else { return }
+            self.loadingKey = nil
+            guard let data, let p = try? AVAudioPlayer(data: data) else {
+                let head = data.map { $0.prefix(8).map { String(format: "%02x", $0) }.joined() } ?? "nil"
+                DYLiveModel.log("DDNATIVECHAT voice play fail bytes=\(data?.count ?? -1) head=\(head) enc=\(!skey.isEmpty)")
+                self.failedKeys.insert(key)
+                return
+            }
+            try? AVAudioSession.sharedInstance().setActive(true)
+            p.delegate = self
+            p.prepareToPlay()
+            guard p.play() else { self.failedKeys.insert(key); return }
+            self.player = p
+            self.playingKey = key
+        }
+    }
+
+    func stop() {
+        task?.cancel(); task = nil
+        player?.stop(); player = nil
+        playingKey = nil; loadingKey = nil
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor in
+            guard self.player === player else { return }
+            self.player = nil; self.playingKey = nil
+        }
+    }
+
+    private static func fetch(key: String, urls: [URL], skey: String) async -> Data? {
+        if let hit = cache.object(forKey: key as NSString) { return hit as Data }
+        for url in urls {
+            guard let (raw, resp) = try? await URLSession.shared.data(from: url),
+                  (resp as? HTTPURLResponse)?.statusCode == 200 else { continue }
+            let plain = skey.isEmpty ? raw : DYEncryptedImageCache.decrypt(raw, hexKey: skey)
+            guard let plain, !plain.isEmpty else { continue }
+            cache.setObject(plain as NSData, forKey: key as NSString)
+            return plain
+        }
+        return nil
+    }
+}
+
+/// 语音气泡：时长 + 播放状态，宽度随时长变长（同官方网页私信 54pt 起、每秒 +2.4、封顶 200）
+struct DYVoiceBubble: View {
+    let urls: [URL]
+    let skey: String
+    let durationMS: Int
+    let key: String
+    let text: String
+    let mine: Bool
+    let tint: Color
+    @ObservedObject private var player = DYVoicePlayer.shared
+
+    var body: some View {
+        let secs = max(1, durationMS / 1000)
+        let width = min(200, secs > 2 ? 54 + 2.4 * CGFloat(secs) : 54) + 24
+        let playing = player.playingKey == key
+        let loading = player.loadingKey == key
+        let failed = player.failedKeys.contains(key)
+        VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+            Button { player.toggle(key: key, urls: urls, skey: skey) } label: {
+                HStack(spacing: 6) {
+                    if mine { Spacer(minLength: 0); Text("\(secs)\"").monospacedDigit() }
+                    Group {
+                        if loading { ProgressView().controlSize(.small) }
+                        else if failed { Image(systemName: "exclamationmark.circle") }
+                        else {
+                            Image(systemName: playing ? "stop.fill" : "waveform")
+                                .symbolEffect(.variableColor.iterative, isActive: playing)
+                        }
+                    }
+                    .frame(width: 18, height: 18)
+                    if !mine { Text("\(secs)\"").monospacedDigit(); Spacer(minLength: 0) }
+                }
+                .font(.body)
+                .foregroundStyle(mine ? Color.white : Color.primary)
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .frame(width: width)
+                .background(tint, in: .rect(cornerRadius: 16))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(playing ? "停止播放语音" : "播放语音 \(secs) 秒")
+            if !text.isEmpty {
+                Text(text).font(.footnote).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: 240, alignment: mine ? .trailing : .leading)
+            }
+            if failed {
+                Text("语音加载失败，请到抖音收听").font(.caption2).foregroundStyle(.secondary)
+            }
         }
     }
 }

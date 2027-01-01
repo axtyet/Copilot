@@ -14,6 +14,7 @@ struct DYAppLoginScreen: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     @StateObject private var page = DYLoginPage()
+    @AppStorage("douyin.login.area") private var area = "86"
     @State private var phone = ""
     @State private var code = ""
     @StateObject private var nativeLogin = DYNativeLogin.shared
@@ -119,7 +120,13 @@ struct DYAppLoginScreen: View {
     private var codeForm: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                Text("+86").foregroundStyle(.secondary)
+                HStack(spacing: 1) {
+                    Text("+").foregroundStyle(.secondary)
+                    TextField("86", text: $area)
+                        .keyboardType(.numberPad).frame(width: 42)
+                        .accessibilityLabel("国家 / 地区区号")
+                        .accessibilityIdentifier("douyin.login.area")
+                }
                 TextField("手机号", text: $phone)
                     .keyboardType(.numberPad).textContentType(.telephoneNumber)
                     .focused($focus, equals: .phone)
@@ -134,10 +141,10 @@ struct DYAppLoginScreen: View {
                     .accessibilityIdentifier("douyin.login.code")
                 Button(smsCountdown > 0 ? "\(smsCountdown)s 后重发" : "获取验证码") {
                     focus = .code
-                    if Self.nativeAvailable { Task { await nativeLogin.sendSmsCode(phone: digits(phone)) } }
-                    else { page.sendCode(phone: digits(phone)) }
+                    if Self.nativeAvailable { Task { await nativeLogin.sendSmsCode(phone: digits(phone), area: areaCode) } }
+                    else { page.sendCode(phone: digits(phone), area: areaCode) }
                 }
-                .disabled(digits(phone).count != 11 || smsCountdown > 0 || smsBusy)
+                .disabled(!phoneValid || smsCountdown > 0 || smsBusy)
                 .accessibilityIdentifier("douyin.login.sendcode")
             }
             .padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: WuWeiDesign.Spacing.md))
@@ -154,14 +161,14 @@ struct DYAppLoginScreen: View {
 
             Button {
                 focus = nil
-                if Self.nativeAvailable { Task { await nativeLogin.smsLogin(phone: digits(phone), code: digits(code)) } }
-                else { page.login(phone: digits(phone), code: digits(code)) }
+                if Self.nativeAvailable { Task { await nativeLogin.smsLogin(phone: digits(phone), code: digits(code), area: areaCode) } }
+                else { page.login(phone: digits(phone), code: digits(code), area: areaCode) }
             } label: {
                 Group { if smsBusy { ProgressView() } else { Text("登录").bold() } }
                     .frame(maxWidth: .infinity).padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(digits(phone).count != 11 || digits(code).count < 4 || smsBusy)
+            .disabled(!phoneValid || digits(code).count < 4 || smsBusy)
             .accessibilityIdentifier("douyin.login.submit")
         }
     }
@@ -192,7 +199,17 @@ struct DYAppLoginScreen: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func digits(_ s: String) -> String { s.filter(\.isNumber) }
+    private func digits(_ s: String) -> String { s.filter { $0.isASCII && $0.isNumber } }
+    /// 区号留空按 86
+    private var areaCode: String { let a = digits(area); return a.isEmpty ? "86" : String(a.prefix(4)) }
+    private var phoneValid: Bool { DYLoginPhone.valid(digits(phone), area: areaCode) }
+}
+
+/// 大陆号固定 11 位；其他国家 / 地区长度不一，只挡明显不对的，剩下交给抖音判断
+enum DYLoginPhone {
+    static func valid(_ phone: String, area: String) -> Bool {
+        area == "86" ? phone.count == 11 : (5...14).contains(phone.count)
+    }
 }
 
 /// 登录态只看共享 cookie 里有没有 sessionid：不依赖签名页有没有加载好
@@ -336,9 +353,9 @@ final class DYLoginPage: NSObject, ObservableObject, WKNavigationDelegate {
         else { Task { await confirmLogin() } }
     }
 
-    func sendCode(phone: String) {
+    func sendCode(phone: String, area: String = "86") {
         message = nil
-        run(Self.js(fillPhone: phone) + #"""
+        run(Self.js(fillPhone: phone, area: area) + #"""
         const send = find(/获取验证码|重新发送/);
         if (!send) return 'no-send';
         const r = send.getBoundingClientRect();
@@ -347,7 +364,7 @@ final class DYLoginPage: NSObject, ObservableObject, WKNavigationDelegate {
         """#, tag: "send")
     }
 
-    func login(phone: String, code: String) {
+    func login(phone: String, code: String, area: String = "86") {
         message = nil
         // 网页已经跳走（多半已登录）：不再往登录页塞点击，直接核对登录态
         guard ready else {
@@ -356,7 +373,7 @@ final class DYLoginPage: NSObject, ObservableObject, WKNavigationDelegate {
             return
         }
         busy = true
-        run(Self.js(fillPhone: phone) + #"""
+        run(Self.js(fillPhone: phone, area: area) + #"""
         const ci = [...document.querySelectorAll('input')].find(i => /验证码/.test(i.placeholder || ''));
         if (!ci) return 'no-code-input';
         set(ci, "\#(code)");
@@ -523,8 +540,12 @@ final class DYLoginPage: NSObject, ObservableObject, WKNavigationDelegate {
 
     private func run(_ js: String, tag: String = "") {
         guard ready else { pending.append(js); return }
-        web.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { r in
+        web.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { [weak self] r in
             if case .success(let v) = r { DYLiveModel.log("DDAPPLOGIN \(tag) -> \(String(describing: v ?? "nil"))") }
+            // 网页改版找不到区号框：不拿 +86 去发，把原因亮出来
+            if case .success(let v) = r, v as? String == "no-area-input" {
+                Task { @MainActor in self?.busy = false; self?.message = "抖音登录页暂时选不了区号，请改用扫码登录" }
+            }
             if case .failure(let e) = r { DYLiveModel.log("DDAPPLOGIN \(tag) err \(e.localizedDescription)") }
         }
     }
@@ -537,10 +558,13 @@ final class DYLoginPage: NSObject, ObservableObject, WKNavigationDelegate {
 
     """#
 
-    private static func js(fillPhone phone: String) -> String {
+    private static func js(fillPhone phone: String, area: String) -> String {
         base + """
         { const t = find(/^验证码登录$/); if (t) t.click(); }
         await new Promise(r => setTimeout(r, 200));
+        const ai = document.querySelector('input[name="web-login-area-code-input"]');
+        if (!ai && '\(area)' !== '86') return 'no-area-input';
+        if (ai && ai.value.replace(/\\D/g, '') !== '\(area)') { set(ai, '+\(area)'); await new Promise(r => setTimeout(r, 300)); }
         const pi = [...document.querySelectorAll('input')].find(i => /手机号/.test(i.placeholder || ''));
         if (!pi) return 'no-phone-input';
         if (pi.value.replace(/\\s/g, '') !== '\(phone)') { set(pi, '\(phone)'); await new Promise(r => setTimeout(r, 300)); }

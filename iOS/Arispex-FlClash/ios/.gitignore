@@ -32,4 +32,7 @@ Runner/GeneratedPluginRegistrant.*
 !default.mode2v3
 !default.pbxuser
 !default.perspectivev3
-Config/Local.xcconfig
+
+Libraries/
+Config/Signing.local.xcconfig
+**/Package.resolved

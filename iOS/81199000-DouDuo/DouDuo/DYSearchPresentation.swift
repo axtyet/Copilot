@@ -13,6 +13,9 @@ final class DYSearchSession: Identifiable {
     var initialized = false
     // Keep the host suspended through the result player's dismissal animation.
     var presentsVideo = false
+    // 作者主页（含其中的播放器）盖在搜索上时同样不能让搜索换位置，否则这一整串页面会被一起销毁。
+    var presentsAuthor = false
+    var pinsLayout: Bool { presentsVideo || presentsAuthor }
     /// 分类：当前选中的标签、细分词、各分类自己的分页（切分类不重拉已拉过的）
     var tab: DYSearchTab = .general
     var chip: String?
@@ -39,13 +42,15 @@ struct DYSearchPresentation: ViewModifier {
     @Binding var session: DYSearchSession?
     @Binding var isSplit: Bool
     var onOpen: () -> Void = {}
+    @Environment(\.scenePhase) private var scenePhase
     @State private var allowsSplit = false
     @State private var measuredSplit = false
 
     private var split: Bool { allowsSplit && session != nil }
     private var fullScreen: Binding<Bool> {
         Binding(get: { session != nil && !allowsSplit }, set: { visible in
-            if !visible && !allowsSplit { session = nil }
+            // 切后台 / 熄屏时系统会顺带收起弹层，这不是用户关闭，不能清掉搜索
+            if !visible && !allowsSplit && scenePhase == .active { session = nil }
         })
     }
 
@@ -96,11 +101,15 @@ struct DYSearchPresentation: ViewModifier {
         }
         // Moving search between its pane and cover would otherwise dismiss a
         // result player presented by that search view.
+        // 切后台时系统会为快照把容器尺寸临时翻成另一个方向再翻回，这期间不跟着改布局，回前台再按真实尺寸对齐。
         .onChange(of: measuredSplit, initial: true) { _, measured in
-            if session?.presentsVideo != true { allowsSplit = measured }
+            if session?.pinsLayout != true && scenePhase == .active { allowsSplit = measured }
         }
-        .onChange(of: session?.presentsVideo == true) { _, playing in
-            if !playing { allowsSplit = measuredSplit }
+        .onChange(of: session?.pinsLayout == true) { _, pinned in
+            if !pinned && scenePhase == .active { allowsSplit = measuredSplit }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && session?.pinsLayout != true { allowsSplit = measuredSplit }
         }
         // Publish the available layout before opening search, so the video does
         // not briefly deactivate/reactivate and lose a user's paused state.

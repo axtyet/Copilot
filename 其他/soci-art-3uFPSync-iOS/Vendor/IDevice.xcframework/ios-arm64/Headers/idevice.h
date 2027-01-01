@@ -1333,6 +1333,34 @@ struct IdeviceFfiError *idevice_to_stream(struct IdeviceHandle *idevice,
                                           struct ReadWriteOpaque **stream);
 
 /**
+ * Reads from a ReadWriteOpaque stream through its boxed `dyn ReadWrite`.
+ *
+ * Unlike `adapter_recv`, this does not reinterpret the stream as a
+ * jktcp `StreamHandle`; use it for streams from `idevice_to_stream`
+ * (a TLS stream after `idevice_start_session`).
+ *
+ * # Safety
+ * `stream` must be a valid ReadWriteOpaque handle allocated by this library.
+ * `data` must be a valid pointer to at least `max_length` bytes.
+ * `length` must be a valid pointer to a usize.
+ */
+struct IdeviceFfiError *idevice_stream_read(struct ReadWriteOpaque *stream,
+                                            uint8_t *data,
+                                            uintptr_t *length,
+                                            uintptr_t max_length);
+
+/**
+ * Writes to a ReadWriteOpaque stream through its boxed `dyn ReadWrite`.
+ *
+ * # Safety
+ * `stream` must be a valid ReadWriteOpaque handle allocated by this library.
+ * `data` must be a valid pointer to at least `length` bytes.
+ */
+struct IdeviceFfiError *idevice_stream_write(struct ReadWriteOpaque *stream,
+                                             const uint8_t *data,
+                                             uintptr_t length);
+
+/**
  * Frees a string allocated by this library
  *
  * # Arguments

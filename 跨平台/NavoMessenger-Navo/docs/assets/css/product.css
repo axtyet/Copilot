@@ -491,3 +491,16 @@ body:has(.language-sheet[open]) { overflow:hidden; }
 .worked pre { border-radius:.85rem; padding:.85rem; font-size:.88rem; background:var(--paper); color:var(--navo-ink); white-space:pre-wrap; overflow-wrap:anywhere; text-align:left; }
 .chapter .sources+.implementation { margin-top:.5rem; }
 @media (max-width:720px) { .switch-frames { grid-template-columns:minmax(0,1fr); } }
+
+/* Context for device-specific guides and their topic indexes. */
+.chapter > header .scope { font-size:.96rem; border-inline-start:3px solid var(--navo-line); padding-inline-start:1rem; }
+.chapter .guide-version { display:block; margin-top:.45rem; }
+.topic-index { margin:1.8rem 0; padding:1rem 1.2rem; border-radius:1rem; background:var(--mist); }
+.topic-index summary { cursor:pointer; font-weight:600; }
+.topic-index nav { display:grid; gap:.7rem; margin-top:.9rem; }
+.trail,.chapter,.catalog a,.chapters a,.turn-page a { overflow-wrap:anywhere; }
+
+.chapter .guide-labels { display:flex; flex-wrap:wrap; align-items:baseline; gap:.35rem .55rem; }
+.guide-labels bdi { color:var(--navo-ink); background:var(--mist); border-radius:.4rem; padding:.1rem .4rem; max-width:100%; }
+.chapter .conversation > .example-note { margin:1rem 0 0; max-width:none; padding:0; font-size:1rem; background:none; box-shadow:none; }
+.chapter [lang="en"], .chapter .guide-version bdi { unicode-bidi:isolate; }

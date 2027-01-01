@@ -1,16 +1,17 @@
+diff --git a/crates/config/src/mitm/module/qx.rs b/crates/config/src/mitm/module/qx.rs
 --- a/crates/config/src/mitm/module/qx.rs
 +++ b/crates/config/src/mitm/module/qx.rs
 @@ -4,16 +4,16 @@
  use http::header::CONTENT_TYPE;
- use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+ use http::{HeaderMap, StatusCode};
  
 -use super::IgnoreReason;
- use super::loon::{Out, unreadable};
+ use super::loon::{Out, refused, unreadable};
  use super::rule::Refusal;
- use super::source::unquote;
 +use super::{HostLine, IgnoreReason, ModuleLine, ModuleLists};
+ use crate::mitm::rules::{header_name, header_value};
  use crate::mitm::script::EVENT_NETWORK_CHANGED;
- use crate::mitm::text::quote;
+ use crate::mitm::text::{quote, unquote};
  use crate::mitm::{
      BodyActionDef, BodyRewriteDef, HeadConditionsDef, HeaderEditDef, HeaderRewriteDef,
      MapLocalBody, MapLocalDef, ScriptApp, ScriptBodyMode, ScriptDef, ScriptKind, ScriptOrigin,
@@ -19,7 +20,7 @@
  };
  
  /// The forms a line of Quantumult X takes.
-@@ -120,6 +120,73 @@
+@@ -120,6 +120,73 @@ pub(super) fn filter(line: &str) -> Result<String, Refusal> {
      Ok(rule)
  }
  

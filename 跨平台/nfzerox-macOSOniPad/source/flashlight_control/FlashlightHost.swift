@@ -126,9 +126,9 @@ private func seedControlCenter(force: Bool) -> Bool {
             "ControlType": 1,
             "PromptsForUserConfiguration": false,
             "ControlSize": 0,
-            "DisplayName": "Flashlight",
+            "DisplayName": NSLocalizedString("Flashlight", comment: ""),
             "OverrideSizeForMenuBar": false,
-            "ControlDescription": "Toggle the rear LED flashlight.",
+            "ControlDescription": NSLocalizedString("Toggle the rear LED flashlight.", comment: ""),
             "Identifier": [instUUID],
         ]
         controls.append(newEntry)

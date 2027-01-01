@@ -2,7 +2,7 @@
 
 > [!WARNING]
 > **The iOS 15/16 classic first-time authorisation and TLS ATC paths are still not verified on real devices (this fix is based on the issue #16 log and a code-path review).**
-> If you run into problems on iOS 15/16, please update to the [pre-release](https://github.com/soci-art/3uFPSync-iOS/releases/tag/v1.1.0-build8).
+> If you run into problems on iOS 15/16, please update to the [pre-release](https://github.com/soci-art/3uFPSync-iOS/releases/tag/v1.1.0-build10).
 > Please report issues at: https://github.com/soci-art/3uFPSync-iOS/issues
 
 # 3uFPSync-iOS v1.1.0

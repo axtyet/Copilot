@@ -364,7 +364,8 @@ def stream_tar_to_dev(
     if rc != 0:
         raise SystemExit(f"mount_apfs failed for {target_dev}: {out}")
     print(f"  Streaming {tar_or_dir} -> {mnt_dir} over USB...")
-    if tar_or_dir.is_dir() or not has_v2:
+    skip_fb = os.environ.get("MACOSONIPAD_SKIP_FB_PROGRESS", "0") == "1"
+    if tar_or_dir.is_dir() or not has_v2 or skip_fb:
         sock.sendall(f"UNTAR {mnt_dir}\n".encode())
     else:
         total_hint = tar_or_dir.stat().st_size
@@ -374,6 +375,10 @@ def stream_tar_to_dev(
 
     sent = 0
     t0 = time.monotonic()
+    chunk_sz = int(os.environ.get("MACOSONIPAD_USB_CHUNK", "262144"))
+    max_mbps = float(os.environ.get("MACOSONIPAD_USB_MBPS", "0"))
+    max_bps = max_mbps * 1024 * 1024 if max_mbps > 0 else 0.0
+    next_report = 64 * 1024 * 1024
     if tar_or_dir.is_dir():
         tar_proc = subprocess.Popen(
             ["tar", "--format", "pax", "--no-read-sparse", "-cf", "-", "-C", str(tar_or_dir), "."],
@@ -381,12 +386,18 @@ def stream_tar_to_dev(
         )
         assert tar_proc.stdout is not None
         while True:
-            blk = tar_proc.stdout.read(262144)
+            blk = tar_proc.stdout.read(chunk_sz)
             if not blk:
                 break
             sock.sendall(blk)
             sent += len(blk)
-            if sent % (64 * 1024 * 1024) < 262144:
+            if max_bps > 0:
+                target_t = sent / max_bps
+                sleep_s = target_t - (time.monotonic() - t0)
+                if sleep_s > 0.002:
+                    time.sleep(sleep_s)
+            if sent >= next_report:
+                next_report += 64 * 1024 * 1024
                 mb = sent / (1024 * 1024)
                 rate = mb / max(0.1, time.monotonic() - t0)
                 print(f"    streamed {mb:.0f} MiB ({rate:.1f} MiB/s)...", flush=True)
@@ -397,12 +408,18 @@ def stream_tar_to_dev(
         total = tar_or_dir.stat().st_size
         with tar_or_dir.open("rb") as f:
             while True:
-                blk = f.read(262144)
+                blk = f.read(chunk_sz)
                 if not blk:
                     break
                 sock.sendall(blk)
                 sent += len(blk)
-                if sent % (64 * 1024 * 1024) < 262144:
+                if max_bps > 0:
+                    target_t = sent / max_bps
+                    sleep_s = target_t - (time.monotonic() - t0)
+                    if sleep_s > 0.002:
+                        time.sleep(sleep_s)
+                if sent >= next_report:
+                    next_report += 64 * 1024 * 1024
                     mb = sent / (1024 * 1024)
                     total_mb = total / (1024 * 1024)
                     elapsed = max(0.1, time.monotonic() - t0)

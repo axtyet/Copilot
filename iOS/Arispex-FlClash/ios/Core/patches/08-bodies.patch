@@ -1,14 +1,7 @@
+diff --git a/crates/mitm/src/body.rs b/crates/mitm/src/body.rs
 --- a/crates/mitm/src/body.rs
 +++ b/crates/mitm/src/body.rs
-@@ -12,6 +12,7 @@
- use hyper::body::{Body as HttpBody, Frame, Incoming, SizeHint};
- 
- use crate::body_pool::{BodyLease, reserve_charged};
-+use crate::capture_body::looks_like_zlib;
- pub(crate) use crate::rewrite::{BoundedText, Charge};
- use crate::rules::LOCAL_PIECE;
- 
-@@ -70,6 +71,8 @@
+@@ -73,6 +73,8 @@ pub(crate) enum Coding {
      Identity,
      Gzip,
      Deflate,
@@ -17,22 +10,26 @@
  }
  
  impl Coding {
-@@ -89,13 +92,43 @@
+@@ -92,9 +94,14 @@ impl Coding {
              (Some(value), None) => value.to_str().ok()?.trim().to_ascii_lowercase(),
              _ => return None,
          };
 -        match encoding.as_str() {
 -            "" | "identity" => Some(Self::Identity),
+-            coding => Self::named(coding),
 +        let mut codings = encoding
 +            .split(',')
 +            .map(str::trim)
 +            .filter(|coding| !matches!(*coding, "" | "identity" | "none" | "utf-8"));
-+        let only = match (codings.next(), codings.next()) {
-+            (None, _) => return Some(Self::Identity),
-+            (Some(coding), None) => coding,
-+            _ => return None,
-+        };
-+        match only {
++        match (codings.next(), codings.next()) {
++            (None, _) => Some(Self::Identity),
++            (Some(coding), None) => Self::named(coding),
++            _ => None,
+         }
+     }
+ 
+@@ -102,10 +109,21 @@ impl Coding {
+         match token {
              "gzip" | "x-gzip" => Some(Self::Gzip),
              "deflate" => Some(Self::Deflate),
 +            "br" => Some(Self::Brotli),
@@ -40,64 +37,48 @@
              _ => None,
          }
      }
-+
-+    /// `None` for data this coding cannot have made, which servers send labelled all the same.
-+    fn decoder(self, wire: &[u8]) -> Option<Box<dyn Read + Send + '_>> {
-+        Some(match self {
-+            Self::Gzip if wire.starts_with(&[0x1f, 0x8b]) => {
-+                Box::new(flate2::bufread::MultiGzDecoder::new(wire))
-+            }
-+            Self::Deflate if looks_like_zlib(wire) => {
-+                Box::new(flate2::bufread::ZlibDecoder::new(wire))
-+            }
-+            Self::Deflate if !wire.is_empty() => {
-+                Box::new(flate2::bufread::DeflateDecoder::new(wire))
-+            }
-+            Self::Brotli if !wire.is_empty() => {
-+                Box::new(brotli_decompressor::Decompressor::new(wire, 4096))
-+            }
-+            Self::Zstd => Box::new(ruzstd::decoding::StreamingDecoder::new(wire).ok()?),
-+            _ => return None,
-+        })
-+    }
- }
  
- /// What `decoder` yields, charged for as it grows beside the `held` bytes of the buffer it
-@@ -534,12 +567,15 @@
++    fn fits(self, data: &[u8]) -> bool {
++        match self {
++            Self::Identity => true,
++            Self::Gzip => data.starts_with(&[0x1f, 0x8b]),
++            Self::Zstd => data.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]),
++            Self::Deflate | Self::Brotli => !data.is_empty(),
++        }
++    }
++
+     pub(crate) fn decoder(self, data: &[u8]) -> Box<dyn Read + Send + '_> {
+         match self {
+             Self::Identity => Box::new(data),
+@@ -114,6 +132,11 @@ impl Coding {
+                 let inflate = Decompress::new(looks_like_zlib(data));
+                 Box::new(OneStream(ZlibDecoder::new_with_decompress(data, inflate)))
+             }
++            Self::Brotli => Box::new(brotli_decompressor::Decompressor::new(data, 4096)),
++            Self::Zstd => match ruzstd::decoding::StreamingDecoder::new(data) {
++                Ok(decoder) => Box::new(decoder),
++                Err(_) => Box::new(data),
++            },
          }
      }
-     let held = wire.capacity();
--    let decoder: Box<dyn Read + Send + '_> = match coding {
--        Coding::Identity => return Ok(source.into_whole(Content::Plain(freeze(wire)))),
--        Coding::Gzip => Box::new(flate2::bufread::MultiGzDecoder::new(&wire[..])),
--        Coding::Deflate => Box::new(flate2::bufread::ZlibDecoder::new(&wire[..])),
-+    if coding == Coding::Identity {
-+        return Ok(source.into_whole(Content::Plain(freeze(wire))));
-+    }
-+    let read = match coding.decoder(&wire) {
-+        Some(decoder) => read_decoded(decoder, held, cap, &mut source.lease).await,
-+        None => read_decoded(&wire[..], held, cap, &mut source.lease).await,
-     };
--    let Some(decoded) = read_decoded(decoder, held, cap, &mut source.lease).await? else {
-+    // One that breaks off or does not fit goes on as it came.
-+    let Ok(Some(decoded)) = read else {
-         return Ok(fall_back(source, wire));
-     };
-     Ok(source.into_whole(Content::Encoded {
---- a/crates/mitm/src/capture_body.rs
-+++ b/crates/mitm/src/capture_body.rs
-@@ -59,7 +59,7 @@
-     read_limited(reader, limit)
  }
- 
--fn looks_like_zlib(data: &[u8]) -> bool {
-+pub(crate) fn looks_like_zlib(data: &[u8]) -> bool {
-     match data {
-         [cmf, flg, ..] => cmf & 0x0f == 8 && (u16::from(*cmf) << 8 | u16::from(*flg)) % 31 == 0,
-         _ => false,
+@@ -578,6 +601,12 @@ pub(crate) async fn collect_body(
+     if coding == Coding::Identity {
+         return Ok(Ok(source.into_whole(Content::Plain(freeze(wire)))));
+     }
++    // Servers send data labelled with a coding it cannot have.
++    let coding = if coding.fits(&wire) {
++        coding
++    } else {
++        Coding::Identity
++    };
+     let (decoder, held) = (coding.decoder(&wire), wire.capacity());
+     let decoded = read_decoded(decoder, held, cap, &mut source.lease).await;
+     Ok(match decoded {
+diff --git a/crates/mitm/src/forward.rs b/crates/mitm/src/forward.rs
 --- a/crates/mitm/src/forward.rs
 +++ b/crates/mitm/src/forward.rs
-@@ -32,6 +32,9 @@
+@@ -33,6 +33,9 @@ use crate::shortage::{self, Shortage};
  use crate::target::TargetUrl;
  use http_body_util::{BodyExt, LengthLimitError, Limited};
  
@@ -107,7 +88,7 @@
  impl Session {
      /// Applies the rules to a request about to go upstream and prepares the response-phase plan
      /// for the final sent URL.
-@@ -232,7 +235,8 @@
+@@ -265,7 +268,8 @@ impl Session {
          let cap = u64::try_from(limit).unwrap_or(0);
          let want = match length {
              Some(length) if coding == Coding::Identity => length,
@@ -116,19 +97,23 @@
 +            _ => cap.min(UNSTATED_BODY),
          };
          let target = usize::try_from(want).unwrap_or(usize::MAX);
-         let granted = if lease.accounted() > 0 {
+         if lease.accounted() > 0 {
+diff --git a/crates/mitm/src/quickjs/fetch.rs b/crates/mitm/src/quickjs/fetch.rs
 --- a/crates/mitm/src/quickjs/fetch.rs
 +++ b/crates/mitm/src/quickjs/fetch.rs
-@@ -6,7 +6,7 @@
- use concord_common::redirect::{RedirectOrigin, is_redirect_status, strip_cross_origin};
- use concord_config::mitm::text::canonical_header;
- use concord_tls::TrustStore;
--use http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, HOST};
-+use http::header::{ACCEPT_ENCODING, CONTENT_LENGTH, HOST};
- use http::{HeaderName, HeaderValue, Method, Request};
- use http_body_util::Full;
- use hyper::client::conn::http1;
-@@ -154,12 +154,9 @@
+@@ -99,9 +99,9 @@ impl Client {
+             Method::from_bytes(request.method.as_bytes()).map_err(|err| err.to_string())?;
+         let mut url =
+             Url::parse(&request.url).map_err(|err| format!("{:?}: {err}", request.url))?;
+-        let mut body = request.body;
++        let mut body = request.body.clone();
+         let mut from = origin(&url).ok_or_else(|| unfit(&url))?;
+-        let mut headers = request.headers;
++        let mut headers = request.headers.clone();
+         let mut redirects = 0;
+         loop {
+             let fetched = self
+@@ -155,12 +155,9 @@ impl Client {
          if !tls {
              return self.talk(stream, method, url, headers, body).await;
          }
@@ -144,7 +129,7 @@
          let name = ServerName::try_from(host.to_string()).map_err(|err| err.to_string())?;
          let secured = TlsConnector::from(config)
              .connect(name, stream)
-@@ -237,16 +234,11 @@
+@@ -235,16 +232,11 @@ impl Client {
              .map_err(|err| err.to_string())?;
          let (parts, incoming) = response.into_parts();
          let mut headers = parts.headers;
@@ -165,25 +150,26 @@
          let source = ResumedBody::stream(
              from_incoming(incoming),
              None,
-@@ -262,7 +254,7 @@
-             ));
-         };
-         let body = content.into_plain(&mut headers);
+@@ -260,7 +252,7 @@ impl Client {
+                 self.max_body.max(0)
+             ),
+         })?;
 -        if coding == Coding::Gzip {
 +        if coding != Coding::Identity {
+             headers.remove(CONTENT_ENCODING);
              headers.remove(CONTENT_LENGTH);
          }
-         Ok(Fetched {
---- a/crates/mitm/src/session_script.rs
-+++ b/crates/mitm/src/session_script.rs
-@@ -315,6 +315,10 @@
-                 if script.body_mode == ScriptBodyMode::Text
-                     && simdutf8::basic::from_utf8(content.bytes()).is_err()
-                 {
-+                    tracing::info!(
-+                        "[MITM] script {} skips {address}, whose body is not UTF-8 text",
-+                        script.name
-+                    );
-                     body.state = BodyState::Whole {
-                         content,
-                         trailers,
+diff --git a/crates/tunnel/src/tcp/silent.rs b/crates/tunnel/src/tcp/silent.rs
+--- a/crates/tunnel/src/tcp/silent.rs
++++ b/crates/tunnel/src/tcp/silent.rs
+@@ -65,7 +65,9 @@ impl SetUp {
+                         session.await;
+                         return None;
+                     }
+-                    Offer::Declined { stream, head, why } => {
++                    Offer::Declined {
++                        stream, head, why, ..
++                    } => {
+                         self.stream = stream;
+                         self.head = head;
+                         self.undecrypted = why;

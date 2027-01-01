@@ -148,7 +148,7 @@ diskutil eject "$RD_MNT" >/dev/null 2>&1 || hdiutil detach "$RD_MNT" >/dev/null 
 cp "$RW_DMG" "$OUT/ramdisk.raw.dmg"
 
 echo "[4/5] Building rd=md0 iBSS/iBEC/DeviceTree/TrustCache/KernelCache for $BOARD..."
-RD_BOOTARGS="rd=md0 -v serial=3 debug=0x14e cs_enforcement_disable=1 amfi_enforce_launch_constraints=0"
+RD_BOOTARGS="rd=md0 -v serial=3 debug=0x14e wdt=-1 keepsyms=1 cs_enforcement_disable=1 amfi_enforce_launch_constraints=0"
 "$PYTHON" - "$REPO" "$SCRATCH_DIR" "$RD_WORK" "$OUT" "$BOARD" "$RD_BOOTARGS" "${IBSS_FALLBACK_RAW:-}" "${IBEC_FALLBACK_RAW:-}" "$RD_TC_BASE" <<'PY'
 import sys
 from pathlib import Path

@@ -133,7 +133,22 @@ struct DYTwoFingerSwipeInstaller: UIViewRepresentable {
             return (0..<g.numberOfTouches).compactMap { w.hitTest(g.location(ofTouch: $0, in: w), with: nil) }
         }
 
-        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool { enabled }
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool { enabled && !photoViewerCovering() }
+
+        /// 看大图是全屏盖在首页上的：里面双指缩放 / 拖动属于图片，不能当成首页的双指滑动（会切分类、开关评论）。
+        private func photoViewerCovering() -> Bool {
+            var vc = window?.rootViewController
+            while let p = vc?.presentedViewController {
+                if Self.contains(p) { return true }
+                vc = p
+            }
+            return false
+        }
+
+        private static func contains(_ vc: UIViewController) -> Bool {
+            if vc is DYPhotoPagerController { return true }
+            return vc.children.contains { contains($0) }
+        }
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }

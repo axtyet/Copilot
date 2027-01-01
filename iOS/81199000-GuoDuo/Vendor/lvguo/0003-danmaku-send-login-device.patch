@@ -1,0 +1,52 @@
+diff --git a/core/src/runtime.rs b/core/src/runtime.rs
+index 8189176..e149862 100644
+--- a/core/src/runtime.rs
++++ b/core/src/runtime.rs
+@@ -2489,9 +2489,18 @@ impl AppCore {
+             let c = pstr(params, "cookie");
+             if c.is_empty() { cookie_of(&acct.user) } else { c }
+         };
++        let login_device = {
++            let d = crate::upstream::device::Device {
++                id: pstr(params, "deviceId"),
++                iid: pstr(params, "installId"),
++                cdid: pstr(params, "cdid"),
++                ..Default::default()
++            };
++            if d.id.is_empty() || d.iid.is_empty() || d.cdid.is_empty() { None } else { Some(d) }
++        };
+         let (item, status) = self
+             .content
+-            .danmaku_send(&cookie, &id, &vid, &text, offset_ms, &color, &mode)
++            .danmaku_send(&cookie, &id, &vid, &text, offset_ms, &color, &mode, login_device)
+             .await?;
+         if !item.id.is_empty() {
+             self.my_danmaku_ids
+diff --git a/core/src/upstream/content.rs b/core/src/upstream/content.rs
+index f648e23..7a17ed9 100644
+--- a/core/src/upstream/content.rs
++++ b/core/src/upstream/content.rs
+@@ -3588,6 +3588,7 @@ impl Content {
+         offset_ms: i64,
+         color: &str,
+         mode: &str,
++        login_device: Option<Device>,
+     ) -> Result<(DanmakuItem, i64), String> {
+         let series_id = series_id.trim();
+         let ep_vid = ep_vid.trim();
+@@ -3621,8 +3622,14 @@ impl Content {
+                 "danmaku_type": if norm_mode == "top" { 2 } else if norm_mode == "bottom" { 3 } else { 1 }
+             }
+         });
++        // GuoDuo：登录态是在哪台设备上登的，就用哪台设备发；宿主没给才用核心自己的
++        let dev = match login_device {
++            Some(d) => d,
++            None => self.devices.get().await?,
++        };
+         let m = self
+-            .call_dynamic_api_ext(
++            .call_dynamic_api_with_device(
++                &dev,
+                 cookie,
+                 "danmaku_add",
+                 None,

@@ -195,6 +195,8 @@ final class DYStreamEntry: @unchecked Sendable {
     var fedEnd: Int64?
     /// 第一次拿文件大小（多个请求同时来只发一次）
     var infoTask: Task<Void, Error>?
+    /// 这条视频因为太慢换过几次线路
+    var lineSwitches = 0
     let lock = NSLock()
 
     init(key: String, item: DYAweme, sources: [URL]) {
@@ -616,8 +618,10 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
     static let shared = DYStreamLoader()
     static let queue = DispatchQueue(label: "douduo.stream.loader")
 
-    private static func makeSession() -> URLSession {
-        let c = URLSessionConfiguration.default
+    /// fresh：换线路用。独立配置不带旧会话记住的 HTTP/3 线路信息，登录 cookie 照旧共用
+    private static func makeSession(fresh: Bool = false) -> URLSession {
+        let c = fresh ? URLSessionConfiguration.ephemeral : URLSessionConfiguration.default
+        if fresh { c.httpCookieStorage = .shared }
         // 6 正好等于「当前条 + 5 条预热」的连接数，再多一个请求就只能排队，
         // 日志里 12:07 那批 -1200/-1001 超时就是排到 20 秒被掐掉。放到 8 留出余量。
         c.httpMaximumConnectionsPerHost = 8
@@ -669,6 +673,22 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
         streams.forEach { $0.abortForRevive() }
         old.finishTasksAndInvalidate()
         DYLiveModel.log("DDSTREAM revive away=\(Int(away))s aborted=\(streams.count)")
+    }
+
+    private var lineSwitchedAt = Date.distantPast
+    /// 当前线路太慢：之后的请求改走新会话。返回 false = 刚换过 / 换够了，继续用现在的
+    private func switchLine(_ e: DYStreamEntry) -> Bool {
+        e.lock.lock(); let switches = e.lineSwitches; e.lock.unlock()
+        lock.lock()
+        guard DYStreamPlan.maySwitchLine(switches: switches, sinceLast: Date().timeIntervalSince(lineSwitchedAt)) else { lock.unlock(); return false }
+        lineSwitchedAt = Date()
+        let old = _session
+        _session = DYStreamLoader.makeSession(fresh: true)
+        lock.unlock()
+        e.lock.lock(); e.lineSwitches += 1; e.resolved = nil; e.lock.unlock()
+        // 别的请求可能刚取到旧会话还没建任务，立刻作废会崩：过一会儿再收
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 60) { old.finishTasksAndInvalidate() }
+        return true
     }
 
     private let lock = NSLock()
@@ -759,7 +779,10 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
             e.lock.unlock()
             if busy { try? await Task.sleep(for: .milliseconds(200)); continue }
             defer { e.lock.lock(); e.inflight.removeAll { $0 == fetch }; e.lock.unlock() }
-            do { try await download(e, fetch, sink: nil) } catch { return false }
+            do { try await download(e, fetch, sink: nil) } catch {
+                if DYChunkStream.isRevive(error) { continue }   // 换线路 / 回前台作废：接着补，不算下载失败
+                return false
+            }
         }
         return false
     }
@@ -787,7 +810,10 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
             // 播放器（预热的那个）正在要这段：等它下完再看
             if busy { try? await Task.sleep(for: .milliseconds(150)); continue }
             defer { e.lock.lock(); e.inflight.removeAll { $0 == fetch }; e.lock.unlock() }
-            do { try await download(e, fetch, sink: nil) } catch { return }
+            do { try await download(e, fetch, sink: nil) } catch {
+                if DYChunkStream.isRevive(error) { continue }
+                return
+            }
         }
     }
 
@@ -1017,8 +1043,8 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
                         fed += Int64(piece.count)
                         DYStreamStore.shared.noteFed(e, upTo: fed)
                     }, priority: servingPriority)
-                } catch where DYChunkStream.isRevive(error) && revives < 3 {
-                    // 回前台作废了冻住的连接：从已经喂到的位置接着来，新连接马上重拉
+                } catch where DYChunkStream.isRevive(error) && revives < 3 + DYStreamPlan.lineSwitchMax {
+                    // 回前台作废了冻住的连接 / 线路太慢换了一条：从已经喂到的位置接着来，新连接马上重拉
                     revives += 1
                     cursor = fed
                     continue
@@ -1154,12 +1180,25 @@ final class DYStreamLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
                 // 复现真机慢网：DOUDUO_NETKBPS=总带宽(KB/s)，所有连接共用（模拟器网太快，真机卡的场景复现不出来）
                 let throttle = Double(ProcessInfo.processInfo.environment["DOUDUO_NETKBPS"] ?? "") ?? 0
                 #endif
+                e.lock.lock(); let needRate = e.shape?.bytesPerSecond; e.lock.unlock()
+                let bodyT0 = Date()
+                var received: Int64 = 0
                 for try await chunk in chunks.data {
                     buf.append(chunk)
+                    received += Int64(chunk.count)
                     #if DEBUG
                     if throttle > 0 { try await DYNetThrottle.take(chunk.count, kbps: throttle) }
                     #endif
                     if buf.count >= 64 * 1024 { try flush() }
+                    // 只管正在看的这条；第一次取文件信息（knownTotal 为空）不换，免得起播直接失败
+                    if knownTotal != nil, http.statusCode == 206, let needRate, DYStreamStore.shared.isCurrent(e.id),
+                       DYStreamPlan.lineTooSlow(received: received, remaining: range.upperBound - range.lowerBound - received,
+                                                elapsed: Date().timeIntervalSince(bodyT0), bytesPerSecond: needRate),
+                       switchLine(e) {
+                        if !buf.isEmpty { try flush() }
+                        DYLiveModel.log("DDSTREAMSLOW \(e.id.suffix(6)) 换线路 at=\(offset / 1024)KB got=\(received / 1024)KB in=\(Int(Date().timeIntervalSince(bodyT0) * 1000))ms host=\(http.url?.host ?? "-")")
+                        throw URLError(.networkConnectionLost, userInfo: ["dd.revive": true])
+                    }
                 }
                 if !buf.isEmpty { try flush() }
                 e.lock.lock(); e.saveMeta(); e.closeWriter(); e.lock.unlock()

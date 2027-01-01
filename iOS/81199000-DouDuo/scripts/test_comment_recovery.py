@@ -216,7 +216,7 @@ struct Notice { let id = "notice"; let awemeID: String? = "video"; let cid: Stri
 '''
 with tempfile.TemporaryDirectory(prefix='comment-recovery-', dir=os.environ['TMPDIR']) as d:
     p=pathlib.Path(d); (p/'Tests.swift').write_text(swift)
-    subprocess.run(['swiftc','-parse-as-library',str(p/'Tests.swift'),'-o',str(p/'tests')],check=True)
+    subprocess.run(['swiftc','-parse-as-library',str(p/'Tests.swift'),str(root/'DouDuo/DYMention.swift'),'-o',str(p/'tests')],check=True)
     result = subprocess.run([str(p/'tests')])
     if result.returncode: raise SystemExit(result.returncode)
 # Supplemental UI wiring: only the confirmed-success path may clear composer state.

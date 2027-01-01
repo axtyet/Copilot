@@ -106,6 +106,13 @@ EXTRA_RECLAIM_BIDS: tuple[str, ...] = (
     "com.apple.driver.AppleStockholmControl",
 )
 
+# Drivers of the cellular modem. kernel_patches.py puts caves into their code (hotreload_cave into the second one),
+# whether kexts are ported or not. So they must never start: a cellular iPad would run into the caves early in the boot.
+CAVE_HOST_BIDS: tuple[str, ...] = (
+    "com.apple.driver.AppleConvergedIPCBBControl",
+    "com.apple.driver.AppleBasebandI19",
+)
+
 # Non-IOKit / filesystem / security kexts that lack OSBundleRequired=Local-Root and
 # IOKitPersonalities in their macOS Info.plist (normally loaded on-demand by kernelmanagerd).
 # Marking Local-Root + synthesizing a minimal IOResources/IOBSD IOService personality lets
@@ -1941,7 +1948,7 @@ def port_kexts(
     # Drop replaced & reclaimed stock kexts from _PrelinkInfoDictionary (and LC_FILESET_ENTRY below).
     # On iPadOS (!XNU_TARGET_OS_OSX), OSMetaClass::postModLoad panics on duplicate class names
     # (e.g. AppleSEPKeyStore vs AppleVPKeyStore) and duplicate MAC policies (stock vs macOS Sandbox).
-    neuter_bids = set(reclaim_bids) | set(EXTRA_RECLAIM_BIDS)
+    neuter_bids = set(reclaim_bids) | set(CAVE_HOST_BIDS)
     if neuter_bids:
         kept = []
         for d in pl_list:
@@ -2603,6 +2610,31 @@ def port_kexts(
         "data_grow": data_grow,
         "stats": stats,
     }
+
+
+def drop_cave_hosts(fk: FilesetKernel) -> None:
+    """Take CAVE_HOST_BIDS out of _PrelinkInfoDictionary if no kext is ported (port_kexts() does it itself).
+
+    Nothing else moves: the list gets shorter and keeps its place. The LC_FILESET_ENTRY commands stay, because only the
+    code of these kexts is overwritten and not their headers.
+    """
+    seg = fk.segments_by_name["__PRELINK_INFO"]
+    old = bytes(fk.buf[seg.fileoff : seg.fileoff + seg.filesize])
+    pl = plistlib.loads(old.rstrip(b"\x00"))
+    kept = [d for d in pl["_PrelinkInfoDictionary"] if d.get("CFBundleIdentifier") not in CAVE_HOST_BIDS]
+    dropped = len(pl["_PrelinkInfoDictionary"]) - len(kept)
+    if not dropped:
+        return
+    pl["_PrelinkInfoDictionary"] = kept
+    new = plistlib.dumps(pl, fmt=plistlib.FMT_XML, sort_keys=True)
+    if len(new) >= len(old):
+        raise ValueError(f"Driver list without the modem drivers ({len(new):#x}) does not fit ({len(old):#x})")
+    fk.patch_bytes(
+        "kexts.drop_cave_hosts",
+        seg.vmaddr,
+        new.ljust(len(old), b"\x00"),
+        note=f"Take {dropped} modem drivers out of the driver list, their code holds caves",
+    )
 
 
 def _patch_arm_vm_prot_init_kext_tail(fk: FilesetKernel, tail_vm: int, tail_sz: int, verbose: bool = True) -> None:

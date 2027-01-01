@@ -2,15 +2,15 @@
 layout: default
 lang: en
 title: Navo privacy policy
-description: "How Navo handles Telegram sessions, messages, optional AI features, translation, permissions, website analytics and advertising."
-last_modified_at: 2026-12-29
+description: "How Navo handles Telegram sessions, messages, AI requests, badges, TON testnet records, translation, permissions, analytics and advertising."
+last_modified_at: 2026-12-31
 permalink: /privacy.html
 nav_order: 4
 ---
 
 # Navo Privacy Policy
 
-**Last updated:** 29 December 2026
+**Last updated:** 31 December 2026
 
 [简体中文](zh-CN/privacy.html)
 
@@ -36,7 +36,7 @@ Navo connects directly to Telegram through TDLib using Telegram API credentials.
 - TDLib databases, downloads, caches, settings, and drafts are normally stored in the app's private storage on your device.
 - Navo does not operate a general relay for ordinary Telegram messages and does not routinely send ordinary chat contents to a Navo backend.
 
-There are specific exceptions chosen or triggered by a feature: account-session backups, optional AI features, location address lookup, content submitted to the resource or advertising services, reports, analytics, and diagnostics. They are described below.
+There are specific exceptions chosen or triggered by a feature: account-session backups, optional AI features, badge services, location address lookup, content submitted to the resource or advertising services, reports, analytics, and diagnostics. They are described below.
 
 ## 3. Account-session backup
 
@@ -144,13 +144,37 @@ Public pages also load Google Tag Manager for website analytics and Google AdSen
 
 Google and other advertising providers may use cookies or similar identifiers to measure ads and personalize them based on visits to this and other sites, depending on your settings and consent. See [how Google uses information from partner sites](https://policies.google.com/technologies/partner-sites). You can turn off personalized Google ads in [My Ad Center](https://myadcenter.google.com/) and manage cookies in your browser.
 
-## 8. Optional AI features
+## 8. Optional AI features and badges
 
-Smart summaries, briefings, reply suggestions, and similar AI features are disabled by default. When you enable and invoke one, Navo may send the recent or selected message excerpts, chat context/title, requested range, and your instruction to the AI endpoint configured in the app. The built-in endpoint depends on the build. Older builds may use **Ollama**. The 4.3.4 development build uses an endpoint operated by **NVIDIA** by default. Check the configured provider before enabling AI. If you select a custom endpoint, its provider receives these requests. See the [NVIDIA Privacy Policy](https://www.nvidia.com/en-us/about-nvidia/privacy-policy/).
+### When you use an assistant
 
-This transmission is separate from ordinary Telegram message delivery. Do not use an AI feature for content you do not want the configured provider to process. Ollama states different practices for locally run and cloud-hosted models; see [Ollama's Privacy Policy](https://ollama.com/privacy). A custom endpoint may retain or train on inputs according to its own policy.
+Check the model and provider shown for the task you are using. In builds with the integrated assistant you can sign in to a supported service, enter your own API key or choose a custom endpoint. Telegram features have separate model settings. Earlier configurations may refer to [Ollama](https://ollama.com/privacy) or [NVIDIA](https://www.nvidia.com/en-us/about-nvidia/privacy-policy/). A version number alone does not identify the recipient.
 
-Navo may keep short-lived summary results and usage counters locally on the device to improve responsiveness and enforce feature limits. Disabling the feature stops new AI requests; clearing Navo's application data removes ordinary local AI settings/cache on that device.
+Opening the separate assistant from a chat does not automatically attach the conversation or your unfinished message. When you submit a request, the selected service may receive your instructions, applicable conversation context, enabled memories, attachments, images or audio. Choosing a cloud speech service, web search, a connected tool or an external workspace can send relevant audio, queries, files or tool arguments to that service. Check tool permissions and any requested folder access. Disable unused connections and revoke access with the provider where necessary.
+
+For chat summaries, briefings, analysis or drafting, the model may receive selected or recent message excerpts, a chat title, time range and instructions. Check the [Telegram API terms](https://core.telegram.org/api/terms) before using these tools. Do not submit other people’s messages unless an exception applies. Each person concerned must knowingly and explicitly agree to that particular use and continue to agree. Permission for one chat does not extend to others. Verifying a device does not provide this consent. See [Telegram’s content licensing terms](https://telegram.org/tos/content-licensing). Even if speakers are labeled with aliases, text can contain identifying information.
+
+Suggestions can make a request before you send a reply. Where enabled, automatic model replies can process incoming content and send a message without a separate review each time. Fixed replies use your saved text without a model request. In the integrated version, the device coordination service uses the verified account, device credentials, event and scope identifiers, action and version to coordinate sending. That request does not include the chat text or your model key. Select manual mode in the chat to stop automatic sending. Review model requests, translation and scheduled tasks separately.
+
+### History, memory and backups
+
+Navo can keep conversations, notes, results, request counts and settings locally. Title generation and memory organization can call a model. A temporary chat is discarded when you leave it and cannot write new memories, but can read enabled memories. Diagnostic logs, if enabled, can contain private content. Review history, memory and log settings separately. If you export or back up data, protect the file and check your chosen storage provider. Assistant backups and Telegram AI records have separate controls from the account session backups in Section 3.
+
+Pausing requests or deleting a local conversation cannot withdraw data already sent. Provider policies govern their own retention, deletion and use of inputs, including possible use for training. Remove copies you control and contact the relevant provider about data held there.
+
+### Badge artwork, drafts and visibility
+
+The badge service uses your Telegram identity to associate drafts, issued works, claims, invitations and display choices with your account across Navo, the badge website and the Mini App. In the photo editor the original, mask and repair strokes stay on the editing device. Confirming a cutout uploads the finished image. When you keep the background, the finished image including that background is uploaded when you confirm issuance. Check faces and identifying details in the preview. Generating an image in the assistant is a separate request to the selected provider.
+
+Synced badge drafts are encrypted in storage. The service can decrypt them to list and restore your work. Each successful save renews the draft and its still-valid private assets for seven days. Expiry limits access and is separate from the timing of storage cleanup. Issued artwork, claim records and public copies have different lifetimes.
+
+Listed works and the public profile details you provide can appear in the gallery. You choose which items appear in your showcase. People with a work or numbered-card link may see it and share it. Limit claim eligibility separately. Removing a listing cannot recall copies others saved.
+
+### Optional TON testnet activity
+
+Ordinary badge claims require no wallet. For testnet features the service can associate your verified account with a wallet address, ownership proofs, item numbers, orders, invitations and transaction status. When you choose a Telegram contact in the transfer flow, the service receives the selected recipient rather than your full contact list. Accepting a transfer invitation can disclose the receiving address to the sender.
+
+The wallet and network process approvals and transactions. On-chain addresses, items and transfer history may be visible to others. A transfer can change the current holder while leaving the original claim in place. Unlinking a wallet or removing a display cannot erase previously disclosed addresses or submitted blockchain records. Use available account controls or contact us about service records you want removed.
 
 ## 9. Permissions and your choices
 
@@ -185,6 +209,7 @@ Navo accesses Telegram contacts through your Telegram account. It does not requi
 Retention depends on the type of information:
 
 - **Telegram data:** retained and deleted by Telegram under its policy and your Telegram settings. Deleting Navo or a Navo backup does not delete your Telegram account.
+- **Badge drafts and public records** are described in Section 8.
 - **Local application data:** remains until removed by an in-app control, cleared through operating-system settings, or deleted with the application, subject to the Keychain/secure-storage exceptions in Section 3.
 - **Session backups:** no fixed automatic expiry; see Section 3 for deletion controls.
 - **Navo backend records:** retained while a listing, owner relationship, advertisement, report, or security record is active or as needed to operate, moderate, secure, and document the service. Use available owner controls or contact us for deletion. There is no single fixed retention period for all categories.
@@ -198,7 +223,7 @@ To delete the Telegram account itself, use **Settings → Privacy & Security →
 
 ## 12. International processing
 
-Navo uses providers with infrastructure in multiple countries. Information sent to Telegram, Supabase, Google, Apple, Sentry, OpenStreetMap, Ollama, NVIDIA, GitHub, or a provider you configure may be processed outside your country. The applicable provider safeguards and privacy policy govern that processing. Exact locations can vary with the selected project region, routing, redundancy, and the provider's subprocessors.
+Navo uses providers with infrastructure in multiple countries. Information sent to Telegram, Supabase, Google, Apple, Sentry, OpenStreetMap, wallet or network services, Ollama, NVIDIA, GitHub, or a provider you configure may be processed outside your country. The applicable provider safeguards and privacy policy govern that processing. Exact locations can vary with the selected project region, routing, redundancy, and the provider's subprocessors.
 
 ## 13. Your privacy rights
 

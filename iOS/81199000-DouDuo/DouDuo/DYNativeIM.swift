@@ -160,6 +160,9 @@ struct DYIMMessage: Equatable, Identifiable {
         /// 私信图片：服务端存的是 AES-256-GCM 加密文件，skey 为十六进制密钥（同官方 imageDecryptor）
         case image(url: URL?, width: Int, height: Int, skey: String)
         case video(itemID: String, cover: URL?, title: String, author: String, width: Int, height: Int)
+        /// 语音（VOICE=17 / IM_ENCRYPT_VOICE=109 / ENCRYPT_VOICE=501）：resource_url.url_list 是音频地址，
+        /// skey 非空时文件为 AES-256-GCM 加密（同图片）；duration 单位毫秒；text 为服务端转写（可能为空）
+        case voice(urls: [URL], skey: String, durationMS: Int, key: String, text: String)
         case recalled
         case system(String)
         case unsupported(Int)
@@ -177,6 +180,19 @@ struct DYIMMessage: Equatable, Identifiable {
             return .system(t.isEmpty ? "[系统消息]" : t)
         }
         if type == 7 || awe == 700 || awe == 0, let t = o["text"] as? String { return .text(t) }
+        if type == 17 || type == 109 || type == 501 || awe == 10900 {
+            let r = o["resource_url"] as? [String: Any] ?? [:]
+            let list = (r["url_list"] as? [String]) ?? (r["origin_url_list"] as? [String]) ?? []
+            let skey = (o["skey"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (r["skey"] as? String ?? "")
+            let md5 = o["md5"] as? String ?? ""
+            var said = ""
+            var raw: Any? = o["ai_audio_text"]
+            if let s = raw as? String, s.hasPrefix("{"), let d = s.data(using: .utf8) { raw = (try? JSONSerialization.jsonObject(with: d)) ?? s }
+            if let s = raw as? String { said = s }
+            else if let d = raw as? [String: Any] { said = (d["text"] as? String) ?? (d["content"] as? String) ?? "" }
+            return .voice(urls: list.compactMap(URL.init(string:)), skey: skey, durationMS: int("duration"),
+                          key: md5.isEmpty ? String(serverID) : md5, text: said)
+        }
         switch awe {
         case 500...599:
             return .sticker(url: url("url"), width: int("width"), height: int("height"))
@@ -251,6 +267,7 @@ struct DYIMMessage: Equatable, Identifiable {
         case .sticker: "[表情]"
         case .image: "[图片]"
         case .video(_, _, let title, _, _, _): title.isEmpty ? "[视频]" : "[视频] " + title
+        case .voice: "[语音]"
         case .recalled: "[已撤回]"
         case .system(let t): t
         case .unsupported: "[消息]"
@@ -1191,7 +1208,7 @@ final class DYNativeIM {
                 let types = Set(msgs.map(\.type)).sorted().map(String.init).joined(separator: ",")
                 DYLiveModel.log("DDIMREAD msgs conv=\(c.id.suffix(6)) type=\(c.type) n=\(msgs.count) mine=\(mine) text=\(texts) types=\(types)")
                 let kinds = msgs.map { m -> String in
-                    switch m.body { case .text: "t"; case .sticker: "s"; case .image: "i"; case .video: "v"; case .recalled: "r"; case .system: "y"; case .unsupported(let a): "u\(a)" }
+                    switch m.body { case .text: "t"; case .sticker: "s"; case .image: "i"; case .video: "v"; case .voice: "a"; case .recalled: "r"; case .system: "y"; case .unsupported(let a): "u\(a)" }
                 }.joined(separator: ",")
                 let page2 = try? await DYNativeIM.shared.messagePage(c, before: msgs.map(\.index).min() ?? 0, limit: 20)
                 DYLiveModel.log("DDIMREAD kinds=\(kinds) idx=\(msgs.map(\.index).min() ?? 0)..\(msgs.map(\.index).max() ?? 0) page2=\(page2?.messages.count ?? -1) more=\(page2?.hasMore ?? false)")

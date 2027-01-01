@@ -12,7 +12,7 @@ git pull
 ./start.sh
 ```
 
-If you run into issues or need help with setup, point [Codex](https://chatgpt.com/codex), [Antigravity](https://antigravity.google), or [Claude Code](https://claude.com/product/claude-code) at this page and ask it to diagnose live and fix the issue. Because many issues can be specific to your setup, this is usually the fastest way to troubleshoot. If you find a fix, please [open a pull request](https://github.com/nfzerox/macOSOniPad/pulls). If you don't have access to a frontier coding agent, [create a new issue on Github](https://github.com/nfzerox/macOSOniPad/issues).
+If you run into issues or need help with setup, point a coding agent such as [Antigravity](https://antigravity.google) at this page and ask it to diagnose live and fix the issue. Because many issues can be specific to your setup, this is usually the fastest way to troubleshoot. If you find a fix, please [open a pull request](https://github.com/nfzerox/macOSOniPad/pulls). If you don't have access to a frontier coding agent, [create a new issue on GitHub](https://github.com/nfzerox/macOSOniPad/issues).
 
 [See macOS on iPad in action with this video from luuu不叫噜噜噜](https://www.bilibili.com/video/BV1kVSLzpEn4/). Also seen on: [WinCentral](https://thewincentral.com/2020-ipad-pro-can-now-run-macos-27-natively-with-touch-apple-pencil-and-magic-keyboard-support/), [IT Home](https://www.ithome.com/1/047/996.htm), [KOCPC](https://en.kocpc.com.tw/archives/29935), [すまほん!!](https://smhn.info/202612-macos-on-ipad-pro-2020-a12z-bare-metal), [OneDigital](https://onedigital.mx/2026/12/29/macosenipad-macos-golden-gate-nativo-ipad-pro/), [iThinkDifferent](https://www.ithinkdiff.com/macos-golden-gate-on-ipad-pro-native-boot/), [italiamac](https://www.italiamac.it/mac/2026/12/macos-golden-gate-ipad-pro/). macOS on iPad is a community project and not affiliated with Apple. Contributions are welcome!
 
@@ -20,7 +20,7 @@ If you run into issues or need help with setup, point [Codex](https://chatgpt.co
 
 ### Which iPad model does this support?
 
-As of right now, this project supports running macOS Golden Gate 27.3.1 on iPad Pro (A12Z, A12X). With a frontier coding agent and some patience, this project can be ported to any other iPad with A12 and A13 chip. If you've successfully ported macOS to another iPad, please [open a pull request](https://github.com/nfzerox/macOSOniPad/pulls). Contributions are welcome!
+As of right now, this project supports running macOS Golden Gate 27.3.1 on iPad Pro (A12Z, A12X). With a frontier coding agent such as [Antigravity](https://antigravity.google) and some patience, this project can be ported to any other iPad with A12 and A13 chip. If you've successfully ported macOS to another iPad, please [open a pull request](https://github.com/nfzerox/macOSOniPad/pulls). Contributions are welcome!
 
 ### How well do apps and peripherals work?
 
@@ -30,6 +30,7 @@ As of right now, iPad Pro (A12Z, A12X) boots to a responsive macOS desktop with 
 - Input: multi-touch (matches MacBook Pro with PROLED XDR Display), on screen virtual keyboard, Apple Pencil (2nd generation and USB-C), Magic Keyboard with trackpad, Logitech Combo Touch, and hardware buttons
 - Media: quad speakers with orientation-aware stereo, microphone, front and rear cameras, flashlight, as well as hardware H.264 and HEVC video encode and decode
 - Connectivity and storage: Wi-Fi, Bluetooth, AirDrop, AirPlay, SMB file sharing, USB-C peripherals, external drives, and external displays up to 5K
+- Cellular: To test out macOS on iPad with experimental cellular support, [learn more in #83](https://github.com/nfzerox/macOSOniPad/pull/83).
 
 ### Can I use another RP2350 board instead of Waveshare RP2350-USB-A?
 
@@ -45,4 +46,4 @@ EL0 SIGILL traps in [the compatibility kernel cave](source/kernel_caves/macos_co
 
 ## Credits
 
-macOS on iPad is inspired by [UniXNU](https://github.com/UniXNU/UniXNU) and [refract](https://github.com/CelestialSayuki/refract), builds upon [a12z-linux](https://github.com/Pauli1Go/a12z-linux) and [usbliter8-t8027](https://github.com/burnegg/usbliter8-t8027), and accelerated by recent advances in agentic coding.
+macOS on iPad is inspired by [UniXNU](https://github.com/UniXNU/UniXNU) and [Refract](https://github.com/CelestialSayuki/refract), builds upon [a12z-linux](https://github.com/Pauli1Go/a12z-linux) and [usbliter8-t8027](https://github.com/burnegg/usbliter8-t8027), and accelerated by recent advances in agentic coding.

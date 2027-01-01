@@ -44,6 +44,23 @@ final class DYEmojiStore: ObservableObject {
         }
     }
 
+    /// 同 rich，另把 @用户 段落做成可点链接（点击由 openURL 接，见 DYMentionLink.parse）
+    func rich(_ s: String, mentions: [DYMention]?) -> Text {
+        let hits = DYMentionLink.hits(in: s, mentions: mentions)
+        guard !hits.isEmpty else { return rich(s) }
+        var out = Text("")
+        var cursor = s.startIndex
+        for h in hits {
+            if cursor < h.range.lowerBound { out = out + rich(String(s[cursor..<h.range.lowerBound])) }
+            var part = AttributedString(String(s[h.range]))
+            part.link = DYMentionLink.url(for: h, in: s)
+            out = out + Text(part)
+            cursor = h.range.upperBound
+        }
+        if cursor < s.endIndex { out = out + rich(String(s[cursor...])) }
+        return out
+    }
+
     /// 把 "好[微笑]的" 拼成带表情图的 Text
     func rich(_ s: String) -> Text {
         var out = Text("")

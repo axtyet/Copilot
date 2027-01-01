@@ -52,6 +52,7 @@ final class DDFirstFrameWatch {
         detach()
         item.add(output)
         attachedItem = item
+        midFrom = nil; midStep = 0
     }
 
     /// 拆播放器 / 还给预热池前摘掉，别让输出跟着 item 回池里越挂越多
@@ -72,6 +73,7 @@ final class DDFirstFrameWatch {
         reportedLayerOnly = false
         unfreezeStep = 0
         unfreezeFrom = startPosition
+        midFrom = nil; midStep = 0
         let l = CADisplayLink(target: DDFirstFrameTick(self), selector: #selector(DDFirstFrameTick.tick))
         l.preferredFrameRateRange = DDFrameRateCap.probe
         l.add(to: .main, forMode: .common)
@@ -81,6 +83,27 @@ final class DDFirstFrameWatch {
     func stop() {
         link?.invalidate(); link = nil
         ctx = nil
+    }
+
+    /// 播放途中画面停在某一帧、声音照走：首帧确认后上面的逐帧轮询就停了，这里跟着进度回调（约 0.25 秒一次）低频检查
+    static let midFrozenAfter: Double = 2.0
+    private var midFrom: Double?
+    private var midStep = 0
+
+    /// 返回 nil 什么都不做；返回 false 先原地 seek，true 再要求重建
+    func checkPlaying(_ p: AVPlayer, eligible: Bool) -> Bool? {
+        guard link == nil, eligible, let item = p.currentItem, item === attachedItem,
+              UIApplication.shared.applicationState == .active,
+              item.status == .readyToPlay, p.timeControlStatus == .playing, p.rate > 0 else { midFrom = nil; return nil }
+        let pos = p.currentTime().seconds
+        guard pos.isFinite else { return nil }
+        if hasFrame(item) { midFrom = pos; midStep = 0; return nil }
+        guard let from = midFrom, pos >= from else { midFrom = pos; return nil }
+        guard midStep < 2, DYPlaybackTelemetry.bufferedAhead(p) >= Self.minBuffered,
+              pos - from >= Self.midFrozenAfter * Double(max(1, p.rate)) else { return nil }
+        midStep += 1
+        midFrom = pos
+        return midStep == 2
     }
 
     private func hasFrame(_ item: AVPlayerItem) -> Bool {

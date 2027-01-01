@@ -18,7 +18,7 @@ Maintained by one person, and kept up to date with upstream.
 
 ## Install
 
-You need iOS 16 or later.
+You need iOS 15 or later.
 
 1. Get [TestFlight](https://apps.apple.com/app/testflight/id899247664) from the App Store.
 2. Open the **[invitation link](https://testflight.apple.com/join/4yP8Jyw5)** on your iPhone, then tap Accept and Install.
@@ -64,9 +64,7 @@ closed on its side, open on its side, open upright.
 ## Current limits
 
 - iPad has not been tested.
-- Links such as `clash://` do not import a profile yet; add it inside the app.
-- On-demand connection is not supported yet.
-- iOS gives a VPN extension 50 MB of memory, so a very large rule set, or large responses with MITM on, may drop the connection.
+- iOS gives a VPN extension 50 MB of memory, so a very large rule set, or large responses with MITM on, may skip scripts and rewrites, or drop the connection at worst.
 
 ## Feedback
 
@@ -82,14 +80,15 @@ Hide subscription links and node details before you post a screenshot or a log.
 
 This repository maintains iOS only and syncs the rest. `main` mirrors upstream untouched; the iOS work lives on `ios`.
 
-Building takes a Mac with Xcode 27, plus Flutter, Go and Rust in the versions
+Building takes a Mac with Xcode 27, plus Flutter and Rust in the versions
 [upstream names](../README.md#build-from-source):
 
 ```bash
 git clone --recursive https://github.com/Arispex/FlClash.git
 cd FlClash
 flutter pub get
-make package-ios METHOD=unsigned
+make ca-bundle
+make package-ios
 ```
 
 The IPA lands in `dist/`. To help maintain the app, start with the [maintenance guide](../.agents/ios-fork.md).

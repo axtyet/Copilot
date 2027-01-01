@@ -20,6 +20,7 @@ final class LegacyTunnel {
         let lockdownd: OpaquePointer
         let afc: OpaquePointer
         let installationProxy: OpaquePointer
+        let heartbeat: DirectHeartbeat?
         let fds: [Int32]
     }
 
@@ -93,9 +94,11 @@ final class LegacyTunnel {
         // a client may be released on the failure path.
         var pendingDevice: OpaquePointer?
         var lockdowndForCleanup: OpaquePointer?
+        var heartbeat: DirectHeartbeat?
         var opened = false
         defer {
             if !opened {
+                heartbeat?.stop()
                 if let lockdowndForCleanup { lockdownd_client_free(lockdowndForCleanup) }
                 if let pendingDevice { idevice_free(pendingDevice) }
                 for fd in fds { close(fd) }
@@ -142,6 +145,31 @@ final class LegacyTunnel {
             return device
         }
 
+        // Network lockdown (the 10.7.0.1 loopback path): lockdownd hands each
+        // service socket to heartbeatd, which drops the client right after its
+        // TLS handshake unless the host holds a live
+        // `com.apple.mobile.heartbeat` session (Marco/Polo). Start it before
+        // any other service.
+        var hbClient: OpaquePointer?
+        let hbDevice = try startService("com.apple.mobile.heartbeat")
+        // heartbeat_new consumes the device handle.
+        pendingDevice = nil
+        if let err = take(heartbeat_new(hbDevice, &hbClient), "heartbeat_new 失败") { throw err }
+        guard let hbClient else {
+            throw NSError(domain: "LegacyTunnel", code: 16,
+                          userInfo: [NSLocalizedDescriptionKey: "classic heartbeat 句柄为空"])
+        }
+        let startedHeartbeat = DirectHeartbeat(client: hbClient, log: log, label: "classic",
+                                               unblockFD: fds.last)
+        let answered = startedHeartbeat.waitUntilAnswered(timeout: 10)
+        log("classic heartbeat 已建立 answered=\(answered)")
+        if !answered {
+            startedHeartbeat.stop()
+            throw NSError(domain: "LegacyTunnel", code: 17,
+                          userInfo: [NSLocalizedDescriptionKey: "classic heartbeat 无响应（iOS 15/16 网络 lockdown 需要 heartbeat）"])
+        }
+        heartbeat = startedHeartbeat
+
         let afcDevice = try startService("com.apple.afc")
         var afc: OpaquePointer?
         // Ownership of afcDevice moves into the AFC client handle.
@@ -158,7 +186,8 @@ final class LegacyTunnel {
         guard let proxy else { throw NSError(domain: "LegacyTunnel", code: 8,
                                              userInfo: [NSLocalizedDescriptionKey: "installation_proxy 句柄为空"]) }
         opened = true
-        return Handles(lockdownd: lockdownd, afc: afc, installationProxy: proxy, fds: fds)
+        return Handles(lockdownd: lockdownd, afc: afc, installationProxy: proxy,
+                       heartbeat: heartbeat, fds: fds)
     }
 
     /// A classic ATC connection plus the handles that have to be released
@@ -248,7 +277,7 @@ final class LegacyTunnel {
                           userInfo: [NSLocalizedDescriptionKey: "classic ATC TLS 流句柄为空"])
         }
         log("classic ATC TLS 会话已建立（idevice_start_session）")
-        return ATCStream(connection: AtcConnection(adapterStream: streamRaw, log: log),
+        return ATCStream(connection: AtcConnection(tlsStream: streamRaw, fd: fd, log: log),
                          stream: streamRaw, fds: [fd])
     }
 
@@ -295,6 +324,7 @@ final class LegacyTunnel {
                           log: @escaping (String) -> Void) throws -> String {
         let h = try open(host: host, pairingData: pairingData, log: log)
         defer {
+            h.heartbeat?.stop()
             afc_client_free(h.afc)
             installation_proxy_client_free(h.installationProxy)
             lockdownd_client_free(h.lockdownd)
@@ -356,6 +386,7 @@ final class LegacyTunnel {
         cancelToken?.setAbortHandler { for fd in h.fds { shutdown(fd, SHUT_RDWR) } }
         defer {
             cancelToken?.clearAbortHandler()
+            h.heartbeat?.stop()
             afc_client_free(h.afc)
             installation_proxy_client_free(h.installationProxy)
             lockdownd_client_free(h.lockdownd)

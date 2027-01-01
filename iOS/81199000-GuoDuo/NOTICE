@@ -36,6 +36,14 @@ Vendor/lvguo/ (static library built from source):
       fix backported to the pinned commit)
     0003-tv-reuse-playback-identity.patch, 0004-tv-register-host-fallback.patch
       (shared with GuoDuo TV)
+    0002-danmaku-send-host-cookie-status.patch (danmaku.send accepts the host's
+      login cookie and returns the visibility status)
+    0003-danmaku-send-login-device.patch (danmaku.send can use the device the host
+      logged in with)
+    0004-danmaku-actions.patch (danmaku.act: like / dislike / +1 / report / reply;
+      danmaku.send can carry the parent of a +1)
+    0005-comments-host-login.patch (comments.* accept the host's login; like tells
+      comments from replies; replies can target another reply)
   Build script: scripts/build_lvcore.sh
 
 core/lv-single.cjs:

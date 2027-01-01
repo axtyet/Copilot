@@ -36,16 +36,19 @@ final class DYLiveOrientation: ObservableObject {
     }
 
     private func apply(_ mask: UIInterfaceOrientationMask?) {
+        let previous = Self.lock
         Self.lock = mask
         landscape = (mask == UIInterfaceOrientationMask.landscape)
         guard let scene = Self.keyScene else { return }
-        // 交还系统时先看「更多」里的方向锁，没锁再按机型给默认集合：iPad 保留倒置竖屏，和 Info.plist 一致
-        let target = mask ?? DYOrientationLock.current.mask ?? DYOrientationLock.systemDefault
-        // 顺序不能反：先让系统重新询问 supportedInterfaceOrientations，
-        // 再请求几何更新。先请求的话会被判成「本页面不允许这个方向」而原地不动。
         scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { error in
-            DYLiveModel.log("DDLIVE_ROTATE fail \(error.localizedDescription)")
+        // 顺序不能反：先让系统重新询问 supportedInterfaceOrientations，再请求几何更新。
+        if let forced = mask ?? DYOrientationLock.current.mask {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: forced)) { error in
+                DYLiveModel.log("DDLIVE_ROTATE fail \(error.localizedDescription)")
+            }
+        } else if previous == .landscape {
+            // 只有这次是从「被强制的横屏」交还时才需要转回；本来就没强制过就别碰方向
+            DYOrientationLock.releaseForcedLandscape(scene)
         }
         DYLiveModel.log("DDLIVE_ROTATE mask=\(mask.map { String($0.rawValue) } ?? "system")")
     }
@@ -100,9 +103,23 @@ enum DYOrientationLock: String, CaseIterable, Identifiable {
     @MainActor static func apply() {
         guard DYLiveOrientation.lock == nil, let scene = DYLiveOrientation.keyScene else { return }
         scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        // 解锁时转回手机实际朝向（锁横屏时竖着拿，解锁就该回竖屏，不能停在横屏等下一次转动）
-        let target = current.mask ?? physicalMask ?? systemDefault
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { error in
+        if let forced = current.mask {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: forced)) { error in
+                DYLiveModel.log("DDORIENT fail \(error.localizedDescription)")
+            }
+        } else {
+            releaseForcedLandscape(scene)
+        }
+    }
+
+    /// 交还系统方向：只把「被 App 强制的横屏」放回去，其余一律不主动请求旋转。
+    /// 主动用 requestGeometryUpdate 给出一组包含横屏的方向，系统会无视用户的「竖排方向锁定」直接转到设备朝向；
+    /// 所以界面本来就是竖的就不动，之后是否跟着设备转由系统（含系统方向锁）决定。
+    @MainActor static func releaseForcedLandscape(_ scene: UIWindowScene) {
+        guard scene.interfaceOrientation.isLandscape else { return }
+        // 手机本身就是横着拿的：留在横屏；否则回竖屏
+        if physicalMask != nil, physicalMask != .portrait { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
             DYLiveModel.log("DDORIENT fail \(error.localizedDescription)")
         }
     }

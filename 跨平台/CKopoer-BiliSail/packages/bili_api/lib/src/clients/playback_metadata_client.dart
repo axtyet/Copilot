@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import '../api_client.dart';
+import '../mappers/player_progress.dart';
 import '../models.dart';
 
 final class ApiVideoChapter {
@@ -14,11 +15,15 @@ final class ApiPlaybackMetadata {
   const ApiPlaybackMetadata({
     required this.subtitles,
     required this.chapters,
+    this.cloudPosition,
+    this.loginMid,
     this.subtitleFailure,
     this.chapterFailure,
   });
   final List<ApiSubtitleTrack> subtitles;
   final List<ApiVideoChapter> chapters;
+  final Duration? cloudPosition;
+  final String? loginMid;
   final ApiFailure? subtitleFailure, chapterFailure;
 }
 
@@ -104,7 +109,25 @@ final class PlaybackMetadataClient {
     } on ApiFailure catch (failure) {
       chapterFailure = failure;
     }
+    final loginMid = switch (data['login_mid']) {
+      null => null,
+      int mid when mid > 0 => '$mid',
+      String mid when RegExp(r'^[1-9][0-9]*$').hasMatch(mid) => mid,
+      _ => '0',
+    };
+    // Anonymous player/v2 also returns 0/0. Only a signed-in response
+    // can confirm empty history, and the caller must check the account.
+    final emptyHistory =
+        loginMid != null &&
+        loginMid != '0' &&
+        switch ((data['last_play_cid'], data['last_play_time'])) {
+          (int id, int time) => id == 0 && time == 0,
+          ('0', int time) => time == 0,
+          _ => false,
+        };
     return ApiPlaybackMetadata(
+      loginMid: loginMid,
+      cloudPosition: emptyHistory ? Duration.zero : playerProgress(data, cid),
       subtitles: subtitles,
       chapters: chapters,
       subtitleFailure: subtitleFailure,

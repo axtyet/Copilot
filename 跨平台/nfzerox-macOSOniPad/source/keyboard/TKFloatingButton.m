@@ -577,9 +577,10 @@ static id make_submenu_item(NSString *title, NSArray *children) {
 
     void (^add)(id) = ^(id it) { ((void (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("addItem:"), it); };
     id (^sep)(void) = ^{ return ((id (*)(id, SEL))objc_msgSend)(miCls, sel_registerName("separatorItem")); };
+    NSString *(^L)(NSString *) = ^NSString *(NSString *k) { return NSLocalizedString(k, nil); };
 
-    add(make_menu_item(_keyboardVisible ? @"Hide Keyboard" : @"Show Keyboard", @selector(menuToggleKeyboard:), self, NO, nil));
-    add(make_menu_item(@"Emoji & Symbols", @selector(menuOpenEmoji:), self, NO, nil));
+    add(make_menu_item(_keyboardVisible ? L(@"Hide Keyboard") : L(@"Show Keyboard"), @selector(menuToggleKeyboard:), self, NO, nil));
+    add(make_menu_item(L(@"Emoji & Symbols"), @selector(menuOpenEmoji:), self, NO, nil));
     add(sep());
 
     // Input Source submenu (only shown when more than one keyboard input method is configured)
@@ -591,50 +592,50 @@ static id make_submenu_item(NSString *title, NSArray *children) {
             [langItems addObject:make_menu_item(src.localizedName, @selector(menuSelectLang:), self,
                                                 [src.sourceID isEqualToString:activeID], src.sourceID)];
         }
-        add(make_submenu_item(@"Input Source", langItems));
+        add(make_submenu_item(L(@"Input Source"), langItems));
     }
 
     // Layout submenu
-    add(make_submenu_item(@"Layout", @[
-        make_menu_item(@"Full Keyboard", @selector(menuLayoutFull:), self, style == TKLayoutStyleFull, nil),
-        make_menu_item(@"5-Row",         @selector(menuLayout5Row:), self, style == TKLayoutStyle5Row, nil),
-        make_menu_item(@"Compact",       @selector(menuLayoutCompact:), self, style == TKLayoutStyleCompact, nil),
+    add(make_submenu_item(L(@"Layout"), @[
+        make_menu_item(L(@"Full Keyboard"), @selector(menuLayoutFull:), self, style == TKLayoutStyleFull, nil),
+        make_menu_item(L(@"5-Row"),         @selector(menuLayout5Row:), self, style == TKLayoutStyle5Row, nil),
+        make_menu_item(L(@"Compact"),       @selector(menuLayoutCompact:), self, style == TKLayoutStyleCompact, nil),
         sep(),
-        make_menu_item(@"Centered",      @selector(menuWidthCentered:), self, !fullW, nil),
-        make_menu_item(@"Full Width",    @selector(menuWidthFull:), self, fullW, nil),
+        make_menu_item(L(@"Centered"),      @selector(menuWidthCentered:), self, !fullW, nil),
+        make_menu_item(L(@"Full Width"),    @selector(menuWidthFull:), self, fullW, nil),
     ]));
 
     // Floating Button submenu
-    add(make_submenu_item(@"Floating Button", @[
-        make_menu_item(@"Automatic",   @selector(menuBtnAuto:), self, btnMode == TKFloatingButtonModeAutomatic, nil),
-        make_menu_item(@"Always Show", @selector(menuBtnAlways:), self, btnMode == TKFloatingButtonModeAlways, nil),
-        make_menu_item(@"Hide",        @selector(menuBtnHidden:), self, btnMode == TKFloatingButtonModeHidden, nil),
+    add(make_submenu_item(L(@"Floating Button"), @[
+        make_menu_item(L(@"Automatic"),   @selector(menuBtnAuto:), self, btnMode == TKFloatingButtonModeAutomatic, nil),
+        make_menu_item(L(@"Always Show"), @selector(menuBtnAlways:), self, btnMode == TKFloatingButtonModeAlways, nil),
+        make_menu_item(L(@"Hide"),        @selector(menuBtnHidden:), self, btnMode == TKFloatingButtonModeHidden, nil),
     ]));
 
     // Auto-Show submenu
-    add(make_submenu_item(@"Auto-Show", @[
-        make_menu_item(@"On Touch",         @selector(menuModeTouch:), self, mode == TKTriggerModeTouchOnly, nil),
-        make_menu_item(@"On Touch & Click", @selector(menuModeMouse:), self, mode == TKTriggerModeMouseAndTouch, nil),
-        make_menu_item(@"Off",              @selector(menuModeOff:), self, mode == TKTriggerModeOff, nil),
+    add(make_submenu_item(L(@"Auto-Show"), @[
+        make_menu_item(L(@"On Touch"),         @selector(menuModeTouch:), self, mode == TKTriggerModeTouchOnly, nil),
+        make_menu_item(L(@"On Touch & Click"), @selector(menuModeMouse:), self, mode == TKTriggerModeMouseAndTouch, nil),
+        make_menu_item(L(@"Off"),              @selector(menuModeOff:), self, mode == TKTriggerModeOff, nil),
     ]));
 
     // Dismiss on Return submenu
-    add(make_submenu_item(@"Dismiss on Return", @[
-        make_menu_item(@"Smart",  @selector(menuRetSmart:), self, retMode == TKReturnDismissSmart, nil),
-        make_menu_item(@"Always", @selector(menuRetAlways:), self, retMode == TKReturnDismissAlways, nil),
-        make_menu_item(@"Never",  @selector(menuRetNever:), self, retMode == TKReturnDismissNever, nil),
+    add(make_submenu_item(L(@"Dismiss on Return"), @[
+        make_menu_item(L(@"Smart"),  @selector(menuRetSmart:), self, retMode == TKReturnDismissSmart, nil),
+        make_menu_item(L(@"Always"), @selector(menuRetAlways:), self, retMode == TKReturnDismissAlways, nil),
+        make_menu_item(L(@"Never"),  @selector(menuRetNever:), self, retMode == TKReturnDismissNever, nil),
     ]));
 
     if (![self.delegate isScreenLocked]) {
         add(sep());
-        add(make_menu_item(@"Quit Keyboard", @selector(menuQuit:), self, NO, nil));
+        add(make_menu_item(L(@"Quit Keyboard"), @selector(menuQuit:), self, NO, nil));
     }
 }
 
 - (void)handleRightMouseDown:(id)nsEvent {
     [self bumpActiveAlpha];
     Class menuCls = objc_getClass("NSMenu");
-    id menu = ((id (*)(id, SEL, id))objc_msgSend)([menuCls alloc], sel_registerName("initWithTitle:"), @"Keyboard");
+    id menu = ((id (*)(id, SEL, id))objc_msgSend)([menuCls alloc], sel_registerName("initWithTitle:"), NSLocalizedString(@"Keyboard", nil));
     [self populateMenu:menu];
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(
         menuCls, sel_registerName("popUpContextMenu:withEvent:forView:"), menu, nsEvent, _buttonView);

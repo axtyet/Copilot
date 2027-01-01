@@ -150,7 +150,7 @@ Windows 和 Android 按当前显示设备选择 HDR 视频面。Android 在支�
 
 2026-10-24 直播弹幕的状态所有者移到共享播放面板外，普通／全屏画面继续共用控制器、到达时钟和实时消息订阅；切换呈现不再清空画面弹幕，页面隐藏／换房等清理边界保留，见 [直播全屏切换](validation/danmaku-fullscreen.md#直播全屏切换2026-10-24)。
 
-2026-10-06 点播已接入云端进度上报；开启记住进度时本地记录优先，仅在本地缺失时读取当前分 P 的云端进度。Web 会话、队列/账号/源隔离及验证边界见 [云端播放进度](validation/cloud-playback-progress.md)。
+2026-12-31 起，开启记住进度的登录点播优先采用取流返回的当前分 P 或剧集进度。普通视频的播放器信息和取流并行请求，游客与离线播放沿用本地记录。上报、账号和源隔离及验证边界见[云端播放进度](validation/cloud-playback-progress.md)。
 
 2026-10-06 点播倍速增加应用运行期间的内存记录：播放页菜单/快捷键修改后，新视频、分 P 与影视剧集继承最近成功选择的倍速；重启应用使用设置默认值。已有源恢复保留自己的倍速，长按临时加速与直播不写入记录，见 [应用会话内继承倍速](validation/session-playback-rate.md)。
 
@@ -310,13 +310,20 @@ sequenceDiagram
   Page->>Session: open(PlaybackTarget)
   Session->>Session: generation++，取消上次操作
   Session->>Resolver: resolve(target, accountScope)
-  Resolver-->>Session: 权限、音视频轨道、请求策略
-  Session->>Engine: open(source, paused)
+  opt 登录用户自动续播普通视频
+    Session->>Resolver: 并行请求 player/v2（进度、字幕、章节）
+  end
+  Resolver-->>Session: 权限、音视频轨道、请求策略、可选的云端位置
+  Session->>Session: 优先取流位置，其次采用已返回的播放器位置，再回退本地
+  Session->>Engine: open(source, startPosition)
   Engine-->>Session: sourceReady / failure
-  Session->>Engine: seek(续播位置)
-  Engine-->>Session: 确认的播放位置
   Session->>DM: bindClock + 装载当前弹幕时间窗
   Session->>Engine: play（若用户意图为播放）
+  opt 取流无进度且异步补读确认需要定位
+    Session->>Engine: seek(云端位置)
+    Engine-->>Session: 确认的播放位置
+    Session->>DM: 刷新弹幕时间窗
+  end
   Engine-->>Session: position / buffering / ended
   Session-->>Page: 局部状态更新
 ```
@@ -389,6 +396,18 @@ stateDiagram-v2
 播放设置支持默认关闭的连续播放：确认完播后推进下一分 P、合集视频、稍后再看条目或同组影视下一集，到末尾停止。手动下一集与自动推进共用顺序规则和账号/源隔离，普通与全屏控件共享最新动作；自动推进从下一项零点开始。实现及验证边界见 [连续播放与下一集](validation/continuous-playback.md)。
 
 互动视频在片尾停住，普通窗口、全屏与听视频模式共用剧情选项。选择后在原会话按目标 CID 从零开始，节点 ID 用于区分复用同一片段的剧情。到达剧情结局可从头再看。协议和验证范围见 [互动视频](validation/interactive-video.md)。
+
+### 弹幕互动
+
+「设置 → 弹幕」和播放器内的弹幕设置共用「弹幕互动」开关。快速设置的「更多弹幕与字幕选项」提供相同选项，确认后保存。偏好快照 104 添加 `danmakuInteractionEnabled`，新安装、旧快照缺失、值无效及恢复默认时均关闭。
+
+开启后，普通及全屏播放器支持点按弹幕、鼠标右键或悬停约 150 毫秒。触屏按下时记录候选，原有单击手势获胜才打开菜单。菜单保留原文，复制使用完整文本。原弹幕继续按原时钟移动。精选和上下滑观看复用同一入口。按住弹幕纵向滑动仍可翻页，切换视频后只允许操作当前视频的弹幕。遥控器界面和迷你播放器不接管选择手势。
+
+绘制槽复用活动弹幕及已测量尺寸。只在交互输入时按绘制顺序逆向检查最近一帧，固定层优先。命中不调用 `frame()`，不消耗调度预算，不为每条弹幕创建控件。关闭互动时不安装选择监听器、不执行命中查询、不请求互动接口。
+
+普通视频和影视仅对身份明确且来源匹配当前 CID 的弹幕提供[点赞与举报](api-design.md)。本人在当前会话可确认的发送回显不显示举报。直播、课程、离线、临时 ID 和来源不明的弹幕仅可复制。换源、切换账号或离开播放视图时旧选择失效。真实账号写入和实机帧耗时需另行验收。
+
+2026-12-31 在 Windows 上用 Flutter 3.50.2 的 `flutter test` 做局部对照。以 `45a6fde9` 为基线，固定 120 条已排布的滚动弹幕，在同一进程交替执行三组，每组预热 3 轮、记录 12 轮，每轮 2400 帧。各轮平均每帧耗时的中位数分别为基线 4.00 µs、当前 `preparePaintLayers` 4.13 µs、额外每帧执行一次遍历全部在屏项的未命中查询 4.30 µs。该对照只测绘制数据准备和查询，未覆盖分段解码、GPU 绘制、视频解码及设备帧率。
 
 ### 数据管线
 

@@ -553,3 +553,82 @@ func TestNetworkPolicyHosts(t *testing.T) {
 		t.Fatalf("saved: %v\n%s", err, b)
 	}
 }
+
+// TestNeedsRebind: the interface alone decides, not what the two networks
+// share (gateway, router): #620.
+func TestNeedsRebind(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		ran, now string
+		upFor    time.Duration
+		want     bool
+	}{
+		{"same interface", "en0", "en0", time.Hour, false},
+		{"Wi-Fi to Ethernet", "en0", "en8", time.Hour, true},
+		{"Ethernet to Wi-Fi", "en8", "en0", rebindAfterStart, true},
+		{"offline", "en0", "", time.Hour, false},
+		{"not known at the start", "", "en8", time.Hour, false},
+		{"changed just before the start", "en0", "en8", rebindAfterStart - time.Second, false},
+	} {
+		if got := needsRebind(tc.ran, tc.now, tc.upFor); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// helperResetCore is a resetCore that can run enhanced mode.
+type helperResetCore struct{ *resetCore }
+
+func (helperResetCore) UseRemote(bool) error             { return nil }
+func (helperResetCore) Remoted() bool                    { return true }
+func (helperResetCore) HelperReady(context.Context) bool { return true }
+
+// TestInterfaceChangeRestartsEnhancedMode: another default interface
+// behind the same gateway and router restarts the core once in enhanced
+// mode, also with a moment offline in between; without enhanced mode, or
+// where the core is not restarted for it, it does not.
+func TestInterfaceChangeRestartsEnhancedMode(t *testing.T) {
+	wifi := cafeNet
+	wired := cafeNet
+	wired.Interface, wired.Type, wired.SSIDHidden = "en8", netinfo.TypeEthernet, false
+	run := func(t *testing.T, tun, rebinds bool, nets ...netinfo.Snapshot) (int, *Service) {
+		s, c, now := newResetService(t)
+		s.core, s.rebinds = helperResetCore{c}, rebinds
+		s.prof.TUN = tun
+		s.setNetwork(wifi)
+		s.mu.Lock()
+		_, _, cfg, err := s.build(s.prof)
+		if err == nil {
+			err = s.startCore(cfg)
+		}
+		s.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		starts := c.starts
+		for _, n := range nets {
+			*now = now.Add(time.Minute)
+			s.setNetwork(n)
+		}
+		return c.starts - starts, s
+	}
+	n, s := run(t, true, true, wired, wired)
+	if n != 1 || !strings.Contains(eventTexts(s), "changed from en0 to en8") {
+		t.Errorf("Wi-Fi to Ethernet: %d restarts, want 1; events: %s", n, eventTexts(s))
+	}
+	if n, _ := run(t, true, true, netinfo.Snapshot{}, wired); n != 1 {
+		t.Errorf("offline in between: %d restarts, want 1", n)
+	}
+	if n, _ := run(t, true, true, netinfo.Snapshot{}, wifi); n != 0 {
+		t.Errorf("offline and back on the same interface: %d restarts, want 0", n)
+	}
+	if n, _ := run(t, true, true, wired, wifi); n != 2 {
+		t.Errorf("there and back: %d restarts, want 2", n)
+	}
+	if n, _ := run(t, false, true, wired); n != 0 {
+		t.Errorf("without enhanced mode: %d restarts, want 0", n)
+	}
+	if n, _ := run(t, true, false, wired); n != 0 {
+		t.Errorf("on another system: %d restarts, want 0", n)
+	}
+}

@@ -412,6 +412,7 @@ final class ApiMediaTrack {
 final class ApiPlayInfo {
   const ApiPlayInfo({
     required this.duration,
+    this.cloudPosition,
     required this.dashVideo,
     required this.dashAudio,
     required this.acceptQuality,
@@ -425,6 +426,9 @@ final class ApiPlayInfo {
     this.loudness,
     this.pgcSkipSegments = const [],
   });
+
+  /// Null if the response has no progress for this part or episode.
+  final Duration? cloudPosition;
   final Duration duration;
   final List<ApiMediaTrack> dashVideo;
   final List<ApiMediaTrack> dashAudio;
@@ -506,6 +510,7 @@ final class ApiDanmakuItem {
     required this.fontSize,
     required this.color,
     required this.content,
+    this.interactionCid,
     this.weight = 0,
     this.colorful = 0,
   });
@@ -515,6 +520,7 @@ final class ApiDanmakuItem {
   final int fontSize;
   final int color;
   final String content;
+  final int? interactionCid;
   final int weight;
   final int colorful;
 }

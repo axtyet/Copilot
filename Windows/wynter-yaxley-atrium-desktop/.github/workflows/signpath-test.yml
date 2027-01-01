@@ -1,0 +1,94 @@
+name: SignPath test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main' && github.repository == 'wynter-yaxley/atrium-desktop'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - name: Build portable folder
+        id: build
+        shell: pwsh
+        run: |
+          ./tools/build.ps1 -Ninja
+          $manifest = Get-Content dist/Atrium/package-manifest.json -Raw | ConvertFrom-Json
+          "version=$($manifest.version)" >> $env:GITHUB_OUTPUT
+
+      - name: Upload only Atrium-owned files
+        id: unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signpath-test-input
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            dist/Atrium/Atrium.exe
+            dist/Atrium/AtriumIndexer.exe
+            dist/Atrium/Settings/Atrium.Settings.exe
+            dist/Atrium/Settings/Atrium.Settings.dll
+            dist/Atrium/Settings/Update.ps1
+            dist/Atrium/Uninstall.ps1
+
+      - name: Sign with the OSS test certificate
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: 6df889eb-cff5-4c6e-be62-c702d808341c
+          project-slug: atrium-desktop
+          signing-policy-slug: test-signing
+          artifact-configuration-slug: atrium-win-x64
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.build.outputs.version) }}
+            commit: ${{ toJSON(github.sha) }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Verify all six Authenticode signatures
+        shell: pwsh
+        run: |
+          $thumbprint = 'F65D3D0CA9DFA3491B483479D5AA23D67D409C78'
+          $cert = (Get-AuthenticodeSignature signed/Atrium.exe).SignerCertificate
+          if ($cert.Thumbprint -ne $thumbprint) { throw 'Unexpected test signer' }
+
+          # CurrentUser Root can prompt for consent on a headless runner.
+          # Temporarily trust only the pinned signer on this disposable Windows VM.
+          $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
+          $store.Open('ReadWrite')
+          try {
+            $store.Add($cert)
+            Write-Host "Installed pinned test certificate for verification"
+            $files = 'Atrium.exe', 'AtriumIndexer.exe', 'Settings/Atrium.Settings.exe',
+                     'Settings/Atrium.Settings.dll', 'Settings/Update.ps1', 'Uninstall.ps1'
+            foreach ($file in $files) {
+              $sig = Get-AuthenticodeSignature -LiteralPath "signed/$file"
+              if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $thumbprint) {
+                throw "$file failed verification: $($sig.StatusMessage)"
+              }
+              Write-Host "$file verified with $thumbprint"
+            }
+          } finally {
+            $store.Remove($cert)
+            $store.Close()
+          }
+
+      - name: Retain test files for inspection only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-signed-not-for-release
+          path: signed/
+          retention-days: 1
+          if-no-files-found: error

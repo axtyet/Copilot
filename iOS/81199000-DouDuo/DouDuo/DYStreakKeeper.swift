@@ -60,6 +60,8 @@ final class DYStreakKeeper: ObservableObject {
     private var retryTask: Task<Void, Never>?
     private var retryAt: Date?
     private var failures = 0
+    /// 最近一次网页代发已提交的时间，用来判断随后的「未登录」是不是这次发送引起的
+    private var lastSubmittedAt: Date?
     private var day = ""
     /// 冷启动只补做一次，避免每个视图重建都触发
     private var bootstrapped = false
@@ -271,6 +273,11 @@ final class DYStreakKeeper: ObservableObject {
         do {
             list = try await DYNativeIM.shared.loadConversations(maxPages: 4)
         } catch {
+            // 上一次代发后不久登录就失效：同样是被作废，不再退避重发
+            if case DYIMError.noLogin = error, let at = lastSubmittedAt, Date().timeIntervalSince(at) < 600 {
+                stopAfterKick(conv)
+                return
+            }
             backoff(t, why: "list \(error.localizedDescription)")
             return
         }
@@ -330,6 +337,7 @@ final class DYStreakKeeper: ObservableObject {
         let sentAt = UInt64(Date().timeIntervalSince1970 * 1000)
         // 回查放进 send 里、在后台网页还活着时做：网页一拆，正在路上的发送请求就被掐掉了
         var state: DYIMDelivery = .missing
+        DYSessionWatch.shared.noteWrite("streak")
         let (outcome, _) = await DYChatWebSender.send(body, conversationID: c.id) {
             state = await DYNativeIM.shared.deliveryState(c, clientID: "", text: body,
                                                           since: sentAt, baseline: baseline, attempts: 12)
@@ -340,9 +348,18 @@ final class DYStreakKeeper: ObservableObject {
             backoff(t, why: "web \(why)")
             return
         case .unconfirmed(let why):
+            lastSubmittedAt = Date()
             DYLiveModel.log("DDSTREAK reason=web-unconfirmed conv=\(conv) why=\(why)")
         case .submitted:
+            lastSubmittedAt = Date()
             DYLiveModel.log("DDSTREAK reason=submitted conv=\(conv) via=web")
+        }
+
+        // 发送前会话列表刚读成功，发完回查不到、再读列表变成「未登录」：这次代发让抖音作废了登录。
+        // 继续按退避 / 回前台 / 零点重发，会把用户每次重新登录都立刻弄掉，所以直接关掉自动续火花。
+        if state != .delivered, await sessionDroppedAfterSend() {
+            stopAfterKick(conv)
+            return
         }
 
         if state == .delivered {
@@ -361,6 +378,29 @@ final class DYStreakKeeper: ObservableObject {
             lastResult = state == .held ? "对方暂时看不到这条（审核/仅自己可见）" : "发送结果未确认"
             backoff(t, why: why)
         }
+    }
+
+    /// 只读探一次会话列表：明确回「未登录」（unexepcted session length / sessionid 没了）才算登录已掉
+    private func sessionDroppedAfterSend() async -> Bool {
+        do {
+            _ = try await DYNativeIM.shared.loadConversations(maxPages: 1)
+            return false
+        } catch DYIMError.noLogin {
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// 代发之后登录被作废：关掉自动续火花、取消待执行的重试，由用户重新登录后自己决定是否再开
+    private func stopAfterKick(_ conv: Substring) {
+        DYLiveModel.log("DDSTREAK reason=kicked conv=\(conv) auto-off")
+        setEnabled(false)
+        retryTask?.cancel()
+        retryTask = nil
+        retryAt = nil
+        failures = 0
+        lastResult = "发送后抖音让登录失效了，已自动关闭续火花。重新登录后可再手动打开"
     }
 
     // MARK: - 幂等与退避

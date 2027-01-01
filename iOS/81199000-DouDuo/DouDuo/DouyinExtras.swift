@@ -37,6 +37,8 @@ struct DYUser: Decodable, Equatable {
     let ip: String?
     /// 仅「我的」页使用。作者页不读取，避免把别人的封面画进当前资料卡。
     let cover: String?
+    /// 简介里的 @用户（signature_extra），没有就是空
+    var signatureMentions: [DYMention]? = nil
 }
 
 /// 评论表情（抖音官方表情包）
@@ -686,7 +688,9 @@ extension DouyinBridge {
     const umap = u => u ? ({ name: u.nickname || '', avatar: first(u.avatar_larger) || first(u.avatar_thumb), signature: u.signature || '',
       secUid: u.sec_uid || '', uid: u.uid ? String(u.uid) : '', followers: u.follower_count || u.mplatform_followers_count || 0, following: u.following_count || 0,
       likes: u.total_favorited || 0, works: u.aweme_count || 0, ip: u.ip_location || null,
-      cover: coverOf(u.cover_url) || coverOf(u.white_cover_url) }) : null;
+      cover: coverOf(u.cover_url) || coverOf(u.white_cover_url),
+      signatureMentions: (u.signature_extra || []).filter(t => t && !t.hashtag_name && t.sec_uid && Number.isInteger(t.start) && Number.isInteger(t.end))
+        .map(t => ({ start: t.start, end: t.end, sec: t.sec_uid, uid: typeof t.user_id === 'string' ? t.user_id : null })) }) : null;
     """#
 
     static let selfJS = userMap + #"""
@@ -844,7 +848,9 @@ extension DouyinBridge {
       uid: ddStableID(c.user && c.user.uid),
       parent: ddStableID(c.reply_id),
       replyTo: ddStableID(c.reply_to_reply_id),
-      replyToName: c.reply_to_username || null }));
+      replyToName: c.reply_to_username || null,
+      mentions: (c.text_extra || []).filter(t => t && !t.hashtag_name && t.sec_uid && Number.isInteger(t.start) && Number.isInteger(t.end))
+        .map(t => ({ start: t.start, end: t.end, sec: t.sec_uid || null, uid: ddStableID(t.user_id) })) }));
     return JSON.stringify({ status: r.s, items, cursor: d.cursor || 0, hasMore: !!d.has_more, msg: null });
     """#
 }
@@ -3115,7 +3121,7 @@ struct DYMineScreen: View {
             DYUserHeader(user: u,
                          onFollowing: { relations = DYRelationsTarget(kind: .following, user: u) },
                          onFollowers: { relations = DYRelationsTarget(kind: .followers, user: u) },
-                         onAccounts: { showAccounts = true })
+                         onAccounts: { showAccounts = true }, bridge: bridge)
         } else if let e = userErr {
             VStack(spacing: 10) {
                 Text(e.contains("未登录") ? "还没登录抖音" : e).foregroundStyle(Color.primary.opacity(0.8)).font(.subheadline)
@@ -3199,6 +3205,9 @@ struct DYUserHeader: View {
     var onFollowers: (() -> Void)? = nil
     /// 自己的主页：名字旁加倒三角，点开账号管理（同官方 App）
     var onAccounts: (() -> Void)? = nil
+    /// 传了桥就让简介里的 @用户可点，点开对方主页
+    var bridge: DouyinBridge? = nil
+    @State private var mentioned: DYAweme.Author?
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 14) {
@@ -3236,10 +3245,30 @@ struct DYUserHeader: View {
                 stat(user.works, "作品")
             }
             if !user.signature.isEmpty {
-                Text(user.signature).font(.footnote).foregroundStyle(Color.primary.opacity(0.75)).lineLimit(3)
+                signatureText
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .fullScreenCover(item: $mentioned) { a in
+            if let bridge {
+                NavigationStack { DYAuthorScreen(bridge: bridge, author: a, onWeb: { _ in }) }
+            }
+        }
+    }
+    @ViewBuilder
+    private var signatureText: some View {
+        let hits = bridge == nil ? [] : DYMentionLink.hits(in: user.signature, mentions: user.signatureMentions)
+        if hits.isEmpty {
+            Text(user.signature).font(.footnote).foregroundStyle(Color.primary.opacity(0.75)).lineLimit(3)
+        } else {
+            Text(DYMentionLink.attributed(user.signature, hits: hits))
+                .font(.footnote).foregroundStyle(Color.primary.opacity(0.75)).lineLimit(3)
+                .environment(\.openURL, OpenURLAction { url in
+                    guard let m = DYMentionLink.parse(url), let sec = m.sec else { return .discarded }
+                    mentioned = DYAweme.Author(name: m.name, avatar: nil, secUid: sec, uid: m.uid)
+                    return .handled
+                })
+        }
     }
     private func stat(_ n: Int, _ t: String) -> some View {
         HStack(spacing: 4) {
@@ -3296,7 +3325,7 @@ struct DYAuthorScreen: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let u = user {
-                DYUserHeader(user: u)
+                DYUserHeader(user: u, bridge: bridge)
             } else if let err {
                 Text(err).foregroundStyle(Color.primary.opacity(0.7)).font(.footnote)
             } else {

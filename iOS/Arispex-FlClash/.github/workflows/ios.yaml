@@ -27,12 +27,12 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Read the versions build.yaml pins
+      - name: Read the Flutter version build.yaml pins
         id: pins
-        run: |
-          for name in FLUTTER_VERSION GO_VERSION; do
-            echo "$name=$(yq -e ".env.$name" .github/workflows/build.yaml)" >> "$GITHUB_OUTPUT"
-          done
+        run: echo "FLUTTER_VERSION=$(yq -e '.env.FLUTTER_VERSION' .github/workflows/build.yaml)" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch CA certificates
+        run: bash concord/tool/fetch_ca_bundle.sh
 
       - name: Setup Xcode
         run: |
@@ -40,24 +40,19 @@ jobs:
           xcodebuild -version
 
       - name: Setup Rust
-        working-directory: concord
         run: |
-          rustup toolchain install
-          rustup target add aarch64-apple-ios
+          for workspace in concord plugins/bridge/rust services/tunnel; do
+            (cd "$workspace" && rustup toolchain install && rustup target add aarch64-apple-ios)
+          done
 
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            concord
-            plugins/native/rust
+            build/concord/patched
+            plugins/bridge/rust
+            services/tunnel
           cache-directories: .dart_tool/hooks_runner
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: ${{ steps.pins.outputs.GO_VERSION }}
-          cache-dependency-path: concord/crates/tsnet/go/go.sum
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -71,21 +66,13 @@ jobs:
 
       - name: Package
         run: |
-          tool/package_ios.sh unsigned
+          dart tool/package.dart ios
           cat .github/ios_signing.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
           name: SwiftFlClash-ios-unsigned-${{ github.sha }}
-          path: dist/*-unsigned.ipa
+          path: dist/*.ipa
           if-no-files-found: error
           compression-level: 0
-
-      # What a stack trace from this build is read with.
-      - name: Upload symbols
-        uses: actions/upload-artifact@v4
-        with:
-          name: SwiftFlClash-ios-symbols-${{ github.sha }}
-          path: dist/*-unsigned.symbols
-          if-no-files-found: error

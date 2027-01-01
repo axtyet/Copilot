@@ -125,6 +125,30 @@ final class LVCore: @unchecked Sendable {
         return HGSource(vid: vid, variants: variants, width: r["width"] as? Int, height: r["height"] as? Int)
     }
 
+    /// 发弹幕：请求体、请求头、签名都用核心自己那一套。登录态由调用方带进来，核心只拿它发给红果。
+    /// device 是登录时那台设备的身份，带了就用它发，跟登录态对得上；没有就用核心自己的设备。
+    /// 返回提交那一刻的可见状态（1 所有人可见 / 2 暂时仅自己可见，过后会转公开），没回就是 nil
+    func sendDanmaku(series: String, vid: String, text: String, offsetMs: Int, cookie: String,
+                     device: (id: String, iid: String, cdid: String)?, addOneParent: String? = nil) async throws -> (id: String, status: Int?) {
+        var params: [String: Any] = ["id": series, "vid": vid, "text": text, "offsetMs": offsetMs, "cookie": cookie]
+        if let device { params["deviceId"] = device.id; params["installId"] = device.iid; params["cdid"] = device.cdid }
+        if let addOneParent { params["addOneParent"] = addOneParent }
+        let r = try await call("danmaku.send", params) as? [String: Any]
+        let id = Self.str((r?["item"] as? [String: Any])?["id"]) ?? ""
+        let status = (r?["status"] as? Int).flatMap { $0 < 0 ? nil : $0 }
+        HGTrace.log("lvcore danmaku.send id=\(id) status=\(status.map { String($0) } ?? "-") 登录设备=\(device != nil)")
+        return (id, status)
+    }
+
+    /// 弹幕菜单上的操作，登录态和设备跟发弹幕同一套
+    func danmakuAct(_ base: [String: Any], cookie: String, device: (id: String, iid: String, cdid: String)?) async throws {
+        var params = base
+        params["cookie"] = cookie
+        if let device { params["deviceId"] = device.id; params["installId"] = device.iid; params["cdid"] = device.cdid }
+        let r = try await call("danmaku.act", params) as? [String: Any]
+        HGTrace.log("lvcore danmaku.act \(base["kind"] ?? "-") on=\(base["on"] ?? "-") code=\(r?["code"] ?? "-")")
+    }
+
     // MARK: - C 桥
 
     private static func json(_ o: [String: Any]) -> String {

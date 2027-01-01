@@ -18,6 +18,10 @@
 <link rel="alternate" hreflang="zh-CN" href="{{ '/zh-CN/privacy.html' | absolute_url }}">
 <link rel="alternate" hreflang="x-default" href="{{ '/privacy.html' | absolute_url }}">
 {% endif %}
+{% if page.kind == 'guide' and page.published_on and page.last_modified_at %}
+<meta property="article:published_time" content="{{ page.published_on | date_to_xmlschema }}">
+<meta property="article:modified_time" content="{{ page.last_modified_at | date_to_xmlschema }}">
+{% endif %}
 {% if page.layout == 'product' %}
 <meta property="og:site_name" content="Navo">
 <meta property="og:type" content="{% if page.kind == 'guide' %}article{% else %}website{% endif %}">
@@ -33,8 +37,8 @@
   {% assign social_image = '/images/preview/macos/drawer.webp' %}
 {% endif %}
 <meta property="og:image" content="{{ social_image | absolute_url }}">
-<meta property="og:image:alt" content="{{ page.short | default: page.title | default: 'Navo Messenger' | escape }}">
-<meta name="twitter:image:alt" content="{{ page.short | default: page.title | default: 'Navo Messenger' | escape }}">
+<meta property="og:image:alt" content="{{ page.image_alt | default: page.short | default: page.title | default: 'Navo Messenger' | escape }}">
+<meta name="twitter:image:alt" content="{{ page.image_alt | default: page.short | default: page.title | default: 'Navo Messenger' | escape }}">
 {% if page.layout == 'product' %}<meta name="twitter:card" content="summary_large_image">{% endif %}
 <meta name="twitter:image" content="{{ social_image | absolute_url }}">
 <link rel="icon" href="{{ '/images/navo.png' | relative_url }}" type="image/png">

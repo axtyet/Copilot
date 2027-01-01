@@ -270,13 +270,18 @@ enum DirectTunnel {
 final class DirectHeartbeat {
     private let client: OpaquePointer
     private let log: (String) -> Void
+    private let label: String
+    private let unblockFD: Int32?
     private let condition = NSCondition()
     private var answered = false
     private var stopped = false
 
-    init(client: OpaquePointer, log: @escaping (String) -> Void) {
+    init(client: OpaquePointer, log: @escaping (String) -> Void,
+         label: String = "直连配对", unblockFD: Int32? = nil) {
         self.client = client
         self.log = log
+        self.label = label
+        self.unblockFD = unblockFD
         let thread = Thread { [self] in run() }
         thread.name = "fpsync.direct-heartbeat"
         thread.qualityOfService = .userInitiated
@@ -304,6 +309,9 @@ final class DirectHeartbeat {
         stopped = true
         condition.broadcast()
         condition.unlock()
+        // Unblock a pending get_marco so the thread exits (and frees the client)
+        // right away instead of waiting for the next interval.
+        if let unblockFD { shutdown(unblockFD, SHUT_RDWR) }
     }
 
     private var isStopped: Bool {
@@ -335,14 +343,16 @@ final class DirectHeartbeat {
                     usleep(500_000)
                     continue
                 }
-                log(String(format: LD("直连配对 heartbeat 结束：%@"), detail))
+                log(label == "直连配对" ? String(format: LD("直连配对 heartbeat 结束：%@"), detail)
+                    : "\(label) heartbeat 结束：\(detail)")
                 return
             }
             if isStopped { return }
             if let error = heartbeat_send_polo(client) {
                 let detail = AfcIO.describe(error)
                 idevice_error_free(error)
-                log(String(format: LD("直连配对 heartbeat 回复失败：%@"), detail))
+                log(label == "直连配对" ? String(format: LD("直连配对 heartbeat 回复失败：%@"), detail)
+                    : "\(label) heartbeat 回复失败：\(detail)")
                 return
             }
             wait = interval + 5

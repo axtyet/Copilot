@@ -1,9 +1,8 @@
 // 检查有没有新版本，并拉取更新说明。
-// GitHub 仓库 81199000/GuoDuo（公开）；Gitee 镜像不对外，更新统一指向自家 oneduo.app：
-// 版本号：读 dl.oneduo.app/guoduo/guoduo.json（Cloudflare R2 上的软件源，发版时同步）的 apps[0].version。
-// 更新说明：读 dl.oneduo.app/guoduo/notes/vX.Y.Z.md，读不到退回软件源里的 versionDescription。
-// 更新方式：打开电脑上的一键签（果多在一键签应用列表里，开着一键签会自动装新版）；
-// 「去一键签更新」打开 oneduo.app（还没装一键签的从这里下载）。
+// 全部走 GitHub 公开仓库 81199000/GuoDuo（2.3 及更早的版本读 dl.oneduo.app，发版脚本两边都写）：
+// 版本号：读仓库里的软件源 docs/source/guoduo-github.json 的 apps[0].version。
+// 更新说明：读仓库里的 docs/releases/vX.Y.Z.md，读不到退回软件源里的 versionDescription。
+// 更新方式：一键签 / 全能签从软件源装新版；弹窗按钮打开这一版的 GitHub 发行页。
 import Foundation
 import UIKit
 
@@ -12,20 +11,19 @@ struct HGUpdate: Equatable, Identifiable {
     let tag: String            // v1.0.0
     var notes: String          // Markdown 更新说明，可能为空
     var id: String { tag }
-    var pageURL: URL { HGUpdateChecker.updatePage }
+    var pageURL: URL { URL(string: "https://github.com/\(HGUpdateChecker.repo)/releases/tag/\(tag)") ?? HGUpdateChecker.releasesURL }
 }
 
 enum HGUpdateChecker {
     static let repo = "81199000/GuoDuo"
-    /// 自家分发（Cloudflare R2 + 一键签官网）
-    static let distBase = "https://dl.oneduo.app/guoduo"
-    static let updatePage = URL(string: "https://oneduo.app/")!
+    /// 仓库 main 分支上的文件
+    static let rawBase = "https://raw.githubusercontent.com/\(repo)/main/docs"
     /// 上游取源核心（GPL-3.0），「关于」里注明出处
     static let upstreamRepo = "jackotom/hongguo-drama"
     static let dismissedKey = "hg.update.dismissed.v1"
 
     static var repoURL: URL { URL(string: "https://github.com/\(repo)")! }
-    static var releasesURL: URL { updatePage }
+    static var releasesURL: URL { URL(string: "https://github.com/\(repo)/releases")! }
     static var upstreamURL: URL { URL(string: "https://github.com/\(upstreamRepo)")! }
 
     static var currentVersion: String {
@@ -45,7 +43,7 @@ enum HGUpdateChecker {
         case network, noRelease
         var errorDescription: String? {
             switch self {
-            case .network: "连不上更新服务器，请检查网络后重试"
+            case .network: "连不上 GitHub，稍后重试，或点下面的「历史版本」去网页下载"
             case .noRelease: "仓库还没有发布过版本"
             }
         }
@@ -82,7 +80,7 @@ enum HGUpdateChecker {
             """)
         }
         #endif
-        guard let url = URL(string: "\(distBase)/guoduo.json") else { throw Failure.network }
+        guard let url = URL(string: "\(rawBase)/source/guoduo-github.json") else { throw Failure.network }
         let data: Data
         do {
             let (d, resp) = try await session.data(for: request(url))
@@ -97,9 +95,9 @@ enum HGUpdateChecker {
         return HGUpdate(version: ver, tag: tag, notes: await notes(for: tag, fallback: fallback))
     }
 
-    /// 更新说明：dl.oneduo.app 上的 docs/releases/<tag>.md → 软件源里的纯文本说明
+    /// 更新说明：仓库里的 docs/releases/<tag>.md → 软件源里的纯文本说明
     static func notes(for tag: String, fallback: String = "") async -> String {
-        if let url = URL(string: "\(distBase)/notes/\(tag).md"),
+        if let url = URL(string: "\(rawBase)/releases/\(tag).md"),
            let (data, resp) = try? await session.data(for: request(url)),
            (resp as? HTTPURLResponse)?.statusCode == 200,
            let s = String(data: data, encoding: .utf8), s.hasPrefix("#") {

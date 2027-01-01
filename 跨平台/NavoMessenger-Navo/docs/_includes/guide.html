@@ -6,7 +6,8 @@
     <nav class="trail">
       <a href="{{ t.root }}">Navo</a><span aria-hidden="true">/</span>
       <a href="{{ t.root }}guides/">{{ t.guides }}</a><span aria-hidden="true">/</span>
-      <span>{% if page.kind == 'guide' %}{{ page.title | escape }}{% else %}{{ ui.install }}{% endif %}</span>
+      {% if current.topic %}<a href="{{ t.root }}guides/#group-{{ current.group }}">{{ ui[current.group] | escape }}</a><span aria-hidden="true">/</span>{% endif %}
+      <span>{% if page.kind == 'guide' %}{% if current.topic %}{{ page.short | escape }}{% else %}{{ page.title | escape }}{% endif %}{% else %}{{ ui.install }}{% endif %}</span>
     </nav>
     <aside class="chapters">
       <details open>
@@ -40,6 +41,9 @@
         <small class="guide-version" data-nosnippet><bdi>Navo {{ current.version }}</bdi> · {{ ui.versionNote | escape }}</small>
         {% endif %}
         {% endif %}
+        {% if current.topic == 'T' %}<p class="scope">{{ ui.marketScope | escape }}</p>{% endif %}
+        {% if page.message_scope %}<p class="scope">{{ ui.aiScope | escape }} <a href="https://telegram.org/tos/content-licensing">{{ ui.telegramTerms | escape }}</a></p>{% endif %}
+        {% if page.view == 'badge' %}<p class="scope">{{ ui.badgeLegacy | escape }}</p>{% endif %}
       </header>
       {% if page.kind == 'platform' or page.view == 'client' or page.view == 'compare' %}
         {% include edition.html %}
@@ -98,11 +102,16 @@
         <ol class="instructions">
           {% for step in page.steps %}<li>{{ step | escape }}</li>{% endfor %}
         </ol>
-        {% if current.controls and page.lang != 'en' and page.lang != 'zh-CN' %}
+        {% if page.buttons %}
+          <p class="control-names guide-labels" data-nosnippet>
+            <span>{% if page.web_labels %}{{ ui.webLabels | escape }}{% else %}{{ ui.appLabels | escape }}{% endif %}</span>
+            {% for label in page.buttons %}<bdi dir="ltr" lang="{% if page.lang == 'zh-CN' %}zh-CN{% else %}en{% endif %}">{{ label | escape }}</bdi>{% endfor %}
+          </p>
+        {% elsif current.controls and page.lang != 'en' and page.lang != 'zh-CN' %}
           <p class="control-names">{{ ui.menu }} · <bdi dir="ltr" lang="en">{{ current.controls | escape }}</bdi></p>
         {% endif %}
         {% if page.view == 'translation' or page.view == 'assistant' or page.view == 'fix' %}
-          <section class="conversation">
+          <section class="conversation"{% if page.view == 'assistant' %} id="example"{% endif %}>
             <header>
               <strong>{% if page.view == 'assistant' %}Maya{% else %}🚲 {{ t.club }}{% endif %}</strong>
               <span>{{ ui.example }}</span>
@@ -127,6 +136,7 @@
               <summary><svg class="icon" aria-hidden="true"><use href="#{{ current.icon }}"/></svg>{{ label }}<svg class="icon" aria-hidden="true"><use href="#down"/></svg></summary>
               <p dir="auto" lang="{{ target_lang }}">{{ answer | escape }}</p>
             </details>
+            {% if page.view == 'assistant' %}<p class="example-note">{{ page.example | escape }}</p>{% endif %}
           </section>
         {% elsif page.view == 'language' %}
           <section class="language-list">
@@ -165,12 +175,13 @@
         {% endif %}
         {% if page.check and page.view != 'export' and page.view != 'accounts' %}<p class="field-check">{{ page.check | escape }}</p>{% endif %}
         {% include evidence.html %}
+        {% unless page.view == 'summaries' or page.view == 'assistant' %}
         {% if page.example or page.events or page.phrase %}
           <section class="worked" id="example">
-            <h2>{{ ui.example }}{% if page.view == 'share' %} · {{ t.club | escape }}{% endif %}</h2>
+            <h2>{% if page.exercise %}{{ ui.testExample | escape }}{% elsif page.verify %}{{ ui.appCheck | escape }}{% else %}{{ ui.example }}{% endif %}{% if page.view == 'share' %} · {{ t.club | escape }}{% endif %}</h2>
             {% if page.view == 'share' %}
             <figure class="share-preview">
-              <a href="/images/guides/share-{{ page.lang }}.png"><img src="/images/guides/share-{{ page.lang }}.png" width="1080" height="{{ ui.shotHeight }}" loading="lazy" decoding="async" alt="{{ page.short | escape }} · {{ t.club | escape }}"></a>
+              <a href="/images/guides/share-{{ page.lang }}.png"><img src="/images/guides/share-{{ page.lang }}.png" width="1080" height="{{ ui.shotHeight }}" loading="lazy" decoding="async" alt="{{ page.image_alt | escape }}"></a>
               <figcaption>{{ page.illustration | escape }}</figcaption>
             </figure>
             {% endif %}
@@ -210,6 +221,7 @@ attachments/42/route.pdf</code></pre>
             {% endif %}
           </section>
         {% endif %}
+        {% endunless %}
         <aside class="chapter-tip" id="question">
           <h2>{{ page.question | escape }}</h2>
           <p>{{ page.tip | escape }}</p>
@@ -217,15 +229,19 @@ attachments/42/route.pdf</code></pre>
             {% assign folders_guide = local_pages | where: 'view', 'folders' | first %}
             <p><a href="{{ folders_guide.url }}">{{ folders_guide.title | escape }}</a></p>
           {% endif %}
-          {% if page.view == 'assistant' or page.view == 'summaries' or page.view == 'privacy' or page.view == 'share' %}
-            <p>{{ t.aiNotice }} <a href="{{ help }}privacy.html">{{ t.privacy }}</a></p>
+          {% if current.topic %}
+            <p><a href="{{ help }}privacy.html">{{ t.privacy }}</a>{% if current.topic != 'A' %} · <a href="https://badge.navo.im/">{{ ui.badgeWeb | escape }}</a>{% endif %}</p>
           {% elsif page.view == 'client' or page.view == 'compare' %}
             <p><a href="https://github.com/NavoMessenger/Navo-Client">GitHub · Navo-Client</a> · <a href="{{ help }}privacy.html">{{ t.privacy }}</a></p>
           {% endif %}
         </aside>
+        {% if current.topic %}
+          <p class="sources" data-nosnippet>{{ ui.releases | escape }} · <a href="{{ t.root }}download.html">{{ t.download | escape }}</a> · <a href="https://github.com/NavoMessenger/Navo/releases"><bdi dir="ltr">GitHub Releases</bdi></a>{% if page.view == 'privacy' %} · <a href="https://www.nvidia.com/en-us/about-nvidia/privacy-policy/">NVIDIA</a> · <a href="https://ollama.com/privacy">Ollama</a>{% endif %}</p>
+        {% endif %}
         {% if current.source %}
           <p class="sources">{{ ui.source }} · <a href="{{ current.source }}">{{ page.short | escape }} ({{ current.publisher | default: 'Telegram' | escape }})</a>{% if page.view == 'login' %} · <a href="https://telegram.org/support">{{ ui.telegramHelp | escape }}</a>{% endif %}</p>
         {% endif %}
+        {% if current.evidence %}
         <p class="sources implementation">
           {{ ui.source }} · <a href="{{ snapshot }}{{ current.evidence }}"><bdi dir="ltr">Navo · GitHub</bdi></a>
           {% if page.view == 'timer' %} · <a href="https://telegram.org/blog/ultimate-privacy-topics-2-0#auto-delete-all-chats">Telegram · {{ page.short | escape }}</a>{% endif %}
@@ -233,9 +249,9 @@ attachments/42/route.pdf</code></pre>
           {% if page.view == 'translate' %} · <a href="{{ snapshot }}lib/settings/translation_controller.dart">{{ ui.language | escape }}</a>{% endif %}
           {% if page.view == 'client' %} · <a href="https://web.telegram.org/">Telegram Web</a>{% endif %}
           {% if page.view == 'devices' %} · <a href="https://core.telegram.org/method/account.resetAuthorization"><bdi>Telegram · 24 h</bdi></a>{% endif %}
-          {% if page.view == 'privacy' %} · <a href="https://www.nvidia.com/en-us/about-nvidia/privacy-policy/">NVIDIA</a> · <a href="https://ollama.com/privacy">Ollama</a>{% endif %}
-          {% if page.view == 'badge' or page.view == 'export' %} · <a href="https://github.com/NavoMessenger/Navo/releases/tag/4.3.3"><bdi>Navo 4.3.3</bdi></a>{% endif %}
+          {% if page.view == 'export' %} · <a href="https://github.com/NavoMessenger/Navo/releases/tag/4.3.3"><bdi>Navo 4.3.3</bdi></a>{% endif %}
         </p>
+        {% endif %}
         <nav class="related">
           <h2>{{ ui.related }}</h2>
           {% for key in current.related %}
@@ -244,6 +260,18 @@ attachments/42/route.pdf</code></pre>
           {% endfor %}
           <a href="{{ t.root }}support.html">{{ t.support }}</a>
         </nav>
+        {% if page.hub %}
+          {% assign topic_prefix = ui[current.group] | append: ' · ' %}
+          <details class="topic-index">
+            <summary>{{ ui[current.group] | escape }} · {{ ui.all | escape }}</summary>
+            <nav>
+              {% for item in chapters %}{% if item.group == current.group and item.view != page.view %}
+                {% assign target = local_pages | where: 'view', item.view | first %}
+                <a href="{{ target.url }}">{{ target.title | remove_first: topic_prefix | escape }}</a>
+              {% endif %}{% endfor %}
+            </nav>
+          </details>
+        {% endif %}
         <nav class="turn-page">
           {% if position > 0 %}
             {% assign n = position | minus: 1 %}

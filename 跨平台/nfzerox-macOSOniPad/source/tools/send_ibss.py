@@ -20,6 +20,22 @@ def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+def is_a12x_serial(serial: str) -> bool:
+    m_cpid = re.search(r"CPID:([0-9A-Fa-f]+)", serial)
+    m_bdid = re.search(r"BDID:([0-9A-Fa-f]+)", serial)
+    if not (m_cpid and m_bdid):
+        return False
+    repo_root = str(Path(__file__).resolve().parent.parent)
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    try:
+        from patcher.boards import detect_board_by_ids
+
+        return detect_board_by_ids(m_cpid.group(1), m_bdid.group(1)).soc == "A12X"
+    except Exception:
+        return False
+
+
 def find_pwnd_dfu():
     for d in usb.core.find(find_all=True, idVendor=APPLE, idProduct=0x1227):
         try:
@@ -57,6 +73,11 @@ def wait_pwned(timeout: float):
                 state = "not woken" if n == "-" else f"answered {n} of 8 times in the second start of the ROM"
                 hint = ", the iPad will probably not charge in macOS" if n in "-0" else ""
                 log(f"USB-C controller: {state}{hint}")
+            elif is_a12x_serial(s):
+                log(
+                    "USB-C controller: RP2350 firmware does not include A12X ace_wake; "
+                    "the iPad will not charge in macOS (rebuild & reflash via ./start.sh flash-rp2350)"
+                )
             if d.speed == usb.util.SPEED_HIGH:
                 return d, None
             # Over RP2350 passthrough, wait 2s to let enumeration settle

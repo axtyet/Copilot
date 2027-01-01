@@ -106,31 +106,68 @@ void main() {
     },
   );
 
-  test('one WBI metadata read supplies chapters and subtitle tracks', () async {
-    final transport = _Transport({
-      'view_points': [_chapter],
-      'subtitle': {
-        'subtitles': [_subtitle],
-      },
+  test(
+    'one WBI read supplies progress, chapters and subtitle tracks',
+    () async {
+      final transport = _Transport({
+        'last_play_cid': '9007199254740995',
+        'last_play_time': 12345,
+        'view_points': [_chapter],
+        'subtitle': {
+          'subtitles': [_subtitle],
+        },
+      });
+      final client = PlaybackMetadataClient(
+        BiliApiClient(transport: transport),
+      );
+      final result = await client.load('9007199254740993', '9007199254740995');
+      expect(result.cloudPosition, const Duration(milliseconds: 12345));
+      expect(result.chapters.single.title, 'Intro');
+      expect(result.chapters.single.end, const Duration(seconds: 20));
+      expect(result.subtitles.single.url.scheme, 'https');
+      final read = transport.uris.last;
+      expect(read.path, '/x/player/wbi/v2');
+      expect(read.queryParameters['aid'], '9007199254740993');
+      expect(read.queryParameters['cid'], '9007199254740995');
+      expect(read.queryParameters['w_rid'], isNotEmpty);
+      expect(
+        transport.uris.where((u) => u.path == '/x/player/wbi/v2'),
+        hasLength(1),
+      );
+      expect(result.chapterFailure, isNull);
+      expect(result.subtitleFailure, isNull);
+      expect(transport.headers.last['User-Agent'], startsWith('Mozilla/5.0'));
+    },
+  );
+
+  for (final (mid, cid, time, expected)
+      in <(Object?, Object?, Object?, Duration?)>[
+        (7, 0, 0, Duration.zero),
+        ('7', '0', 0, Duration.zero),
+        (0, 0, 0, null),
+        (null, 0, 0, null),
+        (7, 0.0, 0, null),
+        (7, 0, 0.0, null),
+        (7, 0, -1, null),
+        (7, 3, 0, null),
+        (7, null, null, null),
+        (7, 2, 0, Duration.zero),
+        (7, 2, 1234, const Duration(milliseconds: 1234)),
+      ]) {
+    test('player/v2 progress mid=$mid cid=$cid time=$time', () async {
+      final api = BiliApiClient(
+        transport: _Transport({
+          'login_mid': ?mid,
+          'last_play_cid': ?cid,
+          'last_play_time': ?time,
+        }),
+      );
+      addTearDown(api.close);
+      final result = await PlaybackMetadataClient(api).load('1', '2');
+      expect(result.loginMid, mid?.toString());
+      expect(result.cloudPosition, expected);
     });
-    final client = PlaybackMetadataClient(BiliApiClient(transport: transport));
-    final result = await client.load('9007199254740993', '9007199254740995');
-    expect(result.chapters.single.title, 'Intro');
-    expect(result.chapters.single.end, const Duration(seconds: 20));
-    expect(result.subtitles.single.url.scheme, 'https');
-    final read = transport.uris.last;
-    expect(read.path, '/x/player/wbi/v2');
-    expect(read.queryParameters['aid'], '9007199254740993');
-    expect(read.queryParameters['cid'], '9007199254740995');
-    expect(read.queryParameters['w_rid'], isNotEmpty);
-    expect(
-      transport.uris.where((u) => u.path == '/x/player/wbi/v2'),
-      hasLength(1),
-    );
-    expect(result.chapterFailure, isNull);
-    expect(result.subtitleFailure, isNull);
-    expect(transport.headers.last['User-Agent'], startsWith('Mozilla/5.0'));
-  });
+  }
 
   test('absent optional metadata is a supported empty capability', () async {
     final client = PlaybackMetadataClient(

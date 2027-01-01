@@ -71,6 +71,11 @@ type InterfaceListener interface {
 	// resolvers there; Linker's "local" DNS server asks these. iOS need not
 	// call it (Go asks the system's resolver there).
 	UpdateDNSServers(serversJSON string)
+	// UpdateAddresses: the default network's addresses, as a JSON array
+	// (["192.168.1.5/24", "2001:db8::5/64"]), now and whenever they change.
+	// Android: from LinkProperties.getLinkAddresses, as apps cannot list
+	// interfaces there. iOS need not call it.
+	UpdateAddresses(addrsJSON string)
 }
 
 // TunOptions is OpenTun's JSON: what NEPacketTunnelNetworkSettings or
@@ -113,6 +118,11 @@ func tunOptionsFor(o *tun.Options) (TunOptions, error) {
 		IncludePackages: o.IncludePackage,
 		ExcludePackages: o.ExcludePackage,
 	}
+	if len(t.Inet6Address) == 0 {
+		// Android takes an IPv6 route, excluded or not, as a VPN that
+		// carries IPv6.
+		t.Inet6Routes, t.Inet6Excludes = nil, nil
+	}
 	dns, err := o.DNSServerAddress()
 	if err != nil {
 		return t, err
@@ -139,6 +149,8 @@ type platform struct {
 	// onDefault gets each default-interface name the platform reports
 	// (the tunnel's IPv6 watch); nil for none.
 	onDefault func(name string)
+	// onAddrs gets the addresses the platform reports; nil for none.
+	onAddrs func([]netip.Prefix)
 }
 
 var (
@@ -350,6 +362,14 @@ func (m *monitor) UpdateDNSServers(serversJSON string) {
 	m.mu.Lock()
 	m.dnsServers = servers
 	m.mu.Unlock()
+}
+
+// UpdateAddresses implements InterfaceListener. No addresses (a network
+// that is still coming up) says nothing.
+func (m *monitor) UpdateAddresses(addrsJSON string) {
+	if a := parseAddrs(addrsJSON); m.onAddrs != nil && len(a) > 0 {
+		m.onAddrs(a)
+	}
 }
 
 // parseDNSServers reads a JSON array of addresses, each on port 53.

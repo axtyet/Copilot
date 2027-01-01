@@ -28,6 +28,7 @@ struct HGMineView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     header
                     quickRow
+                    sourcesRow
                     VStack(alignment: .leading, spacing: 12) {
                         shelfTabs
                         if shelf == .history { filterRow }
@@ -165,6 +166,27 @@ struct HGMineView: View {
         .padding(.vertical, 12)
         .background(HGTheme.surface, in: RoundedRectangle(cornerRadius: HGTheme.radius + 4, style: .continuous))
         .padding(.horizontal, 16)
+    }
+
+    /// 我的片源：自己添加的直播源、家里 NAS 的影库
+    private var sourcesRow: some View {
+        NavigationLink { HGSourcesScreen() } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "play.tv").font(.system(size: 20)).foregroundStyle(HGTheme.textPrimary).frame(width: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("我的片源").font(.footnote.weight(.medium)).foregroundStyle(HGTheme.textPrimary)
+                    Text("自己添加的直播源、NAS 影库").font(.caption2).foregroundStyle(HGTheme.textTertiary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(HGTheme.textTertiary)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background(HGTheme.surface, in: RoundedRectangle(cornerRadius: HGTheme.radius + 4, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .accessibilityIdentifier("hg.mine.sources")
     }
 
     /// 图标在上、名字、一行小字；四格均分整行宽
@@ -316,6 +338,7 @@ struct HGMineView: View {
             switch shelf {
             case .history: library.removeHistory(c.id); cloud.removeAll { $0.series_id == c.id }
             case .favorites: if library.isFavorite(c.id) { library.toggleFavorite(c.series) }
+            case .likes: library.removeLikedSeries(c.id)
             default: break
             }
             return
@@ -472,6 +495,7 @@ struct HGLoginSheet: View {
 /// 手机号 + 验证码；红果风控时要求「用这个手机号发一条短信」做二次验证
 struct HGPhoneLogin: View {
     let done: () -> Void
+    @AppStorage("hg.login.area") private var area = "86"
     @State private var phone = ""
     @State private var code = ""
     @State private var sentAt: Date?
@@ -483,7 +507,11 @@ struct HGPhoneLogin: View {
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     @Environment(\.openURL) private var openURL
 
-    private var digits: String { phone.filter(\.isNumber) }
+    private var digits: String { phone.filter { $0.isASCII && $0.isNumber } }
+    /// 区号留空按 86
+    private var areaCode: String { let a = area.filter { $0.isASCII && $0.isNumber }; return a.isEmpty ? "86" : String(a.prefix(4)) }
+    /// 大陆号固定 11 位；其他国家 / 地区长度不一，只挡明显不对的
+    private var phoneValid: Bool { areaCode == "86" ? digits.count == 11 : (5...14).contains(digits.count) }
     private var cooldown: Int { sentAt.map { max(0, 60 - Int(now.timeIntervalSince($0))) } ?? 0 }
 
     var body: some View {
@@ -492,7 +520,12 @@ struct HGPhoneLogin: View {
                 mfaPane(number: number, content: content)
             } else {
                 HStack(spacing: 8) {
-                    Text("+86").foregroundStyle(HGTheme.textSecondary)
+                    HStack(spacing: 1) {
+                        Text("+").foregroundStyle(HGTheme.textSecondary)
+                        TextField("86", text: $area)
+                            .keyboardType(.numberPad).frame(width: 42)
+                            .accessibilityLabel("国家 / 地区区号").accessibilityIdentifier("hg.login.area")
+                    }
                     TextField("手机号", text: $phone)
                         .keyboardType(.numberPad).textContentType(.telephoneNumber)
                         .accessibilityIdentifier("hg.login.phone")
@@ -504,7 +537,7 @@ struct HGPhoneLogin: View {
                         .keyboardType(.numberPad).textContentType(.oneTimeCode)
                         .accessibilityIdentifier("hg.login.code")
                     Button(cooldown > 0 ? "\(cooldown) 秒后重发" : (sentAt == nil ? "获取验证码" : "重新获取")) { Task { await send() } }
-                        .font(.subheadline).disabled(busy || cooldown > 0 || digits.count != 11)
+                        .font(.subheadline).disabled(busy || cooldown > 0 || !phoneValid)
                         .accessibilityIdentifier("hg.login.send")
                 }
                 .padding(.horizontal, 14).frame(height: 46)
@@ -528,7 +561,7 @@ struct HGPhoneLogin: View {
     private func mfaPane(number: String, content: String) -> some View {
         VStack(spacing: 10) {
             Text("红果要求短信验证").font(.headline)
-            Text("用 +86 \(digits.suffix(4).isEmpty ? "" : "尾号 \(digits.suffix(4)) ")的手机，发送下面这条短信。发出后这里会自动登录。")
+            Text("用 +\(areaCode) \(digits.suffix(4).isEmpty ? "" : "尾号 \(digits.suffix(4)) ")的手机，发送下面这条短信。发出后这里会自动登录。")
                 .font(.footnote).foregroundStyle(HGTheme.textSecondary).multilineTextAlignment(.center)
             VStack(spacing: 4) {
                 Text("发送到").font(.caption).foregroundStyle(HGTheme.textTertiary)
@@ -553,7 +586,7 @@ struct HGPhoneLogin: View {
     private func send() async {
         busy = true; message = nil
         defer { busy = false }
-        do { try await HGAPI.phoneSend(digits); sentAt = Date(); now = Date(); message = "验证码已发送" }
+        do { try await HGAPI.phoneSend("+\(areaCode)\(digits)"); sentAt = Date(); now = Date(); message = "验证码已发送" }
         catch { message = error.localizedDescription }
     }
 
@@ -836,6 +869,7 @@ struct HGMineSettings: View {
     let onLogout: () -> Void
     @AppStorage(HGHomeStyle.key) private var homeStyle = HGHomeStyle.shelf.rawValue
     @AppStorage(HGAppearance.key) private var appearance = HGAppearance.dark.rawValue
+    @AppStorage("hg.discover.topCard") private var showTopCard = true
     @State private var cacheBytes: Int64?
     @State private var feedback = FCFeedbackStore.shared
     @ObservedObject private var notices = ODNoticeStore.shared
@@ -857,14 +891,22 @@ struct HGMineSettings: View {
                         Text("奈飞").tag(HGHomeStyle.netflix.rawValue)
                         Text("红果").tag(HGHomeStyle.classic.rawValue)
                         Text("专辑").tag(HGHomeStyle.shelf.rawValue)
+                        Text("片塔").tag(HGHomeStyle.wall.rawValue)
                     }
                     .pickerStyle(.segmented)
                     .frame(width: 164)
                     .accessibilityIdentifier("hg.home.style")
                 }
+                if homeStyle == HGHomeStyle.classic.rawValue {
+                    HGSettingRow(icon: "list.number", tint: HGTheme.settingGray, title: "推荐榜卡", subtitle: "真人剧 / 漫剧 / AI剧 顶部的前三名卡片") {
+                        Toggle("推荐榜卡", isOn: $showTopCard).labelsHidden().tint(HGTheme.toggleOn)
+                            .accessibilityIdentifier("hg.settings.topCard")
+                    }
+                }
             } header: { Text("外观") } footer: {
                 Text(homeStyle == HGHomeStyle.classic.rawValue ? "红果：两列瀑布流、榜单按分区排，跟红果 App 一样。"
-                     : homeStyle == HGHomeStyle.shelf.rawValue ? "专辑：一排影碟盒左右翻，点中间那盒播放；底部胶囊切换继续观看 / 我的追剧 / 各榜单。"
+                     : homeStyle == HGHomeStyle.shelf.rawValue ? "专辑：一排影碟盒左右翻，点中间那盒播放；底部胶囊能静音、关自动播放、换分类和片源、看详情。"
+                     : homeStyle == HGHomeStyle.wall.rawValue ? "片塔：往哪个方向都能滑，上下挑片，左右转分类；停下来自动预览，点封面播放；双指捏合放大缩小，底部胶囊能静音、关自动播放、换分类和片源、看详情。"
                      : "奈飞：大海报 + 一行一个榜单，横着滑。")
             }
             .listRowBackground(HGTheme.groupedRow)
@@ -877,7 +919,7 @@ struct HGMineSettings: View {
                 .accessibilityIdentifier("hg.settings.group.playback")
                 NavigationLink { HGDanmakuSettingsPage() } label: {
                     HGSettingRow(icon: "text.bubble.fill", tint: HGTheme.settingOrange, title: "弹幕",
-                                 subtitle: "开关、行数、位置") { EmptyView() }
+                                 subtitle: "开关、行数、位置、发弹幕按钮") { EmptyView() }
                 }
                 .accessibilityIdentifier("hg.settings.group.danmaku")
                 NavigationLink { HGMenuSettingsPage() } label: {
@@ -982,6 +1024,7 @@ private struct HGPlaybackSettingsPage: View {
     @AppStorage(DYVideoAmbient.key) private var ambientLevel = DYVideoAmbient.defaultLevel
     @AppStorage("hg.bgPlay.v2") private var bgPlay = false
     @AppStorage(HGNowPlaying.key) private var nowPlayingCard = true
+    @AppStorage(HGWatchCare.key) private var watchCare = true
     @AppStorage(HGImmersive.autoKey) private var autoImmersive = true
     @AppStorage(HGCameraCutout.key) private var cameraRing = true
     @AppStorage(HGCameraCutout.innerStatusKey) private var innerStatus = false
@@ -1023,6 +1066,10 @@ private struct HGPlaybackSettingsPage: View {
                     Toggle("锁屏播放卡片", isOn: $nowPlayingCard).labelsHidden().tint(HGTheme.toggleOn)
                         .accessibilityIdentifier("hg.settings.nowPlayingCard")
                 }
+                HGSettingRow(icon: "hourglass", tint: HGTheme.settingOrange, title: "久看提醒", subtitle: "连续观看每满 1 小时提示一次，不打断播放") {
+                    Toggle("久看提醒", isOn: $watchCare).labelsHidden().tint(HGTheme.toggleOn)
+                        .accessibilityIdentifier("hg.settings.watchCare")
+                }
             } header: { Text("播放") }
             .listRowBackground(HGTheme.groupedRow)
 
@@ -1045,7 +1092,7 @@ private struct HGPlaybackSettingsPage: View {
                             .accessibilityIdentifier("hg.settings.innerStatus")
                     }
                 }
-                if cameraRing || (innerStatus && DYDuoMetrics.isDuoHardware) {
+                if cameraRing || HGPadClock.supported || (innerStatus && DYDuoMetrics.isDuoHardware) {
                     NavigationLink { HGRingTintScreen() } label: {
                         HGSettingRow(icon: "paintpalette.fill", tint: HGTheme.settingOrange, title: "进度圈颜色") {
                             Text(HGRingTint.of(ringTintRaw).title).foregroundStyle(HGTheme.textSecondary)
@@ -1063,9 +1110,14 @@ private struct HGPlaybackSettingsPage: View {
 /// 设置 → 弹幕
 private struct HGDanmakuSettingsPage: View {
     @AppStorage("hg.danmaku.on") private var danmakuOn = true
-    @AppStorage(DYDanmakuPolicy.linesKey) private var danmakuLines = 0
-    @AppStorage(DYDanmakuPolicy.placementKey) private var danmakuPlacement = DYDanmakuPolicy.Placement.top.rawValue
-    @AppStorage(HGSideDanmaku.key) private var danmakuSide = true
+    @AppStorage(HGDanmakuEntry.key) private var danmakuEntryOn = HGDanmakuEntry.defaultOn
+    @AppStorage(DYDanmakuPolicy.styleKey) private var danmakuStyleRaw = DYDanmakuPolicy.Style.top.rawValue
+    @AppStorage(DYDanmakuPolicy.topLinesKey) private var danmakuTopLines = DYDanmakuPolicy.Style.top.defaultLines
+    @AppStorage(DYDanmakuPolicy.bubbleLinesKey) private var danmakuBubbleLines = DYDanmakuPolicy.Style.bubble.defaultLines
+    private var danmakuStyle: DYDanmakuPolicy.Style { .init(rawValue: danmakuStyleRaw) ?? .top }
+    /// 行数跟着当前样式走：读写的都是这个样式自己那一份
+    private var danmakuLines: Int { danmakuStyle == .top ? danmakuTopLines : danmakuBubbleLines }
+    private func setDanmakuLines(_ v: Int) { if danmakuStyle == .top { danmakuTopLines = v } else { danmakuBubbleLines = v } }
 
     var body: some View {
         List {
@@ -1073,29 +1125,32 @@ private struct HGDanmakuSettingsPage: View {
                 HGSettingRow(icon: "text.bubble.fill", tint: HGTheme.settingOrange, title: "弹幕") {
                     Toggle("弹幕", isOn: $danmakuOn).labelsHidden().tint(HGTheme.toggleOn)
                 }
-                HGSettingRow(icon: "list.number", tint: HGTheme.settingOrange, title: "弹幕显示行数") {
-                    Picker("弹幕显示行数", selection: $danmakuLines) {
-                        ForEach(DYDanmakuPolicy.lineOptions, id: \.value) { Text($0.title).tag($0.value) }
+                HGSettingRow(icon: "rectangle.portrait.bottomleft.inset.filled", tint: HGTheme.settingOrange, title: "显示位置") {
+                    Picker("显示位置", selection: $danmakuStyleRaw) {
+                        ForEach(DYDanmakuPolicy.Style.allCases) { Text($0.title).tag($0.rawValue) }
+                    }
+                    .pickerStyle(.segmented).frame(width: 176)
+                    .disabled(!danmakuOn)
+                    .accessibilityIdentifier("hg.settings.danmakuPlacement")
+                }
+                HGSettingRow(icon: "list.number", tint: HGTheme.settingOrange, title: "显示行数") {
+                    Picker("显示行数", selection: Binding(get: { danmakuLines }, set: { setDanmakuLines($0) })) {
+                        ForEach(danmakuStyle.lineOptions, id: \.value) { Text($0.title).tag($0.value) }
                     }
                     .labelsHidden()
                     .disabled(!danmakuOn)
                     .accessibilityIdentifier("hg.settings.danmakuLines")
                 }
-                HGSettingRow(icon: "arrow.up.and.down", tint: HGTheme.settingOrange, title: "弹幕显示位置") {
-                    Picker("弹幕显示位置", selection: $danmakuPlacement) {
-                        ForEach(DYDanmakuPolicy.Placement.allCases) { Text($0.title).tag($0.rawValue) }
-                    }
-                    .labelsHidden()
-                    .disabled(!danmakuOn)
-                    .accessibilityIdentifier("hg.settings.danmakuPlacement")
-                }
-                HGSettingRow(icon: "rectangle.lefthalf.inset.filled", tint: HGTheme.settingOrange, title: "竖屏剧横着看") {
-                    Picker("竖屏剧横着看", selection: $danmakuSide) {
-                        ForEach(HGSideDanmaku.options, id: \.value) { Text($0.title).tag($0.value) }
-                    }
-                    .labelsHidden()
-                    .disabled(!danmakuOn)
-                    .accessibilityIdentifier("hg.settings.danmakuSide")
+            } footer: {
+                Text(danmakuStyle.note + (danmakuStyle == .bubble ? "行数选「自动」就按屏幕高度算能放几行。" : "") + "行数两种位置各记各的，切过去就换成那一种上次选的行数。")
+            }
+            .listRowBackground(HGTheme.groupedRow)
+
+            Section {
+                HGSettingRow(icon: "character.bubble", tint: HGTheme.settingOrange, title: "「弹」按钮",
+                             subtitle: "在剧名上方显示发弹幕按钮") {
+                    Toggle("「弹」按钮", isOn: $danmakuEntryOn).labelsHidden().tint(HGTheme.toggleOn)
+                        .accessibilityIdentifier("hg.settings.danmakuEntry")
                 }
             }
             .listRowBackground(HGTheme.groupedRow)

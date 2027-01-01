@@ -551,14 +551,14 @@ final class DYNativeLogin: ObservableObject {
         return (data, (o["message"] as? String) == "error" && code == 0 ? -2 : code, desc, r.status)
     }
 
-    private static func smsMobile(_ phone: String) -> String { "+86 " + phone.filter(\.isNumber) }
+    private static func smsMobile(_ phone: String, area: String) -> String { "+\(area) " + phone.filter(\.isNumber) }
 
-    func sendSmsCode(phone: String) async {
+    func sendSmsCode(phone: String, area: String = "86") async {
         let phone = phone.filter(\.isNumber)
-        guard phone.count == 11, !smsBusy, smsCooldown == 0 else { return }
+        guard DYLoginPhone.valid(phone, area: area), !smsBusy, smsCooldown == 0 else { return }
         smsBusy = true; smsError = ""
         await prepareSms()
-        let form: [(String, String)] = [("is6Digits", "1"), ("mix_mode", "1"), ("mobile", Self.xor5Hex(Self.smsMobile(phone))),
+        let form: [(String, String)] = [("is6Digits", "1"), ("mix_mode", "1"), ("mobile", Self.xor5Hex(Self.smsMobile(phone, area: area))),
                                         ("type", Self.xor5Hex("24")), ("fixed_mix_mode", "1")]
         let r = await smsPost("/passport/web/send_code/", form: form, bindKey: false)
         smsBusy = false
@@ -582,12 +582,12 @@ final class DYNativeLogin: ObservableObject {
         }
     }
 
-    func smsLogin(phone: String, code: String) async {
+    func smsLogin(phone: String, code: String, area: String = "86") async {
         let phone = phone.filter(\.isNumber), code = code.filter(\.isNumber)
-        guard phone.count == 11, code.count >= 4, !smsBusy else { return }
+        guard DYLoginPhone.valid(phone, area: area), code.count >= 4, !smsBusy else { return }
         guard smsPrepared else { smsError = "请先获取验证码"; return }
         smsBusy = true; smsError = ""
-        let form: [(String, String)] = [("service", DYPassport.host), ("mix_mode", "1"), ("mobile", Self.xor5Hex(Self.smsMobile(phone))),
+        let form: [(String, String)] = [("service", DYPassport.host), ("mix_mode", "1"), ("mobile", Self.xor5Hex(Self.smsMobile(phone, area: area))),
                                         ("code", Self.xor5Hex(code)), ("fixed_mix_mode", "1")]
         let r = await smsPost("/passport/web/sms_login/", form: form, bindKey: true)
         guard r.code == 0, r.http == 200 || loggedIn else {

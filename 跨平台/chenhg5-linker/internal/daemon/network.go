@@ -261,9 +261,49 @@ func (s *Service) setNetwork(n netinfo.Snapshot) {
 	}
 	s.mu.Lock()
 	s.onNetworkLocked(n)
+	s.rebindLocked(n)
 	s.mu.Unlock()
 	if moved {
 		s.resetCoreNetwork("the network changed")
+	}
+}
+
+// rebindAfterStart is how long after the core started a change of the
+// default interface may still be one from before the start: WatchNetwork
+// sees a change within two looks, 5 seconds apart.
+const rebindAfterStart = 10 * time.Second
+
+// needsRebind reports whether a core that started upFor ago, while the
+// default route went through interface ran, has to start again now that it
+// goes through now. An empty name (offline, or not read yet) is unknown,
+// not another interface; the gateway, router and Wi-Fi do not matter, as
+// they can be the same on both interfaces (#620).
+func needsRebind(ran, now string, upFor time.Duration) bool {
+	return ran != "" && now != "" && ran != now && upFor >= rebindAfterStart
+}
+
+// rebindLocked starts the core again when the default route moved to
+// another interface (Wi-Fi to Ethernet) in enhanced mode on macOS. There
+// the core binds its connections to the interface it holds for the default
+// one. It follows changes itself, but has been seen to keep the old one,
+// with every connection failing with "no route to host" until a restart
+// (#620); ending open connections (resetCoreNetwork) does not change what
+// it binds to. Callers hold s.mu.
+func (s *Service) rebindLocked(n netinfo.Snapshot) {
+	if !s.rebinds || !s.core.Running() || !s.effectiveProfile(s.prof).TUN || n.Interface == "" {
+		return
+	}
+	s.resetMu.Lock()
+	upFor := s.now().Sub(s.coreUpAt)
+	s.resetMu.Unlock()
+	if !needsRebind(s.runInterface, n.Interface, upFor) {
+		// The start is the one that saw the change, or was offline.
+		s.runInterface = n.Interface
+		return
+	}
+	why := fmt.Sprintf("the default network interface changed from %s to %s", s.runInterface, n.Interface)
+	if err := s.reloadLocked(why, true); err != nil {
+		s.event("network", "%s; reload failed: %v", why, err)
 	}
 }
 
@@ -330,10 +370,7 @@ func (s *Service) onNetworkLocked(n netinfo.Snapshot) {
 	subnet := usesSubnet(s.prof)
 	gateway := s.lanGatewayChanged() || s.lanAuthChanged() || s.lanSourcesChanged()
 	device := s.runDeviceFallback != nil && s.runDeviceNetwork != s.deviceNetworkKey()
-	// Android: the network gained or lost IPv6, so the VPN gains or loses
-	// its IPv6 address (tunIPv4Only).
-	v6 := s.platform == PlatformAndroid && s.core.Running() && s.runTUNIPv4Only != s.tunIPv4Only()
-	if ov.policy == old.policy && ov.def == old.def && !subnet && !gateway && !device && !v6 {
+	if ov.policy == old.policy && ov.def == old.def && !subnet && !gateway && !device {
 		return
 	}
 	oldMode := s.effectiveMode(s.prof)
@@ -343,7 +380,7 @@ func (s *Service) onNetworkLocked(n netinfo.Snapshot) {
 	}
 	// The core answers hosts itself: a change of them needs a reload.
 	hosts := !maps.EqualFunc(ov.hosts, old.hosts, slices.Equal)
-	reload := s.core.Running() && (newMode != oldMode || hosts || subnet || gateway || device || v6)
+	reload := s.core.Running() && (newMode != oldMode || hosts || subnet || gateway || device)
 	if reload {
 		// Capture the person's picks while the old overlay still says
 		// which live picks are the policy's, not theirs.
@@ -364,10 +401,6 @@ func (s *Service) onNetworkLocked(n netinfo.Snapshot) {
 		why := "network changed"
 		if ov.policy != "" {
 			why = "network policy " + ov.policy
-		} else if v6 && s.runTUNIPv4Only {
-			why = "the network has IPv6"
-		} else if v6 {
-			why = "the network has no IPv6: the VPN goes without it"
 		}
 		if err := s.reloadLocked(why, false); err != nil {
 			s.event("network", "reload failed: %v", err)

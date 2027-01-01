@@ -33,6 +33,7 @@ struct HongGuoApp: App {
             UserDefaults.standard.set(true, forKey: "hg.home.style.migrated.v2")
         }
         DTVApp.migrate()
+        DYDanmakuPolicy.migrateStyle()
         _ = HGCore.shared // 提前加载 JS 核心，首屏请求不再等启动
         HGCore.startHotUpdate() // 取源核心热更新：dl.oneduo.app 有验签通过的新 hgcore.js 就换上，不用发新版
         // DouDuo 同款：启动后台清掉系统留下的半截下载（滑走时被取消的 CFNetworkDownload_*.tmp）
@@ -219,6 +220,8 @@ struct HGRootView: View {
     @AppStorage(HGOffline.modeKey) private var offlineMode = false
     /// 离线播放模式：首页固定用专辑架（只放下载好的剧）
     private var homeStyle: String { offlineMode ? HGHomeStyle.shelf.rawValue : homeStyleRaw }
+    /// 专辑和片塔都是黑玻璃台面，不跟浅色模式走
+    private var darkHome: Bool { homeStyle == HGHomeStyle.shelf.rawValue || homeStyle == HGHomeStyle.wall.rawValue }
     @AppStorage(HGNavMetrics.leftKey) private var capsuleLeft = false
     @State private var settingsSignedIn = false
     var body: some View {
@@ -237,7 +240,7 @@ struct HGRootView: View {
                             .environment(\.hgSideRail, sideRail && t != .feed)
                             .environment(\.hgFeedFront, tab == .feed)
                             .toolbarBackgroundVisibility(t == .feed ? .hidden : .automatic, for: .tabBar)
-                            .toolbarColorScheme(t == .feed || (t == .discover && homeStyle == HGHomeStyle.shelf.rawValue) ? .dark : nil, for: .tabBar)
+                            .toolbarColorScheme(t == .feed || (t == .discover && darkHome) ? .dark : nil, for: .tabBar)
                             // 推荐页横竖屏都不显示主菜单；靠视频上的返回键回发现
                             // 系统标签栏全隐藏：换成右下 DouDuo 下胶囊（各页共用）
                             .toolbarVisibility(.hidden, for: .tabBar)
@@ -250,7 +253,7 @@ struct HGRootView: View {
             .tint(HGTheme.textPrimary)
             // 专辑首页：台面铺到整个窗口（Duo 右侧竖向标签栏底下也是同一块黑玻璃，不露白底）
             .background {
-                if tab == .discover && homeStyle == HGHomeStyle.shelf.rawValue {
+                if tab == .discover && darkHome {
                     HGShelfBackdrop(tint: HGShelfTint.shared.color)
                 }
             }
@@ -438,6 +441,7 @@ struct HGRootView: View {
         case .discover:
             if homeStyle == HGHomeStyle.classic.rawValue { HGDiscoverView() }
             else if homeStyle == HGHomeStyle.shelf.rawValue { HGShelfHome() }
+            else if homeStyle == HGHomeStyle.wall.rawValue { HGShelfHome(wall: true) }
             else { HGHomeView() }
         case .search: HGSearchView(isTab: true)
         case .mine: HGMineView()

@@ -313,16 +313,23 @@ struct DYExpandableTitle: View {
     }
 
     private var toggleButton: some View {
-        Button(expanded ? "收起" : "展开") { withAnimation(.snappy) { expanded.toggle() } }
-            .font(.caption)
+        Button { withAnimation(.snappy) { expanded.toggle() } } label: {
+            HStack(spacing: 3) {
+                Text(expanded ? "收起" : "展开")
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .imageScale(.small).accessibilityHidden(true)
+            }
+            // 比正文（subheadline）大一号，免得点偏变成暂停
+            .font(.callout.weight(.semibold))
             .foregroundStyle(secondary)
             .fixedSize()
-            .buttonStyle(.plain)
-            // 点按区域上下左右各放大，按钮本身视觉大小不变
-            .padding(.vertical, 10).padding(.horizontal, 8)
+            // 点按区域上下左右各放大，不占排版位置；放在 label 里才算按钮的点按区
+            .padding(.vertical, 14).padding(.horizontal, 12)
             .contentShape(Rectangle())
-            .padding(.vertical, -10).padding(.horizontal, -8)
-            .accessibilityIdentifier("douyin.description.toggle")
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, -14).padding(.horizontal, -12)
+        .accessibilityIdentifier("douyin.description.toggle")
     }
 
     /// 「展开」贴着标题：收起时标题只占自己需要的宽度、截断处紧跟「展开」；标题最宽 inlineMaxWidth，
@@ -383,3 +390,17 @@ struct DYExpandableTitle: View {
     }
 }
 
+#if DEBUG
+/// 界面测试 testConditionalTitleExpansion 用（DOUDUO_TITLETEST=1），样式与信息流一致
+struct DYTitleLayoutProbe: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 60) {
+            DYExpandableTitle(text: "短标题", foreground: .primary, secondary: .secondary, inlineToggle: true)
+                .frame(width: 280).accessibilityElement(children: .contain).accessibilityIdentifier("title.short")
+            DYExpandableTitle(text: String(repeating: "这是一段需要折叠的长标题，", count: 8), foreground: .primary, secondary: .secondary, inlineToggle: true)
+                .frame(width: 280).accessibilityElement(children: .contain).accessibilityIdentifier("title.long")
+        }
+        .padding()
+    }
+}
+#endif

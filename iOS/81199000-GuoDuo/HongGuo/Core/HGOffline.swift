@@ -20,6 +20,8 @@ final class HGOffline {
         let number: Int
         var state: State
         var bytes: Int64 = 0
+        /// 点下载的时间，按它先进先出；旧数据没有就排最前
+        var queuedAt: Date?
         var id: String { vid }
     }
 
@@ -114,13 +116,14 @@ final class HGOffline {
         var entry = entry(series.id) ?? Series(series: series, episodes: detail.episodes, items: [])
         entry.series = series
         entry.episodes = detail.episodes
+        let now = Date()
         for ep in episodes where ep.locked != true && !entry.items.contains(where: { $0.vid == ep.vid }) {
-            entry.items.append(Item(vid: ep.vid, number: ep.number, state: .queued))
+            entry.items.append(Item(vid: ep.vid, number: ep.number, state: .queued, queuedAt: now))
         }
         // 之前失败的同集重新排队
         let wanted = Set(episodes.map(\.vid))
         for i in entry.items.indices where wanted.contains(entry.items[i].vid) {
-            if case .failed = entry.items[i].state { entry.items[i].state = .queued }
+            if case .failed = entry.items[i].state { entry.items[i].state = .queued; entry.items[i].queuedAt = now }
         }
         entry.items.sort { $0.number < $1.number }
         if let at = all.firstIndex(where: { $0.id == series.id }) { all[at] = entry } else { all.insert(entry, at: 0) }
@@ -130,7 +133,10 @@ final class HGOffline {
 
     func retryFailed(_ seriesID: String) {
         guard let s = all.firstIndex(where: { $0.id == seriesID }) else { return }
-        for i in all[s].items.indices { if case .failed = all[s].items[i].state { all[s].items[i].state = .queued } }
+        let now = Date()
+        for i in all[s].items.indices {
+            if case .failed = all[s].items[i].state { all[s].items[i].state = .queued; all[s].items[i].queuedAt = now }
+        }
         save(); pump()
     }
 
@@ -167,8 +173,16 @@ final class HGOffline {
     }
 
     private func nextQueued() -> (String, String)? {
-        for s in all { if let i = s.items.first(where: { $0.state == .queued }) { return (s.id, i.vid) } }
-        return nil
+        // 先点的先下：按点击时间排，同一次点的按集号
+        var best: (sid: String, vid: String, at: Date, number: Int)?
+        for s in all {
+            for i in s.items where i.state == .queued {
+                let at = i.queuedAt ?? .distantPast
+                if let b = best, (at, i.number) >= (b.at, b.number) { continue }
+                best = (s.id, i.vid, at, i.number)
+            }
+        }
+        return best.map { ($0.sid, $0.vid) }
     }
 
     private func run(seriesID: String, vid: String) async {

@@ -78,7 +78,7 @@ Future<void> _pump(
             strip: strip,
             destinations: [
               for (final label in labels)
-                NavigationDockDestination(glyph: AppGlyphs.tools, label: label),
+                NavigationDestination(glyph: AppGlyphs.tools, label: label),
             ],
             selectedIndex: selected,
             onSelected: onSelected ?? (_) {},

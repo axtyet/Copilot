@@ -33,7 +33,7 @@ private func writeFlashlightOn(_ on: Bool) {
 @available(macOS 26.0, *)
 struct SetFlashlightIntent: SetValueIntent {
     static var title: LocalizedStringResource = "Flashlight"
-    static var description = IntentDescription("Turn the rear flashlight on or off.")
+    static var description = IntentDescription("Toggle the rear LED flashlight.")
 
     @Parameter(title: "On")
     var value: Bool
@@ -73,19 +73,19 @@ struct FlashlightControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: kControlKind, provider: FlashlightProvider()) { isOn in
             ControlWidgetToggle(
-                "Flashlight",
+                LocalizedStringKey("Flashlight"),
                 isOn: isOn,
                 action: SetFlashlightIntent()
             ) { on in
                 Label(
-                    on ? "On" : "Off",
+                    LocalizedStringKey(on ? "On" : "Off"),
                     systemImage: on ? "flashlight.on.fill" : "flashlight.off.fill"
                 )
             }
             .tint(.blue)
         }
-        .displayName("Flashlight")
-        .description("Toggle the rear LED flashlight.")
+        .displayName(LocalizedStringResource("Flashlight"))
+        .description(LocalizedStringResource("Toggle the rear LED flashlight."))
     }
 }
 

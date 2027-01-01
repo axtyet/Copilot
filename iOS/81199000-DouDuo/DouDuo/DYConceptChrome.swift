@@ -86,6 +86,7 @@ enum DYConceptNavSlots {
         Option(id: "douyin.quick.muted", title: "静音", icon: "speaker.wave.2"),
         Option(id: "douyin.quick.bgplay", title: "听书", icon: "headphones"),
         Option(id: "douyin.quick.autonext", title: "连播", icon: "play.square.stack"),
+        Option(id: "douyin.quick.pip", title: "画中画", icon: "pip.enter"),
         Option(id: DYOrientationLock.moreIdentifier, title: "锁横屏", icon: "lock.rotation"),
         Option(id: "douyin.concept.speed", title: "倍速", icon: "speedometer"),
         Option(id: "douyin.dislike", title: "不感兴趣", icon: "hand.thumbsdown"),
@@ -252,7 +253,7 @@ struct DYConceptNavCapsule: View {
 
     /// 「更多」面板实际显示的格子：已放到胶囊上的不重复；被换下来的直播 / 信息 / 我的排到最前
     private var panelItems: [DYConceptMoreItem] {
-        guard showsChannels else { return moreItems }
+        guard showsChannels else { return DYMoreMenu.arrange(moreItems) }
         let used = Set(slotIDs)
         var lifted: [DYConceptMoreItem] = []
         if !used.contains("live") {
@@ -264,7 +265,7 @@ struct DYConceptNavCapsule: View {
         if !used.contains("mine") {
             lifted.append(DYConceptMoreItem(id: "douyin.concept.mine", title: "我的", icon: mineEntry.icon, action: onMine))
         }
-        return lifted + moreItems.filter { !used.contains($0.id) }
+        return lifted + DYMoreMenu.arrange(moreItems.filter { !used.contains($0.id) })
     }
 
     private var unreadText: String { unread > 99 ? "99+" : String(unread) }
@@ -341,8 +342,10 @@ struct DYConceptNavCapsule: View {
                 .accessibilityIdentifier("douyin.concept.more.close")
             }
             .padding(.leading, 6)
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(panelItems) { item in moreTile(item) }
+            // 加了很多格、或横屏太矮时可以上下滑
+            ViewThatFits(in: .vertical) {
+                moreGrid(columns)
+                ScrollView { moreGrid(columns) }.scrollIndicators(.visible)
             }
         }
         .padding(14)
@@ -354,6 +357,12 @@ struct DYConceptNavCapsule: View {
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.concept.morePanel")
+    }
+
+    private func moreGrid(_ columns: [GridItem]) -> some View {
+        LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(panelItems) { item in moreTile(item) }
+        }
     }
 
     private func moreTile(_ item: DYConceptMoreItem) -> some View {

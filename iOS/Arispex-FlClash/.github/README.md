@@ -18,7 +18,7 @@
 
 ## 安装
 
-需要 iOS 16 或更高版本。
+需要 iOS 15 或更高版本。
 
 1. 从 App Store 安装 [TestFlight](https://apps.apple.com/app/testflight/id899247664)。
 2. 在 iPhone 上打开 **[测试邀请链接](https://testflight.apple.com/join/4yP8Jyw5)**，点“接受”，再点“安装”。
@@ -62,9 +62,7 @@
 ## 目前的限制
 
 - iPad 还没有测试过。
-- 暂不支持用 `clash://` 等链接导入配置，请在 App 内添加。
-- 暂不支持按需连接。
-- iOS 只给 VPN 扩展 50 MB 内存，特别大的规则集，或开启 MITM 后处理较大的内容，可能导致连接中断。
+- iOS 只给 VPN 扩展 50 MB 内存，特别大的规则集，或开启 MITM 后处理较大的内容，可能让脚本和改写被跳过，严重时连接会中断。
 
 ## 反馈
 
@@ -93,13 +91,14 @@ gitGraph
    commit id: "继续适配"
 ```
 
-自己构建需要一台装有 Xcode 27 的 Mac，以及 Flutter、Go 和 Rust，版本见[上游说明](../README_zh_CN.md#从源码构建)：
+自己构建需要一台装有 Xcode 27 的 Mac，以及 Flutter 和 Rust，版本见[上游说明](../README_zh_CN.md#从源码构建)：
 
 ```bash
 git clone --recursive https://github.com/Arispex/FlClash.git
 cd FlClash
 flutter pub get
-make package-ios METHOD=unsigned
+make ca-bundle
+make package-ios
 ```
 
 产物在 `dist/`。想参与维护，或者让 AI 帮忙合并上游，先读[维护文档](../.agents/ios-fork.md)。

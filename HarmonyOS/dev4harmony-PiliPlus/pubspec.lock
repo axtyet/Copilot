@@ -543,16 +543,9 @@ packages:
   file_picker:
     dependency: "direct main"
     description:
-      path: "packages/file_picker"
-      relative: true
-    source: path
-    version: "12.3.0"
-  file_picker_ohos:
-    dependency: transitive
-    description:
       path: "."
-      ref: "br_v12.3.0"
-      resolved-ref: "2084fe3c77c37914e47b9724de9b7570b673a03c"
+      ref: "br_v12.3.0_file_picker"
+      resolved-ref: f6d6e28d52fefc07e2bc6364a247690dbd41e0a4
       url: "https://gitcode.com/hellozeronick/fluttertpc_file_picker.git"
     source: git
     version: "12.3.0"
@@ -1204,7 +1197,7 @@ packages:
     description:
       path: media_kit
       ref: feat-simple-video
-      resolved-ref: e3d6b14bb52181ae773d6ba9491fb88e2d9a753b
+      resolved-ref: c57825fad24dab4727b0478eeb50be5324e26bec
       url: "https://github.com/HelloZeroNick/media-kit.git"
     source: git
     version: "1.2.3"
@@ -1249,7 +1242,7 @@ packages:
     description:
       path: "libs/ohos/media_kit_libs_ohos"
       ref: feat-simple-video
-      resolved-ref: e3d6b14bb52181ae773d6ba9491fb88e2d9a753b
+      resolved-ref: c57825fad24dab4727b0478eeb50be5324e26bec
       url: "https://github.com/HelloZeroNick/media-kit.git"
     source: git
     version: "1.0.0"
@@ -1258,7 +1251,7 @@ packages:
     description:
       path: "libs/universal/media_kit_libs_video"
       ref: feat-simple-video
-      resolved-ref: e3d6b14bb52181ae773d6ba9491fb88e2d9a753b
+      resolved-ref: c57825fad24dab4727b0478eeb50be5324e26bec
       url: "https://github.com/HelloZeroNick/media-kit.git"
     source: git
     version: "1.0.7"
@@ -1285,7 +1278,7 @@ packages:
     description:
       path: media_kit_video
       ref: feat-simple-video
-      resolved-ref: e3d6b14bb52181ae773d6ba9491fb88e2d9a753b
+      resolved-ref: c57825fad24dab4727b0478eeb50be5324e26bec
       url: "https://github.com/HelloZeroNick/media-kit.git"
     source: git
     version: "2.0.1"

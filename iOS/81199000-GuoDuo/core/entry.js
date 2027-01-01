@@ -17,6 +17,21 @@ import * as accountFeed from './account-feed.cjs';
 import * as catalogMore from './catalog-more.cjs';
 import * as authors from './authors.cjs';
 
+// 搜索结果跟搜索词沾不沾边：剧名 / 简介 / 分类里有整个词或任意连着的两个字（纯字母数字的片段太容易碰巧撞上，不算）；演员名等在卡片别的字段里，只认整个词
+const squash = x => String(x || '').replace(/[\s·]/g, '').toLowerCase();
+function searchHit(r, card, keyword) {
+  const key = squash(keyword);
+  if (!key) return true;
+  const videos = card?.video_data || [];
+  const text = squash([r.series_title, r.description, ...videos.map(v => v?.category_schema)].join(' '));
+  const chars = [...key];
+  if (text.includes(key) || chars.some((c, i) => i + 1 < chars.length && /[^\x00-\x7f]/.test(c + chars[i + 1]) && text.includes(c + chars[i + 1]))) return true;
+  // 纯字母数字会碰巧撞上卡片里的图片地址、编号，不查别的字段
+  return /[^\x00-\x7f]/.test(key) && squash(JSON.stringify(card || {})).includes(key);
+}
+// 拼音 / 首字母（zongcai、bdzc）
+const pinyinLike = q => /[a-z]/i.test(q) && /^[a-z\d\s·']+$/i.test(q);
+
 const PLAYABLE = ['h264', 'avc', 'avc1', 'hevc', 'h265', 'hvc1', 'hev1', 'bytevc1'];
 const APP_EMPTY_CODES = ['EMPTY_RESPONSE', 'ETIMEDOUT', 'ECONNABORTED', 'ERR_NETWORK'];
 let appPlayDownUntil = 0;
@@ -223,11 +238,23 @@ globalThis.HG = {
   }); },
   search(callId, keyword, page, cursor, source) { wrap(callId, async () => {
     if (source === 'xifan' || source === 'hema') return unwrap(await (source === 'xifan' ? xifan : hema).search(keyword, page));
-    return globalThis.HG.__searchCovered(keyword, page, cursor);
+    const res = await globalThis.HG.__searchCovered(keyword, page, cursor);
+    if (Number(page) !== 1 || res.results?.length || !pinyinLike(String(keyword || '').trim())) return res;
+    // 拼音按字面对不上中文剧名：先看联想，有剧直接给；只有中文词就拿第一个去搜；都没有才算没搜到
+    const sug = await catalogMore.suggest({ query: keyword }).catch(e => { Native.log(`search 拼音联想失败 ${e.message}`); return null; });
+    const direct = (sug?.items || []).filter(x => x.series_id);
+    const word = (sug?.items || []).map(x => x.text).concat(sug?.results || []).find(x => /[\u4e00-\u9fff]/.test(x));
+    // 翻页用的还是原来的拼音，接不上中文词的结果，所以只给第一页
+    const more = word ? await globalThis.HG.__searchCovered(word, 1, '').catch(() => null) : null;
+    const seen = new Set(), results = [];
+    for (const r of [...direct.map(x => ({ series_id: x.series_id, series_title: x.text, cover: x.cover || '', episode_count: x.episodes || 0 })), ...(more?.results || [])])
+      if (!seen.has(r.series_id)) { seen.add(r.series_id); results.push(r); }
+    Native.log(`search 拼音「${keyword}」→ ${word || '无'}，${results.length} 部`);
+    return { ...res, results, hasMore: false, nextPage: null };
   }); },
   async __searchCovered(keyword, page, cursor) {
     // 搜索结果封面：上游 appCover 把 HEIC 封面直接丢成空串 → 这里截一份原始返回，按 series_id 补成公开 JPEG（不改上游文件）
-    const raw = new Map();
+    const raw = new Map(), cards = new Map();
     const res = await searchApp(keyword, { page, cursor: cursor ? JSON.parse(cursor) : null, request: async (signed, deadline) => {
       const remaining = Math.max(1, deadline - Date.now());
       let payload;
@@ -235,11 +262,17 @@ globalThis.HG = {
       catch (e) { throw Object.assign(new Error(e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'App 搜索超时' : 'App 搜索暂不可用'), { code: e?.code || 'APP_NETWORK' }); }
       const tabs = payload?.search_tabs || payload?.data?.search_tabs || [];
       for (const t of tabs) for (const c of t?.data || []) for (const v of c?.video_data || []) {
+        if (v?.series_id) cards.set(String(v.series_id), c);
         if (v?.series_id && v?.cover && !raw.has(String(v.series_id))) raw.set(String(v.series_id), v.cover);
       }
       return payload;
     } });
     for (const r of res.results || []) if (!r.cover && raw.has(r.series_id)) r.cover = catalogCover(raw.get(r.series_id));
+    // 没命中时接口会塞一批「猜你喜欢」：第 1 页没有一部跟搜索词沾边，就如实当作没搜到
+    if (page === 1 && res.results?.length && !res.results.some(r => searchHit(r, cards.get(r.series_id), keyword))) {
+      Native.log(`search 无命中，丢掉 ${res.results.length} 部兜底推荐`);
+      return { ...res, results: [], hasMore: false, nextPage: null };
+    }
     return res;
   },
   episodes(callId, sid) { wrap(callId, async () => {
@@ -337,7 +370,7 @@ globalThis.HG = {
               const t = toSeconds(it.timeRaw); const text = cleanControl(it.text);
               if (t === null || !text || text.length > MAX_TEXT_LEN) continue;
               const key = `${t.toFixed(3)}|${text}`; if (seen.has(key)) continue; seen.add(key);
-              out.push({ time: t, text, color: it.color, mode: it.mode });
+              out.push({ time: t, text, color: it.color, mode: it.mode, id: it.id, uid: it.uid, likes: it.likes });
             }
             try { reported = JSON.parse(payload?.data?.common_list_info?.cursor || '{}').danmaku_count || reported; } catch (_) {}
             if (!hasMore || nextMs === null || nextMs <= start) break;

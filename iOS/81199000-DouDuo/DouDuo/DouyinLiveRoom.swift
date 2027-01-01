@@ -2868,6 +2868,9 @@ private struct DYLiveRoomPage: View {
                     VStack {
                         // 顶部一排贴到右边缘：缩放 / 退出按钮在最右；右侧预留的那一列只让给底部一排
                         header(showsClose: !closeOnBottom)
+                            // Duo 外屏：前摄和时间 / 电池列在右上，窗口安全区量不到（全屏忽略安全区），顶部一排让开这一列
+                            .padding(.trailing, DYDuoMetrics.isDuoHardware
+                                     ? max(0, DYDuoMetrics.windowRightInset - 10 - (isLandscape ? geo.safeAreaInsets.trailing : 0)) : 0)
                         Spacer(minLength: 12)
                         HStack(alignment: .bottom, spacing: 12) {
                             VStack(alignment: .leading, spacing: 12) {

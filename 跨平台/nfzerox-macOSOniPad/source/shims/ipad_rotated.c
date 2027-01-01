@@ -222,6 +222,24 @@ static void ensure_corebrightnessd_synced(void) {
     }
 }
 
+/* bluetoothd also launches before WindowServer finishes bringing up SkyLight; its
+ * CoreUtils CUSystemMonitor then fails SLS registration, falls back to IODisplayWrangler
+ * (absent on iPad), and leaves CBStackBLEScanner stuck in ScreenOn=no (3% passive scan,
+ * dropping ActiveScan/BLEHID so BLE peripherals never appear in Settings -> Bluetooth).
+ * Use SIGHUP (non-zero signal exit) because com.apple.bluetoothd sets SuccessfulExit=false. */
+static void ensure_bluetoothd_synced(void) {
+    pid_t ws_pid = 0, bt_pid = 0;
+    int64_t ws_start = 0, bt_start = 0;
+    if (!find_proc_info("WindowServer", &ws_pid, &ws_start)) return;
+    if (!find_proc_info("bluetoothd", &bt_pid, &bt_start)) return;
+    if (bt_pid > 1 && bt_start < ws_start) {
+        fprintf(stderr, "[ipad_rotated] bluetoothd[%d] predates WindowServer[%d]; restarting for SkyLight ScreenOn link\n",
+                (int)bt_pid, (int)ws_pid);
+        fflush(stderr);
+        kill(bt_pid, SIGHUP);
+    }
+}
+
 static bool load_skylight(void) {
     if (g_sls_set_rotation) return true;
     void *h = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
@@ -735,10 +753,12 @@ int main(int argc, char **argv) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         ensure_corebrightnessd_synced();
+        ensure_bluetoothd_synced();
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(35 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         ensure_corebrightnessd_synced();
+        ensure_bluetoothd_synced();
     });
     publish_orientation(g_current_deg);
     publish_display_crop(did);

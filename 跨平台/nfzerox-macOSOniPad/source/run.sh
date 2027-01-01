@@ -50,6 +50,30 @@ require_rp2350_board() {
     refresh_rp2350_paths
 }
 
+rp2350_uf2_needs_rebuild() {
+    local uf2="$1"
+    [ -s "$uf2" ] || return 0
+    local dep
+    for dep in "$REPO/rp2350/ace_wake.S" "$REPO/tools/usbliter8_ace_wake.py"; do
+        [ -f "$dep" ] && [ "$uf2" -ot "$dep" ] && return 0
+    done
+    [ -n "${PYTHON:-}" ] && [ -x "$PYTHON" ] && [ -f "$REPO/tools/usbliter8_ace_wake.py" ] || return 1
+    BOARD="$BOARD" MACOSONIPAD_ACE_WAKE="${MACOSONIPAD_ACE_WAKE:-auto}"         "$PYTHON" - "$REPO/tools" "$uf2" <<'PYEOF'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import usbliter8_ace_wake as ace
+
+want = ace.wanted()
+raw = Path(sys.argv[2]).read_bytes()
+# Reassemble 256-byte UF2 payload blocks so marker checks never split across a block boundary.
+payload = b"".join(raw[i + 32 : i + 288] for i in range(0, len(raw) - 511, 512))
+has_ace = b"PWND:[usbliter8] ACE:" in payload
+sys.exit(0 if want != has_ace else 1)
+PYEOF
+}
+
 reload_config() {
     if [ "${1:-}" = "--reset-derived" ]; then
         unset DEVICE_MODEL IBOOT_TAG IPAD_VERSION IPAD_BUILD BOARD_IPAD_BUILD \
@@ -514,7 +538,7 @@ cmd_setup() {
     # Re-source config.env now that .venv/bin/python and Homebrew tools exist
     unset PYTHON
     reload_config
-    mkdir -p "$SCRATCH_DIR/ipsw" "$SCRATCH_DIR/src" "$LOG_DIR" "$PERSONAL_DIR" "$REPO/out/tools"
+    mkdir -p "$SCRATCH_DIR/ipsw" "$SCRATCH_DIR/src" "$LOG_DIR" "$PERSONAL_DIR" "$REPO/out/tools" "$REPO/.cache"
 
     # 4. Build macvdmtool if missing
     if [ ! -x "$MACVDMTOOL" ]; then
@@ -528,9 +552,9 @@ cmd_setup() {
         cp "$vdm_src/macvdmtool" "$MACVDMTOOL"
     fi
 
-    # 5. Build RP2350 passthrough UF2 if missing
+    # 5. Build RP2350 passthrough UF2 if missing or stale (e.g. A12X ace_wake mismatch)
     require_rp2350_board
-    if [ ! -s "$RP2350_UF2" ]; then
+    if rp2350_uf2_needs_rebuild "$RP2350_UF2"; then
         info "Building RP2350 ($RP2350_BOARD) usbliter8-t8027 passthrough firmware (.uf2)..."
         "$REPO/scripts/build-rp2350.sh" --board "$RP2350_BOARD"
     fi
@@ -712,8 +736,8 @@ cmd_flash_rp2350() {
     require_rp2350_board
     banner "Flash $RP2350_BOARD_LABEL Dongle"
 
-    if [ ! -s "$RP2350_UF2" ]; then
-        info "RP2350 firmware (.uf2) for $RP2350_BOARD not built yet — building it now..."
+    if rp2350_uf2_needs_rebuild "$RP2350_UF2"; then
+        info "RP2350 firmware (.uf2) for $RP2350_BOARD is missing or outdated for $BOARD — building it now..."
         "$REPO/scripts/build-rp2350.sh" --board "$RP2350_BOARD"
     fi
 
@@ -882,8 +906,8 @@ cmd_flash_stick() {
     done
     require_rp2350_board
     local uf2="$REPO/out/rp2350/usbliter8.${RP2350_BOARD}.stick264.${variant}.uf2"
-    if [ ! -s "$uf2" ] || [ "$uf2" -ot "$REPO/scripts/rp2350-stick-dfu-guide.patch" ]; then
-        info "Stick UF2 for $RP2350_BOARD not built yet or older than its sources — building now..."
+    if rp2350_uf2_needs_rebuild "$uf2" || [ "$uf2" -ot "$REPO/scripts/rp2350-stick-dfu-guide.patch" ]; then
+        info "Stick UF2 for $RP2350_BOARD is missing or outdated for $BOARD — building now..."
         cmd_build_stick --board "$RP2350_BOARD"
     fi
     [ -s "$uf2" ] || die "Missing stick UF2: $uf2"

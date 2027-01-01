@@ -97,6 +97,51 @@ final class AtcConnection {
         }
     }
 
+    /// Classic ATC TLS stream from `idevice_to_stream`.
+    ///
+    /// `idevice_stream_read` / `idevice_stream_write` go through the stream's
+    /// boxed `dyn ReadWrite`. The `adapter_*` functions reinterpret the pointer
+    /// as a jktcp `StreamHandle`, which is only right for `adapter_connect`
+    /// streams; on a TLS stream they read its memory as a `StreamHandle` and
+    /// crash.
+    init(tlsStream: OpaquePointer, fd: Int32, log: @escaping (String) -> Void) {
+        self.log = log
+        let state = CloseState()
+        self.closeState = state
+        self.readChunk = {
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            var received: UInt = 0
+            let err = idevice_stream_read(tlsStream, &buffer, &received, UInt(buffer.count))
+            if let err {
+                let detail = AtcConnection.describe(err)
+                idevice_error_free(err)
+                if !state.isClosed {
+                    log(String(format: L("ATC 流读取失败：%@"), String(detail)))
+                }
+                return nil
+            }
+            if received == 0 { return nil }
+            return Data(buffer[0..<Int(received)])
+        }
+        self.writeChunk = { data in
+            if state.isClosed { return L("连接已关闭") }
+            let bytes = [UInt8](data)
+            let err = bytes.withUnsafeBufferPointer { buf in
+                idevice_stream_write(tlsStream, buf.baseAddress, UInt(buf.count))
+            }
+            if let err {
+                let detail = AtcConnection.describe(err)
+                idevice_error_free(err)
+                return detail
+            }
+            return nil
+        }
+        self.closeTransport = {
+            // Unblock a pending read; ATCStream.close() frees the stream.
+            shutdown(fd, SHUT_RDWR)
+        }
+    }
+
     /// Plain TCP socket (legacy pairing, non-SSL ATC). The socket should
     /// already have SO_RCVTIMEO / SO_SNDTIMEO set.
     init(socket: Int32, log: @escaping (String) -> Void) {

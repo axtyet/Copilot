@@ -4,10 +4,10 @@ package helper
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -237,8 +237,15 @@ func prepareConfig(config []byte, home, dir string, owner int) (result preparedC
 				return "", err
 			}
 		}
+		// One directory per file: the core watches each rule set's
+		// directory, and on macOS a directory watch opens every file in it.
+		// Together, 43 lists would take 43 x 43 file descriptors.
+		sub := filepath.Join(generation, strconv.Itoa(len(files)))
+		if err := os.Mkdir(sub, 0700); err != nil {
+			return "", err
+		}
 		// Preserve extensions because a local rule set may infer its format.
-		dest := filepath.Join(generation, fmt.Sprintf("%d%s", len(files), filepath.Ext(path)))
+		dest := filepath.Join(sub, "input"+filepath.Ext(path))
 		out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return "", err

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -213,6 +214,38 @@ func TestPreparedInputsArePrivateCopies(t *testing.T) {
 	p.close()
 	if _, err := os.Stat(copy); !os.IsNotExist(err) {
 		t.Fatal("copy leaked after release", err)
+	}
+}
+
+// The core watches the directory of every rule set, and on macOS a
+// directory watch opens every file in it: copies must not share one (#641).
+func TestPreparedInputsHaveTheirOwnDirectories(t *testing.T) {
+	home, dir := t.TempDir(), privateDir(t)
+	var paths []string
+	for i := range 12 {
+		paths = append(paths, writeInput(t, home, fmt.Sprintf("%d.pem", i), "x"))
+	}
+	p, err := prepareConfig(inputConfig(t, paths), home, dir, os.Getuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := 0
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		files++
+		if around, err := os.ReadDir(filepath.Dir(path)); err != nil || len(around) != 1 {
+			t.Errorf("%s shares its directory: %d entries, %v", path, len(around), err)
+		}
+		return nil
+	})
+	if err != nil || files != len(paths) {
+		t.Fatalf("%d copies, want %d (%v)", files, len(paths), err)
+	}
+	p.close()
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Fatalf("copies left after release: %d, %v", len(left), err)
 	}
 }
 

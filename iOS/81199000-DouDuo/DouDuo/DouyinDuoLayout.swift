@@ -775,6 +775,8 @@ struct DYCommentSheet: View {
 
     var body: some View {
         DYCommentPanel(bridge: bridge, aweme: aweme, onClose: onClose, focus: focus)
+            // 评论开着时视频自动切到下一条：面板状态必须跟着作品重建，否则还显示上一条的评论
+            .id(aweme.id)
             .dyDisableVerticalToolbar()
     }
 }
@@ -977,9 +979,11 @@ struct DYCommentPlayerLayout<Video: View>: View {
                                                 geo, aweme: commentItem,
                                                 sheetShown: showsComments && placement == nil && !layout.sideBySide && !layout.resident),
                                              onClose: { showComments = false }))
+            // 折叠屏展开横放时评论只走右侧栏。带定位打开时评论一开始就是开着的，弹页过场里量到的宽度可能
+            // 暂时不足，底部面板会被误弹出来；随后宽度恢复、开关读回 false，面板既收不回、点关闭也没反应。
             .dyBottomSheet(isPresented: Binding(
-                get: { showsComments && placement == nil && !layout.sideBySide && !layout.resident },
-                set: { if placement == nil && !layout.sideBySide && !layout.resident { showComments = $0 } }
+                get: { showsComments && placement == nil && !layout.sideBySide && !layout.resident && !duoLandscapeWindow },
+                set: { if placement == nil && !layout.sideBySide && !layout.resident && !duoLandscapeWindow { showComments = $0 } }
             ), kind: .comments, hidesStatusBar: hidesCommentStatus) {
                 if let aweme = commentItem {
                     DYCommentSheet(bridge: bridge, aweme: aweme, onClose: { showComments = false }, focus: focus)

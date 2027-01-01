@@ -3,6 +3,8 @@ import XCTest
 /// 专辑架的西饭 / 河马两架：能选到、能一直往后翻（续页条数看 hg-trace.log 的「shelf more」）、点进去能放、退回来还在这一架。
 @MainActor
 final class HGShelfSourcesTests: XCTestCase {
+    /// 盒子中线：横屏时更靠上
+    private func boxY(_ app: XCUIApplication) -> CGFloat { app.frame.width > app.frame.height ? 0.25 : 0.42 }
     private func run(_ id: String, _ title: String) {
         let app = XCUIApplication()
         app.launchEnvironment["HG_START_TAB"] = "discover"
@@ -25,12 +27,12 @@ final class HGShelfSourcesTests: XCTestCase {
         sleep(12); shot(app, "\(id)-2-first")
         XCTAssertTrue(dock.label.hasPrefix(title), dock.label)
         for _ in 0..<16 {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.42))
-                .press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.42)))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: boxY(app)))
+                .press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: boxY(app))))
             usleep(700_000)
         }
         sleep(12); shot(app, "\(id)-3-far")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)).tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: boxY(app))).tap()
         let surface = app.descendants(matching: .any)["hg.player.surface"].firstMatch
         XCTAssertTrue(surface.waitForExistence(timeout: 15), "没进播放页")
         let playing = NSPredicate(format: "value BEGINSWITH 'playing'")
@@ -53,12 +55,12 @@ final class HGShelfSourcesTests: XCTestCase {
         if !dock.label.hasPrefix("继续观看") { dock.tap(); app.buttons["继续观看"].firstMatch.tap() }
         sleep(8); shot(app, "continue-1-start")
         for _ in 0..<2 {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.42))
-                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.42)))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: boxY(app)))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: boxY(app))))
             sleep(2)
         }
         sleep(4); shot(app, "continue-2-picked")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)).tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: boxY(app))).tap()
         let surface = app.descendants(matching: .any)["hg.player.surface"].firstMatch
         XCTAssertTrue(surface.waitForExistence(timeout: 20), "没进播放页")
         sleep(9); shot(app, "continue-3-player")

@@ -372,6 +372,7 @@ struct HGFeedView: View {
                         }
                     }
                 } else {
+                  ScrollViewReader { proxy in
                     ScrollView(.vertical) {
                         LazyVStack(spacing: 0) {
                             ForEach(model.items) { item in
@@ -393,6 +394,18 @@ struct HGFeedView: View {
                         model.reshuffle(); current = model.items.first?.id
                     }
                     .accessibilityIdentifier("hg.feed")
+                    // 转屏：页高变了，滚动位置还按旧页高算，会停在别的页上——滚回当前这一部；
+                    // 新页高排完再对一次，否则前面翻过几部就差几个页高差
+                    .onChange(of: geo) { _, _ in
+                        guard let id = current else { return }
+                        proxy.scrollTo(id, anchor: .top)
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(150))
+                            guard current == id else { return }
+                            proxy.scrollTo(id, anchor: .top)
+                        }
+                    }
+                  }
                 }
             }
             .frame(width: geo.width, height: geo.height)
