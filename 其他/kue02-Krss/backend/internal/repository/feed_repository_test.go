@@ -337,38 +337,6 @@ func TestFeedRepository_RecordFeedFetched(t *testing.T) {
 	require.Equal(t, 0, got.NoChangeStreak)
 }
 
-// TestFeedRepository_IsR18 覆盖迁移 43 的 is_r18 字段：Create 落库 → GetByID 读回；
-// 默认创建为 false；Update 也能持久化 is_r18。
-func TestFeedRepository_IsR18(t *testing.T) {
-	db := testutil.NewTestDB(t)
-	repo := repository.NewFeedRepository(db)
-	ctx := context.Background()
-
-	// Create 时显式 IsR18=true → GetByID 读回 true
-	r18Feed, err := repo.Create(ctx, model.Feed{Title: "R18 Feed", URL: "https://example.com/r18", IsR18: true})
-	require.NoError(t, err)
-	require.True(t, r18Feed.IsR18)
-	r18Got, err := repo.GetByID(ctx, r18Feed.ID)
-	require.NoError(t, err)
-	require.True(t, r18Got.IsR18)
-
-	// 默认创建（不设 IsR18）→ false
-	normalFeed, err := repo.Create(ctx, model.Feed{Title: "Normal Feed", URL: "https://example.com/normal"})
-	require.NoError(t, err)
-	require.False(t, normalFeed.IsR18)
-	normalGot, err := repo.GetByID(ctx, normalFeed.ID)
-	require.NoError(t, err)
-	require.False(t, normalGot.IsR18)
-
-	// Update 把 is_r18 由 false 改成 true 后应持久化
-	normalGot.IsR18 = true
-	_, err = repo.Update(ctx, normalGot)
-	require.NoError(t, err)
-	updated, err := repo.GetByID(ctx, normalFeed.ID)
-	require.NoError(t, err)
-	require.True(t, updated.IsR18)
-}
-
 func TestFeedRepository_SyncFieldsRoundTrip(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	repo := repository.NewFeedRepository(db)

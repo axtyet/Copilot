@@ -199,9 +199,13 @@ func TestDiagnosticsHelperLogs(t *testing.T) {
 	mod := time.Date(2026, 12, 21, 2, 5, 28, 0, time.UTC)
 	s.core = helperLogsCore{Core: s.core, logs: core.HelperLogs{
 		Crash: "fatal error: concurrent map read and map write\ngoroutine 9 [running]:\nnet.dial 203.0.113.5:8388 " + secretPassword + "\n", CrashModified: &mod,
-		Log: "linker helper: starting pid 7, revision abc\nlinker helper: stopped with error: dial 203.0.113.5:8388\n",
+		Log:       "linker helper: starting pid 7, revision abc\nlinker helper: stopped with error: dial 203.0.113.5:8388\n",
+		OpenFiles: 215, OpenFilesLimit: 61440,
 	}}
 	d := s.Diagnostics()
+	if d.HelperOpenFiles != 215 || d.HelperOpenFilesLimit != 61440 {
+		t.Fatalf("helper open files: %d of %d", d.HelperOpenFiles, d.HelperOpenFilesLimit)
+	}
 	if !strings.Contains(d.HelperCrash, "concurrent map read and map write") || d.HelperCrashModified == nil || !d.HelperCrashModified.Equal(mod) {
 		t.Fatalf("helper crash: %q at %v", d.HelperCrash, d.HelperCrashModified)
 	}

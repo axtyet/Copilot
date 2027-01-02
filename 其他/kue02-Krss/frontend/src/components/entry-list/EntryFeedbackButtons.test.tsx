@@ -1,23 +1,45 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { EntryFeedbackButtons, entryFeedbackHoverClass } from "./EntryFeedbackButtons";
 import type { Entry } from "@/types/api";
 
-const { setInterestedMutate, setNotInterestedMutate } = vi.hoisted(() => ({
-  setInterestedMutate: vi.fn(),
-  setNotInterestedMutate: vi.fn(),
-}));
+const hoisted = vi.hoisted(() => {
+  const tFn = (key: string) => key;
+  return {
+    tFn,
+    setInterestedMutate: vi.fn(),
+    setNotInterestedMutate: vi.fn(
+      (_vars: unknown, opts?: { onSuccess?: () => void; onError?: () => void }) => {
+        opts?.onSuccess?.();
+      },
+    ),
+    optionsApi: {
+      getRecommendFeedbackOptions: vi.fn(async () => ({
+        entryId: "e1",
+        feed: { id: "f1", title: "订阅" },
+        author: { key: "author-key", label: "作者" },
+        tags: [{ id: "t1", name: "标签", slug: "tag" }],
+        notInterested: true,
+        moreLike: false,
+      })),
+      createRecommendConstraint: vi.fn(),
+    },
+  };
+});
 
 vi.mock("@/hooks/useEntries", () => ({
-  useSetInterested: () => ({ mutate: setInterestedMutate }),
-  useSetNotInterested: () => ({ mutate: setNotInterestedMutate }),
+  useSetInterested: () => ({ mutate: hoisted.setInterestedMutate }),
+  useSetNotInterested: () => ({ mutate: hoisted.setNotInterestedMutate }),
 }));
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
+  useTranslation: () => ({ t: hoisted.tFn }),
 }));
+
+vi.mock("@/api", () => hoisted.optionsApi);
+
+vi.mock("@/stores/toast-store", () => ({ showToast: vi.fn() }));
 
 const baseEntry: Entry = {
   id: "e1",
@@ -32,13 +54,21 @@ const baseEntry: Entry = {
   updatedAt: "2026-12-24T00:00:00Z",
 };
 
+function renderButtons(entry: Entry) {
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <EntryFeedbackButtons entry={entry} className={entryFeedbackHoverClass} />
+    </QueryClientProvider>,
+  );
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
 });
 
 describe("EntryFeedbackButtons", () => {
   it("直接渲染感兴趣 / 不感兴趣两个图标按钮，并带桌面悬停 / 移动端常显样式", () => {
-    render(<EntryFeedbackButtons entry={baseEntry} className={entryFeedbackHoverClass} />);
+    renderButtons(baseEntry);
 
     const interested = screen.getByTestId("entry-interested-button");
     const notInterested = screen.getByTestId("entry-not-interested-button");
@@ -56,13 +86,15 @@ describe("EntryFeedbackButtons", () => {
     const onParentClick = vi.fn();
     render(
       <div onClick={onParentClick}>
-        <EntryFeedbackButtons entry={baseEntry} />
+        <QueryClientProvider client={new QueryClient()}>
+          <EntryFeedbackButtons entry={baseEntry} />
+        </QueryClientProvider>
       </div>,
     );
 
     fireEvent.click(screen.getByTestId("entry-interested-button"));
-    expect(setInterestedMutate).toHaveBeenCalledTimes(1);
-    expect(setInterestedMutate).toHaveBeenCalledWith(
+    expect(hoisted.setInterestedMutate).toHaveBeenCalledTimes(1);
+    expect(hoisted.setInterestedMutate).toHaveBeenCalledWith(
       { id: "e1", value: true },
       expect.objectContaining({ onError: expect.any(Function) }),
     );
@@ -70,7 +102,7 @@ describe("EntryFeedbackButtons", () => {
   });
 
   it("已感兴趣时再点 = 撤销（value:false），aria-pressed=true", () => {
-    render(<EntryFeedbackButtons entry={{ ...baseEntry, interested: true }} />);
+    renderButtons({ ...baseEntry, interested: true });
 
     const interested = screen.getByTestId("entry-interested-button");
     expect(interested.getAttribute("aria-pressed")).toBe("true");
@@ -78,28 +110,67 @@ describe("EntryFeedbackButtons", () => {
     expect(interested.className).toContain("text-emerald-600");
 
     fireEvent.click(interested);
-    expect(setInterestedMutate).toHaveBeenCalledWith(
+    expect(hoisted.setInterestedMutate).toHaveBeenCalledWith(
       { id: "e1", value: false },
       expect.anything(),
     );
   });
 
   it("点不感兴趣调用 useSetNotInterested({value:true})；已不感兴趣时再点撤销", () => {
-    const { rerender } = render(<EntryFeedbackButtons entry={baseEntry} />);
+    const { rerender } = renderButtons(baseEntry);
     fireEvent.click(screen.getByTestId("entry-not-interested-button"));
-    expect(setNotInterestedMutate).toHaveBeenCalledWith(
+    expect(hoisted.setNotInterestedMutate).toHaveBeenCalledWith(
       { id: "e1", value: true },
       expect.anything(),
     );
 
-    rerender(<EntryFeedbackButtons entry={{ ...baseEntry, notInterested: true }} />);
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <EntryFeedbackButtons entry={{ ...baseEntry, notInterested: true }} />
+      </QueryClientProvider>,
+    );
     const notInterested = screen.getByTestId("entry-not-interested-button");
     expect(notInterested.getAttribute("aria-pressed")).toBe("true");
     expect(notInterested.className).toContain("text-destructive");
     fireEvent.click(notInterested);
-    expect(setNotInterestedMutate).toHaveBeenLastCalledWith(
+    expect(hoisted.setNotInterestedMutate).toHaveBeenLastCalledWith(
       { id: "e1", value: false },
       expect.anything(),
     );
+  });
+
+  it("点不感兴趣成功后出现带「撤销 / 调整」的提示条", async () => {
+    renderButtons(baseEntry);
+    fireEvent.click(screen.getByTestId("entry-not-interested-button"));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("entry-feedback-banner")).toBeTruthy(),
+    );
+    expect(screen.getByTestId("feedback-undo")).toBeTruthy();
+    expect(screen.getByTestId("feedback-adjust")).toBeTruthy();
+  });
+
+  it("提示条点撤销再次调 useSetNotInterested({value:false}) 并收起提示条", async () => {
+    renderButtons(baseEntry);
+    fireEvent.click(screen.getByTestId("entry-not-interested-button"));
+    await waitFor(() => screen.getByTestId("entry-feedback-banner"));
+
+    fireEvent.click(screen.getByTestId("feedback-undo"));
+    expect(hoisted.setNotInterestedMutate).toHaveBeenLastCalledWith(
+      { id: "e1", value: false },
+      expect.anything(),
+    );
+  });
+
+  it("提示条点调整打开反馈弹窗并加载选项", async () => {
+    renderButtons(baseEntry);
+    fireEvent.click(screen.getByTestId("entry-not-interested-button"));
+    await waitFor(() => screen.getByTestId("entry-feedback-banner"));
+
+    fireEvent.click(screen.getByTestId("feedback-adjust"));
+    await waitFor(() =>
+      expect(screen.getByText("feedback.adjust_title")).toBeTruthy(),
+    );
+    expect(hoisted.optionsApi.getRecommendFeedbackOptions).toHaveBeenCalledWith("e1");
   });
 });

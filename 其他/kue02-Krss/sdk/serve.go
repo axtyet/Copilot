@@ -173,7 +173,11 @@ func (s *server) capability(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	req.Key = key
-	result, err := s.caps.Dispatch(r.Context(), req)
+	ctx := r.Context()
+	if req.Chain != nil {
+		ctx = plugin.InteropChainIntoContext(ctx, *req.Chain)
+	}
+	result, err := s.caps.Dispatch(ctx, req)
 	if err != nil {
 		if errors.Is(err, plugin.ErrCapabilityUnknown) {
 			writeError(w, http.StatusNotFound, err)
@@ -716,6 +720,9 @@ func (s *server) capabilities() []string {
 	}
 	if _, ok := s.plugin.(plugin.CommentProvider); ok {
 		caps = append(caps, "comments-provider")
+	}
+	if _, ok := s.plugin.(plugin.FavoriteSourceProvider); ok {
+		caps = append(caps, "favorite-source")
 	}
 	return caps
 }

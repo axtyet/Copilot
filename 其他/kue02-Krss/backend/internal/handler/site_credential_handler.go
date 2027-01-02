@@ -12,8 +12,9 @@ import (
 )
 
 type siteCredentialRequest struct {
-	Cookie string `json:"cookie"`
-	Label  string `json:"label"`
+	Cookie string            `json:"cookie"`
+	Label  string            `json:"label"`
+	Fields map[string]string `json:"fields"`
 }
 
 type siteCredentialFieldsRequest struct {
@@ -30,6 +31,7 @@ type favoriteCredentialAccounts interface {
 	ListCredentialLibrary(ctx context.Context) (service.CredentialLibraryView, error)
 	SetPrimaryCredentialAccount(ctx context.Context, site, accountID string) error
 	UpdateSiteCredentialAccountFields(ctx context.Context, site, accountID string, values map[string]string) (service.FavoriteCookieAccount, error)
+	SaveCredentialFields(ctx context.Context, site, label, source string, fields map[string]string) (service.FavoriteCookieAccount, error)
 }
 
 // SiteCredentialHandler 站点凭证库的账号接口：
@@ -67,7 +69,16 @@ func (h *SiteCredentialHandler) Set(c echo.Context) error {
 	}
 	ctx := c.Request().Context()
 	site := c.Param("site")
-	if strings.TrimSpace(req.Cookie) == "" {
+	// fields 非空：走通用字段表（token/apiKey 等非 cookie 凭证）；过滤后为空等价退出。
+	// fields 缺省/为空：完全保持旧 cookie 行为。
+	if len(req.Fields) > 0 {
+		if _, err := h.service.SaveCredentialFields(ctx, site, req.Label, "", req.Fields); err != nil {
+			if errors.Is(err, service.ErrUnsupportedCredentialSite) {
+				return Error(c, http.StatusBadRequest, err.Error())
+			}
+			return Error(c, http.StatusInternalServerError, "保存站点凭证失败")
+		}
+	} else if strings.TrimSpace(req.Cookie) == "" {
 		if err := h.service.LogoutSiteCookieAccounts(ctx, site); err != nil {
 			return Error(c, http.StatusInternalServerError, "保存站点凭证失败")
 		}

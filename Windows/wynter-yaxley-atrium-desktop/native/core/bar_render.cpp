@@ -125,12 +125,17 @@ void LogRenderMinuteStats(RenderMinuteStats& stats, unsigned keepFrameCopies)
     const double w50 = pct(stats.workMs, 0.5), w95 = pct(stats.workMs, 0.95), p95 = pct(stats.presentMs, 0.95), pan95 = pct(stats.panelsMs, 0.95);
     PROCESS_MEMORY_COUNTERS_EX mem{sizeof(mem)};
     GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem), sizeof(mem));
+    DWORD handles = 0;
+    GetProcessHandleCount(GetCurrentProcess(), &handles);
+    PERFORMANCE_INFORMATION systemMemory{sizeof(systemMemory)};
+    GetPerformanceInfo(&systemMemory, sizeof(systemMemory));
     Log(L"render: last minute %u frames, %u presents, %u echoes skipped; work p50 %.2f ms, p95 %.2f ms, max %.2f ms; "
         L"presenting p95 %.2f ms; popups and widgets p95 %.2f ms, max %.2f ms; private commit %zu MiB, working set %zu MiB; "
-        L"glass %u, snap %u, keepFrame %u, flushes %u",
+        L"glass %u, snap %u, keepFrame %u, flushes %u; handles %lu, system commit %zu/%zu MiB",
         stats.frames, stats.presents, stats.skipped, w50, w95, stats.workMs.empty() ? 0.0 : stats.workMs.back(), p95, pan95,
         stats.panelsMs.empty() ? 0.0 : stats.panelsMs.back(), size_t(mem.PrivateUsage >> 20), size_t(mem.WorkingSetSize >> 20), stats.glassDraws,
-        stats.snapCopies, keepFrameCopies, stats.flushes);
+        stats.snapCopies, keepFrameCopies, stats.flushes, handles, (systemMemory.CommitTotal * systemMemory.PageSize) >> 20,
+        (systemMemory.CommitLimit * systemMemory.PageSize) >> 20);
     stats.frames = stats.presents = stats.skipped = stats.glassDraws = stats.snapCopies = stats.flushes = 0;
     stats.workMs.clear();
     stats.presentMs.clear();
@@ -300,8 +305,7 @@ struct BarRender {
             outCapture = std::make_unique<WallpaperCapture>(gpu, snap.hmonitor, bar.frame_, L"wallpaper");
             return DuplicationOpenOutcome::Opened;
         }
-        if (elsewhere)
-            PreferPowerSavingGpu();
+        // A reconnect can temporarily report the wrong adapter. Never persist a GPU preference from this observation.
         const auto reason = elsewhere ? CapturePolicy::DuplicationFailure::Elsewhere : CapturePolicy::DuplicationFailure::Transient;
         bar.capturePolicy_.OnDuplicationUnavailable(GetTickCount64(), reason, monitorId, captureGeneration);
         Log(L"render: desktop duplication unavailable (0x%08X); Windows.Graphics.Capture, Atrium kept out of screenshots", static_cast<unsigned>(why));

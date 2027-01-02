@@ -265,6 +265,26 @@ describe("声明式 UI 规格解析", () => {
     expect(spec?.refresh?.action).toBe("settingsPanel");
   });
 
+  it("panel：行内动作 disabled 原样解析（不可点时不调插件）", () => {
+    const spec = parsePanelSpec({
+      sections: [
+        {
+          type: "linkList",
+          rows: [
+            {
+              key: "abc",
+              title: "技术",
+              actions: [{ id: "off", action: "revokeLink", label: "撤销", disabled: true }],
+            },
+          ],
+        },
+      ],
+    });
+    const list = spec?.sections[0];
+    if (list?.type !== "linkList") throw new Error("段类型解析失败");
+    expect(list.rows[0]?.actions[0]?.disabled).toBe(true);
+  });
+
   it("panel：未知段类型 / 重复 row key / 重复动作 id / 非法 badge tone 整份拒绝", () => {
     const list = (row: Record<string, unknown>, rows?: Record<string, unknown>[]) => ({
       sections: [
@@ -402,6 +422,34 @@ describe("声明式面板 info 分节", () => {
     });
     expect(group?.actions).toHaveLength(1);
     expect(group?.actions[0]).toMatchObject({ id: "rotateGReaderPassword", action: "rotateGReaderPassword" });
+
+    // 仅 toggle 或仅 action 的分组也视为有内容（R18 开关面板）；空分组仍拒绝
+    expect(
+      parsePanelSpec({
+        sections: [
+          infoSection({
+            groups: [
+              {
+                key: "r18-feed",
+                title: "标为 R18",
+                toggle: { key: "marked", label: "R18 保护", checked: false, action: { action: "feedPanel" } },
+              },
+            ],
+          }),
+        ],
+      }),
+    ).not.toBeNull();
+    expect(parsePanelSpec({ sections: [infoSection({ groups: [{ key: "empty", title: "空" }] })] })).toBeNull();
+    // 仅有文案的分组（如空文件夹 R18 面板）也是有效内容
+    expect(
+      parsePanelSpec({
+        sections: [
+          infoSection({
+            groups: [{ key: "empty-desc", title: "空", description: "该文件夹下没有订阅。" }],
+          }),
+        ],
+      }),
+    ).not.toBeNull();
 
     // 非法 toggle：checked 非布尔 / key 非法 / 与 item key 重复 / action 缺失
     const baseGroup = { key: "g", title: "G", items: [{ key: "row", label: "L", value: "v" }] };

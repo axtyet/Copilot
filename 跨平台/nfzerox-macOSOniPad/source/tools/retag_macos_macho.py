@@ -446,6 +446,23 @@ IOS_TO_MACOS_DYLIB_MAP: dict[str, str] = {
 }
 
 
+def _fix_dysymtab_local_base(buf: bytearray, foff: int) -> None:
+    """DyldExtractor emits LC_DYSYMTAB.ilocalsym=1 (symbol 0 excluded); dyld_info
+    rejects that once LC_DYLD_CHAINED_FIXUPS is present. Fold symbol 0 into locals."""
+    if struct.unpack_from("<I", buf, foff)[0] != 0xFEEDFACF:
+        return
+    ncmds = struct.unpack_from("<I", buf, foff + 16)[0]
+    off = foff + 32
+    for _ in range(ncmds):
+        cmd, csz = struct.unpack_from("<II", buf, off)
+        if cmd == 0xB:  # LC_DYSYMTAB
+            ilocal, nlocal, iextdef = struct.unpack_from("<3I", buf, off + 8)
+            if ilocal == 1 and nlocal > 0:
+                struct.pack_into("<3I", buf, off + 8, 0, nlocal + 1, iextdef)
+            return
+        off += csz
+
+
 def retag_macho(
     path: Path,
     minos: int | None = None,
@@ -481,6 +498,7 @@ def retag_macho(
             weaken_dylibs=weaken_dylibs or set(),
             make_bundle=make_bundle,
         )
+        _fix_dysymtab_local_base(buf, foff)
         if export_symbols:
             _promote_export_symbols(buf, foff, export_symbols)
     if count == 0:

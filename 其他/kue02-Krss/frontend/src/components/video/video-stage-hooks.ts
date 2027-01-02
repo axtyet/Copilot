@@ -3,6 +3,8 @@ import { createContext, useContext } from "react";
 export interface VideoStageSlotApi {
   key: string;
   setActive: (active: boolean) => void;
+  /** 宿主槽位节点：容器被小窗接管后仍留在原位置，供「滚回原位自动归位」观察可见性 */
+  getHostSlot: () => HTMLElement | null;
 }
 
 /** 是否处于全局视频舞台内（真实应用里始终为 true；孤立单测渲染时为 false，退回内联渲染） */

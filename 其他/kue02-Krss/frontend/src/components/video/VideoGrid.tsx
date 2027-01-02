@@ -16,6 +16,7 @@ import {
 } from "@/hooks/useEntries";
 import { useFeeds } from "@/hooks/useFeeds";
 import { useFolders } from "@/hooks/useFolders";
+import { getEntryCardDecorationState } from "@/plugins/entry-card-decorations";
 import {
   selectionToParams,
   isStarredSelection,
@@ -24,12 +25,16 @@ import {
 } from "@/hooks/useSelection";
 import { useScrollToTop } from "@/hooks/useScrollToTop";
 import { flattenUniqueEntries } from "@/lib/entry-pagination";
+import { entriesFirstPageSize, entriesInfiniteQueryKey } from "@/lib/entries-query-key";
+import { syncEntriesHeadOnActivate } from "@/lib/entries-head-sync";
+import { queryClient } from "@/lib/queryClient";
 import { computeFolderSubtreeUnread } from "@/lib/folder-tree";
 import { cn } from "@/lib/utils";
 import { EntryListHeader } from "@/components/entry-list/EntryListHeader";
 import { MobileDocumentHeader } from "@/components/layout/MobileDocumentHeader";
 import { MobilePullToRefresh } from "@/components/mobile/MobilePullToRefresh";
-import { useEntryListScrollSurface } from "@/components/entry-list/scroll-surface";
+import { shouldWaitForScrollBeforeNextPage,
+  useEntryListScrollSurface } from "@/components/entry-list/scroll-surface";
 import { useScrollMarkRead } from "@/components/entry-list/useScrollMarkRead";
 import {
   getDeferredRemovalsVersion,
@@ -123,13 +128,30 @@ export function VideoGrid({
   const { onRefresh, isRefreshing, refreshTotal, refreshCompleted } =
     useViewRefresh(selection, contentType);
   const { data: unreadCounts } = useUnreadCounts();
+  // 视频布局（issue #11）：每行几列（自动/2–6），可在「外观 → 按视图设置 → 视频」里调
+  const videoColumns = useUISettingKey("videoColumns");
+  // 布局形态：grid = 多列缩略图墙；list = 横向列表（每行一个），由「外观 → 按视图设置 → 视频」切换
+  const videoLayout = normalizeVideoLayout(useUISettingKey("videoLayout"));
+  const isListLayout = videoLayout === "list";
   const entriesListParams = {
     ...params,
     unreadOnly: starred ? false : unreadOnly,
     ...(starred ? { includeMuted: true } : {}),
   };
+  const entriesListKey = JSON.stringify(
+    entriesInfiniteQueryKey(entriesListParams),
+  );
+  // 切回缓存的列表时（staleTime 内不会自动重拉）补一次刷新后的头部同步
+  useEffect(() => {
+    void syncEntriesHeadOnActivate(queryClient, contentType);
+  }, [entriesListKey, contentType]);
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
-    useEntriesInfinite(entriesListParams);
+    useEntriesInfinite(entriesListParams, true, {
+      firstPageSize: entriesFirstPageSize(contentType, {
+        videoLayout,
+        videoColumns,
+      }),
+    });
   useRegisterMobileEntryList(entriesListParams);
   // 星标态未读数：按当前星标列表口径取（全局全部星标不带范围），不能拿订阅未读之和。
   const { data: starredUnreadCountData } = useEntryCount(
@@ -152,11 +174,6 @@ export function VideoGrid({
   const starredBadgeCount = starredBadgeCountData?.count ?? 0;
   const { mutate: markManyAsRead } = useMarkManyAsRead();
 
-  // 视频布局（issue #11）：每行几列（自动/2–6），可在「外观 → 按视图设置 → 视频」里调
-  const videoColumns = useUISettingKey("videoColumns");
-  // 布局形态：grid = 多列缩略图墙；list = 横向列表（每行一个），由「外观 → 按视图设置 → 视频」切换
-  const videoLayout = normalizeVideoLayout(useUISettingKey("videoLayout"));
-  const isListLayout = videoLayout === "list";
   const handleToggleVideoLayout = useCallback(() => {
     setUISetting("videoLayout", isListLayout ? "grid" : "list");
   }, [isListLayout]);
@@ -204,19 +221,9 @@ export function VideoGrid({
   const { resolveFor: resolveScrollRead, timingFor: scrollReadTimingFor } =
     useReadDecisionSetting();
   const scrollReadEnabled = resolveScrollRead(contentType);
-  const r18Protection = useUISettingKey("r18Protection");
-  const r18ProtectedFeedIds = useMemo(
-    () =>
-      new Set(
-        (r18Protection ? feeds.filter((feed) => feed.isR18) : []).map(
-          (feed) => feed.id,
-        ),
-      ),
-    [feeds, r18Protection],
-  );
   const shouldSkipScrollRead = useCallback(
-    (entry: Entry) => r18ProtectedFeedIds.has(entry.feedId),
-    [r18ProtectedFeedIds],
+    (entry: Entry) => getEntryCardDecorationState(entry.id) !== "clear",
+    [],
   );
   const { endPaddingHeight: scrollReadEndPaddingHeight } = useScrollMarkRead({
     surface: scrollSurface,
@@ -291,12 +298,14 @@ export function VideoGrid({
   ]);
 
   // 触底加载下一页：统一走 scrollSurface（元素滚动 / 文档滚动都适用）。
+  const pagesCount = data?.pages.length ?? 0;
   const handleScroll = useCallback(() => {
     if (!hasNextPage || isFetchingNextPage) return;
+    if (shouldWaitForScrollBeforeNextPage(scrollSurface, pagesCount)) return;
     if (scrollSurface.getDistanceToBottom() < 400) {
       void fetchNextPage();
     }
-  }, [hasNextPage, isFetchingNextPage, scrollSurface, fetchNextPage]);
+  }, [pagesCount, hasNextPage, isFetchingNextPage, scrollSurface, fetchNextPage]);
 
   useEffect(() => {
     handleScroll();

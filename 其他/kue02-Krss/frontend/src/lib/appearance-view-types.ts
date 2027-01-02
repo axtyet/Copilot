@@ -1,7 +1,7 @@
 import type { ContentType } from "@/types/api";
 import type { AppearanceViewType } from "@/types/settings";
 
-/** 新装/没保存过外观配置时的分类视图顺序（推荐与收藏与内容类型平级，默认分别放在最前与最后）。 */
+/** 新装/没保存过外观配置时的分类视图顺序（推荐、全部、收藏与内容类型平级，默认收藏在最末、全部紧邻其上）。 */
 export const DEFAULT_APPEARANCE_VIEW_TYPES: AppearanceViewType[] = [
   "recommended",
   "article",
@@ -10,6 +10,7 @@ export const DEFAULT_APPEARANCE_VIEW_TYPES: AppearanceViewType[] = [
   "video",
   "podcast",
   "notification",
+  "allview",
   "favorites",
 ];
 
@@ -28,7 +29,10 @@ export function isContentType(value: string): value is ContentType {
 
 export function isAppearanceViewType(value: string): value is AppearanceViewType {
   return (
-    value === "favorites" || value === "recommended" || isContentType(value)
+    value === "favorites" ||
+    value === "recommended" ||
+    value === "allview" ||
+    isContentType(value)
   );
 }
 
@@ -47,12 +51,12 @@ export function normalizeAppearanceViewTypes(
   return out.length > 0 ? out : [...DEFAULT_APPEARANCE_VIEW_TYPES];
 }
 
-/** 拆出内容类型时排除收藏与推荐（两者是混排/聚合视图，不是订阅类型）。 */
+/** 拆出内容类型时排除收藏、推荐与全部（三者是混排/聚合视图，不是订阅类型）。 */
 export function contentTypesFromViewTypes(
   viewTypes: readonly AppearanceViewType[],
 ): ContentType[] {
   return viewTypes.filter(
     (item): item is ContentType =>
-      item !== "favorites" && item !== "recommended",
+      item !== "favorites" && item !== "recommended" && item !== "allview",
   );
 }

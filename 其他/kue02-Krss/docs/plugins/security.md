@@ -24,7 +24,7 @@
 | --- | --- | --- |
 | 独立进程组 | `Setpgid=true`（Pgid=0 ⇒ 进程组 ID = 子进程 pid），与宿主及其他插件不同组 | macOS / Linux（Unix） |
 | 停用时杀整棵进程树 | 停用 / 崩溃重启 / 卸载 / 更新收尾时，按整组发 `SIGTERM` → 宽限后 `SIGKILL`；插件自己 fork 的孙进程随组一并退出，不残留逃逸 | macOS / Linux |
-| Windows Job Object | 进程启动后 `AssignProcessToJobObject` 进带 `KILL_ON_JOB_CLOSE` 的 Job；关闭宿主持有的 Job 句柄时，Job 内所有派生进程一并终止 | Windows |
+| Windows Job Object | 进程启动后 `AssignProcessToJobObject` 进带 `KILL_ON_JOB_CLOSE` 的 Job；关闭宿主持有的 Job 句柄时，Job 内所有派生进程一并终止。代码已落地，仅交叉编译验证、本机未实机断言（见 §4 第 4 条） | Windows |
 | 可执行文件可信解析 | entrypoint 一律解析为**插件目录内的绝对路径**再 `exec`；解析后逃逸出插件目录（`..` / 拼接越界）直接拒收；不走宿主 PATH 查找，避免 PATH 劫持 | 全平台 |
 | 最小 fd 继承 | Go `os/exec` 只把 stdin/stdout/stderr + `ExtraFiles` 传给子进程，宿主其余打开的文件描述符不下传给插件 | 全平台 |
 | 进程存活探测 | Unix 用 `kill(pid, 0)`（ESRCH 视为已退出）；Windows 用 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` | 全平台 |
@@ -109,8 +109,8 @@
 - 中间件只在以下三条路径放行插件 token，且 token 换回的插件 id **必须等于路径里的 id**（一枚 token 只能碰自己）：
   - `GET/PUT/DELETE /api/plugins/<自己>/data/...`（插件专属 KV）
   - `POST /api/plugins/<自己>/net`（宿主代抓出网）
-  - `/api/plugins/<自己>/host/{feeds,folders,filters,entries,credentials,themes}...`（宿主数据 / 凭证 / 写 API / 主题库；首段为这六类及其子路径，且按插件启用状态 + 用户已授予的对应权限逐项门禁：只读 `feeds:read` / `filters:read` / `entries:read` / `entries:full` / `theme:read`，写 `entries:write` / `feeds:write` / `folders:write` / `filters:write`，凭证 `credentials`，主题删除 `theme.write`（内置主题不可删）；不返回凭证 / 代理配置）
-- 其余路由（`/settings`、`/net/audit`、`/net/hosts`、`/entries`、市场 / 授权 / 前端登录态凭证接口 `/api/plugins/:id/credentials` 等）一律要登录态 JWT，插件 token 不认。
+  - `/api/plugins/<自己>/host/{feeds,folders,filters,entries,credentials,themes,semantic-search,embedding-status}...`（宿主数据 / 凭证 / 写 API / 主题库 / 语义检索；首段为这些类别及其子路径，且按插件启用状态 + 用户已授予的对应权限逐项门禁：只读 `feeds:read` / `filters:read` / `entries:read` / `entries:full` / `theme:read`，写 `entries:write` / `feeds:write` / `folders:write` / `filters:write`，凭证 `credentials`，主题删除 `theme.write`（内置主题不可删）；不返回凭证 / 代理配置）
+- 其余路由（`/settings`、`/net/audit`、`/interop/audit`、`/net/hosts`、`/entries`、市场 / 授权 / 前端登录态凭证接口 `/api/plugins/:id/credentials` 等）一律要登录态 JWT，插件 token 不认。
 - 宿主写 API（条目状态、订阅 / 文件夹 / 规则增删改移）与插件 token 凭证读写走同一套启用 + 权限门禁：未声明或未授予对应权限返回 403，目标实体不存在返回 404；插件进程不会改动未授权的宿主数据。
 - 用户显式放行主机的读写接口 `GET/POST/DELETE /api/plugins/:id/net/hosts` 挂在 JWT 登录态组里，只能由本机用户在插件页操作；插件进程自己不能调。
 - socket 上每个请求都校验 `X-Krss-Plugin-Token`；token 每次 spawn 重新生成，停用 / 崩溃后旧 token 失效。
@@ -132,6 +132,24 @@
 - **故障隔离**：MCP 工具按工具名路由；搜索 / 收藏拉取中单插件失败或超时只跳过该插件并记日志，不拖垮本地搜索与其它来源。搜索命中单独放在 `providerHits` 字段，不混入本地条目结果。评论拉取单插件失败 / 超时 / panic 归一成 `CommentError` 随 200 返回，不抛 5xx。
 - **数据边界**：收藏条目投影只取标题 / 链接 / 作者 / 摘要 / 配图等展示字段；插件拿不到站点凭证、Cookie 或其它订阅私有字段。主题库只能读 / 删导入条目，内置主题受保护不可删。
 - **评论渲染口径**：评论正文按**纯文本**渲染（换行保留），宿主不解析其中的 HTML / Markdown；头像与主页 URL 仅放行 http/https，`javascript:` / `data:` 等 scheme 一律清空；评论插件所需站点登录态走宿主站点凭证库（`credentials` 门），插件不直接接触 Cookie。
+
+### 2.5.3 诊断数据（issues）隐私红线
+
+`GET /api/plugins/:id/diagnostics` 新增的 `issues` 数组（结构 `{scope, subject?, code, severity, params?}` 与 code 表见 [../design/plugin-system-upgrade/DESIGN.md](../design/plugin-system-upgrade/DESIGN.md) §2 C1）只记录「为什么没显示 / 没生效」的判定线索：未知 / 非统一 area 贡献、归一丢弃原因、缺授权 / 未知权限词 / 缺失 host、未知 replaces、SDK / 宿主版本不兼容、依赖缺失 / 未启用、capabilities 不一致（`missing` / `extra`，未运行跳过）、icon 资产缺失（含 legacy `contributions[].icon`）等。
+
+- **不下发敏感值**：issues 与诊断结构化字段一律不含插件设置值、站点凭证、Cookie、Token、代理配置、MCP 配置、同步字段或插件动作私有配置；`subject` 等标识字段只用插件 id、贡献 id、权限词、能力 key 等公开标识。
+- 日志尾部仍是插件原始输出（既有口径），复制 / 下载前需人工检查；issues JSON 随诊断「复制 / 下载 JSON」一并导出，但不携带上面的敏感值。
+
+### 2.5.4 插件间互调门禁（`/host/invoke`）
+
+- **调用方门**：发起互调的插件必须声明并授权 `plugin.invoke`；未声明 / 未授权一律 403，不进目标插件。
+- **目标门**：目标插件必须存在且已启用；目标 key 必须在目标 `provides`（兜底 `/meta` 自报）内；宿主再复用目标能力自己的声明 / 授权门禁，互调不放大任一插件的既有数据面。
+- **链状态防伪造**：链状态随每跳请求体 `chain`（`depth` / `seen`）跨跳传递；宿主 handler 校验 `depth` 0–5、`seen` 每项非空 ≤64 字符且为合法插件 id、去重后 ≤6 条，伪造 / 非法链按 400 拒绝；旧插件不带 `chain` 按单跳处理。
+- **链路上限**：最多 5 跳、成环（含自调用）即拒（409）；单跳 15s 超时；目标不可达 502；错误链原样回传。
+- **互调审计（已落地）**：每跳互调记录一条审计，字段 `time` / `caller` / `target` / `key` / `depth` / `outcome`（`ok` / `rejected` / `error`）/ `reason?` / `payloadBytes?` / `elapsedMs`。审计先入内存环缓冲（最近 200 条，重启清空），再打结构化 slog 到 stdout；**不进 DB 表**。
+- **脱敏口径**：审计不落 payload 内容、headers、token、设置值；错误摘要只取按哨兵归类的稳定原因码（`caller_not_found` / `caller_disabled` / `caller_forbidden` / `depth_exceeded` / `cycle` / `target_not_found` / `target_disabled` / `capability_unknown` / `capability_undeclared` / `target_not_granted` / `unreachable` / `timeout` / `canceled` / `target_error`），不读取插件回传的原始错误消息文本，避免夹带请求 / 载荷里的敏感串。
+- **查询端点**：`GET /api/plugins/:id/interop/audit`（登录态 JWT，鉴权同 `/net/audit`）；可选 `caller`（缺省取路径 `:id`，即本插件作为调用方）、`target`、`limit`（默认 50，最大 200，与环缓冲容量一致）；响应 `200 {"entries": [...]}`，空集为 `[]`，未知插件返回空数组，service 不支持审计查询时 503。只回结构化元数据，仍不落 payload / headers / token / 设置值。
+- **残留边界**：环缓冲重启即失；互调发生在已授权插件之间，宿主不区分调用方与目标的信任层级。
 
 ### 2.6 包签名与本地上传确认
 
@@ -164,6 +182,34 @@
 - **响应头**：与包内图标一致——`X-Content-Type-Options: nosniff`、`Cache-Control: no-cache`；SVG 额外挂 `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'`，防止直接打开 SVG 文档时跑脚本 / 偷登录态。
 - **失败口径**：未配置地址、拉取失败、类型 / 大小不合规一律 404，前端回落统一默认图标，不阻断插件安装或市场展示。
 
+### 2.7.1 包内图标资产路由（`GET /api/plugin-icons/:id/assets/*path`）
+
+界面贡献图标支持插件包内相对路径图片（见 [ui.md](ui.md#图标icon)），宿主经公开只读路由从**已安装插件目录**读图：
+
+- **只读面**：只允许读取该插件安装目录内的文件；拒绝外链 URL、绝对路径、`..` 穿越与 symlink 解析逃逸；路径段按边界校验，不允许 NUL / 反斜杠。
+- **类型与大小**：扩展名白名单 `.svg` `.png` `.jpg` `.jpeg` `.webp` `.gif` `.ico` `.avif`；单文件上限 2MB；超限 / 非图片类型按未提供图标处理。
+- **响应头**：`X-Content-Type-Options: nosniff`；SVG 额外挂 `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'`，防止直接打开 SVG 文档时跑脚本 / 偷登录态。
+- **不泄漏路径**：文件缺失、读取失败、非法路径统一 404，响应不返回插件目录结构或真实绝对路径；路由不下发任何插件设置值、凭证或插件数据。
+- **生命周期**：插件停用 / 卸载后对应资产直接 404；前端加载失败回退默认图标，不阻塞其余贡献渲染。
+
+### 2.7.2 cli-json 子进程边界（`transport: "cli-json"`）
+
+cli-json 插件不起常驻进程，宿主每次调用短生命周期拉起外部命令（契约见 [manifest.md](manifest.md#cli-json-运行时)）：
+
+- **无 shell 拼接**：命令与参数经 `exec.CommandContext` 逐元素传入 argv，参数数组里的空格 / 引号 / `;` / `|` 一律作为普通字符，不被二次解释；不做 shell 解析。
+- **命令位置与解释器**：`command` 限定在插件安装目录内（相对路径）；拒绝绝对路径、`..` 穿越、`~` 开头、反斜杠分隔符与目录外路径；先 `lstat` 拒绝符号链接，再 `EvalSymlinks` 解析真实路径，真实路径必须仍落在插件目录内，且必须是普通文件；工作目录 = 插件目录。`interpreter` 白名单仅限 `python3` / `node` / `nodejs`（刻意不收录 bash / sh / zsh 等 shell）；缺省解释器时 `command` 为可执行文件本体（保留可执行位校验），声明解释器后 `command` 为脚本文件（普通文件、非 symlink，不强求可执行位）。
+- **解释器解析的信任边界**：解释器名经 `exec.LookPath` 沿宿主 `PATH` 解析成绝对路径；白名单只约束解释器名，实际取到哪个解释器二进制受部署环境 `PATH` 影响（`PATH` 也在子进程环境白名单内），**不等于完全隔离**。解析后的解释器路径不回传插件；脚本 / 命令本体仍限插件目录、普通文件、非 symlink、无 shell、argv 逐元素传入。
+- **环境变量**：最小白名单（`PATH` / `LANG` / `LC_ALL` / `TZ` / `SSL_CERT_*` / 代理系列），`HOME` / `TMPDIR` / `TMP` / `TEMP` / `XDG_*` 指到插件目录内专属子目录；不透传宿主 token、凭证与敏感 env；持久数据目录经 `KRSS_PLUGIN_DATA_DIR` 注入。
+- **资源与回收**：stdout 上限 `maxOutputBytes`（缺省 256KiB，1KiB–10MiB）；stderr 保留前 4KiB 进错误信息；超时（缺省 8s，100–30000ms）按整棵进程组回收，避免派生孙进程残留。
+- **错误文本脱敏（兜底，非完整扫描）**：stderr / stdout 错误文本只保留首个非空行、去除控制字符，对 `Authorization: Bearer/Basic`、`api_key`、`access_token`、`secret`、`token`、`password` 等常见形态把取值替换为 `<redacted>`，截断 512 rune；诊断 `LastError` 与回传错误同源脱敏。**这是尽力减少外泄面的兜底，不是完整凭证扫描**：命令把敏感信息拼进普通错误短语（如「登录用户 alice 的口令已失效」）不在覆盖范围内；命令不得在 stderr / stdout 回显凭证。
+- **错误码边界**：stdout 报文的 `errorCode` 经 `plugin.ValidErrorCode` 校验后包装成结构化错误 `cliJSONError{Code, Message}`（宿主侧可 `errors.As` 识别；非法 / 空 code 不落 Code，退化为纯文本）。四码同时挂到 `CapabilityResult.ErrorCode` 随派发结果返回，作为派发链上的附加引导码，不替代契约自身的错误对象：`TranslateResponse` 无错误码字段，`FavoriteError` / `SyncError` 自带 Code。现有消费方不读取派发层 `ErrorCode`，**不经过 `InvokeResult.errorCode`**，前端四码引导（ActionErrorBanner）对该通道不适用。
+- **收藏错误码白名单**：`FavoriteError.Code` 合法集合为 `login_required` / `risk_control` / `rate_limited` / `not_found` / `other`（SDK `plugin.FavoriteErrorCodes` / `ValidFavoriteErrorCode`）；SDK `NewFavoriteError` 构造器与 cli-json 外部轨命令自报的未知 / 非法 code 经白名单校验不通过时统一归一为 `other`，不冒充合法引导码。动作派发四码（`not_configured` / `auth_expired` / `rate_limited` / `upstream_error`）与收藏五码是两套互不混用的名单。
+- **出网：声明 + 提示，不拦截**：CLI 自己发起的出网连接宿主拦不住（不经过代抓守卫）；`network` 权限与 `network.hosts` 只是声明与授权口径，宿主无法阻止子进程自行连接。诊断 `permission.cli_child_unmanaged`（info，仅 cli-json 轨）如实提示这一残留边界；声明了 `network` 却无 `network.hosts` 记 `permission.network_without_hosts`（warning）。
+- **残留 / 未做项（如实记录）**：
+  - 前端四码引导对 cli-json 通道仍不适用（错误码不透传到 ActionErrorBanner，见上）。
+  - `favorite` cli-json 契约仅实现基础 `pull` / `remove`；范围分页 / 正文解析 / 公开账号刷新与拉取等可选 op 未实现。
+  - Windows Job Object 代码已落地，但仅经 `GOOS=windows GOARCH=amd64 go build` / vet 交叉编译验证；本机未跑 Windows 单测，未做进程树回收 / 内存上限的实机行为断言（见 §4 第 4 条）。
+
 ### 2.8 插件包成员 registry 拉取
 
 插件包成员以 `registry.json 地址#插件 id` 链接形态声明，宿主解析成员时按链接指向的 registry 基地址拉取清单，跨仓库（官方包引用第三方、第三方包引用官方）互相引用，不按当前市场清单猜来源。
@@ -179,7 +225,7 @@
 
 | 方案 | 现状 | 本批决定 |
 | --- | --- | --- |
-| macOS `sandbox-exec`（seatbelt） | 本机 `/usr/bin/sandbox-exec` 存在且可执行。宿主在 spawn 时外层套受限 profile：`allow default` 打底（保证 Go / Node 运行库、动态链接器、证书读取不被误伤），再 deny 宿主数据目录（数据库 / 配置 / 其它插件目录）与**整个用户家目录**（`~/Library`、`~/Documents`、`~/Downloads`、`~/Desktop`、`~/Pictures` 等全部内容读写），最后 re-allow 插件自身目录；同时 `(deny network-outbound (remote ip "localhost:*"))` 封回环出站，但**普通插件精确放行宿主自身 HTTP API 的回环端口**（由 `KRSS_PLUGIN_API` 推导，仅 1–65535 数字端口，用于插件回调宿主 `/data`、`/net`，token 限制只能访问自己）；`(deny network-inbound)` 封 TCP 入站（只对插件自身 `plugin.sock` 一条 Unix socket 放行入站/出站）、`(deny process-fork)` 封子进程派生。公网直连保留：官方 bark 推送、B 站/知乎扫码登录直接用 `net/http`，不走宿主 `/net`；非回环私网地址的出站无法用 seatbelt 按网段过滤，是已承认的残留（见 §4）。路径经 `EvalSymlinks` 解析真实路径（`/tmp`→`/private/tmp`，否则 deny 不命中）；对数据目录与家目录放行 `file-read-metadata`（stat / 遍历），仅拒绝内容读写，避免 `getcwd` 解析父链 EPERM 导致脚本起不来。**远程访问插件例外**：声明 `remote.access` 且已授权的隧道插件，在文件隔离与 `(deny process-fork)` 全部保留的前提下，额外放行回环出站（连 `KRSS_PLUGIN_API` 与本地 metrics 监听）、回环网络入站与本地地址绑定（`network-inbound` / `network-bind`，`localhost:*`）；公网出站仍走 `allow default`，不额外放开。未授权 / 未启用的 `remote.access` 插件仍按普通插件严格 profile 启动 | **已启用（best-effort）**：`sandbox-exec` 不存在 / profile 生成失败时退回 §2.3 环境隔离 + 无 OS 文件沙箱直启，记 warn，不阻断启动 |
+| macOS `sandbox-exec`（seatbelt） | 本机 `/usr/bin/sandbox-exec` 存在且可执行。宿主在 spawn 时外层套受限 profile：`allow default` 打底（保证 Go / Node 运行库、动态链接器、证书读取不被误伤），再 deny 宿主数据目录（数据库 / 配置 / 其它插件目录）与**整个用户家目录**（`~/Library`、`~/Documents`、`~/Downloads`、`~/Desktop`、`~/Pictures` 等全部内容读写），最后 re-allow 插件自身目录；同时 `(deny network-outbound (remote ip "localhost:*"))` 封回环出站，但**普通插件精确放行宿主自身 HTTP API 的回环端口**（由 `KRSS_PLUGIN_API` 推导，仅 1–65535 数字端口，用于插件回调宿主 `/data`、`/net`，token 限制只能访问自己）；`(deny network-inbound)` 封 TCP 入站（只对插件自身 `plugin.sock` 一条 Unix socket 放行入站/出站）、`(deny process-fork)` 封子进程派生。公网直连保留：官方 bark 推送、B 站/知乎扫码登录直接用 `net/http`，不走宿主 `/net`；非回环私网地址的出站无法用 seatbelt 按网段过滤，是已承认的残留（见 §4）。路径经 `EvalSymlinks` 解析真实路径（`/tmp`→`/private/tmp`，否则 deny 不命中）；对数据目录与家目录放行 `file-read-metadata`（stat / 遍历），仅拒绝内容读写，避免 `getcwd` 解析父链 EPERM 导致脚本起不来。**远程访问插件例外**：声明 `remote.access` 且已授权的隧道插件，在文件隔离与 `(deny process-fork)` 全部保留的前提下，额外放行回环出站（连 `KRSS_PLUGIN_API` 与本地 metrics 监听）、回环网络入站与本地地址绑定（`network-inbound` / `network-bind`，`localhost:*`）；公网出站仍走 `allow default`，不额外放开。**本机服务插件例外**：声明 `local.network` 且已授权的外部插件仅额外放行回环出站（`(allow network-outbound (remote ip "localhost:*"))`），用于访问本机回环服务（如 Nowledge Mem、本地模型）；回环入站 / 绑定与 `(deny process-fork)` 仍按普通插件拒绝。未授权 / 未启用的 `remote.access`、`local.network` 插件仍按普通插件严格 profile 启动 | **已启用（best-effort）**：`sandbox-exec` 不存在 / profile 生成失败时退回 §2.3 环境隔离 + 无 OS 文件沙箱直启，记 warn，不阻断启动 |
 | Windows Job Object | `CreateJobObject` + `SetInformationJobObject`（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` \| `JOB_OBJECT_LIMIT_PROCESS_MEMORY`，单进程内存上限 2 GiB）+ `OpenProcess` 后 `AssignProcessToJobObject`；句柄存在 `externalPluginProcess.jobHandle`，`cleanupPluginProc` 关闭句柄触发残留进程回收 | **已落地**（仅 `GOOS=windows` 交叉编译验证；本机无法跑 Windows 测试，见 §5） |
 | Linux Landlock / namespaces / bwrap | 需要内核 5.13+ 与 syscall / 挂载命名空间接线；隔离文件系统需部署模型配合 | **未做**；Linux 目前仅有 §2.3 环境变量隔离 + rlimit（`RLIMIT_AS` / `NPROC=4096` 粗上限） |
 | Linux cgroup v2 | `SysProcAttr.CgroupFD` 可把进程放进 cgroup 做内存 / CPU 强限；需宿主创建 cgroup 并传 fd | 本轮不做；是 Linux 侧资源强限的后续方向 |
@@ -199,7 +245,8 @@
    只留自身 `plugin.sock` 与宿主自身 HTTP API 的精确回环端口（普通插件：由 `KRSS_PLUGIN_API` 推导，
    用于插件回调宿主 `/data`、`/net`，token 限制只能访问自己），其它回环端口仍拒绝。
    唯一例外是声明 `remote.access` 且已授权的隧道插件（见 §3 表格）：回环出站 / 入站 / 本地绑定按 `localhost:*` 放行，
-   但 fork 拒绝与文件隔离不变。公网直连保留（官方插件直接用 net/http）；**非回环私网地址的出站 seatbelt 无法按网段过滤**   （只支持 `*` 或 `localhost`），需要走 `/net` 的插件不能用沙箱强行封网，此残留见 §4 第 5 条。
+   但 fork 拒绝与文件隔离不变；声明 `local.network` 且已授权的插件只放行回环出站（入站 / 绑定仍拒绝）。
+   公网直连保留（官方插件直接用 net/http）；**非回环私网地址的出站 seatbelt 无法按网段过滤**   （只支持 `*` 或 `localhost`），需要走 `/net` 的插件不能用沙箱强行封网，此残留见 §4 第 5 条。
    非 macOS 平台没有对应 OS 级网络 / 进程限制（见本节第 1 条）。
 4. **Windows 测试覆盖**：Job Object 代码仅经 `GOOS=windows GOARCH=amd64 go build` / vet 编译验证，
    本机无法运行 Windows 单测；未做进程树回收 / 内存上限的实机行为断言。

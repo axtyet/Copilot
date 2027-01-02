@@ -537,10 +537,12 @@ nonisolated struct VideoDetailCommentsRenderChangeSignature: Equatable {
     var inputDisable: Bool { snapshot.inputDisable }
     var inputDisableText: String? { snapshot.inputDisableText }
     func commentsLoadTaskID(autoLoads: Bool) -> String {
-        [
-            detail?.aid.map(String.init) ?? "aid-", detail?.bvid ?? "", detail?.cid.map(String.init) ?? "cid-",
-            detail?.pgcEpisodeID.map { "ep\($0)" } ?? "ep-", String(autoLoads),
-        ].joined(separator: "|")
+        let aidPart: String = detail?.aid.map { String($0) } ?? "aid-"
+        let bvidPart: String = detail?.bvid ?? ""
+        let cidPart: String = detail?.cid.map { String($0) } ?? "cid-"
+        let episodePart: String = detail?.pgcEpisodeID.map { "ep\($0)" } ?? "ep-"
+        let autoLoadsPart: String = String(autoLoads)
+        return [aidPart, bvidPart, cidPart, episodePart, autoLoadsPart].joined(separator: "|")
     }
     func updateSnapshot(_ transform: (inout VideoDetailCommentsRenderSnapshot) -> Void) {
         var next = deferredSnapshot.pendingOrNil ?? snapshot
@@ -1210,6 +1212,19 @@ extension VideoDetailViewModel {
             commentState = .loaded
         }
     }
+    private func commentSubmissionReferer(for target: VideoDetailCommentTarget) -> String {
+        if let episodeID = detail.pgcEpisodeID, episodeID > 0 {
+            return "https://www.bilibili.com/bangumi/play/ep\(episodeID)"
+        }
+        if target.type == 33 {
+            return "https://www.bilibili.com/bangumi/play/ep\(target.oid)"
+        }
+        let bvid = detail.bvid.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !bvid.isEmpty {
+            return "https://www.bilibili.com/video/\(bvid)/"
+        }
+        return "https://www.bilibili.com/video/av\(target.oid)/"
+    }
     func submitCommentDraft(
         target composerTarget: DynamicCommentComposerTarget, message: String, pictures: [DynamicCommentImage]?,
         metadata: RichCommentSubmissionMetadata = .empty
@@ -1219,7 +1234,7 @@ extension VideoDetailViewModel {
             oid: target.oid, type: target.type, message: message, root: composerTarget.rootID,
             parent: composerTarget.parentID, pictures: composerTarget.rootID == nil ? pictures : nil,
             atNameToMid: metadata.atNameToMid.isEmpty ? nil : metadata.atNameToMid,
-            syncToDynamic: metadata.syncToDynamic)
+            syncToDynamic: metadata.syncToDynamic, referer: commentSubmissionReferer(for: target))
         if let inserted {
             insertSubmittedComment(inserted, target: composerTarget)
             transientFeedbackToast = VideoDetailTransientToast(message: "评论已发送")

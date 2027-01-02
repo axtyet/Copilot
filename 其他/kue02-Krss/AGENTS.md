@@ -28,6 +28,7 @@
 发版规则（总规则见 `docs/dev/发版规则.md`，Krss 本体细则见 `docs/dev/发版.md`）：版本号严格 Semantic Versioning 2.0.0（只 `MAJOR.MINOR.PATCH` 三段，禁四段），只改 `frontend/package.json` 与 `backend/internal/config/config.go` 两处；发布说明照 Keep a Changelog 1.1.0（`CHANGELOG.md` 为准，`docs/releases/v<版本>.md` 复制其版本节），**只写更新了什么，不出现批次号/内部编号**。顺序：功能先提交 → bump 版本 + 发布说明 → `git tag v<版本>` → 推 `main` 与 tag。
 Docker 镜像同流程：tag 一推 `release.yml` 同时构建推 `ghcr.io/kue02/krss`（amd64+arm64）；发完必须核对 `:<版本>` 与 `:latest` 同 digest、且与上一版不同，不许只看 CI 绿就报「发版完成」。
 SDK 与插件规则同样见 `docs/dev/发版规则.md`：SDK 在最新已发布 `sdk/v*` tag 上递增（不跟 Krss 应用版本）；官方插件按单插件独立发版，版本 `0.0.1 → 0.0.2 → … → 0.0.9` 依次进位，tag 形如 `<plugin-id>/v<版本>`；三条版本线禁止串号。
+发版/改插件前自动检查（`krss-plugins/scripts/check-compat.py`，CI 与插件发布工作流必跑）：不得全仓抬高旧插件的 `sdkVersion` / `minHostVersion`；已发布版本声明不可变，要改必须递增插件版本；宿主 `SDKMinCompatibleVersion` 必须保持 0.1.3（与已发布插件历史最低 SDK 一致，测试 `TestSDKMinCompatibleVersionBaseline` 卡住）；`publish` 插件必须有 README / 当前版本 CHANGELOG 节 / icon。`--fix` 可自动恢复误改声明。Krss 开发版版本线固定以 `1.` 开头，`docker-build.yml` 会拦截 0.x 等异常计算。
 
 ## 三、代码与提交
 

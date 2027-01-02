@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ENTRY_TOOLBAR_ITEM_IDS,
   defaultEntryToolbar,
   groupEntryToolbar,
   moveEntryToolbarItem,
@@ -47,8 +48,34 @@ describe("normalizeEntryToolbar", () => {
 
   it("缺失项补回、脏值回落 toolbar", () => {
     const out = normalizeEntryToolbar([{ id: "star", placement: "bogus" }]);
-    expect(out).toHaveLength(11);
+    expect(out).toHaveLength(12);
     expect(out[0]).toEqual({ id: "star", placement: "toolbar" });
+  });
+
+  it("老配置缺 similar：按默认顺序插到 quality 与 translate 之间，不落到末尾", () => {
+    const legacy = ENTRY_TOOLBAR_ITEM_IDS.filter((id) => id !== "similar").map((id) => ({
+      id,
+      placement: "toolbar" as const,
+    }));
+    const out = normalizeEntryToolbar(legacy);
+    expect(out.map((item) => item.id)).toEqual([...ENTRY_TOOLBAR_ITEM_IDS]);
+    expect(out.findIndex((item) => item.id === "similar")).toBe(
+      out.findIndex((item) => item.id === "quality") + 1,
+    );
+  });
+
+  it("用户自定义顺序：缺失项跟随最近前序已知项，不破坏用户排序", () => {
+    const out = normalizeEntryToolbar([
+      { id: "translate", placement: "toolbar" },
+      { id: "star", placement: "toolbar" },
+      { id: "quality", placement: "toolbar" },
+    ]);
+    const ids = out.map((item) => item.id);
+    expect(ids).toHaveLength(ENTRY_TOOLBAR_ITEM_IDS.length);
+    // 用户已有三项的相对顺序不变；similar 作为 quality 的默认后继紧跟其后。
+    expect(ids.indexOf("translate")).toBeLessThan(ids.indexOf("star"));
+    expect(ids.indexOf("star")).toBeLessThan(ids.indexOf("quality"));
+    expect(ids.indexOf("similar")).toBe(ids.indexOf("quality") + 1);
   });
 });
 
@@ -60,6 +87,7 @@ describe("groupEntryToolbar / moveEntryToolbarItem", () => {
       "read",
       "summary",
       "quality",
+      "similar",
       "translate",
       "originalsite",
       "readable",
@@ -93,7 +121,7 @@ describe("groupEntryToolbar / moveEntryToolbarItem", () => {
       "speak",
       "appearance",
     ]);
-    expect(next).toHaveLength(11);
-    expect(new Set(next.map((item) => item.id)).size).toBe(11);
+    expect(next).toHaveLength(12);
+    expect(new Set(next.map((item) => item.id)).size).toBe(12);
   });
 });

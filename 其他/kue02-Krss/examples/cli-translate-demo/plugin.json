@@ -1,0 +1,18 @@
+{
+  "id": "cli-translate-demo",
+  "name": "CLI 翻译示例（cli-json）",
+  "version": "0.1.0",
+  "transport": "cli-json",
+  "permissions": ["translate.text"],
+  "cli": {
+    "contract": "translate",
+    "command": "./translate.sh",
+    "timeoutMs": 5000,
+    "maxOutputBytes": 262144,
+    "provider": {
+      "id": "demo",
+      "label": "本地 CLI 示例翻译"
+    },
+    "args": ["--target", "{{targetLang}}", "--texts", "{{texts}}"]
+  }
+}

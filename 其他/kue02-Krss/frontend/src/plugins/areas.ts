@@ -152,6 +152,41 @@ export interface RowStateSpec {
   keyProp: string;
 }
 
+/** 筛选控件形态白名单（与 SDK `filterTypes` 同源）。 */
+export const QUERY_FILTER_TYPES = ["select", "radio"] as const;
+/** 排序方向白名单（与 SDK `sortDirections` 同源）。 */
+export const SORT_DIRECTIONS = ["asc", "desc"] as const;
+
+/** 筛选候选值（area.go 的 `FilterOption`）。 */
+export interface FilterOptionSpec {
+  value: string;
+  label?: PluginText;
+}
+
+/** 声明式筛选字段（area.go 的 `QueryFilter`）。 */
+export interface QueryFilterSpec {
+  key: string;
+  label?: PluginText;
+  type?: "select" | "radio";
+  options?: FilterOptionSpec[];
+  default?: string;
+  help?: PluginText;
+}
+
+/** 声明式排序选项（area.go 的 `SortOption`）。 */
+export interface SortOptionSpec {
+  key: string;
+  label?: PluginText;
+  direction?: "asc" | "desc";
+  default?: boolean;
+}
+
+/** 行点击查看详情的动作声明（area.go 的 `QueryDetail`）。 */
+export interface QueryDetailSpec {
+  action: string;
+  label?: PluginText;
+}
+
 /** 异步数据源（area.go 的 `DataSource`）。 */
 export interface DataSource {
   action: string;
@@ -161,8 +196,16 @@ export interface DataSource {
   /** >0：输入即查（防抖）；0 / 缺省：回车或点搜索按钮才查。 */
   debounceMs?: number;
   placeholder?: PluginText;
+  /** 声明式筛选字段；当前选中值随动作参数 `filters` 带回。 */
+  filters?: QueryFilterSpec[];
+  /** 声明式排序选项；当前选中项随动作参数 `sort` 带回。 */
+  sortOptions?: SortOptionSpec[];
+  /** 每页条数（0 / 缺省 = 插件自己定页大小）。 */
+  pageSize?: number;
   item: ItemSpec;
   actions?: RowAction[];
+  /** 行点击查看详情的动作（可选）；不点行不触发，避免列表 N+1。 */
+  detail?: QueryDetailSpec;
   states?: DataStates;
   /** 显式搜索按钮（缺省 = K0 的输入框 + 小按钮）。 */
   search?: DataSourceSearch;
@@ -212,6 +255,10 @@ export interface DataItem {
 export interface DataPayload {
   items: DataItem[];
   total: number;
+  /** 下一页游标；空 = 没有下一页（宿主原样回传给动作）。 */
+  nextCursor?: string;
+  /** 是否还有下一页。 */
+  hasMore?: boolean;
 }
 
 /** `GET /api/plugins/areas` 的 `i18n`：pluginId → lang → key → 文案。 */
@@ -427,7 +474,7 @@ export function parsePageModalSpec(raw: unknown): PageModalSpec | null {
   return spec;
 }
 
-/** 读一个 `DataPayload`：`{items:[{key, props}], total}`；形状不对回 null（渲染侧走错误态）。 */
+/** 读一个 `DataPayload`：`{items:[{key, props}], total, nextCursor?, hasMore?}`；形状不对回 null（渲染侧走错误态）。 */
 export function parseDataPayload(raw: unknown): DataPayload | null {
   const record = asRecord(raw);
   if (!record || !Array.isArray(record.items)) return null;
@@ -441,7 +488,94 @@ export function parseDataPayload(raw: unknown): DataPayload | null {
     items.push(props ? { key, props } : { key });
   }
   const total = asFiniteNumber(record.total);
-  return { items, total: total ?? items.length };
+  const payload: DataPayload = { items, total: total ?? items.length };
+  const nextCursor = asString(record.nextCursor);
+  if (nextCursor) payload.nextCursor = nextCursor;
+  if (record.hasMore === true) payload.hasMore = true;
+  return payload;
+}
+
+function parseFilterOption(raw: unknown): FilterOptionSpec | null {
+  const record = asRecord(raw);
+  if (!record) return null;
+  const value = asString(record.value);
+  if (!value) return null;
+  const option: FilterOptionSpec = { value };
+  const label = asText(record.label);
+  if (label) option.label = label;
+  return option;
+}
+
+function parseQueryFilters(raw: unknown): QueryFilterSpec[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: QueryFilterSpec[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const record = asRecord(item);
+    if (!record) continue;
+    const key = asString(record.key);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const filter: QueryFilterSpec = { key };
+    const label = asText(record.label);
+    if (label) filter.label = label;
+    const type = asString(record.type);
+    if ((QUERY_FILTER_TYPES as readonly string[]).includes(type ?? "")) {
+      filter.type = type as QueryFilterSpec["type"];
+    }
+    const options = Array.isArray(record.options)
+      ? record.options.map(parseFilterOption).filter((option): option is FilterOptionSpec => option !== null)
+      : [];
+    if (options.length > 0) filter.options = options;
+    const fallback = options[0]?.value;
+    const def = asString(record.default);
+    if (def) filter.default = def;
+    else if (fallback) filter.default = fallback;
+    const help = asText(record.help);
+    if (help) filter.help = help;
+    out.push(filter);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function parseSortOptions(raw: unknown): SortOptionSpec[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: SortOptionSpec[] = [];
+  const seen = new Set<string>();
+  let seenDefault = false;
+  for (const item of raw) {
+    const record = asRecord(item);
+    if (!record) continue;
+    const key = asString(record.key);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const option: SortOptionSpec = { key };
+    const label = asText(record.label);
+    if (label) option.label = label;
+    const direction = asString(record.direction);
+    if ((SORT_DIRECTIONS as readonly string[]).includes(direction ?? "")) {
+      option.direction = direction as SortOptionSpec["direction"];
+    }
+    if (record.default === true) {
+      if (!seenDefault) {
+        option.default = true;
+        seenDefault = true;
+      }
+    }
+    out.push(option);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function parseQueryDetail(raw: unknown): QueryDetailSpec | null {
+  const record = asRecord(raw);
+  if (!record) return null;
+  const action = asString(record.action);
+  if (!action) return null;
+  const detail: QueryDetailSpec = { action };
+  const label = asText(record.label);
+  if (label) detail.label = label;
+  return detail;
 }
 
 function parseStateSpec(raw: unknown): StateSpec | undefined {
@@ -525,6 +659,16 @@ function parseDataSource(raw: unknown): DataSource | null {
   }
   const placeholder = asText(record.placeholder);
   if (placeholder) source.placeholder = placeholder;
+  const filters = parseQueryFilters(record.filters);
+  if (filters) source.filters = filters;
+  const sortOptions = parseSortOptions(record.sortOptions);
+  if (sortOptions) source.sortOptions = sortOptions;
+  const pageSize = asFiniteNumber(record.pageSize);
+  if (pageSize !== undefined && pageSize > 0) {
+    source.pageSize = Math.min(100, Math.trunc(pageSize));
+  }
+  const detail = parseQueryDetail(record.detail);
+  if (detail) source.detail = detail;
   const search = asRecord(record.search);
   if (search) {
     const spec: DataSourceSearch = {};

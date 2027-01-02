@@ -823,6 +823,8 @@
 "reason.backup.encrypted.hint" = "请输入加密时使用的口令。";
 "reason.backup.no_passphrase" = "还没有保存备份口令";
 "reason.backup.no_passphrase.hint" = "请输入一个口令，或在 WebDAV 中保存口令。";
+"reason.backup.not_applied" = "备份没有恢复：{detail}";
+"reason.backup.not_applied.hint" = "当前配置没有改动，并已先保存了一份副本。";
 "reason.backup.passphrase" = "口令不正确";
 "reason.backup.passphrase.hint" = "请使用制作这份备份时设置的口令。";
 "reason.backup.passphrase_short" = "口令至少需要 {min} 个字符";

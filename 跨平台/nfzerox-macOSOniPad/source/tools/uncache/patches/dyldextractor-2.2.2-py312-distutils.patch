@@ -1,0 +1,4 @@
+--- a/DyldExtractor/__init__.py
++++ b/DyldExtractor/__init__.py
+@@ -0,0 +1 @@
++import setuptools  # ensure distutils shim for capstone on Python 3.12

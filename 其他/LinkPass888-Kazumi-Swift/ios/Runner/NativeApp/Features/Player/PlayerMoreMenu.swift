@@ -7,7 +7,6 @@ struct PlayerMoreMenu: View {
     var showsDanmakuSettings: Bool
     var toolbarHitSize: CGFloat
     var l2SymbolSize: CGFloat
-    var colorScheme: ColorScheme
     var onPinControlsWhileMenuOpen: () -> Void
     var onCloseMenu: () -> Void
     var onOpenSheet: (PlayerSheet) -> Void
@@ -39,8 +38,8 @@ struct PlayerMoreMenu: View {
             items.append(
                 SystemMenuButton.Item(
                     title: String(localized: "弹幕设置"),
-                    symbol: "captions.bubble",
-                    symbolImage: PlayerDanmakuSettingsIcon.image(colorScheme: colorScheme)
+                    symbol: "",
+                    symbolImage: DanmakuGlyph.image(.settings, size: DanmakuGlyph.Size.menu)
                 ) {
                     onCloseMenu()
                     onOpenSheet(.danmakuSettings)
@@ -49,7 +48,11 @@ struct PlayerMoreMenu: View {
         }
 
         items.append(
-            SystemMenuButton.Item(title: String(localized: "弹幕检索"), symbol: "bubble.left.and.bubble.right") {
+            SystemMenuButton.Item(
+                title: String(localized: "弹幕检索"),
+                symbol: "",
+                symbolImage: DanmakuGlyph.image(.search, size: DanmakuGlyph.Size.menu)
+            ) {
                 onCloseMenu()
                 onOpenSheet(.danmakuSource)
             }

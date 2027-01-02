@@ -10,6 +10,7 @@ import {
   MoreHorizontal,
   RefreshCw,
   Baseline,
+  Radar,
   Sparkles,
   Star,
   Share2,
@@ -86,6 +87,10 @@ interface EntryContentHeaderProps {
   onRescoreQuality?: () => void;
   /** 是否正在重新打分（按钮转圈）。 */
   isRescoringQuality?: boolean;
+  /** issue #23：找相似（语义索引可用时才传；未传则工具栏不出现该项）。 */
+  onFindSimilar?: () => void;
+  /** 是否正在请求相似结果（按钮转圈，防重入）。 */
+  isFindingSimilar?: boolean;
   /** REQ3：AI 摘要失败时的错误（有值则摘要按钮转红并显示原因）。 */
   summaryError?: string | null;
   isTranslating?: boolean;
@@ -191,6 +196,8 @@ export function EntryContentHeader({
   onRegenerateSummary,
   onRescoreQuality,
   isRescoringQuality,
+  onFindSimilar,
+  isFindingSimilar = false,
   summaryError,
   isTranslating,
   hasTranslation,
@@ -397,6 +404,21 @@ export function EntryContentHeader({
               onClick={() => {
                 setMoreOpen(false);
                 onToggleSummary();
+              }}
+            />
+          ) : null}
+          {onFindSimilar ? (
+            <MobileActionSheetItem
+              icon={<Radar className="size-5" />}
+              label={t("entry.find_similar")}
+              description={
+                isFindingSimilar ? t("entry.find_similar_loading") : undefined
+              }
+              disabled={isFindingSimilar}
+              onClick={() => {
+                if (isFindingSimilar) return;
+                setMoreOpen(false);
+                onFindSimilar();
               }}
             />
           ) : null}
@@ -653,6 +675,18 @@ export function EntryContentHeader({
           </DropdownMenuItem>
         );
 
+      case "similar":
+        if (!onFindSimilar) return null;
+        return (
+          <DropdownMenuItem
+            className={itemClass}
+            disabled={isFindingSimilar}
+            onSelect={() => onFindSimilar()}
+          >
+            <Radar className="size-4 shrink-0" aria-hidden="true" />
+            <span>{t("entry.find_similar")}</span>
+          </DropdownMenuItem>
+        );
       case "translate":
         if (!onToggleTranslation) return null;
         return (
@@ -877,6 +911,34 @@ export function EntryContentHeader({
             </TooltipTrigger>
             <TooltipContent>{t("entry.rescore_quality")}</TooltipContent>
           </Tooltip>
+        );
+
+      case "similar":
+        if (!onFindSimilar) return null;
+        return (
+          <button
+            type="button"
+            onClick={onFindSimilar}
+            disabled={isFindingSimilar}
+            title={
+              isFindingSimilar
+                ? t("entry.find_similar_loading")
+                : t("entry.find_similar")
+            }
+            aria-label={t("entry.find_similar")}
+            className={cn(
+              "no-drag-region flex size-9 items-center justify-center rounded-full transition-colors duration-200 active:scale-95 disabled:cursor-wait",
+              isFindingSimilar
+                ? "bg-item-active text-foreground"
+                : "text-muted-foreground hover:bg-item-hover hover:text-foreground",
+            )}
+          >
+            {isFindingSimilar ? (
+              <span className="size-[18px] animate-spin rounded-full border-2 border-current border-t-transparent" />
+            ) : (
+              <Radar className="size-[18px]" />
+            )}
+          </button>
         );
 
       case "translate":

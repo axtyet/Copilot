@@ -34,18 +34,10 @@ struct DownloadScreen: View {
             }
         }
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle("下载管理")
-        .navigationBarTitleDisplayMode(.inline)
+        .settingsDetailNavigationTitle("下载管理", .inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button(isSelecting ? "完成" : "编辑") {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        isSelecting.toggle()
-                        selection.removeAll()
-                    }
-                }
-                .tint(.primary)
-                .disabled(downloads.records.isEmpty)
+                editButton
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -67,6 +59,17 @@ struct DownloadScreen: View {
         } message: {
             Text("这一部已经下好的文件会一起删掉。")
         }
+    }
+
+    private var editButton: some View {
+        Button(isSelecting ? "完成" : "编辑") {
+            withAnimation(.easeOut(duration: 0.15)) {
+                isSelecting.toggle()
+                selection.removeAll()
+            }
+        }
+        .tint(.primary)
+        .disabled(downloads.records.isEmpty)
     }
 
     private var list: some View {

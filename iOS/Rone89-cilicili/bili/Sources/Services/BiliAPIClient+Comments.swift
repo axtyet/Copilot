@@ -924,6 +924,8 @@ nonisolated enum BiliReplyTranslateCodec {
     }
 }
 
+private nonisolated let riskControlCommentLogger = Logger(subsystem: "cc.bili", category: "RiskControl")
+
 // MARK: - BiliAPIClient Comments, Danmaku & Interactions
 
 extension BiliAPIClient {
@@ -1044,41 +1046,141 @@ extension BiliAPIClient {
         }
         return try await Self.decodeCommentsGrpcResponse(data, priority: .userInitiated, decode: decode)
     }
+    nonisolated static func defaultCommentReferer(oid: String, type: Int) -> String {
+        switch type {
+        case 1: return "https://www.bilibili.com/video/av\(oid)/"
+        case 33: return "https://www.bilibili.com/bangumi/play/ep\(oid)"
+        default: return "https://t.bilibili.com/"
+        }
+    }
+    private nonisolated static func resolvedCommentReferer(_ referer: String?, fallback: String) -> String {
+        guard let trimmed = referer?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty,
+            let components = URLComponents(string: trimmed),
+            let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+            let host = components.host, !host.isEmpty
+        else { return fallback }
+        return trimmed
+    }
     @discardableResult func addDynamicComment(oid: String, type: Int, message: String, root: Int? = nil,
         parent: Int? = nil, pictures: [DynamicCommentImage]? = nil, atNameToMid: [String: Int]? = nil,
-        syncToDynamic: Bool = false) async throws -> Comment? {
+        syncToDynamic: Bool = false, referer: String? = nil) async throws -> Comment? {
         let normalizedOID = oid.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedOID.isEmpty, type > 0, !normalizedMessage.isEmpty, root.map({ $0 > 0 }) ?? true,
             parent.map({ $0 > 0 }) ?? true, (root == nil) == (parent == nil)
         else { throw BiliAPIError.missingPayload }
+        let atNameToMidJSON: String?
+        if let validEntries = atNameToMid?.filter({ !$0.key.isEmpty && $0.value > 0 }), !validEntries.isEmpty {
+            atNameToMidJSON = String(decoding: try JSONEncoder.bili.encode(validEntries), as: UTF8.self)
+        } else {
+            atNameToMidJSON = nil
+        }
+        let picturesJSON: String?
+        if let pictures, !pictures.isEmpty {
+            picturesJSON = String(decoding: try JSONEncoder.bili.encode(pictures), as: UTF8.self)
+        } else {
+            picturesJSON = nil
+        }
+        let initialContext = await interactionRequestContext()
+        if let rawAccessKey = initialContext.appAccessKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawAccessKey.isEmpty
+        {
+            let profile = BiliAppSigner.Profile.androidHD
+            let buvid = Self.appLoginBuvid()
+            let mid = initialContext.currentUserMID.flatMap { $0 > 0 ? String($0) : nil }
+                ?? Self.cookieValue(named: "DedeUserID", in: initialContext.cookieHeader)
+            var fields = [
+                "access_key": rawAccessKey,
+                "oid": normalizedOID,
+                "type": String(type),
+                "message": normalizedMessage,
+                "plat": "2",
+                "build": profile.build,
+                "mobi_app": profile.mobiApp,
+                "platform": profile.platform,
+                "channel": profile.channel,
+                "c_locale": "zh_CN",
+                "s_locale": "zh_CN",
+                "statistics": profile.statistics,
+            ]
+            if let root, let parent {
+                fields["root"] = String(root)
+                fields["parent"] = String(parent)
+            }
+            if let atNameToMidJSON { fields["at_name_to_mid"] = atNameToMidJSON }
+            if let picturesJSON { fields["pictures"] = picturesJSON }
+            if syncToDynamic { fields["sync_to_dynamic"] = "1" }
+            let signedFields = BiliAppSigner.sign(fields, profile: profile)
+            let url = baseURL.appendingPathComponent("/x/v2/reply/add")
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.httpMethod = "POST"
+            request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+            request.setValue(BiliURLSessionFactory.responseCompressionHeader, forHTTPHeaderField: "Accept-Encoding")
+            request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            request.setValue("no-cache", forHTTPHeaderField: "Pragma")
+            for (key, value) in Self.appSignedHeaders(buvid: buvid, profile: profile, mid: mid) {
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+            request.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+            request.httpBody = Self.formBody(from: signedFields)
+            let (data, _) = try await data(for: request, priority: URLSessionTask.highPriority, retryPolicy: .api)
+            guard !data.isEmpty else { throw BiliAPIError.emptyData }
+            let response: BiliResponse<CommentSubmissionPayload> = try await Self.decode(
+                data, priority: URLSessionTask.highPriority)
+            riskControlCommentLogger.info(
+                "commentSubmit channel=app code=\(response.code, privacy: .public) hasReply=\((response.payload?.reply != nil), privacy: .public)"
+            )
+            try response.checkCode()
+            BiliCommentFirstPageCache.shared.invalidate(oid: normalizedOID, type: type)
+            return response.payload?.reply
+        }
         let (csrf, interactionContext) = try await requireInteractionCSRF()
+        await ensureRiskControlSessionReadyIfNeededForWrite()
+        let refreshedCookieHeader = await interactionRequestContext().cookieHeader
+        let resolvedCookieHeader = refreshedCookieHeader.isEmpty ? interactionContext.cookieHeader : refreshedCookieHeader
         var body = ["oid": normalizedOID, "type": String(type), "message": normalizedMessage, "plat": "1",
             "csrf": csrf]
         if let root, let parent {
             body["root"] = String(root)
             body["parent"] = String(parent)
         }
-        if let validEntries = atNameToMid?.filter({ !$0.key.isEmpty && $0.value > 0 }), !validEntries.isEmpty {
-            body["at_name_to_mid"] = String(decoding: try JSONEncoder.bili.encode(validEntries), as: UTF8.self)
-        }
-        if let pictures, !pictures.isEmpty {
-            body["pictures"] = String(decoding: try JSONEncoder.bili.encode(pictures), as: UTF8.self)
-        }
+        if let atNameToMidJSON { body["at_name_to_mid"] = atNameToMidJSON }
+        if let picturesJSON { body["pictures"] = picturesJSON }
         if syncToDynamic { body["sync_to_dynamic"] = "1" }
+        let resolvedReferer = Self.resolvedCommentReferer(
+            referer, fallback: Self.defaultCommentReferer(oid: normalizedOID, type: type))
         let response: BiliResponse<CommentSubmissionPayload> = try await postForm(
-            base: baseURL, path: "/x/v2/reply/add", body: body, referer: "https://t.bilibili.com/",
-            cookieHeader: interactionContext.cookieHeader, retryPolicy: .api)
+            base: baseURL, path: "/x/v2/reply/add", body: body, referer: resolvedReferer,
+            userAgent: Self.webUserAgent, cookieHeader: resolvedCookieHeader, retryPolicy: .api)
+        riskControlCommentLogger.info(
+            "commentSubmit channel=web code=\(response.code, privacy: .public) hasReply=\((response.payload?.reply != nil), privacy: .public)"
+        )
         try response.checkCode()
         BiliCommentFirstPageCache.shared.invalidate(oid: normalizedOID, type: type)
         return response.payload?.reply
     }
-    func uploadDynamicCommentImage(_ imageData: Data) async throws -> DynamicCommentImage {
+    func uploadDynamicCommentImage(_ imageData: Data, referer: String? = nil) async throws -> DynamicCommentImage {
         let csrf = try await requireCSRF()
-        let response: BiliResponse<DynamicCommentImageUploadPayload> = try await postMultipart(
-            base: baseURL, path: "/x/dynamic/feed/draw/upload_bfs",
-            fields: ["biz": "new_dyn", "category": "daily", "csrf": csrf], fileField: "file_up",
-            fileName: "comment.jpg", mimeType: "image/jpeg", fileData: imageData, referer: "https://t.bilibili.com/")
+        await ensureRiskControlSessionReadyIfNeededForWrite()
+        let resolvedReferer = Self.resolvedCommentReferer(referer, fallback: "https://t.bilibili.com/")
+        let boundary = "CiliCiliBoundary\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        let body = Self.buildMultipartBody(
+            boundary: boundary, fields: ["biz": "new_dyn", "category": "daily", "csrf": csrf],
+            fileField: "file_up", fileName: "comment.jpg", mimeType: "image/jpeg", fileData: imageData)
+        var request = try await makeRequest(
+            base: baseURL, path: "/x/dynamic/feed/draw/upload_bfs", query: [:], referer: resolvedReferer,
+            userAgent: Self.webUserAgent, cookieHeader: await interactionRequestContext().cookieHeader)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 45
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue(String(body.count), forHTTPHeaderField: "Content-Length")
+        request.httpBody = body
+        let (data, _) = try await data(for: request, priority: URLSessionTask.highPriority, retryPolicy: .api)
+        guard !data.isEmpty else { throw BiliAPIError.emptyData }
+        let response: BiliResponse<DynamicCommentImageUploadPayload> = try await Self.decode(
+            data, priority: URLSessionTask.highPriority)
         guard response.code == 0, let payload = response.payload, let imageURL = payload.imageURL?.trimmedNil,
             let width = payload.width, let height = payload.height
         else { throw BiliAPIError.api(code: response.code, message: response.displayMessage) }

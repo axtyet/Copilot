@@ -39,6 +39,7 @@ struct PluginEditorView: View {
 
     @Environment(PluginsController.self) private var plugins
     @Environment(AppRouter.self) private var router
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
@@ -91,46 +92,13 @@ struct PluginEditorView: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle(original.name.isEmpty ? "新建规则" : original.name)
-        .navigationBarTitleDisplayMode(.inline)
+        .settingsDetailNavigationTitle(
+            original.name.isEmpty ? LocalizedStringKey("新建规则") : LocalizedStringKey(original.name),
+            .inline
+        )
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button {
-                        Task { await save() }
-                    } label: {
-                        Label("保存", systemImage: "square.and.arrow.down")
-                    }
-                    .disabled(isSaving)
-                    Button {
-                        if let plugin = try? draft.build(apiLevel: KazumiAppInfo.ruleAPILevel), !plugin.name.isEmpty {
-                            UIPasteboard.general.string = PluginImportExport.ruleLink(for: plugin)
-                            testResult = "已复制 kazumi:// 链接"
-                        } else {
-                            errorMessage = String(localized: "请先完善规则名称与必填字段")
-                        }
-                    } label: {
-                        Label("复制分享链接", systemImage: "link")
-                    }
-                    .disabled(original.name.isEmpty)
-                    if !original.name.isEmpty {
-                        Divider()
-                        Button {
-                            Task { await saveAndTest() }
-                        } label: {
-                            Label("保存并测试规则", systemImage: "testtube.2")
-                        }
-                        .disabled(isSaving)
-                    }
-                } label: {
-                    if isSaving {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "ellipsis.circle")
-                            .foregroundStyle(Color.primary)
-                    }
-                }
-                .tint(.primary)
+                actionsMenu
             }
         }
         .alert("无法保存", isPresented: Binding(
@@ -145,6 +113,47 @@ struct PluginEditorView: View {
             draft = PluginDraft(plugin: original)
         }
     }
+
+    /// 保存、复制分享链接与保存并测试的菜单（导航栏右上角）。
+    private var actionsMenu: some View {
+        Menu {
+            Button {
+                Task { await save() }
+            } label: {
+                Label("保存", systemImage: "square.and.arrow.down")
+            }
+            .disabled(isSaving)
+            Button {
+                if let plugin = try? draft.build(apiLevel: KazumiAppInfo.ruleAPILevel), !plugin.name.isEmpty {
+                    UIPasteboard.general.string = PluginImportExport.ruleLink(for: plugin)
+                    testResult = "已复制 kazumi:// 链接"
+                } else {
+                    errorMessage = String(localized: "请先完善规则名称与必填字段")
+                }
+            } label: {
+                Label("复制分享链接", systemImage: "link")
+            }
+            .disabled(original.name.isEmpty)
+            if !original.name.isEmpty {
+                Divider()
+                Button {
+                    Task { await saveAndTest() }
+                } label: {
+                    Label("保存并测试规则", systemImage: "testtube.2")
+                }
+                .disabled(isSaving)
+            }
+        } label: {
+            if isSaving {
+                ProgressView()
+            } else {
+                Image(systemName: "ellipsis.circle")
+                    .foregroundStyle(Color.primary)
+            }
+        }
+        .tint(.primary)
+    }
+
     // MARK: - 基本信息
 
     @ViewBuilder
@@ -312,7 +321,11 @@ struct PluginEditorView: View {
             isSaving = true
             defer { isSaving = false }
             try await plugins.updatePlugin(plugin)
-            dismiss()
+            if let settingsDetailPush {
+                settingsDetailPush.pop()
+            } else {
+                dismiss()
+            }
         } catch {
             errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
@@ -330,7 +343,11 @@ struct PluginEditorView: View {
             isSaving = true
             defer { isSaving = false }
             try await plugins.updatePlugin(plugin)
-            router.push(.pluginTest(ruleID: plugin.name))
+            if let settingsDetailPush {
+                settingsDetailPush.push(.pluginTest(ruleID: plugin.name))
+            } else {
+                router.push(.pluginTest(ruleID: plugin.name))
+            }
         } catch {
             errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }

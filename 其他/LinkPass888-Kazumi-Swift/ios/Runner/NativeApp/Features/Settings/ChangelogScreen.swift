@@ -37,8 +37,7 @@ struct ChangelogScreen: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle("更新日志")
-        .navigationBarTitleDisplayMode(.inline)
+        .settingsDetailNavigationTitle("更新日志", .inline)
         .task {
             guard case .loading = state else { return }
             await load()

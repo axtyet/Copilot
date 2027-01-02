@@ -28,9 +28,12 @@ const (
 	// SurfaceEntryDetailFooter 条目详情页底部的「富面板」挂点（视频评论区从这挂）。
 	// 与其它「按钮/菜单项」挂点不同：这里的贡献带 Page，渲染成沙箱 iframe 面板，不带 Action。
 	SurfaceEntryDetailFooter Surface = "entry.detail.footer"
-	// SurfaceFeedEdit 订阅编辑弹窗（三期）内的「富面板」挂点：贡献带 Page，渲染成沙箱
-	// iframe 面板；不带 Action。该挂点只接受带 Page 的贡献，非 Page 项由宿主丢弃并留 warn。
+	// SurfaceFeedEdit 订阅编辑弹窗（三期）内的「来自插件」挂点：贡献可带 Page（沙箱 iframe
+	// 富面板）或 Panel（宿主声明式面板，推荐）；不带 Page/Panel 的普通动作项由宿主丢弃并留 warn。
 	SurfaceFeedEdit Surface = "feed.edit"
+	// SurfaceFolderEdit 文件夹编辑弹窗内的「来自插件」挂点：只接受 Panel 声明式面板贡献
+	// （宿主原生渲染，与订阅编辑弹窗同口径），不带 Page 富页面。
+	SurfaceFolderEdit Surface = "folder.edit"
 	// SurfaceAddFeedSource 添加订阅源页面的插件来源入口：动作类贡献渲染为按钮（点调插件动作，
 	// 可按既有结果链返回声明式 Modal / 页面模态）；带 Page 的贡献渲染成沙箱面板。
 	SurfaceAddFeedSource Surface = "add-feed.source"
@@ -56,6 +59,7 @@ var Surfaces = []Surface{
 	SurfaceViewToolbar,
 	SurfaceEntryDetailFooter,
 	SurfaceFeedEdit,
+	SurfaceFolderEdit,
 	SurfaceAddFeedSource,
 	SurfaceReaderSidebar,
 	SurfaceEntryDetailSidebar,
@@ -131,9 +135,9 @@ type Contribution struct {
 	// Height 沙箱富页面（settings.section page）的建议高度（px；0 = 宿主默认 420）。
 	// 只对带 Page 的富面板生效，宿主会收敛到安全区间。
 	Height int `json:"height,omitempty"`
-	// Panel 设置卡片里的宿主渲染声明式面板（settings.section 专用）：该贡献不带 Page，
-	// 宿主在插件授权区下方调用 Action，按返回的 ResultKindPanel（PanelSpec）用原生组件渲染并负责刷新。
-	// 与 Page 互斥；不需要 ui:custom 权限。
+	// Panel 宿主渲染声明式面板：该贡献不带 Page，宿主在挂点里调用 Action，按返回的
+	// ResultKindPanel（PanelSpec）用原生组件渲染并负责刷新。支持 settings.section（设置卡片内嵌）、
+	// feed.edit / folder.edit（订阅/文件夹编辑弹窗的「来自插件」内嵌）。与 Page 互斥；不需要 ui:custom 权限。
 	Panel bool `json:"panel,omitempty"`
 	// Permissions 由宿主在聚合时注入该插件声明的 Meta.Permissions（与 View.Permissions 同口径），
 	// 前端据此建沙箱 bridge（缺了 network / data 之类会 permission denied）。
@@ -241,6 +245,53 @@ type FeedStat struct {
 	Starred int `json:"starred"`
 }
 
+// NavigateTarget 声明式动作回执里请求宿主跳转的目标（与沙箱 bridge `plugin:navigate`
+// 同一套形状与语义）。只允许三类：切插件自己的视图 / 打开条目 / 打开宿主设置弹窗的插件标签页；
+// 插件不能揣任意 URL 进宿主路由，其余键宿主一律丢弃。
+//
+// 三类目标由宿主按既有优先级分流（前端共享 navigate 工厂）；`Settings` 为 true 时打开
+// 设置弹窗插件标签页。空目标（三个都没给）视同没带导航。
+type NavigateTarget struct {
+	// ViewID 插件自己注册的视图 id（宿主补 owner 前缀；不是本插件声明的视图会被丢弃）。
+	ViewID string `json:"viewId,omitempty"`
+	// EntryID 要打开的条目 id（字符串形态，与 bridge navigate 一致）。
+	EntryID string `json:"entryId,omitempty"`
+	// Settings 为 true 时打开宿主设置弹窗的插件标签页。
+	Settings bool `json:"settings,omitempty"`
+}
+
+// Navigate 字段长度上限（字节）：视图 id / 条目 id 只是定位键，超长截断后仍按未知目标处理。
+const navigateTargetMaxLen = 200
+
+// truncateRunes 按字节上限安全截断：逐码点累加，下一个码点会超上限就停下，
+// 绝不从中间切开一个多字节 UTF-8 字符（不会留下非法 UTF-8 尾字节）。
+func truncateRunes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	var b []byte
+	for _, r := range s {
+		rb := string(r)
+		if len(b)+len(rb) > maxBytes {
+			break
+		}
+		b = append(b, rb...)
+	}
+	return string(b)
+}
+
+// NormalizeNavigateTarget 清洗导航目标：去空白、截长、丢弃空目标；三类都空 ⇒ nil。
+// 未知字段本就不进结构体；`settings` 非 true 忽略。视图归属（是不是本插件声明的视图）
+// 由宿主 service 再校一遍，这里只做形状与长度边界。
+func NormalizeNavigateTarget(t NavigateTarget) *NavigateTarget {
+	viewID := truncateRunes(strings.TrimSpace(t.ViewID), navigateTargetMaxLen)
+	entryID := truncateRunes(strings.TrimSpace(t.EntryID), navigateTargetMaxLen)
+	if viewID == "" && entryID == "" && !t.Settings {
+		return nil
+	}
+	return &NavigateTarget{ViewID: viewID, EntryID: entryID, Settings: t.Settings}
+}
+
 // InvokeResult 界面直调的结果。Message/Level 给提示条，Refresh 让前端失效哪几块缓存，
 // Files 是「插件产出了一个文件」（导出场景；56-30 的 Obsidian 导出是第一个用户）。
 type InvokeResult struct {
@@ -252,6 +303,42 @@ type InvokeResult struct {
 	Level   string          `json:"level,omitempty"`
 	Refresh []string        `json:"refresh,omitempty"`
 	Files   []ExportFile    `json:"files,omitempty"`
+	// ErrorCode 结构化错误码（Sip 风格，旧插件可留空保持原行为）：前端据此挑选恢复引导
+	// （去设置 / 去授权 / 稍后重试）；未知 code 被忽略，仍按 Message 展示。
+	ErrorCode string `json:"errorCode,omitempty"`
+	// Navigate 可选的宿主跳转目标：声明式动作无需沙箱 iframe，凭回执请求宿主跳转；
+	// 形状校验在宿主 service，执行在前端共享 navigate 工厂。旧插件不带此字段（零回归）。
+	Navigate *NavigateTarget `json:"navigate,omitempty"`
+}
+
+// 动作结果的结构化错误码取值（ErrorCodes 名单；宿主前端按 code 挑选恢复引导文案）。
+const (
+	// ErrorCodeNotConfigured 插件缺少必要配置（如服务器地址 / Token）→ 引导去插件设置。
+	ErrorCodeNotConfigured = "not_configured"
+	// ErrorCodeAuthExpired 登录态 / 授权已过期 → 引导重新授权 / 登录。
+	ErrorCodeAuthExpired = "auth_expired"
+	// ErrorCodeRateLimited 触发上游限流 → 提示稍后重试。
+	ErrorCodeRateLimited = "rate_limited"
+	// ErrorCodeUpstreamError 上游服务错误 / 网络异常 → 提示可重试。
+	ErrorCodeUpstreamError = "upstream_error"
+)
+
+// ErrorCodes 全部已知的动作结果错误码（排序）。
+var ErrorCodes = []string{
+	ErrorCodeAuthExpired,
+	ErrorCodeNotConfigured,
+	ErrorCodeRateLimited,
+	ErrorCodeUpstreamError,
+}
+
+// ValidErrorCode 判断 code 是不是已知的错误码（空串不算错误码）。
+func ValidErrorCode(code string) bool {
+	for _, item := range ErrorCodes {
+		if item == code {
+			return true
+		}
+	}
+	return false
 }
 
 // 结果渲染方式。8 个是既有的，data / modal 是 K0 · F1 新增。

@@ -85,7 +85,7 @@ enum BookTasteProfileBuilder {
         var candidateByAuthor: [String: SearchBookItem] = [:]
         for item in candidates {
             candidateByTitle[normalizeTitle(item.bookName)] = item
-            if let author = item.author, !author.isEmpty {
+            if let author = item.author, RecommendationKeywordPlanner.isMeaningfulAuthor(author) {
                 candidateByAuthor[author.lowercased()] = item
             }
         }
@@ -95,7 +95,11 @@ enum BookTasteProfileBuilder {
         profile.updatedAt = now
 
         var channelWeights: [String: Double] = [:]
+        var standardGenreWeights: [String: Double] = [:]
         var subtagWeights: [String: Double] = [:]
+        var orientationWeights: [String: Double] = [:]
+        var genreRepresentativeTitles: [String: String] = [:]
+        var authorRepresentativeTitles: [String: String] = [:]
         let ranked = books.values.sorted { $0.weight > $1.weight }
         for entry in ranked {
             guard entry.weight > 0.01 else { continue }
@@ -108,14 +112,24 @@ enum BookTasteProfileBuilder {
                 taxonomy = ContentTaxonomy.classify(category: localCategory)
             } else {
                 var matched = candidateByTitle[normalizeTitle(entry.title)]
-                if matched == nil, !entry.author.isEmpty {
+                if matched == nil, RecommendationKeywordPlanner.isMeaningfulAuthor(entry.author) {
                     matched = candidateByAuthor[entry.author.lowercased()]
                 }
                 taxonomy = ContentTaxonomy.classify(category: matched?.category, description: matched?.desc, sourceType: matched?.sourceType)
             }
+            for stdMatch in taxonomy.genres {
+                let key = stdMatch.genre.rawValue
+                standardGenreWeights[key, default: 0] += entry.weight * stdMatch.confidence
+                if stdMatch.confidence >= 0.5, genreRepresentativeTitles[key] == nil {
+                    genreRepresentativeTitles[key] = entry.title
+                }
+            }
             matches = ContentTaxonomy.legacyGenres(from: taxonomy)
             for match in matches {
                 profile.genreWeights[match.name, default: 0] += entry.weight * match.confidence
+                if match.confidence >= 0.5, genreRepresentativeTitles[match.name] == nil {
+                    genreRepresentativeTitles[match.name] = entry.title
+                }
             }
             for (channel, confidence) in taxonomy.channels {
                 channelWeights[channel.rawValue, default: 0] += entry.weight * confidence
@@ -123,8 +137,14 @@ enum BookTasteProfileBuilder {
             for tag in taxonomy.subtags {
                 subtagWeights[tag, default: 0] += entry.weight * 0.7
             }
-            if !entry.author.isEmpty {
+            for orientation in taxonomy.orientations {
+                orientationWeights[orientation.rawValue, default: 0] += entry.weight
+            }
+            if RecommendationKeywordPlanner.isMeaningfulAuthor(entry.author) {
                 profile.authorWeights[entry.author, default: 0] += entry.weight * 0.8
+                if authorRepresentativeTitles[entry.author] == nil {
+                    authorRepresentativeTitles[entry.author] = entry.title
+                }
             }
             for media in entry.mediaTypes {
                 let factor = Self.mediaFactor(media)
@@ -134,13 +154,28 @@ enum BookTasteProfileBuilder {
 
         // 收敛到 Top N，避免画像无限膨胀。
         profile.genreWeights = Dictionary(uniqueKeysWithValues: profile.genreWeights.sorted { $0.value > $1.value }.prefix(8).map { ($0.key, $0.value) })
+        if !standardGenreWeights.isEmpty {
+            profile.standardGenreWeights = Dictionary(uniqueKeysWithValues: standardGenreWeights.sorted { $0.value > $1.value }.prefix(12).map { ($0.key, $0.value) })
+        }
         if !channelWeights.isEmpty {
             profile.channelWeights = Dictionary(uniqueKeysWithValues: channelWeights.sorted { $0.value > $1.value }.prefix(6).map { ($0.key, $0.value) })
         }
         if !subtagWeights.isEmpty {
             profile.subtagWeights = Dictionary(uniqueKeysWithValues: subtagWeights.sorted { $0.value > $1.value }.prefix(16).map { ($0.key, $0.value) })
         }
+        if !orientationWeights.isEmpty {
+            profile.orientationWeights = Dictionary(uniqueKeysWithValues: orientationWeights.sorted { $0.value > $1.value }.prefix(4).map { ($0.key, $0.value) })
+        }
         profile.authorWeights = Dictionary(uniqueKeysWithValues: profile.authorWeights.sorted { $0.value > $1.value }.prefix(12).map { ($0.key, $0.value) })
+        let keptGenreKeys = Set(profile.genreWeights.keys).union(profile.standardGenreWeights?.keys ?? [:].keys)
+        let keptGenreReps = genreRepresentativeTitles.filter { keptGenreKeys.contains($0.key) }
+        if !keptGenreReps.isEmpty {
+            profile.genreRepresentativeTitles = keptGenreReps
+        }
+        let keptAuthorReps = authorRepresentativeTitles.filter { profile.authorWeights[$0.key] != nil }
+        if !keptAuthorReps.isEmpty {
+            profile.authorRepresentativeTitles = keptAuthorReps
+        }
         profile.mediaWeights = Dictionary(uniqueKeysWithValues: profile.mediaWeights.sorted { $0.value > $1.value }.prefix(5).map { ($0.key, $0.value) })
         profile.representativeTitles = Array(ranked.prefix(6).map(\.title))
         profile.recentBookTitles = Array(ranked.prefix(40).map { normalizeTitle($0.title) })

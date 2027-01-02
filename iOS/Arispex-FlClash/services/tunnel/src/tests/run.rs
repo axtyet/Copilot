@@ -696,7 +696,7 @@ async fn a_port_that_moved_is_set_again_in_the_system() {
             .borrow_mut()
             .insert("events.watch", watched);
         let running = rig.up().await;
-        until(|| rig.core.params("config.general").len() == 2).await;
+        until(|| rig.core.params("config.general").len() == 3).await;
         assert_eq!(rig.did("reproxy"), 0);
 
         let moved = |port: u32| {

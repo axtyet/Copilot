@@ -51,6 +51,9 @@ import UIKit
                 await self?.api.resetHomeRecommendState()
                 self?.homeRecommendDiagnosticsStore.reset()
                 HomeRecommendFeedbackCenter.shared.reset()
+                if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+                    await self?.api.ensureRiskControlSessionReady(force: false)
+                }
             }
         }.store(in: &sessionCancellables)
         Publishers.CombineLatest(sessionStore.$playbackAccountCredentialVersion, libraryStore.$multiAccountEnabled)
@@ -158,7 +161,7 @@ import UIKit
         startupMaintenanceTask?.cancel()
     }
     nonisolated static func needsImmediateWBIWarmup(for feedSource: HomeRecommendFeedSourcePreference) -> Bool {
-        feedSource == .web
+        feedSource.usesWebWBIRecommendEndpoint
     }
     nonisolated static func shouldRunEarlyHomeRecommendPrefetch(
         feedSource: HomeRecommendFeedSourcePreference, guestModeEnabled: Bool,
@@ -178,7 +181,7 @@ import UIKit
                 .lowercased()
             if !value.isEmpty && value != "home" { return false }
         }
-        return !(feedSource == .web && guestModeEnabled)
+        return !(feedSource.usesWebWBIRecommendEndpoint && guestModeEnabled)
     }
     func refreshPlaybackCDNProbeOnAppActivationIfNeeded() {
         PlaybackCDNProbeCoordinator.shared.refreshOnAppActivationIfNeeded(libraryStore: libraryStore)

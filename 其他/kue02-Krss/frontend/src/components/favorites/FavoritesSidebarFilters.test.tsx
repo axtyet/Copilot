@@ -16,6 +16,7 @@ beforeEach(() => {
     scopes: [],
     kind: null,
     accountsBySource: {},
+    sourceNames: {},
     counts: { bilibili: 6, zhihu: 8, x: 5 },
     kindCounts: {
       video: 7,
@@ -36,6 +37,20 @@ afterEach(() => {
 });
 
 describe("FavoritesSidebarFilters 第一栏筛选", () => {
+  it("插件来源显示状态接口下发的来源名而不是原始 source 键", () => {
+    useFavoriteFilterStore.setState({
+      counts: { "githubstars.stars": 100 },
+      sourceNames: { "githubstars.stars": "GitHub 星标" },
+      total: 100,
+    });
+    render(<FavoritesSidebarFilters />);
+    const row = screen
+      .getAllByTestId("favorites-sidebar-source")
+      .find((el) => el.getAttribute("data-source") === "githubstars.stars")!;
+    expect(row.textContent).toContain("GitHub 星标");
+    expect(row.textContent).not.toContain("githubstars.stars");
+  });
+
   it("展示来源与内容形态两组筛选及全局计数", () => {
     render(<FavoritesSidebarFilters />);
     const sources = screen.getAllByTestId("favorites-sidebar-source");

@@ -17,12 +17,13 @@ import (
 
 // K0 · F3：能力注册表 + 声明不等于授权。
 //
-// manifest 里的 permissions / network.hosts 只是**申请**；能不能用看 plugin_grants 表（迁移 51）：
+// manifest 里的 permissions / network.hosts / replaces 只是**申请**；能不能用看 plugin_grants 表（迁移 51）：
 //   - 能力词（kind=capability）：按宿主设施命名（entries:read / network / theme.write …），逐个授权；
-//   - 域名（kind=host）：逐域名授权（含 manifest 自己声明的 "*" 通配主机）。
+//   - 域名（kind=host）：逐域名授权（含 manifest 自己声明的 "*" 通配主机）；
+//   - 替换设施（kind=replace）：逐设施授权（接管宿主内置链路）。
 //
 // 启用门禁（迁移 52）：非内置插件首次启用 / 市场更新新增声明权限时，必须先在权限确认弹窗里
-// 明确同意，把 manifest 声明的全部能力词与域名一次性授权；同意快照记在 plugin_grant_state.consent。
+// 明确同意，把 manifest 声明的全部能力词、域名与替换设施一次性授权；同意快照记在 plugin_grant_state.consent。
 
 // pluginConsentSnapshot 已确认声明快照的持久化形状（规范化 JSON）。
 type pluginConsentSnapshot struct {
@@ -79,6 +80,9 @@ type PluginGrantsService interface {
 	PluginGrants(ctx context.Context, pluginID string) (PluginGrants, error)
 	SetPluginGrants(ctx context.Context, pluginID string, capabilities, hosts, replaces []string, grantedBy string) (PluginGrants, error)
 	InvokeCapability(ctx context.Context, pluginID, key string, payload json.RawMessage) (plugin.CapabilityResult, error)
+	// InvokePluginCapabilityFrom 跨插件调用：caller 调用 target 对外派发的能力。
+	// 调用方权限、目标启用 / 声明 / 授权、命名空间门禁 + 链路深度 / 成环守卫 + 超时都在这条轨上。
+	InvokePluginCapabilityFrom(ctx context.Context, callerID, targetID, key string, payload json.RawMessage) (plugin.CapabilityResult, error)
 	AreaContributions(ctx context.Context) PluginAreasResult
 	// LoginActions 全部已启用、且动作所需能力已授权插件提供的扫码登录动作（收藏页来源登录入口发现用）。
 	LoginActions(ctx context.Context) []LoginAction
@@ -163,12 +167,32 @@ func (s *pluginService) declaredPluginGrants(ctx context.Context, pluginID strin
 		sort.Strings(unknown)
 		return valid, unknown
 	}
+	readProvides := func(owner string, provides []string) []string {
+		var out []string
+		seen := map[string]bool{}
+		for _, raw := range provides {
+			key := strings.TrimSpace(raw)
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			switch {
+			case plugin.IsBuiltinCapabilityKey(key):
+				// 内置词已在 Permissions 轨里列出，不重复进授权项。
+			case plugin.IsCustomCapabilityKey(key) && plugin.CustomCapabilityOwnedBy(owner, key):
+				out = append(out, key)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
 	if s.host != nil {
 		for _, manifest := range s.host.DeclaredManifests() {
 			if manifest.ID != pluginID {
 				continue
 			}
 			known, unknown := read(manifest.Permissions)
+			known = append(known, readProvides(manifest.ID, manifest.Provides)...)
 			hosts = []string(nil)
 			if manifest.Network != nil {
 				hosts = plugin.NormalizeHosts(manifest.Network.Hosts)
@@ -182,6 +206,7 @@ func (s *pluginService) declaredPluginGrants(ctx context.Context, pluginID strin
 		return nil, nil, nil, nil, nil, false, false
 	}
 	known, unknown := read(meta.Permissions)
+	known = append(known, readProvides(meta.ID, meta.Provides)...)
 	hosts = []string(nil)
 	if meta.Network != nil {
 		hosts = plugin.NormalizeHosts(meta.Network.Hosts)
@@ -324,7 +349,7 @@ func grantedPermissionWords(effective map[string]bool, permissions []string) []s
 }
 
 // findAreaContribution 统一形状的区域贡献里有没有声明这个动作（K0 · F1）。
-// surface = area；命中顺序：入口动作 → 数据源查询动作 → 行内动作。
+// surface = area；命中顺序：入口动作 → 数据源查询动作 → 数据源详情动作 → 行内动作。
 // 返回该贡献与「这次调用所需的能力词」（入口/查询 = 贡献级；行内 = 贡献级 ∪ 行内动作级）。
 // 能力词按声明顺序去重：贡献级与行内动作级常声明同一个词，不去重的话未授权报错里
 // 会把它列两遍（门禁语义不变 —— 重复项本来就逐条校验，去重后仍是逐条校验）。
@@ -340,6 +365,9 @@ func findAreaContribution(items []plugin.AreaContribution, surface plugin.Surfac
 			continue
 		}
 		if item.Query.Action != "" && item.Query.Action == actionID {
+			return item, dedupePermissions(item.RequirePermissions), true
+		}
+		if item.Query.Detail != nil && item.Query.Detail.Action != "" && item.Query.Detail.Action == actionID {
 			return item, dedupePermissions(item.RequirePermissions), true
 		}
 		for _, row := range item.Query.Actions {
@@ -723,22 +751,90 @@ func (s *pluginService) SetPluginGrants(ctx context.Context, pluginID string, ca
 			Source: repository.PluginGrantSourceUser, GrantedAt: now, GrantedBy: by,
 		})
 	}
-	if err := s.grants.Sync(ctx, pluginID, rows); err != nil {
+	// 只有把当前声明的全部能力词、域名与替换设施都授予了（点「允许」/ 逐项全开），才记为「已确认」。
+	// 部分 / 空保存不写同意快照：首次安装时这样保存仍过不了启用门禁（确认后必须全开）；
+	// 已确认过的插件之后在面板关掉单项，旧快照仍覆盖当前声明，停用再启用不重复弹。
+	var consentSnapshot *string
+	if allDeclaredGranted(declared, grantedValues(rows, repository.PluginGrantKindCapability),
+		declaredHosts, grantedValues(rows, repository.PluginGrantKindHost),
+		declaredReplaces, grantedValues(rows, repository.PluginGrantKindReplace)) {
+		snap := consentSnapshotJSON(declared, declaredHosts, declaredReplaces)
+		consentSnapshot = &snap
+	}
+	// 授权行与同意态在同一事务里落库：要么一起生效，要么一起回滚，不会出现授权已写、同意态没写。
+	if err := s.grants.SyncWithConsent(ctx, pluginID, rows, consentSnapshot); err != nil {
 		return PluginGrants{}, err
 	}
 	// 记录用户手工撤销的声明项：旧内置插件迁移重试时不得把它们重新授予。
 	s.recordGrantRevocations(ctx, pluginID, declared, declaredHosts, declaredReplaces, rows)
-	// 只有把当前声明的全部能力词、域名与替换设施都授予了（点「允许」/ 逐项全开），才记为「已确认声明」。
-	// 部分 / 空保存不写同意快照：首次安装时这样保存仍过不了启用门禁（确认后必须全开）；
-	// 已确认过的插件之后在面板关掉单项，旧快照仍覆盖当前声明，停用再启用不重复弹。
-	if allDeclaredGranted(declared, grantedValues(rows, repository.PluginGrantKindCapability),
-		declaredHosts, grantedValues(rows, repository.PluginGrantKindHost),
-		declaredReplaces, grantedValues(rows, repository.PluginGrantKindReplace)) {
-		if err := s.grants.SetConsent(ctx, pluginID, consentSnapshotJSON(declared, declaredHosts, declaredReplaces)); err != nil {
-			return PluginGrants{}, err
+	return s.PluginGrants(ctx, pluginID)
+}
+
+// ReconcileDeclaredGrants 新 manifest 落位后对账：裁剪掉新版已删除声明项对应的残留授权行，
+// 同意快照同步裁掉已不存在的项；仍在声明内的授权行原样保留，不补授新声明项（市场更新不自动放权）。
+// 只影响本插件，读不到声明 / 内置插件不动。
+func (s *pluginService) ReconcileDeclaredGrants(ctx context.Context, pluginID string) error {
+	if s.grants == nil {
+		return nil
+	}
+	declared, _, declaredHosts, declaredReplaces, _, builtin, ok := s.declaredPluginGrants(ctx, pluginID)
+	if !ok || builtin {
+		return nil
+	}
+	existing, err := s.grants.List(ctx, pluginID)
+	if err != nil {
+		return err
+	}
+	keep := make(map[string]bool, len(declared)+len(declaredHosts)+len(declaredReplaces))
+	for _, perm := range declared {
+		keep[grantKey(repository.PluginGrantKindCapability, perm)] = true
+	}
+	for _, host := range declaredHosts {
+		keep[grantKey(repository.PluginGrantKindHost, host)] = true
+	}
+	for _, repl := range declaredReplaces {
+		keep[grantKey(repository.PluginGrantKindReplace, repl)] = true
+	}
+	trimmed := make([]repository.PluginGrant, 0, len(existing))
+	for _, row := range existing {
+		if keep[grantKey(row.Kind, row.Value)] {
+			trimmed = append(trimmed, row)
 		}
 	}
-	return s.PluginGrants(ctx, pluginID)
+	snap := trimmedConsentSnapshot(s.grants, ctx, pluginID, declared, declaredHosts, declaredReplaces)
+	return s.grants.SyncWithConsent(ctx, pluginID, trimmed, snap)
+}
+
+// trimmedConsentSnapshot 把既有同意快照与新声明取交集：已从 manifest 删掉的项从快照里裁掉；
+// 快照缺失 / 解析失败 / 无既有快照时返回 nil（保留原快照不动）。
+func trimmedConsentSnapshot(repo repository.PluginGrantRepository, ctx context.Context, pluginID string, declaredCaps, declaredHosts, declaredReplaces []string) *string {
+	if repo == nil {
+		return nil
+	}
+	saved, err := repo.GetConsent(ctx, pluginID)
+	if err != nil || strings.TrimSpace(saved) == "" {
+		return nil
+	}
+	var snap pluginConsentSnapshot
+	if json.Unmarshal([]byte(saved), &snap) != nil {
+		return nil
+	}
+	intersect := func(old, declared []string) []string {
+		keep := make(map[string]bool, len(declared))
+		for _, d := range declared {
+			keep[d] = true
+		}
+		out := make([]string, 0, len(old))
+		for _, v := range old {
+			if keep[strings.TrimSpace(v)] {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	out := consentSnapshotJSON(intersect(snap.Capabilities, declaredCaps),
+		intersect(snap.Hosts, declaredHosts), intersect(snap.Replaces, declaredReplaces))
+	return &out
 }
 
 // allDeclaredGranted 这次保存是否覆盖了当前声明的全部可授予能力词、域名与替换设施。
@@ -786,6 +882,11 @@ func grantedValues(rows []repository.PluginGrant, kind string) []string {
 
 // InvokeCapability 宿主按 key 派发一个插件主动注册的能力（K0 · F3）。
 // 跨进程走 RPC 方法白名单（sdk/plugin/remote.go 的 capability 通道），对象不直传：载荷是 JSON。
+//
+// 两条轨，门禁互不影响：
+//   - 内置词（含 entry.process / render.decorate 内部时机 key）：按既有权限词门禁，行为不变；
+//   - 自定义命名空间 key（`<pluginId>.<name>`）：必须归属本插件命名空间、写进 manifest.provides 声明，
+//     再与内置词同口径过声明 ∩ 授权门禁。
 func (s *pluginService) InvokeCapability(ctx context.Context, pluginID, key string, payload json.RawMessage) (plugin.CapabilityResult, error) {
 	meta, ok := s.registry.Meta(pluginID)
 	if !ok {
@@ -797,15 +898,34 @@ func (s *pluginService) InvokeCapability(ctx context.Context, pluginID, key stri
 	if !s.registry.HasCapability(pluginID, key) {
 		return plugin.CapabilityResult{}, ErrPluginCapabilityUnknown
 	}
-	required, known := capabilityPermission(key)
-	if !known {
+
+	trimmed := strings.TrimSpace(key)
+	switch {
+	case plugin.IsBuiltinCapabilityKey(trimmed):
+		required, known := capabilityPermission(trimmed)
+		if !known {
+			return plugin.CapabilityResult{}, ErrPluginCapabilityUnknown
+		}
+		if !meta.Builtin && s.grants != nil {
+			if !permissionAllowed(s.effectivePermissions(ctx, meta), required) {
+				return plugin.CapabilityResult{}, fmt.Errorf("%w: %s（需要 %s）", ErrPluginCapabilityNotGranted, key, required)
+			}
+		}
+	case plugin.IsCustomCapabilityKey(trimmed):
+		if !plugin.CustomCapabilityOwnedBy(meta.ID, trimmed) {
+			// 挂在别人命名空间下的 key，本插件不认（跨命名空间拒绝）。
+			return plugin.CapabilityResult{}, ErrPluginCapabilityUnknown
+		}
+		if !declaredInList(meta.Provides, trimmed) {
+			return plugin.CapabilityResult{}, ErrPluginCapabilityUndeclared
+		}
+		if !meta.Builtin && s.grants != nil && !s.customCapabilityGranted(ctx, meta, trimmed) {
+			return plugin.CapabilityResult{}, fmt.Errorf("%w: %s（需要自定义能力授权）", ErrPluginCapabilityNotGranted, key)
+		}
+	default:
 		return plugin.CapabilityResult{}, ErrPluginCapabilityUnknown
 	}
-	if !meta.Builtin && s.grants != nil {
-		if !permissionAllowed(s.effectivePermissions(ctx, meta), required) {
-			return plugin.CapabilityResult{}, fmt.Errorf("%w: %s（需要 %s）", ErrPluginCapabilityNotGranted, key, required)
-		}
-	}
+
 	result, err := s.registry.DispatchCapability(ctx, pluginID, key, payload)
 	if err != nil {
 		if errors.Is(err, plugin.ErrCapabilityUnknown) {
@@ -817,6 +937,25 @@ func (s *pluginService) InvokeCapability(ctx context.Context, pluginID, key stri
 		return plugin.CapabilityResult{}, err
 	}
 	return result, nil
+}
+
+// customCapabilityGranted 自定义能力 key 是否已授权（读取授权仓储；调用方已保证非内置、仓储已接）。
+func (s *pluginService) customCapabilityGranted(ctx context.Context, meta plugin.Meta, key string) bool {
+	granted, _, _, _, err := s.grantRows(ctx, meta.ID)
+	if err != nil {
+		return false
+	}
+	return containsString(granted, key)
+}
+
+// declaredInList 列表里是否有裁空白后相等的项。
+func declaredInList(list []string, want string) bool {
+	for _, item := range list {
+		if strings.TrimSpace(item) == want {
+			return true
+		}
+	}
+	return false
 }
 
 // AreaContributions 宿主渲染用的统一形状贡献（K0 · F1）+ 插件自带字典。

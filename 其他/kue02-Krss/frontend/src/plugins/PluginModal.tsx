@@ -37,6 +37,8 @@ export interface PluginModalProps {
   onClose: () => void;
   title: string;
   icon?: string;
+  /** 所属插件 id；包内资产图标必需，缺省读上下文 */
+  pluginId?: string;
   size?: ModalSize;
   children: ReactNode;
   footer?: ReactNode;
@@ -49,6 +51,7 @@ export function PluginModal({
   onClose,
   title,
   icon,
+  pluginId,
   size = "md",
   children,
   footer,
@@ -129,7 +132,7 @@ export function PluginModal({
             <Modal.Header>
               {icon && (
                 <Modal.Icon>
-                  <PluginIcon name={icon} className="size-5" />
+                  <PluginIcon name={icon} pluginId={pluginId} className="size-5" />
                 </Modal.Icon>
               )}
               <Modal.Heading>{title}</Modal.Heading>

@@ -24,7 +24,6 @@ constexpr UINT WM_GENIE_PICTURE = WM_APP + 0x5E;
 constexpr UINT WM_GENIE_RESTORE = WM_APP + 0x5F;
 constexpr UINT_PTR kWatchTimer = 0x4751, kIdleTimer = 0x4752, kFreshTimer = 0x4753, kStateTimer = 0x4754, kHwIdleTimer = 0x4755;
 constexpr UINT kWatchMs = 300, kStateMs = 16, kFreshMs = 180, kIdleMs = 4000;
-constexpr ULONGLONG kDrawnMs = 350, kNearMs = 1000, kFarMs = 8000;
 constexpr double kHoldMs = 90;
 constexpr int kRows = 64, kBoundsPadPx = 8;
 constexpr size_t kPictureBudget = 128ULL * 1024 * 1024; // pictures of windows not in front stay, for their caption-button minimize
@@ -236,6 +235,8 @@ GenieMinimize::GenieMinimize(HINSTANCE instance, std::function<std::optional<REC
             RunRestores();
         } else if (m == WM_GENIE_PICTURE) {
             for (WindowSnapshots::Result& r : snapshots_.Take()) {
+                if (auto it = pictureMeta_.find(r.window); it != pictureMeta_.end() && SnapshotMatchesLiveIdentity(r.key, it->second.key))
+                    it->second.retry.Record(r.large.ok);
                 const bool cached = CachePicture(r);
                 if ((cached && r.window == pending_) || ShouldRunPendingOnSnapshotFailure(r.window, pending_, r.requestId, pendingRequestId_, cached))
                     RunPending();
@@ -576,7 +577,10 @@ void GenieMinimize::Watch()
             Release(root);
         return;
     }
-    meta.frame = Frame(root);
+    const RECT frame = Frame(root);
+    if (changed || !SameSize(meta.frame, frame))
+        meta.retry = {};
+    meta.frame = frame;
     meta.poured = false;
     // Held (Windows' own animation off) only with a picture of the window as it is now: a stale one of
     // another size would pour the wrong shape, so Windows animates that one while a new picture is taken.
@@ -597,11 +601,11 @@ void GenieMinimize::Watch()
     }
     // Give a newly activated window one turn to draw. Waiting for two more timer
     // ticks here misses the first caption click even when the app is already ready.
-    if ((changed && !atButtons) || now - meta.taken < (fits ? (atButtons ? kNearMs : kFarMs) : kDrawnMs))
+    if ((changed && !atButtons) || now - meta.taken < meta.retry.IntervalMs(fits, atButtons))
         return;
-    // PrintWindow can force an application repaint. Reuse the existing picture
-    // while the desktop is idle, but still refresh after a focus or size change.
-    if (fits && !atButtons && meta.taken >= frontSince_) {
+    // A window that rejects PrintWindow and WGC would otherwise retry indefinitely
+    // on an idle desktop. Allow one quick retry for windows still drawing.
+    if (meta.retry.SkipWhileIdle(fits, atButtons) && meta.taken >= frontSince_) {
         LASTINPUTINFO input{sizeof(input)};
         if (GetLastInputInfo(&input) && GetTickCount() - input.dwTime >= now - meta.taken)
             return;

@@ -452,6 +452,7 @@ public sealed partial class MainWindow : Window, IDisposable
         RiseNearSwitch.IsOn = CurrentSettings.RiseNear;
         MagnifyNearSwitch.IsOn = CurrentSettings.MagnifyNear;
         UpdateRiseNearDependent();
+        TaskViewSwitch.IsOn = CurrentSettings.ShowTaskView;
         RunningSwitch.IsOn = CurrentSettings.ShowRunning;
         CombineSwitch.IsOn = CurrentSettings.BarCombine;
         ClickWindowPickerSwitch.IsOn = CurrentSettings.ClickWindowPicker;
@@ -576,8 +577,9 @@ public sealed partial class MainWindow : Window, IDisposable
     // Seconds only matter while the clock itself is shown.
     private void UpdateClockOptions()
     {
-        ClockSecondsSwitch.IsEnabled = CurrentSettings.ShowClock;
-        ClockSecondsSwitch.Opacity = CurrentSettings.ShowClock ? 1 : Design.ControlDisabledContent;
+        bool enabled = CurrentSettings.CanShowClockSeconds;
+        ClockSecondsSwitch.IsEnabled = enabled;
+        ClockSecondsSwitch.Opacity = enabled ? 1 : Design.ControlDisabledContent;
     }
 
     private void OnBarContentToggled(object sender, RoutedEventArgs e) => Set(s =>
@@ -680,6 +682,7 @@ public sealed partial class MainWindow : Window, IDisposable
     private void OnAutoWidthToggled(object s, RoutedEventArgs e) => Set(x => x.AutoWidth = AutoWidthSwitch.IsOn);
     private void OnRiseNearToggled(object s, RoutedEventArgs e) => Set(x => x.RiseNear = RiseNearSwitch.IsOn);
     private void OnMagnifyNearToggled(object s, RoutedEventArgs e) => Set(x => x.MagnifyNear = MagnifyNearSwitch.IsOn);
+    private void OnTaskViewToggled(object s, RoutedEventArgs e) => Set(x => x.ShowTaskView = TaskViewSwitch.IsOn);
     private void OnRunningToggled(object s, RoutedEventArgs e) => Set(x => x.ShowRunning = RunningSwitch.IsOn);
     private void OnCombineToggled(object s, RoutedEventArgs e) => Set(x => x.BarCombine = CombineSwitch.IsOn);
     private void OnTaskbarAppVolumeToggled(object s, RoutedEventArgs e) => Set(x =>

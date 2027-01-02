@@ -8,22 +8,28 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kue02/krss/sdk/plugin"
 	"krss/backend/internal/service/ai"
 )
 
 // 插件翻译通道宿主侧（translate.text）：
-// 把「内置免 key 通道」与「插件翻译 Provider（如 DeepL）」按用户在 AI 设置里的顺序统一轮询。
-//
-// 设计要点：
-//   - 通道引用语法 plugin:<pluginId>.<providerId>（见 ai.ParsePluginTranslateChannel）；
-//   - 插件进程只通过通用 InvokeCapability 调用，宿主不 import 任何具体插件包；
-//   - 插件停用 / 卸载 / 未授权 / 进程不可达 ⇒ 该通道失败并继续尝试后续通道，
-//     全部失败后由上层决定是否回退到模型（与内置通道失败同一条路径）。
+// 翻译通道全部由插件 Provider 提供（内置免 key 通道已整体插件化），宿主不自带任何
+// HTTP 翻译实现。设置里的通道引用语法 plugin:<pluginId>.<providerId>（见 ai 包工具函数），
+// 按用户配置顺序轮询；插件停用 / 卸载 / 未授权 / 进程不可达 ⇒ 该通道失败并继续尝试后续通道。
 
 // PluginTextTranslator 一次插件文本翻译调用。
 type PluginTextTranslator func(ctx context.Context, pluginID, providerID string, req plugin.TranslateRequest) (plugin.TranslateResponse, error)
+
+// 插件翻译超时预算（沿用旧内置免费通道的调度口径，防止某个上游挂起拖死整次翻译）：
+// 单段每次尝试 8s、批量每次尝试 14s、整轮所有通道合计最多 30s。
+// 变量形式便于测试缩小超时验证行为，生产不改。
+var (
+	pluginTranslateAttemptTimeout      = 8 * time.Second
+	pluginTranslateBatchAttemptTimeout = 14 * time.Second
+	pluginTranslateTotalBudget         = 30 * time.Second
+)
 
 var (
 	pluginTextTranslatorMu sync.RWMutex
@@ -68,6 +74,99 @@ func NewPluginCapabilityTextTranslator(
 	}
 }
 
+// --- 条目上下文（EntryID / FeedID）经 ctx 携带 ---------------------------------
+
+type translateEntryContext struct {
+	EntryID int64
+	FeedID  int64
+}
+
+type translateEntryContextKey struct{}
+
+// WithTranslateEntryContext 把条目 ID / 所属订阅 ID 绑进翻译调用的 ctx。
+// feedID 传 0 表示未知，宿主 lookup 会再解析一次。
+func WithTranslateEntryContext(ctx context.Context, entryID, feedID int64) context.Context {
+	if entryID <= 0 && feedID <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, translateEntryContextKey{}, translateEntryContext{EntryID: entryID, FeedID: feedID})
+}
+
+// translateEntryFromCtx 取出 ctx 里携带的条目上下文；没有时两个值都是 0。
+func translateEntryFromCtx(ctx context.Context) (entryID, feedID int64) {
+	if v, ok := ctx.Value(translateEntryContextKey{}).(translateEntryContext); ok {
+		return v.EntryID, v.FeedID
+	}
+	return 0, 0
+}
+
+// entryFeedLookup 由宿主装配：把 entryID 解析成 feedID；解析不到 ok=false。
+type entryFeedLookup func(ctx context.Context, entryID int64) (feedID int64, ok bool)
+
+var (
+	entryFeedLookupMu sync.RWMutex
+	entryFeedLookupFn entryFeedLookup
+)
+
+// SetPluginTranslateEntryFeedLookup 装配 entryID → feedID 解析器（main.go 启动时调用；传 nil 复位）。
+func SetPluginTranslateEntryFeedLookup(fn entryFeedLookup) {
+	entryFeedLookupMu.Lock()
+	entryFeedLookupFn = fn
+	entryFeedLookupMu.Unlock()
+}
+
+// --- 翻译通道目录（当前可用插件翻译 Provider） -------------------------------
+
+// PluginTranslateProvider 一个当前可用的插件翻译通道（设置页 / 默认通道 / 展示名解析共用）。
+type PluginTranslateProvider struct {
+	PluginID   string
+	ProviderID string
+	Label      string
+	Channel    string
+}
+
+// PluginTranslateCatalog 宿主侧翻译通道目录解析器（由 pluginService 实现，经 main.go 装配）。
+type PluginTranslateCatalog interface {
+	// PluginTranslateProviders 列出当前可用（已启用 + 已授权 translate.text + 已声明 translate kind）的通道。
+	PluginTranslateProviders(ctx context.Context) []PluginTranslateProvider
+}
+
+var (
+	translateCatalogMu sync.RWMutex
+	translateCatalog   PluginTranslateCatalog
+)
+
+// SetPluginTranslateCatalog 装配翻译通道目录（main.go 启动时调用；传 nil 复位）。
+func SetPluginTranslateCatalog(c PluginTranslateCatalog) {
+	translateCatalogMu.Lock()
+	translateCatalog = c
+	translateCatalogMu.Unlock()
+}
+
+// pluginTranslateProviders 读当前目录；未装配时返回 nil。
+func pluginTranslateProviders(ctx context.Context) []PluginTranslateProvider {
+	translateCatalogMu.RLock()
+	cat := translateCatalog
+	translateCatalogMu.RUnlock()
+	if cat == nil {
+		return nil
+	}
+	return cat.PluginTranslateProviders(ctx)
+}
+
+// pluginTranslateChannelLabel 解析通道引用的展示名；目录里查不到时回退原始通道串。
+func pluginTranslateChannelLabel(channel string) string {
+	for _, p := range pluginTranslateProviders(context.Background()) {
+		if p.Channel == channel {
+			if strings.TrimSpace(p.Label) != "" {
+				return p.Label
+			}
+			break
+		}
+	}
+	return channel
+}
+
 // translateViaPluginChannel 调用插件翻译通道；要求返回与入参同长度的译文数组。
 func translateViaPluginChannel(ctx context.Context, pluginID, providerID string, texts []string, targetLang string) ([]string, error) {
 	pluginTextTranslatorMu.RLock()
@@ -79,10 +178,29 @@ func translateViaPluginChannel(ctx context.Context, pluginID, providerID string,
 	if len(texts) == 0 {
 		return []string{}, nil
 	}
-	resp, err := fn(ctx, pluginID, providerID, plugin.TranslateRequest{
+	attemptTimeout := pluginTranslateAttemptTimeout
+	if len(texts) > 1 {
+		attemptTimeout = pluginTranslateBatchAttemptTimeout
+	}
+	attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+	entryID, feedID := translateEntryFromCtx(attemptCtx)
+	if entryID > 0 && feedID == 0 {
+		entryFeedLookupMu.RLock()
+		lookup := entryFeedLookupFn
+		entryFeedLookupMu.RUnlock()
+		if lookup != nil {
+			if fid, ok := lookup(attemptCtx, entryID); ok {
+				feedID = fid
+			}
+		}
+	}
+	resp, err := fn(attemptCtx, pluginID, providerID, plugin.TranslateRequest{
 		ProviderID: providerID,
 		Texts:      texts,
 		TargetLang: targetLang,
+		EntryID:    entryID,
+		FeedID:     feedID,
 	})
 	if err != nil {
 		return nil, err
@@ -97,9 +215,9 @@ func translateViaPluginChannel(ctx context.Context, pluginID, providerID string,
 	return out, nil
 }
 
-// translateFreeTextChannelsMixed 单段文本的混合通道轮询：按用户配置顺序依次尝试
-// 内置通道组与插件通道，第一个成功即返回；全部失败返回汇总错误。
-func translateFreeTextChannelsMixed(ctx context.Context, client *http.Client, channels []string, text, targetLang string) (string, string, error) {
+// translateFreeTextChannelsMixed 单段文本的插件通道轮询：按用户配置顺序依次尝试，
+// 第一个成功即返回；全部失败返回汇总错误。
+func translateFreeTextChannelsMixed(ctx context.Context, _ *http.Client, channels []string, text, targetLang string) (string, string, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return "", "", nil
@@ -108,42 +226,26 @@ func translateFreeTextChannelsMixed(ctx context.Context, client *http.Client, ch
 	if len(normalized) == 0 {
 		return "", "", fmt.Errorf("no translate channel configured")
 	}
+	budgetCtx, cancel := context.WithTimeout(ctx, pluginTranslateTotalBudget)
+	defer cancel()
 	var errs []string
-	for i := 0; i < len(normalized); {
-		channel := normalized[i]
-		if pluginID, providerID, ok := ai.ParsePluginTranslateChannel(channel); ok {
-			out, err := translateViaPluginChannel(ctx, pluginID, providerID, []string{text}, targetLang)
-			if err == nil {
-				return out[0], channel, nil
-			}
-			errs = append(errs, fmt.Sprintf("%s: %v", channel, err))
-			i++
+	for _, channel := range normalized {
+		pluginID, providerID, ok := ai.ParsePluginTranslateChannel(channel)
+		if !ok {
 			continue
 		}
-		// 连续的内置通道交给内置调度器（它负责冷却 / 限速 / 回退）。
-		j := i
-		group := make([]string, 0, len(normalized)-i)
-		for j < len(normalized) && ai.IsFreeTranslateChannel(normalized[j]) {
-			group = append(group, normalized[j])
-			j++
-		}
-		if len(group) == 0 {
-			i++
-			continue
-		}
-		translated, used, err := ai.TranslateFreeTextChannelsWithChannel(ctx, client, group, text, targetLang)
+		out, err := translateViaPluginChannel(budgetCtx, pluginID, providerID, []string{text}, targetLang)
 		if err == nil {
-			return translated, used, nil
+			return out[0], channel, nil
 		}
-		errs = append(errs, err.Error())
-		i = j
+		errs = append(errs, fmt.Sprintf("%s: %v", channel, err))
 	}
 	return "", "", fmt.Errorf("all translate channels failed (%s)", strings.Join(errs, "; "))
 }
 
-// translateFreeTextsChannelsMixed 批量文本的混合通道轮询（播客翻译等批量路径使用）：
-// 与单段版同顺序；插件通道一次请求接收全部非空文本并返回逐项对应译文。
-func translateFreeTextsChannelsMixed(ctx context.Context, client *http.Client, channels []string, texts []string, targetLang string) ([]string, string, error) {
+// translateFreeTextsChannelsMixed 批量文本的插件通道轮询（播客翻译等批量路径使用）：
+// 与单段版同顺序；插件通道一次请求接收全部非空文本并返回逐项对应译文，空文本位置回填空串。
+func translateFreeTextsChannelsMixed(ctx context.Context, _ *http.Client, channels []string, texts []string, targetLang string) ([]string, string, error) {
 	if len(texts) == 0 {
 		return []string{}, "", nil
 	}
@@ -175,42 +277,23 @@ func translateFreeTextsChannelsMixed(ctx context.Context, client *http.Client, c
 		return nil
 	}
 
+	budgetCtx, cancel := context.WithTimeout(ctx, pluginTranslateTotalBudget)
+	defer cancel()
 	var errs []string
-	for i := 0; i < len(normalized); {
-		channel := normalized[i]
-		if pluginID, providerID, ok := ai.ParsePluginTranslateChannel(channel); ok {
-			translated, err := translateViaPluginChannel(ctx, pluginID, providerID, nonEmpty, targetLang)
-			if err == nil {
-				if fillErr := fill(translated); fillErr == nil {
-					return out, channel, nil
-				} else {
-					err = fillErr
-				}
-			}
-			errs = append(errs, fmt.Sprintf("%s: %v", channel, err))
-			i++
+	for _, channel := range normalized {
+		pluginID, providerID, ok := ai.ParsePluginTranslateChannel(channel)
+		if !ok {
 			continue
 		}
-		j := i
-		group := make([]string, 0, len(normalized)-i)
-		for j < len(normalized) && ai.IsFreeTranslateChannel(normalized[j]) {
-			group = append(group, normalized[j])
-			j++
-		}
-		if len(group) == 0 {
-			i++
-			continue
-		}
-		translated, used, err := ai.TranslateFreeTextsChannelsWithChannel(ctx, client, group, nonEmpty, targetLang)
+		translated, err := translateViaPluginChannel(budgetCtx, pluginID, providerID, nonEmpty, targetLang)
 		if err == nil {
 			if fillErr := fill(translated); fillErr == nil {
-				return out, used, nil
+				return out, channel, nil
 			} else {
 				err = fillErr
 			}
 		}
-		errs = append(errs, err.Error())
-		i = j
+		errs = append(errs, fmt.Sprintf("%s: %v", channel, err))
 	}
 	return nil, "", fmt.Errorf("all translate channels failed (%s)", strings.Join(errs, "; "))
 }

@@ -813,11 +813,12 @@ final class _SettingsCategoryPageState
 
   List<Widget> _subtitles(AppSettings s, SettingsController controller) => [
     SettingsGroup('字幕显示', [
-      _toggle(
-        '默认显示字幕',
-        s.subtitlesEnabled,
-        controller.setSubtitlesEnabled,
-        '存在可用字幕时自动选择',
+      _choices(
+        '自动开启字幕',
+        s.subtitlePreference,
+        SubtitlePreference.choices,
+        controller.setSubtitlePreference,
+        menu: true,
       ),
       _slider(
         '字幕字号',
@@ -1024,7 +1025,6 @@ final class _SettingsCategoryPageState
           s.font,
           {
             AppFontPreference.douyinSans: '抖音美好体',
-            AppFontPreference.harmonyOsSans: 'HarmonyOS Sans',
             AppFontPreference.system: '系统默认',
             if (s.font == AppFontPreference.installed)
               AppFontPreference.installed: s.systemFontFamily,
@@ -1128,6 +1128,14 @@ final class _SettingsCategoryPageState
         '各平台默认使用单标签页。单标签页按访问顺序返回，回到播放页时保留状态。双标签页在 Windows 和 macOS 使用独立播放窗口，在 Android 和 iOS 应用内切换浏览与播放。多标签页可保留多个页面。切换模式保留未关闭页面。macOS 切换到双标签页后需重启应用。',
         style: TextStyle(fontSize: 12),
       ),
+      if (!TelevisionScope.active(context) &&
+          TelevisionScope.maybeOf(context)?.televisionDisplay != true)
+        _toggle(
+          '自动识别剪贴板播放链接',
+          s.recognizeClipboardLinks,
+          controller.setRecognizeClipboardLinks,
+          '启动或切回应用时读取剪贴板，在本地识别哔哩哔哩播放链接，确认后再联网打开。系统可能会提示剪贴板访问。',
+        ),
       if (s.navigationMode == WorkspaceNavigationMode.multipleTabs)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
@@ -1628,6 +1636,12 @@ final class _SettingsCategoryPageState
         controller.setHighEnergyProgressEnabled,
         '显示视频热度曲线；有章节时优先显示章节',
       ),
+      if (!TelevisionScope.active(context))
+        FeaturedOverlayModeSetting(
+          value: s.featuredOverlayMode,
+          onChanged: (mode) =>
+              unawaited(_save(() => controller.setFeaturedOverlayMode(mode))),
+        ),
       _SettingSlider(
         title: '精选／上下滑背景不透明度',
         value: s.featuredOverlayBackgroundOpacity,
@@ -1713,17 +1727,13 @@ final class _SettingsCategoryPageState
         '视频、影视、直播和课程的左右布局共用，默认 380。窗口较窄时会为播放器保留空间。',
         style: TextStyle(fontSize: 12),
       ),
-      for (final (page, label) in const [
-        (PlaybackSplitPage.video, '视频页左右布局样式'),
-        (PlaybackSplitPage.pgc, '番剧页左右布局样式'),
-        (PlaybackSplitPage.course, '课程页左右布局样式'),
-        (PlaybackSplitPage.live, '直播页左右布局样式'),
-      ])
-        _choices(label, s.responsiveLayout.playbackSplitStyleFor(page), const {
-          PlaybackSplitStyle.automatic: '自动',
-          PlaybackSplitStyle.right: '信息在右侧',
-          PlaybackSplitStyle.below: '信息在下方',
-        }, (style) => controller.setPlaybackSplitStyle(page, style)),
+      for (final entry in playbackPageLabels.entries)
+        _choices(
+          '${entry.value}页左右布局样式',
+          s.responsiveLayout.playbackSplitStyleFor(entry.key),
+          playbackSplitStyleLabels,
+          (style) => controller.setPlaybackSplitStyle(entry.key, style),
+        ),
       const Text(
         '进入左右布局后，自动模式会在画面上下留白足够时将信息放到画面下方。',
         style: TextStyle(fontSize: 12),

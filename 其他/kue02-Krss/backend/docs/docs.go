@@ -236,6 +236,112 @@ const docTemplate = `{
                 }
             }
         },
+        "/ai/embedding/backfill": {
+            "post": {
+                "description": "Enqueue missing entries in scope for embedding (optionally retry failed ones)",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ai"
+                ],
+                "summary": "Backfill embedding index",
+                "parameters": [
+                    {
+                        "description": "Backfill options",
+                        "name": "body",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.embeddingBackfillRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "integer"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.similarErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/ai/embedding/rebuild": {
+            "post": {
+                "description": "Probe embedding dimension, recreate the vector table and re-embed entries in scope (async)",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ai"
+                ],
+                "summary": "Rebuild embedding index",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.EmbeddingRebuildResult"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.similarErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/ai/embedding/status": {
+            "get": {
+                "description": "Semantic index status: configuration, model/dim, embedded/failed/pending counts, rebuild flags",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ai"
+                ],
+                "summary": "Embedding index status",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.EmbeddingStatus"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/ai/judgements/clear": {
             "post": {
                 "description": "Delete all cached AI condition judgements (intent / ai_relevance). Does not touch reading decision cache (entry_ai_decision).",
@@ -874,6 +980,41 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/entries/card-decorations": {
+            "get": {
+                "description": "按 ids 批量询问各启用且已授权的 entry.card.decorate 插件；单个插件 2s 超时，\n出错/超时/报文坏/未知 kind 一律跳过，返回的永远只是能画的那些。空 ids 返回空集合。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "entries"
+                ],
+                "summary": "批量条目卡片装饰（整卡模糊等）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "逗号分隔的条目 id（≤200，超出由宿主截断）",
+                        "name": "ids",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.entryCardDecorationsResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/entries/search": {
             "get": {
                 "description": "Search entries by keyword with pagination, scope filters and relevance snippets (search_text based)",
@@ -1123,6 +1264,158 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/favorites/{id}/ai": {
+            "get": {
+                "description": "返回已缓存的译文与摘要；未生成过的字段为空字符串，不触发模型调用。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "收藏"
+                ],
+                "summary": "读取收藏 AI 缓存",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "收藏 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.FavoriteAIView"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
+        "/api/favorites/{id}/summarize": {
+            "post": {
+                "description": "复用宿主 AI 配置生成收藏摘要；缓存命中且原文未变直接返回，force=true 重算。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "收藏"
+                ],
+                "summary": "总结收藏",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "收藏 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "重算开关",
+                        "name": "body",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.favoriteAIRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.FavoriteAISummaryResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
+        "/api/favorites/{id}/translate": {
+            "post": {
+                "description": "复用宿主 AI 配置翻译收藏标题、摘要、正文；缓存命中且原文未变直接返回，force=true 重算。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "收藏"
+                ],
+                "summary": "翻译收藏",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "收藏 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "重算开关",
+                        "name": "body",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.favoriteAIRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.FavoriteAITranslationResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                }
+            }
+        },
         "/api/feeds/merge-preview": {
             "get": {
                 "description": "Preview merging a subscription into the one that already owns the target URL",
@@ -1161,7 +1454,7 @@ const docTemplate = `{
         },
         "/api/feeds/{id}/ai": {
             "patch": {
-                "description": "Per-feed override for auto translate / auto summary / article mode / quality score / R18 (omitted = keep, null = follow global)",
+                "description": "Per-feed override for auto translate / auto summary / article mode / quality score (omitted = keep, null = follow global)",
                 "consumes": [
                     "application/json"
                 ],
@@ -2921,7 +3214,7 @@ const docTemplate = `{
                 }
             },
             "put": {
-                "description": "只能授予 manifest 声明过的项（含 replaces 声明的核心设施）：越出声明一律 400；内置插件不接受逐条授权（409）。",
+                "description": "只能授予 manifest 声明过的项（含 replaces 声明的核心设施）：越出声明 / 内置插件逐条授权一律 400。",
                 "consumes": [
                     "application/json"
                 ],
@@ -2958,7 +3251,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "越出 manifest 声明",
+                        "description": "越出 manifest 声明 / 内置插件",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.errorResponse"
                         }
@@ -2969,14 +3262,79 @@ const docTemplate = `{
                             "$ref": "#/definitions/internal_handler.errorResponse"
                         }
                     },
-                    "409": {
-                        "description": "内置插件 / 已停用",
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/plugins/{id}/host/invoke": {
+            "post": {
+                "description": "调用方须声明 plugin.invoke；目标启用 / 声明 / 授权 / 命名空间门禁、深度与成环守卫、超时由宿主 service 统一校验。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "跨插件调用（插件 A 调插件 B 的能力）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "调用方插件 id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "目标插件 id、能力 key、载荷",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginInvokeInteropRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/plugin.CapabilityResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.errorResponse"
                         }
                     },
-                    "503": {
-                        "description": "Service Unavailable",
+                    "403": {
+                        "description": "调用方未授权 / 目标未授权",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "插件 / 能力不存在",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "停用 / 成环 / 深度超限",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "目标不可达 / 超时",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.errorResponse"
                         }
@@ -3101,6 +3459,59 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/plugins/{id}/interop/audit": {
+            "get": {
+                "description": "内存里最近 200 条（新的在前）；outcome = ok | rejected | error。路径 :id 默认按调用方过滤，\ncaller 查询参数可覆盖路径 id，target 查询参数按目标插件收窄。只回结构化元数据，不含载荷内容。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "某插件最近的互调审计记录",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "插件 id（默认按调用方过滤）",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "按调用方插件 id 过滤（覆盖路径 id）",
+                        "name": "caller",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "按目标插件 id 过滤",
+                        "name": "target",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "最多几条（默认 50，最大 200）",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.pluginInteropAuditResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/plugins/{id}/net": {
             "post": {
                 "description": "只对声明了 network 权限的插件开放。目标必须过主机白名单、不是私网 / loopback，\n整体 15s 超时、响应体截断到 2 MiB、只回文本类（json/text/javascript）。\n安全红线：不把宿主 cookie / token 透传给外网；日志不打印敏感头。",
@@ -3192,7 +3603,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "integer",
-                        "description": "最多几条（默认 50）",
+                        "description": "最多几条（默认 50，最大 200）",
                         "name": "limit",
                         "in": "query"
                     }
@@ -4490,7 +4901,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Filter by content type (article, picture, video, notification, social, podcast, recommended). recommended + starredOnly=true returns plain starred entries across all content types (used by the starred view opened from recommended).",
+                        "description": "Filter by content type (article, picture, video, notification, social, podcast, recommended, allview). allview = no content-type filter (all content types). recommended + starredOnly=true returns plain starred entries across all content types (used by the starred view opened from recommended).",
                         "name": "contentType",
                         "in": "query"
                     },
@@ -4610,7 +5021,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Content type (article, picture, video, notification, social, podcast, recommended); recommended + starredOnly=true counts plain starred entries across all content types",
+                        "description": "Content type (article, picture, video, notification, social, podcast, recommended, allview); allview = no content-type filter (all content types); recommended + starredOnly=true counts plain starred entries across all content types",
                         "name": "contentType",
                         "in": "query"
                     },
@@ -4908,6 +5319,59 @@ const docTemplate = `{
                 }
             }
         },
+        "/entries/{id}/more-like": {
+            "post": {
+                "description": "Set/clear the more-like flag; true marks the entry read and clears interested/not-interested; false only clears more-like.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "entries"
+                ],
+                "summary": "Toggle more-like flag",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Entry ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "More-like value",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.moreLikeRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.moreLikeResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/entries/{id}/not-interested": {
             "post": {
                 "description": "Set/clear the not-interested flag; true also marks the entry read and clears interested; false only clears the flag.",
@@ -5167,6 +5631,65 @@ const docTemplate = `{
                         "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/entries/{id}/similar": {
+            "get": {
+                "description": "Semantic similarity lookup for one entry (cosine KNN over the embedding index)",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "entries"
+                ],
+                "summary": "Find similar entries",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Entry ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Max results (default 10, max 50)",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.entryListResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.similarErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.similarErrorResponse"
                         }
                     }
                 }
@@ -5893,7 +6416,7 @@ const docTemplate = `{
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "Only count this content type (article|picture|notification|social)",
+                        "description": "Only count this content type (article|picture|video|notification|social|podcast|allview); allview = no content-type filter (all content types)",
                         "name": "contentType",
                         "in": "query"
                     }
@@ -5903,6 +6426,12 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.viewCountsResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
                         }
                     },
                     "500": {
@@ -7076,6 +7605,35 @@ const docTemplate = `{
                 }
             }
         },
+        "/plugins/providers/{kind}": {
+            "delete": {
+                "description": "Clear the explicit provider selection for a given kind, falling back to the default sole-provider behavior.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "plugins"
+                ],
+                "summary": "Clear provider selection",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Provider kind",
+                        "name": "kind",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    }
+                }
+            }
+        },
         "/podcast/entries/{entryId}/transcript": {
             "get": {
                 "description": "Get cached transcript, RSS transcript sources and current async job state.",
@@ -7572,6 +8130,227 @@ const docTemplate = `{
                         "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/recommend/constraints": {
+            "get": {
+                "description": "List active low-priority constraints (soft down-weight ×0.5).",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "recommend"
+                ],
+                "summary": "List recommend constraints",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "Add a low-priority constraint; same dimension+value reuses the existing row and refreshes expiry.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "recommend"
+                ],
+                "summary": "Create recommend constraint",
+                "parameters": [
+                    {
+                        "description": "Constraint to create",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.createConstraintRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.ConstraintView"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/recommend/constraints/{id}": {
+            "delete": {
+                "description": "Revoke a constraint by ID.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "recommend"
+                ],
+                "summary": "Revoke recommend constraint",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Constraint ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/recommend/diagnose": {
+            "get": {
+                "description": "Return the scoring diagnosis for a single entry (read-only; no profile/feedback/cache writes).",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "recommend"
+                ],
+                "summary": "Recommend entry diagnose",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Entry ID (snowflake)",
+                        "name": "entryId",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.RecommendDiagnosis"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/recommend/entries/{entryId}/feedback-options": {
+            "get": {
+                "description": "Return selectable feed / author / tags for the \"adjust\" dialog of an entry.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "recommend"
+                ],
+                "summary": "Feedback options for an entry",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Entry ID",
+                        "name": "entryId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.FeedbackOptions"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/recommend/memory/refresh": {
+            "post": {
+                "description": "Force a fresh recall of external memory, bypassing the TTL cache.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "recommend"
+                ],
+                "summary": "Refresh external memory",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.ExternalMemoryStatus"
+                        }
+                    }
+                }
+            }
+        },
+        "/recommend/memory/status": {
+            "get": {
+                "description": "Return connection / cache status of the selected external memory provider.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "recommend"
+                ],
+                "summary": "External memory status",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/krss_backend_internal_service.ExternalMemoryStatus"
                         }
                     }
                 }
@@ -8303,11 +9082,25 @@ const docTemplate = `{
                     "entries"
                 ],
                 "summary": "Get starred count",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Only count this content type (article, picture, video, notification, social, podcast, allview); allview = no content-type filter (all content types)",
+                        "name": "contentType",
+                        "in": "query"
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/internal_handler.starredCountResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.errorResponse"
                         }
                     }
                 }
@@ -8410,7 +9203,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Only count this content type (article, picture, video, notification, social)",
+                        "description": "Only count this content type (article, picture, video, notification, social, podcast, allview); allview = no content-type filter (all content types)",
                         "name": "contentType",
                         "in": "query"
                     }
@@ -8508,6 +9301,27 @@ const docTemplate = `{
                 "baseUrl": {
                     "type": "string"
                 },
+                "embeddingBatchSize": {
+                    "type": "integer"
+                },
+                "embeddingDocPrefix": {
+                    "type": "string"
+                },
+                "embeddingMaxEntries": {
+                    "type": "integer"
+                },
+                "embeddingMinSimilarity": {
+                    "type": "number"
+                },
+                "embeddingQueryPrefix": {
+                    "type": "string"
+                },
+                "embeddingScopeDays": {
+                    "type": "integer"
+                },
+                "embeddingTextChars": {
+                    "type": "integer"
+                },
                 "entryBriefEnabled": {
                     "type": "boolean"
                 },
@@ -8541,6 +9355,9 @@ const docTemplate = `{
                 "sceneAutomation": {
                     "type": "string"
                 },
+                "sceneEmbedding": {
+                    "type": "string"
+                },
                 "sceneQuality": {
                     "description": "SceneQuality：质量打分场景覆盖（issue #12）。空 = 跟随当前使用。",
                     "type": "string"
@@ -8568,7 +9385,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "translateChannels": {
-                    "description": "TranslateChannels：翻译通道轮询列表（内置免 key + 插件通道，顺序即轮询顺序）；为空 = 翻译直接走模型",
+                    "description": "TranslateChannels：翻译通道轮询列表（插件通道，顺序即轮询顺序）；为空 = 翻译直接走模型",
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -8602,6 +9419,27 @@ const docTemplate = `{
                 "baseUrl": {
                     "type": "string"
                 },
+                "embeddingBatchSize": {
+                    "type": "integer"
+                },
+                "embeddingDocPrefix": {
+                    "type": "string"
+                },
+                "embeddingMaxEntries": {
+                    "type": "integer"
+                },
+                "embeddingMinSimilarity": {
+                    "type": "number"
+                },
+                "embeddingQueryPrefix": {
+                    "type": "string"
+                },
+                "embeddingScopeDays": {
+                    "type": "integer"
+                },
+                "embeddingTextChars": {
+                    "type": "integer"
+                },
                 "entryBriefEnabled": {
                     "type": "boolean"
                 },
@@ -8635,6 +9473,9 @@ const docTemplate = `{
                 "sceneAutomation": {
                     "type": "string"
                 },
+                "sceneEmbedding": {
+                    "type": "string"
+                },
                 "sceneQuality": {
                     "description": "SceneQuality：质量打分场景覆盖（issue #12）。空 = 跟随当前使用。",
                     "type": "string"
@@ -8662,7 +9503,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "translateChannels": {
-                    "description": "TranslateChannels：翻译通道轮询列表（内置免 key + 插件通道，顺序即轮询顺序）；为空 = 翻译直接走模型",
+                    "description": "TranslateChannels：翻译通道轮询列表（插件通道，顺序即轮询顺序）；为空 = 翻译直接走模型",
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -9007,15 +9848,25 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_handler.createConstraintRequest": {
+            "type": "object",
+            "properties": {
+                "dimension": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_handler.createFeedRequest": {
             "type": "object",
             "properties": {
                 "folderId": {
                     "type": "string"
-                },
-                "isR18": {
-                    "description": "IsR18 可选：订阅级 R18 内容标记（迁移 43），缺省 false。",
-                    "type": "boolean"
                 },
                 "mcpConfig": {
                     "$ref": "#/definitions/internal_handler.mcpFeedConfigReq"
@@ -9145,6 +9996,30 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_handler.embeddingBackfillRequest": {
+            "type": "object",
+            "properties": {
+                "days": {
+                    "description": "Days 回填范围天数；缺省 / 0 = 用设置里的范围（ai.embedding_scope_days）。",
+                    "type": "integer"
+                },
+                "retryFailed": {
+                    "description": "RetryFailed 同时重试此前失败的条目。",
+                    "type": "boolean"
+                }
+            }
+        },
+        "internal_handler.entryCardDecorationsResponse": {
+            "type": "object",
+            "properties": {
+                "decorations": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/plugin.EntryCardDecoration"
+                    }
+                }
+            }
+        },
         "internal_handler.entryClearResponse": {
             "type": "object",
             "properties": {
@@ -9182,6 +10057,16 @@ const docTemplate = `{
         "internal_handler.entryListResponse": {
             "type": "object",
             "properties": {
+                "degraded": {
+                    "description": "Degraded 请求语义搜索但不可用、已回退关键词时为 true；DegradedCode / DegradedReason 说明原因。",
+                    "type": "boolean"
+                },
+                "degradedCode": {
+                    "type": "string"
+                },
+                "degradedReason": {
+                    "type": "string"
+                },
                 "entries": {
                     "type": "array",
                     "items": {
@@ -9190,6 +10075,10 @@ const docTemplate = `{
                 },
                 "hasMore": {
                     "type": "boolean"
+                },
+                "mode": {
+                    "description": "Mode 搜索实际生效的模式：semantic（语义）/ keyword（关键词）；仅搜索接口填。",
+                    "type": "string"
                 },
                 "providerHits": {
                     "description": "ProviderHits 插件搜索扩展来源补充命中（search.provider）；仅搜索接口填。",
@@ -9253,6 +10142,9 @@ const docTemplate = `{
                     "description": "阅读反馈信号（推荐视图 v1）：感兴趣 / 不感兴趣 / 读完 / 最近打开时间 / 累计打开次数。",
                     "type": "boolean"
                 },
+                "moreLike": {
+                    "type": "boolean"
+                },
                 "muted": {
                     "description": "Muted 条目是被过滤规则静音的（列表默认隐藏，可在「已静音」里回看）。",
                     "type": "boolean"
@@ -9277,6 +10169,10 @@ const docTemplate = `{
                 },
                 "readableContent": {
                     "type": "string"
+                },
+                "similarity": {
+                    "description": "Similarity 仅语义搜索 / 找相似结果出现：余弦相似度（1 - 距离，0–1，越大越像）。",
+                    "type": "number"
                 },
                 "snippet": {
                     "description": "Snippet 仅搜索结果里出现：命中关键词的正文片段（search 接口用）。",
@@ -9334,6 +10230,15 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "internal_handler.favoriteAIRequest": {
+            "type": "object",
+            "properties": {
+                "force": {
+                    "description": "Force 为 true 时忽略缓存重新生成；缺省 false。",
+                    "type": "boolean"
                 }
             }
         },
@@ -9522,10 +10427,6 @@ const docTemplate = `{
                 },
                 "id": {
                     "type": "string"
-                },
-                "isR18": {
-                    "description": "IsR18 订阅级 R18 内容标记（迁移 43）。",
-                    "type": "boolean"
                 },
                 "lastModified": {
                     "type": "string"
@@ -10254,6 +11155,15 @@ const docTemplate = `{
                 },
                 "positive": {
                     "type": "integer"
+                },
+                "shortTerm": {
+                    "type": "string"
+                },
+                "shortTermAt": {
+                    "type": "string"
+                },
+                "trigger": {
+                    "type": "string"
                 }
             }
         },
@@ -10608,6 +11518,25 @@ const docTemplate = `{
             "properties": {
                 "targetId": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_handler.moreLikeRequest": {
+            "type": "object",
+            "properties": {
+                "value": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "internal_handler.moreLikeResponse": {
+            "type": "object",
+            "properties": {
+                "entryId": {
+                    "type": "string"
+                },
+                "moreLike": {
+                    "type": "boolean"
                 }
             }
         },
@@ -11034,6 +11963,37 @@ const docTemplate = `{
                 }
             }
         },
+        "internal_handler.pluginInteropAuditResponse": {
+            "type": "object",
+            "properties": {
+                "entries": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/krss_backend_internal_service.InteropAuditEntry"
+                    }
+                }
+            }
+        },
+        "internal_handler.pluginInvokeInteropRequest": {
+            "type": "object",
+            "properties": {
+                "chain": {
+                    "$ref": "#/definitions/plugin.InteropChain"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "payload": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "target": {
+                    "type": "string"
+                }
+            }
+        },
         "internal_handler.pluginInvokeRequest": {
             "type": "object",
             "properties": {
@@ -11415,10 +12375,22 @@ const docTemplate = `{
         "internal_handler.readingProfileResponse": {
             "type": "object",
             "properties": {
+                "customPrompt": {
+                    "type": "string"
+                },
                 "learned": {
                     "type": "string"
                 },
                 "learnedAt": {
+                    "type": "string"
+                },
+                "report": {
+                    "$ref": "#/definitions/krss_backend_internal_service.ReadingProfileReport"
+                },
+                "shortTerm": {
+                    "type": "string"
+                },
+                "shortTermAt": {
                     "type": "string"
                 }
             }
@@ -11500,6 +12472,17 @@ const docTemplate = `{
             "properties": {
                 "imported": {
                     "type": "integer"
+                }
+            }
+        },
+        "internal_handler.similarErrorResponse": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
                 }
             }
         },
@@ -11998,12 +12981,6 @@ const docTemplate = `{
                         "type": "integer"
                     }
                 },
-                "isR18": {
-                    "type": "array",
-                    "items": {
-                        "type": "integer"
-                    }
-                },
                 "qualityAutoScore": {
                     "type": "array",
                     "items": {
@@ -12287,6 +13264,17 @@ const docTemplate = `{
                 }
             }
         },
+        "krss_backend_internal_service.AuthorOption": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                }
+            }
+        },
         "krss_backend_internal_service.BackupImportResult": {
             "type": "object",
             "properties": {
@@ -12509,6 +13497,43 @@ const docTemplate = `{
                 }
             }
         },
+        "krss_backend_internal_service.ConstraintHit": {
+            "type": "object",
+            "properties": {
+                "dimension": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "string"
+                }
+            }
+        },
+        "krss_backend_internal_service.ConstraintView": {
+            "type": "object",
+            "properties": {
+                "createdAt": {
+                    "type": "string"
+                },
+                "dimension": {
+                    "type": "string"
+                },
+                "expiresAt": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "string"
+                }
+            }
+        },
         "krss_backend_internal_service.CredentialLibraryAccount": {
             "type": "object",
             "properties": {
@@ -12542,6 +13567,94 @@ const docTemplate = `{
                 }
             }
         },
+        "krss_backend_internal_service.EmbeddingRebuildResult": {
+            "type": "object",
+            "properties": {
+                "dim": {
+                    "type": "integer"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "queued": {
+                    "type": "integer"
+                }
+            }
+        },
+        "krss_backend_internal_service.EmbeddingStatus": {
+            "type": "object",
+            "properties": {
+                "batchSize": {
+                    "type": "integer"
+                },
+                "configured": {
+                    "type": "boolean"
+                },
+                "dim": {
+                    "type": "integer"
+                },
+                "docPrefix": {
+                    "type": "string"
+                },
+                "embedded": {
+                    "type": "integer"
+                },
+                "failed": {
+                    "type": "integer"
+                },
+                "lastError": {
+                    "type": "string"
+                },
+                "lastErrorAt": {
+                    "type": "string"
+                },
+                "limitReached": {
+                    "type": "boolean"
+                },
+                "maxEntries": {
+                    "type": "integer"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "minSimilarity": {
+                    "type": "number"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "needsRebuild": {
+                    "type": "boolean"
+                },
+                "pending": {
+                    "type": "integer"
+                },
+                "providerName": {
+                    "type": "string"
+                },
+                "queryPrefix": {
+                    "type": "string"
+                },
+                "ready": {
+                    "type": "boolean"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "running": {
+                    "type": "boolean"
+                },
+                "scopeDays": {
+                    "type": "integer"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "textChars": {
+                    "type": "integer"
+                }
+            }
+        },
         "krss_backend_internal_service.ExportFile": {
             "type": "object",
             "properties": {
@@ -12549,6 +13662,94 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "name": {
+                    "type": "string"
+                }
+            }
+        },
+        "krss_backend_internal_service.ExternalMemoryProviderInfo": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "pluginId": {
+                    "type": "string"
+                },
+                "selected": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "krss_backend_internal_service.ExternalMemoryStatus": {
+            "type": "object",
+            "properties": {
+                "cacheExpiresAt": {
+                    "type": "string"
+                },
+                "configured": {
+                    "type": "boolean"
+                },
+                "connected": {
+                    "type": "boolean"
+                },
+                "itemCount": {
+                    "type": "integer"
+                },
+                "lastError": {
+                    "type": "string"
+                },
+                "lastRecallAt": {
+                    "type": "string"
+                },
+                "provider": {
+                    "$ref": "#/definitions/krss_backend_internal_service.ExternalMemoryProviderInfo"
+                }
+            }
+        },
+        "krss_backend_internal_service.FavoriteAISummaryResult": {
+            "type": "object",
+            "properties": {
+                "summary": {
+                    "type": "string"
+                }
+            }
+        },
+        "krss_backend_internal_service.FavoriteAITranslationResult": {
+            "type": "object",
+            "properties": {
+                "translatedContent": {
+                    "type": "string"
+                },
+                "translatedSummary": {
+                    "type": "string"
+                },
+                "translatedTitle": {
+                    "type": "string"
+                }
+            }
+        },
+        "krss_backend_internal_service.FavoriteAIView": {
+            "type": "object",
+            "properties": {
+                "sourceHash": {
+                    "type": "string"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "translatedContent": {
+                    "type": "string"
+                },
+                "translatedSummary": {
+                    "type": "string"
+                },
+                "translatedTitle": {
                     "type": "string"
                 }
             }
@@ -12617,6 +13818,17 @@ const docTemplate = `{
                 }
             }
         },
+        "krss_backend_internal_service.FeedOption": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                }
+            }
+        },
         "krss_backend_internal_service.FeedSyncSourceInfo": {
             "type": "object",
             "properties": {
@@ -12628,6 +13840,32 @@ const docTemplate = `{
                 },
                 "pluginId": {
                     "type": "string"
+                }
+            }
+        },
+        "krss_backend_internal_service.FeedbackOptions": {
+            "type": "object",
+            "properties": {
+                "author": {
+                    "$ref": "#/definitions/krss_backend_internal_service.AuthorOption"
+                },
+                "entryId": {
+                    "type": "string"
+                },
+                "feed": {
+                    "$ref": "#/definitions/krss_backend_internal_service.FeedOption"
+                },
+                "moreLike": {
+                    "type": "boolean"
+                },
+                "notInterested": {
+                    "type": "boolean"
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/krss_backend_internal_service.TagOption"
+                    }
                 }
             }
         },
@@ -12675,6 +13913,38 @@ const docTemplate = `{
                 },
                 "total": {
                     "type": "integer"
+                }
+            }
+        },
+        "krss_backend_internal_service.InteropAuditEntry": {
+            "type": "object",
+            "properties": {
+                "caller": {
+                    "type": "string"
+                },
+                "depth": {
+                    "type": "integer"
+                },
+                "elapsedMs": {
+                    "type": "integer"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "outcome": {
+                    "type": "string"
+                },
+                "payloadBytes": {
+                    "type": "integer"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "target": {
+                    "type": "string"
+                },
+                "time": {
+                    "type": "string"
                 }
             }
         },
@@ -13115,6 +14385,23 @@ const docTemplate = `{
                 }
             }
         },
+        "krss_backend_internal_service.MemoryDiagnosticHit": {
+            "type": "object",
+            "properties": {
+                "bonus": {
+                    "type": "number"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                }
+            }
+        },
         "krss_backend_internal_service.NetworkSettings": {
             "type": "object",
             "properties": {
@@ -13271,6 +14558,29 @@ const docTemplate = `{
                 }
             }
         },
+        "krss_backend_internal_service.PluginDiagnosticIssue": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "params": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "scope": {
+                    "type": "string"
+                },
+                "severity": {
+                    "type": "string"
+                },
+                "subject": {
+                    "type": "string"
+                }
+            }
+        },
         "krss_backend_internal_service.PluginDiagnostics": {
             "type": "object",
             "properties": {
@@ -13288,6 +14598,12 @@ const docTemplate = `{
                 },
                 "hostVersion": {
                     "type": "string"
+                },
+                "issues": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/krss_backend_internal_service.PluginDiagnosticIssue"
+                    }
                 },
                 "lifecycleVersion": {
                     "type": "string"
@@ -13429,6 +14745,14 @@ const docTemplate = `{
         "krss_backend_internal_service.PluginDiagnosticsRuntime": {
             "type": "object",
             "properties": {
+                "cliJson": {
+                    "description": "CLIJSON 仅 cli-json 传输形态有值：最近一次命令调用的契约 / 命令 / 成败与原因。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/krss_backend_internal_service.cliJSONRuntimeState"
+                        }
+                    ]
+                },
                 "crashed": {
                     "type": "boolean"
                 },
@@ -13841,6 +15165,34 @@ const docTemplate = `{
                 }
             }
         },
+        "krss_backend_internal_service.ProfileSampleCounts": {
+            "type": "object",
+            "properties": {
+                "explicitNegative": {
+                    "type": "integer"
+                },
+                "explicitPositive": {
+                    "type": "integer"
+                },
+                "implicitNegative": {
+                    "type": "integer"
+                },
+                "implicitPositive": {
+                    "type": "integer"
+                }
+            }
+        },
+        "krss_backend_internal_service.ProfileTagCount": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
         "krss_backend_internal_service.ProxyEffective": {
             "type": "object",
             "properties": {
@@ -13968,6 +15320,129 @@ const docTemplate = `{
                 }
             }
         },
+        "krss_backend_internal_service.ReadingProfileReport": {
+            "type": "object",
+            "properties": {
+                "customPromptApplied": {
+                    "type": "boolean"
+                },
+                "generatedAt": {
+                    "type": "string"
+                },
+                "recentSampleCounts": {
+                    "$ref": "#/definitions/krss_backend_internal_service.ProfileSampleCounts"
+                },
+                "recentWindowDays": {
+                    "type": "integer"
+                },
+                "sampleCounts": {
+                    "$ref": "#/definitions/krss_backend_internal_service.ProfileSampleCounts"
+                },
+                "shortTerm": {
+                    "type": "string"
+                },
+                "topTags": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/krss_backend_internal_service.ProfileTagCount"
+                    }
+                },
+                "trigger": {
+                    "type": "string"
+                },
+                "windowDays": {
+                    "type": "integer"
+                }
+            }
+        },
+        "krss_backend_internal_service.RecommendDiagnosis": {
+            "type": "object",
+            "properties": {
+                "constraintHits": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/krss_backend_internal_service.ConstraintHit"
+                    }
+                },
+                "constraintMultiplier": {
+                    "type": "number"
+                },
+                "entryAuthor": {
+                    "type": "string"
+                },
+                "entryId": {
+                    "type": "string"
+                },
+                "entryTags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "entryTitle": {
+                    "type": "string"
+                },
+                "externalMemory": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/krss_backend_internal_service.MemoryDiagnosticHit"
+                    }
+                },
+                "interestBucket": {
+                    "type": "string"
+                },
+                "memoryBonus": {
+                    "type": "number"
+                },
+                "position": {
+                    "type": "integer"
+                },
+                "reasons": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/krss_backend_internal_service.RecommendReason"
+                    }
+                },
+                "recommended": {
+                    "type": "boolean"
+                },
+                "score": {
+                    "type": "number"
+                },
+                "skipReasons": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "slot": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "number"
+                },
+                "trace": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/krss_backend_internal_service.ScoreTraceItem"
+                    }
+                }
+            }
+        },
+        "krss_backend_internal_service.RecommendReason": {
+            "type": "object",
+            "properties": {
+                "impact": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
         "krss_backend_internal_service.RefreshFeedResult": {
             "type": "object",
             "properties": {
@@ -14040,6 +15515,23 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/krss_backend_internal_service.RemoteAccessItem"
                     }
+                }
+            }
+        },
+        "krss_backend_internal_service.ScoreTraceItem": {
+            "type": "object",
+            "properties": {
+                "delta": {
+                    "type": "number"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "multiplier": {
+                    "type": "number"
                 }
             }
         },
@@ -14147,6 +15639,20 @@ const docTemplate = `{
                 },
                 "syncing": {
                     "type": "boolean"
+                }
+            }
+        },
+        "krss_backend_internal_service.TagOption": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "slug": {
+                    "type": "string"
                 }
             }
         },
@@ -14405,6 +15911,26 @@ const docTemplate = `{
                 },
                 "updatedAt": {
                     "type": "string"
+                }
+            }
+        },
+        "krss_backend_internal_service.cliJSONRuntimeState": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string"
+                },
+                "contract": {
+                    "type": "string"
+                },
+                "lastError": {
+                    "type": "string"
+                },
+                "lastInvokedAt": {
+                    "type": "string"
+                },
+                "lastOk": {
+                    "type": "boolean"
                 }
             }
         },
@@ -14764,6 +16290,10 @@ const docTemplate = `{
         "plugin.CapabilityResult": {
             "type": "object",
             "properties": {
+                "errorCode": {
+                    "description": "ErrorCode 结构化错误码（四码名单 plugin.ValidErrorCode 内；空 = 无错误码）。\n能力派发链的通用载体：外部轨经既有 /capabilities 报文自动透传；未知码由适配器在边界拒绝，\n不冒充合法码。注意：翻译 / 收藏 / 同步等既有契约的响应体有各自的错误形状（TranslateResponse /\nFavoriteError / SyncError），该字段只做派发链上的附加引导码，不替代契约自身的错误对象。",
+                    "type": "string"
+                },
                 "payload": {
                     "type": "array",
                     "items": {
@@ -14961,7 +16491,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "panel": {
-                    "description": "Panel 设置卡片里的宿主渲染声明式面板（settings.section 专用）：该贡献不带 Page，\n宿主在插件授权区下方调用 Action，按返回的 ResultKindPanel（PanelSpec）用原生组件渲染并负责刷新。\n与 Page 互斥；不需要 ui:custom 权限。",
+                    "description": "Panel 宿主渲染声明式面板：该贡献不带 Page，宿主在挂点里调用 Action，按返回的\nResultKindPanel（PanelSpec）用原生组件渲染并负责刷新。支持 settings.section（设置卡片内嵌）、\nfeed.edit / folder.edit（订阅/文件夹编辑弹窗的「来自插件」内嵌）。与 Page 互斥；不需要 ui:custom 权限。",
                     "type": "boolean"
                 },
                 "permissions": {
@@ -15036,6 +16566,21 @@ const docTemplate = `{
                     "description": "DebounceMs \u003e0 = 输入即查（防抖）；0 / 缺省 = 回车或点搜索按钮才查。",
                     "type": "integer"
                 },
+                "detail": {
+                    "description": "Detail 行点击查看详情的动作（可选）：不点行不触发，避免列表 N+1；\n动作回 ` + "`" + `data` + "`" + `（DataPayload）时宿主在详情层渲染。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.QueryDetail"
+                        }
+                    ]
+                },
+                "filters": {
+                    "description": "Filters 声明式筛选字段（宿主按 options 画下拉 / 单选）；当前选中值由宿主随动作参数带回。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.QueryFilter"
+                    }
+                },
                 "footer": {
                     "description": "Footer 模态框页脚（说明文案 + 关闭按钮文案）；缺省 = 宿主不画页脚。",
                     "allOf": [
@@ -15055,6 +16600,10 @@ const docTemplate = `{
                 "keepResultsOnError": {
                     "description": "KeepResultsOnError 查询失败时是否保留上一次的结果（缺省 false = 失败即换成错误视图）。",
                     "type": "boolean"
+                },
+                "pageSize": {
+                    "description": "PageSize 每页条数（缺省 0 = 插件自己定页大小，宿主不主动分页）。",
+                    "type": "integer"
                 },
                 "params": {
                     "description": "Params 固定参数，宿主原样带给动作。",
@@ -15084,6 +16633,13 @@ const docTemplate = `{
                             "$ref": "#/definitions/plugin.SearchSpec"
                         }
                     ]
+                },
+                "sortOptions": {
+                    "description": "SortOptions 声明式排序选项；当前选中项由宿主随动作参数带回。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.SortOption"
+                    }
                 },
                 "states": {
                     "description": "States 三态文案（缺省用宿主文案）。",
@@ -15192,6 +16748,14 @@ const docTemplate = `{
                 }
             }
         },
+        "plugin.EntryCardDecoration": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string"
+                }
+            }
+        },
         "plugin.ExportFile": {
             "type": "object",
             "properties": {
@@ -15256,6 +16820,17 @@ const docTemplate = `{
                 }
             }
         },
+        "plugin.FilterOption": {
+            "type": "object",
+            "properties": {
+                "label": {
+                    "$ref": "#/definitions/plugin.Text"
+                },
+                "value": {
+                    "type": "string"
+                }
+            }
+        },
         "plugin.HostTheme": {
             "type": "object",
             "properties": {
@@ -15305,9 +16880,29 @@ const docTemplate = `{
                 }
             }
         },
+        "plugin.InteropChain": {
+            "type": "object",
+            "properties": {
+                "depth": {
+                    "description": "Depth 已走过的跳数（宿主直接派发插件不算入链）。",
+                    "type": "integer"
+                },
+                "seen": {
+                    "description": "Seen 链路上已经出现过的插件 id（含调用方与目标），成环检测用。",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "plugin.InvokeResult": {
             "type": "object",
             "properties": {
+                "errorCode": {
+                    "description": "ErrorCode 结构化错误码（Sip 风格，旧插件可留空保持原行为）：前端据此挑选恢复引导\n（去设置 / 去授权 / 稍后重试）；未知 code 被忽略，仍按 Message 展示。",
+                    "type": "string"
+                },
                 "files": {
                     "type": "array",
                     "items": {
@@ -15323,6 +16918,14 @@ const docTemplate = `{
                 },
                 "message": {
                     "type": "string"
+                },
+                "navigate": {
+                    "description": "Navigate 可选的宿主跳转目标：声明式动作无需沙箱 iframe，凭回执请求宿主跳转；\n形状校验在宿主 service，执行在前端共享 navigate 工厂。旧插件不带此字段（零回归）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.NavigateTarget"
+                        }
+                    ]
                 },
                 "payload": {
                     "description": "Payload 对应 Kind 的结构化载荷（JSON 原样透传，结构见前端 ActionResponse 各分支）。",
@@ -15510,6 +17113,23 @@ const docTemplate = `{
                 }
             }
         },
+        "plugin.NavigateTarget": {
+            "type": "object",
+            "properties": {
+                "entryId": {
+                    "description": "EntryID 要打开的条目 id（字符串形态，与 bridge navigate 一致）。",
+                    "type": "string"
+                },
+                "settings": {
+                    "description": "Settings 为 true 时打开宿主设置弹窗的插件标签页。",
+                    "type": "boolean"
+                },
+                "viewId": {
+                    "description": "ViewID 插件自己注册的视图 id（宿主补 owner 前缀；不是本插件声明的视图会被丢弃）。",
+                    "type": "string"
+                }
+            }
+        },
         "plugin.Option": {
             "type": "object",
             "properties": {
@@ -15528,6 +17148,63 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "zh": {
+                    "type": "string"
+                }
+            }
+        },
+        "plugin.QueryDetail": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "description": "Action 详情动作 id；宿主把被点行的 {key, props} 作为 payload 带给它。",
+                    "type": "string"
+                },
+                "label": {
+                    "description": "Label 详情入口的可选文案（行的可点提示；缺省用宿主默认）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.Text"
+                        }
+                    ]
+                }
+            }
+        },
+        "plugin.QueryFilter": {
+            "type": "object",
+            "properties": {
+                "default": {
+                    "description": "Default 缺省选中值；不在 Options 里时宿主回落第一个选项（空 = 不选）。",
+                    "type": "string"
+                },
+                "help": {
+                    "description": "Help 字段下的说明文案。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.Text"
+                        }
+                    ]
+                },
+                "key": {
+                    "description": "Key 筛选键名（动作参数 filters[key] 的键）；同一份贡献内不允许重复。",
+                    "type": "string"
+                },
+                "label": {
+                    "description": "Label 筛选字段名（缺省回落 Key）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.Text"
+                        }
+                    ]
+                },
+                "options": {
+                    "description": "Options 候选值；Value 必填，Label 缺省回落 Value。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/plugin.FilterOption"
+                    }
+                },
+                "type": {
+                    "description": "Type 控件形态：select（缺省）| radio。未知取值被清空。",
                     "type": "string"
                 }
             }
@@ -15897,6 +17574,31 @@ const docTemplate = `{
                 }
             }
         },
+        "plugin.SortOption": {
+            "type": "object",
+            "properties": {
+                "default": {
+                    "description": "Default 是否缺省选中；多个默认只认第一个。",
+                    "type": "boolean"
+                },
+                "direction": {
+                    "description": "Direction 方向：asc（缺省）| desc。未知取值被清空。",
+                    "type": "string"
+                },
+                "key": {
+                    "description": "Key 排序键名（动作参数 sort.key 的键）；同一份贡献内不允许重复。",
+                    "type": "string"
+                },
+                "label": {
+                    "description": "Label 选项名（缺省回落 Key）。",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/plugin.Text"
+                        }
+                    ]
+                }
+            }
+        },
         "plugin.StateSpec": {
             "type": "object",
             "properties": {
@@ -15939,6 +17641,7 @@ const docTemplate = `{
                 "view.toolbar",
                 "entry.detail.footer",
                 "feed.edit",
+                "folder.edit",
                 "add-feed.source",
                 "reader.sidebar",
                 "entry.detail.sidebar"
@@ -15957,6 +17660,7 @@ const docTemplate = `{
                 "SurfaceViewToolbar",
                 "SurfaceEntryDetailFooter",
                 "SurfaceFeedEdit",
+                "SurfaceFolderEdit",
                 "SurfaceAddFeedSource",
                 "SurfaceReaderSidebar",
                 "SurfaceEntryDetailSidebar"

@@ -130,6 +130,21 @@ func (mr *MockPluginServiceMockRecorder) DeleteOrphanPluginData(ctx any) *gomock
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteOrphanPluginData", reflect.TypeOf((*MockPluginService)(nil).DeleteOrphanPluginData), ctx)
 }
 
+// EntryCardDecorations mocks base method.
+func (m *MockPluginService) EntryCardDecorations(ctx context.Context, entryIDs []int64) (map[int64]plugin.EntryCardDecoration, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "EntryCardDecorations", ctx, entryIDs)
+	ret0, _ := ret[0].(map[int64]plugin.EntryCardDecoration)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// EntryCardDecorations indicates an expected call of EntryCardDecorations.
+func (mr *MockPluginServiceMockRecorder) EntryCardDecorations(ctx, entryIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EntryCardDecorations", reflect.TypeOf((*MockPluginService)(nil).EntryCardDecorations), ctx, entryIDs)
+}
+
 // EntryCommentReplies mocks base method.
 func (m *MockPluginService) EntryCommentReplies(ctx context.Context, entryID int64, req service.CommentReplyQuery) (*service.CommentsResult, error) {
 	m.ctrl.T.Helper()

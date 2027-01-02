@@ -69,6 +69,7 @@ func (f *filterFixture) seedEntry(t *testing.T, feedID int64, hash string, title
 		FeedID:      feedID,
 		Hash:        hash,
 		Title:       &title,
+		Content:     strPtr(strings.Repeat("这是一段用于测试的完整文章正文内容，足以通过错误页与空正文守卫，并参与质量与阅读判定。", 15)),
 		URL:         strPtr("https://example.com/" + hash),
 		PublishedAt: publishedAt,
 	}

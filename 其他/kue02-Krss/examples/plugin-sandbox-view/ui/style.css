@@ -1,0 +1,89 @@
+/* 示例自有样式：放在独立层，插件自带样式天然优先于 @layer krss-plugin-ui 的基础类。
+   颜色一律走宿主主题变量，兜底值与 plugin-ui.css 同口径。 */
+
+.page {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.page__header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.page__title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--foreground, #1a1a1a);
+}
+
+.page__meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted, rgba(0, 0, 0, 0.55));
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.entry-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.entry-row__main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.entry-row__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--foreground, #1a1a1a);
+  cursor: pointer;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+}
+
+.entry-row__title:hover {
+  text-decoration: underline;
+}
+
+.entry-row__meta {
+  font-size: 12px;
+  color: var(--muted, rgba(0, 0, 0, 0.55));
+}
+
+.entry-row__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.entry-row__actions .kc-button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.entry-row__actions .kc-button.is-active {
+  border-color: var(--accent, #2563eb);
+  color: var(--accent, #2563eb);
+}

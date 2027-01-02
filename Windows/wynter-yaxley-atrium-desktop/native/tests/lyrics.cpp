@@ -240,6 +240,31 @@ TEST(LyricsTest, PausedReportsWakeOnlyOnPositionOrPlaybackChange)
     EXPECT_DOUBLE_EQ(clock.PositionMs(5400), 1900);
 }
 
+TEST(LyricsTest, ClockUsesTrackRelativeTimeAndWakesAtPlaybackSpeed)
+{
+    LyricClock clock;
+    MediaTimeline t{.startUs = 5'000'000, .endUs = 65'000'000, .anchorPosUs = 5'000'000, .anchorMs = 1000, .rate = 2, .playing = true};
+    clock.Set(t);
+    EXPECT_DOUBLE_EQ(clock.PositionMs(1000), 0);
+    EXPECT_EQ(clock.WakeDelayMs(4000), 2000u);
+    EXPECT_DOUBLE_EQ(clock.PositionMs(3000), 4000);
+    t.playing = false;
+    t.anchorPosUs = 9'000'000;
+    clock.Set(t);
+    EXPECT_DOUBLE_EQ(clock.PositionMs(8000), 4000);
+    t.playing = true;
+    t.anchorMs = 8000;
+    t.rate = 0.5;
+    clock.Set(t);
+    EXPECT_EQ(clock.WakeDelayMs(4000), 8000u);
+    EXPECT_EQ(clock.WakeDelayMs(40000), 60000u);
+    EXPECT_DOUBLE_EQ(clock.PositionMs(16000), 8000);
+    t.anchorPosUs = 30'000'000;
+    t.anchorMs = 16000;
+    clock.Set(t);
+    EXPECT_DOUBLE_EQ(clock.PositionMs(16000), 25000);
+}
+
 TEST(LyricsTest, LyricClockDoesNotLagAfterIdleWakeOrPauseResume)
 {
     LyricClock clock;

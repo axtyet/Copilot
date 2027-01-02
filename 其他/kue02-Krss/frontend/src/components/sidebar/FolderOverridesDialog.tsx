@@ -11,8 +11,15 @@ import { SyncFeedFieldControl } from "@/components/settings/SyncFeedFieldControl
 import { fieldShowsInEdit } from "@/plugins/syncFields";
 import { findPluginById, usePluginCatalog } from "@/plugins/usePluginCatalog";
 import { PluginIcon } from "@/plugins/icons";
-import { isPluginIconName } from "@/plugins/icon-names";
-import type { PluginMeta, SyncFeedField } from "@/plugins/types";
+import { resolvePluginIcon } from "@/plugins/plugin-icon-resolve";
+import { PluginDeclarativePanel } from "@/plugins/DeclarativePanel";
+import { useContributions } from "@/plugins/useContributions";
+import type {
+  PluginContribution,
+  PluginMeta,
+  PluginSelection,
+  SyncFeedField,
+} from "@/plugins/types";
 import { cn } from "@/lib/utils";
 import type { Feed, FeedArticleMode } from "@/types/api";
 import {
@@ -33,7 +40,6 @@ import {
   type ArticleModeChoice,
   type FolderOverrideSelection,
   type PluginFieldTarget,
-  type R18Choice,
   type ProxyChoice,
   type BadgeScopeChoice,
   type BadgeVisibilityChoice,
@@ -42,6 +48,7 @@ import {
 interface FolderOverridesDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  folderId?: string | null;
   folderName?: string;
   /** 这个分类下的订阅完整对象（确认弹窗要按当前值算变化明细） */
   feeds: Feed[];
@@ -81,6 +88,19 @@ interface FolderPluginGroup {
   name: string;
   fields: SyncFeedField[];
   status: "loading" | "unavailable" | "no-fields" | "ready";
+}
+
+interface FolderEditPanelGroup {
+  pluginId: string;
+  meta?: PluginMeta;
+  name: string;
+  panels: PluginContribution[];
+}
+
+interface FolderPluginCard {
+  pluginId: string;
+  sync?: FolderPluginGroup;
+  panels?: FolderEditPanelGroup;
 }
 
 /** AiChoice → 提交给接口的值：keep=undefined（省略字段），global=null（跟随全局），其余 true/false */
@@ -163,22 +183,23 @@ function AiOverrideRow({
 
 /**
  * 分类批量设置：把这一分类下所有订阅的「自动翻译 / 自动摘要 / 自动质量打分 / 正文打开方式 /
- * R18 / 代理」一次设好。点保存先弹确认层，按当前真实值列出会变化的订阅与字段，确认后才提交。
+ * 代理」一次设好。点保存先弹确认层，按当前真实值列出会变化的订阅与字段，确认后才提交。
  */
 export function FolderOverridesDialog({
   open,
   onOpenChange,
+  folderId,
   folderName,
   feeds,
 }: FolderOverridesDialogProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const folderEditContributions = useContributions("folder.edit");
   const [section, setSection] = useState<Section>("ai");
   const [autoTranslate, setAutoTranslate] = useState<AiChoice>("keep");
   const [autoSummary, setAutoSummary] = useState<AiChoice>("keep");
   const [qualityAutoScore, setQualityAutoScore] = useState<AiChoice>("keep");
   const [articleMode, setArticleMode] = useState<ArticleModeChoice>("keep");
-  const [r18, setR18] = useState<boolean | undefined>(undefined);
   const [proxyMode, setProxyMode] = useState<
     "inherit" | "proxy" | "direct" | undefined
   >(undefined);
@@ -201,6 +222,10 @@ export function FolderOverridesDialog({
     () => buildFeedBadgeCatalog(plugins, t),
     [plugins, t],
   );
+  const folderPluginSelection = useMemo<PluginSelection>(
+    () => (folderId == null ? {} : { folderId: String(folderId) }),
+    [folderId],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -210,7 +235,6 @@ export function FolderOverridesDialog({
     setAutoSummary("keep");
     setQualityAutoScore("keep");
     setArticleMode("keep");
-    setR18(undefined);
     setProxyMode(undefined);
     setBadgeEnabled("keep");
     setBadgeScope("keep");
@@ -259,6 +283,48 @@ export function FolderOverridesDialog({
         };
       });
   }, [feeds, plugins, pluginsLoading]);
+
+  // 文件夹编辑弹窗「来自插件」的声明式面板贡献（如 r18guard 的文件夹 R18 开关）。
+  // folder.edit 只接受 panel:true + action；没有 folderId 时不渲染，避免向插件传空选择。
+  const folderPanelGroups = useMemo<FolderEditPanelGroup[]>(() => {
+    if (folderId == null) return [];
+    const byPlugin = new Map<string, PluginContribution[]>();
+    for (const contribution of folderEditContributions) {
+      if (!contribution.plugin || !contribution.panel || !contribution.action) continue;
+      const list = byPlugin.get(contribution.plugin);
+      if (list) list.push(contribution);
+      else byPlugin.set(contribution.plugin, [contribution]);
+    }
+    return [...byPlugin.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([pluginId, panels]) => {
+        const meta = findPluginById(plugins, pluginId);
+        return {
+          pluginId,
+          meta,
+          name: meta?.name || pluginId,
+          panels: panels
+            .slice()
+            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id)),
+        };
+      });
+  }, [folderEditContributions, folderId, plugins]);
+
+  // 同步源字段分组与声明式面板分组按 pluginId 合并成同一张插件卡，避免同一插件出现两张卡。
+  const folderPluginCards = useMemo<FolderPluginCard[]>(() => {
+    const byPlugin = new Map<string, FolderPluginCard>();
+    for (const group of pluginGroups) {
+      byPlugin.set(group.pluginId, { pluginId: group.pluginId, sync: group });
+    }
+    for (const group of folderPanelGroups) {
+      const existing = byPlugin.get(group.pluginId);
+      if (existing) existing.panels = group;
+      else byPlugin.set(group.pluginId, { pluginId: group.pluginId, panels: group });
+    }
+    return [...byPlugin.values()].sort((a, b) =>
+      a.pluginId.localeCompare(b.pluginId),
+    );
+  }, [folderPanelGroups, pluginGroups]);
 
   /** 批量开启「设置」时的初值：同组所有订阅当前值一致就回显该值；不一致时用字段缺省/首个选项兜底 */
   const initialPluginFieldValue = (
@@ -341,7 +407,6 @@ export function FolderOverridesDialog({
       autoSummary,
       qualityAutoScore,
       articleMode,
-      isR18: r18,
       proxyMode,
       badgeEnabled,
       badgeScope,
@@ -352,7 +417,6 @@ export function FolderOverridesDialog({
       autoSummary,
       qualityAutoScore,
       articleMode,
-      r18,
       proxyMode,
       badgeEnabled,
       badgeScope,
@@ -366,8 +430,6 @@ export function FolderOverridesDialog({
   const selectionActive =
     hasOverrideSelection(selection) || activePluginTargets.length > 0;
 
-  const r18Value: R18Choice =
-    r18 === undefined ? "keep" : r18 ? "on" : "off";
   const proxyValue: ProxyChoice = proxyMode ?? "keep";
   const displayName = folderName?.trim() || "—";
   const saveDisabled = feeds.length === 0 || pending || !selectionActive;
@@ -389,7 +451,6 @@ export function FolderOverridesDialog({
         autoSummary: aiChoiceToValue(autoSummary),
         qualityAutoScore: aiChoiceToValue(qualityAutoScore),
         articleMode: articleModeChoiceToValue(articleMode),
-        isR18: r18,
         proxyMode,
         ...(diff.pluginUpdates.length > 0
           ? { pluginUpdates: diff.pluginUpdates }
@@ -537,25 +598,6 @@ export function FolderOverridesDialog({
             ]}
           />
         </OverrideRow>
-        <OverrideRow
-          label={t("feeds.r18_content")}
-          description={t("feeds.r18_content_description")}
-        >
-          <PillChoiceGroup<R18Choice>
-            ariaLabel={t("feeds.r18_content")}
-            value={r18Value}
-            onChange={(choice) =>
-              setR18(
-                choice === "keep" ? undefined : choice === "on" ? true : false,
-              )
-            }
-            options={[
-              { value: "keep", label: t("feeds.bulk_keep_unchanged") },
-              { value: "on", label: t("feeds.on") },
-              { value: "off", label: t("feeds.off") },
-            ]}
-          />
-        </OverrideRow>
       </section>
       <section
         className={cn(
@@ -660,7 +702,7 @@ export function FolderOverridesDialog({
       className="flex flex-col gap-3 md:gap-3.5"
       data-testid="folder-overrides-plugins-pane"
     >
-      {pluginGroups.length === 0 ? (
+      {folderPluginCards.length === 0 ? (
         <section
           className={cn(
             cardClass,
@@ -679,21 +721,26 @@ export function FolderOverridesDialog({
           </p>
         </section>
       ) : (
-        pluginGroups.map((group) => {
-          const iconName = group.meta?.icon;
-          const hasIcon = Boolean(iconName && isPluginIconName(iconName));
+        folderPluginCards.map((card) => {
+          const sync = card.sync;
+          const panelGroup = card.panels;
+          const meta = sync?.meta ?? panelGroup?.meta;
+          const name = sync?.name ?? panelGroup?.name ?? card.pluginId;
+          const iconName = meta?.icon;
+          const hasIcon = Boolean(iconName && resolvePluginIcon(iconName, card.pluginId).kind !== "none");
           return (
             <section
-              key={group.pluginId}
+              key={card.pluginId}
               className={cn(cardClass, "overflow-hidden")}
-              data-plugin-id={group.pluginId}
-              data-testid={`folder-override-plugin-group-${group.pluginId}`}
+              data-plugin-id={card.pluginId}
+              data-testid={`folder-override-plugin-group-${card.pluginId}`}
             >
               <div className="flex items-center gap-2 px-3.5 py-2.5 md:px-4">
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-[8px] border border-border/60 bg-secondary/50 text-muted-foreground">
                   {hasIcon ? (
                     <PluginIcon
                       name={iconName}
+                      pluginId={card.pluginId}
                       className="size-4"
                       strokeWidth={1.75}
                     />
@@ -702,28 +749,30 @@ export function FolderOverridesDialog({
                   )}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">
-                  {group.name}
+                  {name}
                 </span>
-                <span className="shrink-0 rounded-full bg-secondary/70 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground tabular-nums">
-                  {t("feeds.folder_overrides_plugin_feed_count", {
-                    count: group.feeds.length,
-                  })}
-                </span>
+                {sync && (
+                  <span className="shrink-0 rounded-full bg-secondary/70 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground tabular-nums">
+                    {t("feeds.folder_overrides_plugin_feed_count", {
+                      count: sync.feeds.length,
+                    })}
+                  </span>
+                )}
               </div>
-              {group.status === "ready" ? (
+              {sync?.status === "ready" ? (
                 <div className="divide-y divide-border/50 border-t border-border/50">
-                  {group.fields.map((field) => {
-                    const draft = pluginFieldDrafts[group.pluginId]?.[field.id] ?? {
+                  {sync.fields.map((field) => {
+                    const draft = pluginFieldDrafts[sync.pluginId]?.[field.id] ?? {
                       mode: "keep" as const,
                       value: "",
                     };
                     const enabled = draft.mode === "set";
-                    const inputId = `folder-override-plugin-${group.pluginId}-${field.id}`;
+                    const inputId = `folder-override-plugin-${sync.pluginId}-${field.id}`;
                     return (
                       <div
                         key={field.id}
                         data-override-row={field.label}
-                        data-plugin-id={group.pluginId}
+                        data-plugin-id={sync.pluginId}
                         data-plugin-field={field.id}
                         className="flex flex-col gap-2.5 px-3.5 py-3 md:px-4"
                       >
@@ -748,7 +797,7 @@ export function FolderOverridesDialog({
                             ariaLabel={field.label}
                             value={draft.mode}
                             onChange={(mode) =>
-                              setPluginFieldMode(group, field, mode)
+                              setPluginFieldMode(sync, field, mode)
                             }
                             options={[
                               {
@@ -773,7 +822,7 @@ export function FolderOverridesDialog({
                             )}
                             onChange={(next) =>
                               setPluginFieldValue(
-                                group.pluginId,
+                                sync.pluginId,
                                 field.id,
                                 next,
                               )
@@ -784,22 +833,40 @@ export function FolderOverridesDialog({
                     );
                   })}
                 </div>
-              ) : (
+              ) : sync ? (
                 <div
-                  data-testid={`folder-override-plugin-${group.pluginId}-notice`}
+                  data-testid={`folder-override-plugin-${sync.pluginId}-notice`}
                   className="border-t border-border/50 px-3.5 py-3 text-xs leading-relaxed text-muted-foreground md:px-4"
                 >
-                  {group.status === "loading"
+                  {sync.status === "loading"
                     ? t("feeds.folder_overrides_plugin_loading", {
-                        plugin: group.name,
+                        plugin: sync.name,
                       })
-                    : group.status === "no-fields"
+                    : sync.status === "no-fields"
                       ? t("feeds.folder_overrides_plugin_no_fields", {
-                          plugin: group.name,
+                          plugin: sync.name,
                         })
                       : t("feeds.folder_overrides_plugin_unavailable", {
-                          plugin: group.name,
+                          plugin: sync.name,
                         })}
+                </div>
+              ) : null}
+              {panelGroup && panelGroup.panels.length > 0 && (
+                <div className="divide-y divide-border/50 border-t border-border/50">
+                  {panelGroup.panels.map((contribution) => (
+                    <div
+                      key={contribution.id}
+                      className="px-3.5 py-3 md:px-4"
+                      data-testid={`folder-override-plugin-panel-${contribution.id}`}
+                    >
+                      <PluginDeclarativePanel
+                        plugin={panelGroup.pluginId}
+                        loadAction={contribution.action}
+                        surface="folder.edit"
+                        selection={folderPluginSelection}
+                      />
+                    </div>
+                  ))}
                 </div>
               )}
             </section>

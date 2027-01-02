@@ -283,3 +283,38 @@ describe("规则 4：Esc 只关最上层", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 });
+
+describe("PluginRadixModal 资产路径图标", () => {
+  it("合法资产路径渲染为 img，src 指向宿主资产地址；缺 pluginId 不渲染", () => {
+    render(
+      <PluginRadixModal
+        isOpen
+        onClose={vi.fn()}
+        title={TITLE}
+        icon="icons/logo.svg"
+        pluginId="probe-plugin"
+        data-testid="radix-modal"
+      >
+        <div>正文</div>
+      </PluginRadixModal>,
+    );
+    expect(document.querySelector("img")?.getAttribute("src")).toBe(
+      "/api/plugin-icons/probe-plugin/assets/icons/logo.svg",
+    );
+  });
+
+  it("资产路径缺 pluginId 时不渲染图标块", () => {
+    render(
+      <PluginRadixModal
+        isOpen
+        onClose={vi.fn()}
+        title={TITLE}
+        icon="icons/logo.svg"
+        data-testid="radix-modal"
+      >
+        <div>正文</div>
+      </PluginRadixModal>,
+    );
+    expect(document.querySelector("img")).toBeNull();
+  });
+});

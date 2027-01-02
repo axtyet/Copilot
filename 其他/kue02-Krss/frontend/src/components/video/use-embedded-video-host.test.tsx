@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { StrictMode, useEffect, useRef, useState } from "react";
+import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { act, render, cleanup } from "@testing-library/react";
 import { useEmbeddedVideoHost } from "./use-embedded-video-host";
 import {
@@ -57,22 +57,27 @@ function makeHost(overrides: Partial<EntryVideoHost> = {}): EntryVideoHost {
   };
 }
 
-/** 假 IntersectionObserver：可手动触发「进入 / 离开视口」回调，并记录构造选项（root）。 */
+/** 假 IntersectionObserver：可手动触发「进入 / 离开视口」回调，并记录构造选项（root / threshold）。 */
 function stubIntersectionObserver() {
-  const callbacks: IntersectionObserverCallback[] = [];
-  const observed: Element[] = [];
+  const records: {
+    callback: IntersectionObserverCallback;
+    options?: IntersectionObserverInit;
+    targets: Element[];
+  }[] = [];
   const roots: (HTMLElement | null)[] = [];
 
   class FakeIntersectionObserver {
+    private record: (typeof records)[number];
     constructor(
       callback: IntersectionObserverCallback,
       options?: IntersectionObserverInit,
     ) {
-      callbacks.push(callback);
+      this.record = { callback, options, targets: [] };
+      records.push(this.record);
       roots.push((options?.root as HTMLElement | null) ?? null);
     }
     observe(target: Element) {
-      observed.push(target);
+      this.record.targets.push(target);
     }
     unobserve() {}
     disconnect() {}
@@ -80,21 +85,44 @@ function stubIntersectionObserver() {
 
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
 
-  return {
-    trigger(isIntersecting: boolean) {
-      const entries = observed.map(
-        (target) =>
-          ({ target, isIntersecting }) as unknown as IntersectionObserverEntry,
-      );
-      for (const callback of callbacks) {
-        callback(entries, {} as IntersectionObserver);
+  const fire = (
+    predicate: (target: Element) => boolean,
+    isIntersecting: boolean,
+    ratio?: number,
+  ) => {
+    for (const record of records) {
+      const entries = record.targets
+        .filter(predicate)
+        .map(
+          (target) =>
+            ({
+              target,
+              isIntersecting,
+              intersectionRatio: ratio ?? (isIntersecting ? 1 : 0),
+            }) as unknown as IntersectionObserverEntry,
+        );
+      if (entries.length > 0) {
+        record.callback(entries, {} as IntersectionObserver);
       }
+    }
+  };
+
+  return {
+    trigger(isIntersecting: boolean, ratio?: number) {
+      fire(() => true, isIntersecting, ratio);
+    },
+    /** 只触发指定目标的可见性（多宿主同屏时模拟只有其中一条滚入/滚出）。 */
+    triggerTarget(target: Element, isIntersecting: boolean, ratio?: number) {
+      fire((t) => t === target, isIntersecting, ratio);
     },
     lastRoot() {
       return roots[roots.length - 1] ?? null;
     },
+    lastOptions() {
+      return records[records.length - 1]?.options ?? {};
+    },
     observedTargets() {
-      return [...observed];
+      return records.flatMap((record) => record.targets);
     },
   };
 }
@@ -103,13 +131,24 @@ function Harness({
   host,
   kind = "direct",
   src = "/api/proxy/v.mp4",
+  isMiniOwned,
+  getVisibilityTarget,
 }: {
   host: EntryVideoHost | null;
   kind?: VideoSourceKind;
   src?: string;
+  isMiniOwned?: () => boolean;
+  getVisibilityTarget?: () => HTMLElement | null;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  useEmbeddedVideoHost({ host, kind, src, containerRef });
+  useEmbeddedVideoHost({
+    host,
+    kind,
+    src,
+    containerRef,
+    isMiniOwned,
+    getVisibilityTarget,
+  });
   return (
     <div ref={containerRef}>
       <video src={src} />
@@ -118,6 +157,38 @@ function Harness({
 }
 
 /** 同视图两条内嵌视频：各自挂独立宿主 ref，验证会话互不顶掉。 */
+/** 模拟舞台模式：播放器容器与宿主槽位是两个节点（浮起时容器会被搬进小窗，槽位留在原位）。 */
+function StageLikeHarness({
+  host,
+  isMiniOwned,
+}: {
+  host: EntryVideoHost | null;
+  isMiniOwned: () => boolean;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const hostSlotRef = useRef<HTMLDivElement | null>(null);
+  const getVisibilityTarget = useCallback(
+    () => hostSlotRef.current,
+    [],
+  );
+  useEmbeddedVideoHost({
+    host,
+    kind: "direct",
+    src: "/api/v.mp4",
+    containerRef,
+    isMiniOwned,
+    getVisibilityTarget,
+  });
+  return (
+    <div>
+      <div ref={hostSlotRef} data-testid="host-slot" />
+      <div ref={containerRef}>
+        <video src="/api/v.mp4" />
+      </div>
+    </div>
+  );
+}
+
 function TwoHosts({
   aHost,
   bHost,
@@ -238,6 +309,93 @@ describe("useEmbeddedVideoHost 内嵌视频小窗接入", () => {
     expect(state.floating).toBe(true);
     expect(state.session?.entryId).toBe("e-host-1");
     expect(state.session?.resumeAt).toBeCloseTo(18.4);
+  });
+
+  it("浮起后宿主滚回可见（≥50%）自动交回宿主，不到一半相交不交回", () => {
+    const io = stubIntersectionObserver();
+    render(<Harness host={makeHost()} />);
+    expect(io.lastOptions().threshold).toEqual([0, 0.5]);
+
+    useVideoPlayerStore.getState().markManual();
+    useVideoPlayerStore.getState().reportPlay();
+    useVideoPlayerStore.getState().reportTimeUpdate(18.4, 120);
+    act(() => io.trigger(false));
+    expect(useVideoPlayerStore.getState().floating).toBe(true);
+
+    // 刚露头 / 不到一半可见：不能把小窗提前收回，否则会归位到半屏外
+    act(() => io.trigger(true, 0.49));
+    expect(useVideoPlayerStore.getState().floating).toBe(true);
+
+    // 滚回一半以上：自动交回，会话与播放进度保留
+    act(() => io.trigger(true, 0.5));
+    const state = useVideoPlayerStore.getState();
+    expect(state.floating).toBe(false);
+    expect(state.session?.entryId).toBe("e-host-1");
+    expect(state.session?.resumeAt).toBeCloseTo(18.4);
+
+    // 归位后不来回打架；再次滚出仍能升起小窗
+    act(() => io.trigger(true, 1));
+    expect(useVideoPlayerStore.getState().floating).toBe(false);
+    act(() => io.trigger(false));
+    expect(useVideoPlayerStore.getState().floating).toBe(true);
+  });
+
+  it("舞台模式观察稳定的宿主槽位而非播放器容器；仅小窗持有槽位才自动交回", () => {
+    const io = stubIntersectionObserver();
+    let ownsMini = false;
+    render(
+      <StageLikeHarness host={makeHost()} isMiniOwned={() => ownsMini} />,
+    );
+    const hostSlot = document.querySelector('[data-testid="host-slot"]');
+    const video = document.querySelector("video") as HTMLVideoElement;
+    expect(hostSlot).not.toBeNull();
+    // 观察目标是宿主槽位，不是会被搬进小窗的容器/视频节点
+    expect(io.observedTargets()).toEqual([hostSlot]);
+
+    useVideoPlayerStore.getState().markManual();
+    useVideoPlayerStore.getState().reportPlay();
+    act(() => io.trigger(false));
+    expect(useVideoPlayerStore.getState().floating).toBe(true);
+
+    // 宿主槽位回到可见，但小窗当前不由本槽位持有（同条目别的实例在放）→ 不抢回
+    act(() => io.trigger(true, 1));
+    expect(useVideoPlayerStore.getState().floating).toBe(true);
+
+    // 切成本槽位持有小窗（舞台 ownerKind === "mini"）：滚回可见自动归位
+    ownsMini = true;
+    act(() => io.triggerTarget(hostSlot!, true, 1));
+    expect(useVideoPlayerStore.getState().floating).toBe(false);
+    expect(useVideoPlayerStore.getState().session?.entryId).toBe("e-host-1");
+    // 播放器容器本身始终留在小窗侧，不参与自动归位触发
+    act(() => io.triggerTarget(video, true, 1));
+    expect(useVideoPlayerStore.getState().floating).toBe(false);
+  });
+
+  it("别的条目浮起时，本条目宿主可见不会把小窗交回", () => {
+    const io = stubIntersectionObserver();
+    const aHost = makeHost({ entry: makeEntry({ id: "host-a" }) });
+    const bHost = makeHost({ entry: makeEntry({ id: "host-b" }) });
+    const { rerender } = render(<TwoHosts aHost={aHost} bHost={null} />);
+    act(() => {
+      useVideoPlayerStore.getState().markManual("host-a");
+      useVideoPlayerStore.getState().reportPlay("host-a");
+    });
+    rerender(<TwoHosts aHost={aHost} bHost={bHost} />);
+    const hosts = io.observedTargets();
+    expect(hosts).toHaveLength(2);
+
+    act(() => io.triggerTarget(hosts[0]!, false));
+    expect(useVideoPlayerStore.getState().floating).toBe(true);
+
+    // 只有 B 的宿主可见：B 不是浮起会话，不得把 A 的小窗关掉
+    act(() => io.triggerTarget(hosts[1]!, true, 1));
+    expect(useVideoPlayerStore.getState().floating).toBe(true);
+    expect(useVideoPlayerStore.getState().session?.entryId).toBe("host-a");
+
+    // A 自己的宿主回到可见才交回
+    act(() => io.triggerTarget(hosts[0]!, true, 1));
+    expect(useVideoPlayerStore.getState().floating).toBe(false);
+    expect(useVideoPlayerStore.getState().session?.entryId).toBe("host-a");
   });
 
   it("iframe 源即使手动在播：滚出视口也不接管", () => {

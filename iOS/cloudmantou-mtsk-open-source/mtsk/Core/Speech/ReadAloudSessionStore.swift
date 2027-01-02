@@ -153,7 +153,9 @@ final class ReadAloudSessionStore: ObservableObject {
         didSet {
             // 值未变不重建：连续保存/同值设置不得触发 utterance 重建（审计 hardening-4 P2）
             guard playbackRate != oldValue else { return }
-            UserDefaults.standard.set(playbackRate, forKey: StoreKey.playbackRate)
+            if !suppressPlaybackRatePersist {
+                userDefaults.set(playbackRate, forKey: StoreKey.playbackRate)
+            }
             playbackController.setRate(playbackRate)
             // 设置页完整提交会紧接着做唯一一次强制切换：此时先只保存/同步速率，不重建旧配置的系统语音。
             guard !suppressPlaybackRateApplyForSettingsCommit else { return }
@@ -171,6 +173,19 @@ final class ReadAloudSessionStore: ObservableObject {
 
     /// 设置页完整提交（倍速 + 配置/策略）协调期间，抑制倍速 didSet 的中间重建/起播。
     private var suppressPlaybackRateApplyForSettingsCommit = false
+    /// 从 UserDefaults 重载倍速期间抑制 didSet 反向写盘（避免配置重置删键后重新写回 1.0）。
+    private var suppressPlaybackRatePersist = false
+    private nonisolated(unsafe) var configTransferObservers: [Any] = []
+
+    /// 配置导入 / 撤销 / 重置后从 `userDefaults` 重载播放倍速（缺键回退 1.0，不反向写盘）。
+    func reloadPlaybackRateFromDefaults() {
+        let savedRate = userDefaults.float(forKey: StoreKey.playbackRate)
+        let resolvedRate: Float = savedRate > 0.1 ? savedRate : 1.0
+        guard playbackRate != resolvedRate else { return }
+        suppressPlaybackRatePersist = true
+        defer { suppressPlaybackRatePersist = false }
+        playbackRate = resolvedRate
+    }
 
     /// 倍速唯一设置入口：设置页、阅读页/本地朗读语速面板、听书控制条与 CarPlay 都改调这里。
     /// 同值设置短路，不写盘、不重建系统语音；实际保存与应用仍由上方 `playbackRate.didSet` 单一路径完成。
@@ -512,6 +527,10 @@ final class ReadAloudSessionStore: ObservableObject {
     private let roleStore: SpeechRoleStore
     private let officialServiceConfiguredProvider: @Sendable () -> Bool
     private let profilesProvider: @MainActor () -> [TTSProviderProfile]
+    private let activeProfileProvider: @MainActor () -> TTSProviderProfile
+    private let enablePrefetchProvider: @MainActor () -> Bool
+    private let selectGlobalProfileHandler: @MainActor (TTSProviderProfile) -> Void
+    private let userDefaults: UserDefaults
     private let secureStore: any SecureCredentialStoring
     private let consentStore: CloudTTSConsentStore
     private var roleSubscription: AnyCancellable?
@@ -1058,7 +1077,13 @@ final class ReadAloudSessionStore: ObservableObject {
         officialServiceConfiguredProvider: (@Sendable () -> Bool)? = nil,
         profilesProvider: @escaping @MainActor () -> [TTSProviderProfile] = { TTSProfileStore.shared.profiles },
         secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared,
-        consentStore: CloudTTSConsentStore = .shared
+        consentStore: CloudTTSConsentStore = .shared,
+        activeProfileProvider: @escaping @MainActor () -> TTSProviderProfile = { TTSProfileStore.shared.activeProfile },
+        enablePrefetchProvider: @escaping @MainActor () -> Bool = { TTSProfileStore.shared.enablePrefetch },
+        selectGlobalProfileHandler: @escaping @MainActor (TTSProviderProfile) -> Void = {
+            TTSProfileStore.shared.selectProfile($0, publishSessionSync: false)
+        },
+        userDefaults: UserDefaults = .standard
     ) {
         let resolvedOfficialConfigured: @Sendable () -> Bool = officialServiceConfiguredProvider ?? {
             (officialGateway !== OfficialReaderSpeechGateway.shared) || OfficialReaderSpeechWebsite.isConfigured()
@@ -1072,6 +1097,10 @@ final class ReadAloudSessionStore: ObservableObject {
         self.resumeSaveSleep = resumeSaveSleep
         self.officialServiceConfiguredProvider = resolvedOfficialConfigured
         self.profilesProvider = profilesProvider
+        self.activeProfileProvider = activeProfileProvider
+        self.enablePrefetchProvider = enablePrefetchProvider
+        self.selectGlobalProfileHandler = selectGlobalProfileHandler
+        self.userDefaults = userDefaults
         self.secureStore = secureStore
         self.consentStore = consentStore
         let providerFactoryBox = ReadAloudTTSProviderFactoryBox(providerFactory)
@@ -1090,7 +1119,7 @@ final class ReadAloudSessionStore: ObservableObject {
         self.playbackOwnership = playbackOwnership
             ?? (playbackController == nil ? .shared : PlaybackOwnership(notificationCenter: NotificationCenter()))
         self.playbackController = playbackController ?? AudioPlaybackController()
-        let savedRate = UserDefaults.standard.float(forKey: StoreKey.playbackRate)
+        let savedRate = userDefaults.float(forKey: StoreKey.playbackRate)
         self.playbackRate = savedRate > 0.1 ? savedRate : 1.0
         setupPlaybackControllerCallbacks()
         self.playbackOwnership.registerRemoteCommands(for: playbackClaim) { [weak self] command in
@@ -1150,6 +1179,27 @@ final class ReadAloudSessionStore: ObservableObject {
                 await self?.persistPositionForBackground()
             }
         }
+        let reloadRateOnConfigChange: @Sendable (Notification) -> Void = { [weak self] notification in
+            let targetDefaults = notification.userInfo?["defaults"] as? UserDefaults
+            MainActor.assumeIsolated {
+                guard let self, targetDefaults == nil || targetDefaults === self.userDefaults else { return }
+                self.reloadPlaybackRateFromDefaults()
+            }
+        }
+        configTransferObservers = [
+            NotificationCenter.default.addObserver(
+                forName: Notification.Name("mtsk.configuration.didImport"),
+                object: nil,
+                queue: .main,
+                using: reloadRateOnConfigChange
+            ),
+            NotificationCenter.default.addObserver(
+                forName: Notification.Name("mtsk.configuration.didReset"),
+                object: nil,
+                queue: .main,
+                using: reloadRateOnConfigChange
+            )
+        ]
     }
 
     deinit {
@@ -1158,6 +1208,9 @@ final class ReadAloudSessionStore: ObservableObject {
         if let backgroundResumeObserver { NotificationCenter.default.removeObserver(backgroundResumeObserver) }
         if let foregroundResumeObserver { NotificationCenter.default.removeObserver(foregroundResumeObserver) }
         if let willTerminateObserver { NotificationCenter.default.removeObserver(willTerminateObserver) }
+        for observer in configTransferObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
         backgroundKeepAlive.end()
     }
 
@@ -1331,7 +1384,7 @@ final class ReadAloudSessionStore: ObservableObject {
         let nsError = error as NSError
         let reason = (error as? TTSServiceError)?.diagnosticReason ?? "\(nsError.domain)(\(nsError.code))"
         let role = roleConfiguration.roles.first { $0.id == currentSegment?.roleID } ?? roleConfiguration.narrator
-        let source = profile ?? role.profileID.flatMap { id in TTSProfileStore.shared.profiles.first { $0.id == id } }
+        let source = profile ?? role.profileID.flatMap { id in profilesProvider().first { $0.id == id } }
         func field(_ value: String) -> String {
             if value.contains("://") { return "<URL>" }
             return String(value.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(48))
@@ -1556,7 +1609,7 @@ final class ReadAloudSessionStore: ObservableObject {
         case .requiresPremium, .officialQuotaExhausted:
             canPrefetchAudioForProfile = false
         }
-        let prefetchAudio = TTSProfileStore.shared.enablePrefetch && canPrefetchAudioForProfile
+        let prefetchAudio = enablePrefetchProvider() && canPrefetchAudioForProfile
         let profile = activeProfile
         let provider = activeProvider
         let config = roleConfiguration
@@ -1841,7 +1894,7 @@ final class ReadAloudSessionStore: ObservableObject {
         artworkTask?.cancel()
         artworkTask = nil
 
-        if let profile = voiceProfile ?? (hasSessionVoiceOverride ? TTSProfileStore.shared.activeProfile : nil) {
+        if let profile = voiceProfile ?? (hasSessionVoiceOverride ? activeProfileProvider() : nil) {
             let effective = resolvedRuntimeProfile(profile)
             activeProfile = effective
             activeProvider = providerFactory(effective)
@@ -2675,12 +2728,12 @@ final class ReadAloudSessionStore: ObservableObject {
             "fallback.systemVoicePersistent",
             detail: "phase=\(phaseLabel(phase)) seg=\(currentSegmentIndex) offset=\(currentCue?.sourceUTF16Range.location ?? 0)"
         )
-        let fallback = SpeechAccessPolicy.systemFallbackProfile(in: TTSProfileStore.shared.profiles)
+        let fallback = SpeechAccessPolicy.systemFallbackProfile(in: profilesProvider())
         if let bookID = readAloudBookID {
             try? roleStore.selectSingleVoice(fallback, for: bookID)
         }
         // 全局配置只静默写回（不发布到别的会话），强制切换由目标会话实例自己执行一次。
-        TTSProfileStore.shared.selectProfile(fallback, publishSessionSync: false)
+        selectGlobalProfileHandler(fallback)
         switchProfile(fallback, forceReconfigure: true)
         if phase != .playing {
             resume()
@@ -3452,7 +3505,7 @@ final class ReadAloudSessionStore: ObservableObject {
     }
 
     private func schedulePrefetchForCurrentSegment(from index: Int) {
-        guard TTSProfileStore.shared.enablePrefetch else { return }
+        guard enablePrefetchProvider() else { return }
         let gate = premiumGateProvider()
         let unlimitedOfficial = SpeechAccessPolicy.hasUnlimitedOfficialListening(gate: gate)
         let maxSegments: Int

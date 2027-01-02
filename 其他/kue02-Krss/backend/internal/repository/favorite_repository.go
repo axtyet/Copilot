@@ -110,7 +110,7 @@ func NewFavoriteRepository(db *sql.DB) FavoriteRepository {
 	return &favoriteRepository{db: db}
 }
 
-const favoriteColumns = `id, source, source_item_id, title, url, author, author_url, cover_url, summary, content, folder, scope_key, kind, kind_source, published_at, saved_at, source_meta, created_at, updated_at`
+const favoriteColumns = `id, source, source_item_id, title, url, author, author_url, cover_url, summary, content, folder, scope_key, kind, kind_source, published_at, saved_at, source_meta, stats_json, created_at, updated_at`
 
 func (r *favoriteRepository) UpsertMany(ctx context.Context, items []model.Favorite) error {
 	if len(items) == 0 {
@@ -125,8 +125,8 @@ func (r *favoriteRepository) UpsertMany(ctx context.Context, items []model.Favor
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO favorites (
 			id, source, source_item_id, title, url, author, author_url, cover_url,
-			summary, content, folder, scope_key, kind, kind_source, published_at, saved_at, source_meta, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			summary, content, folder, scope_key, kind, kind_source, published_at, saved_at, source_meta, stats_json, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(source, source_item_id) DO UPDATE SET
 			title = excluded.title,
 			url = excluded.url,
@@ -145,6 +145,8 @@ func (r *favoriteRepository) UpsertMany(ctx context.Context, items []model.Favor
 			published_at = excluded.published_at,
 			saved_at = excluded.saved_at,
 			source_meta = excluded.source_meta,
+			-- 本次没带统计计数时保留上次存下来的，不要清空
+			stats_json = CASE WHEN excluded.stats_json != '' THEN excluded.stats_json ELSE favorites.stats_json END,
 			updated_at = excluded.updated_at
 	`)
 	if err != nil {
@@ -165,6 +167,11 @@ func (r *favoriteRepository) UpsertMany(ctx context.Context, items []model.Favor
 		if created.IsZero() {
 			created = now
 		}
+		// 防御：任何入库路径都不允许把零值 saved_at 写成 0001-01-01。
+		savedAt := item.SavedAt
+		if savedAt.IsZero() {
+			savedAt = created
+		}
 		var published interface{}
 		if item.PublishedAt != nil && !item.PublishedAt.IsZero() {
 			published = formatTime(*item.PublishedAt)
@@ -179,8 +186,8 @@ func (r *favoriteRepository) UpsertMany(ctx context.Context, items []model.Favor
 		}
 		if _, err := stmt.ExecContext(ctx,
 			id, item.Source, item.SourceItemID, item.Title, item.URL, item.Author, item.AuthorURL,
-			item.CoverURL, item.Summary, item.Content, item.Folder, item.ScopeKey, kind, kindSource, published, formatTime(item.SavedAt),
-			item.SourceMeta, formatTime(created), formatTime(now),
+			item.CoverURL, item.Summary, item.Content, item.Folder, item.ScopeKey, kind, kindSource, published, formatTime(savedAt),
+			item.SourceMeta, item.Stats, formatTime(created), formatTime(now),
 		); err != nil {
 			return fmt.Errorf("upsert favorite %s/%s: %w", item.Source, item.SourceItemID, err)
 		}
@@ -342,7 +349,7 @@ func scanFavorite(row rowScanner) (model.Favorite, error) {
 	if err := row.Scan(
 		&item.ID, &item.Source, &item.SourceItemID, &item.Title, &item.URL, &item.Author,
 		&item.AuthorURL, &item.CoverURL, &item.Summary, &item.Content, &item.Folder, &item.ScopeKey, &item.Kind, &item.KindSource, &published,
-		&savedAt, &item.SourceMeta, &createdAt, &updatedAt,
+		&savedAt, &item.SourceMeta, &item.Stats, &createdAt, &updatedAt,
 	); err != nil {
 		return model.Favorite{}, fmt.Errorf("scan favorite: %w", err)
 	}
@@ -415,7 +422,44 @@ func (r *favoriteRepository) Delete(ctx context.Context, id int64) error {
 	if err != nil {
 		return fmt.Errorf("delete favorite: %w", err)
 	}
+	if err := r.deleteFavoriteAICache(ctx, []int64{id}); err != nil {
+		return fmt.Errorf("delete favorite ai cache: %w", err)
+	}
 	return nil
+}
+
+// deleteFavoriteAICache 清理指定收藏的 AI 译文 / 摘要缓存。
+func (r *favoriteRepository) deleteFavoriteAICache(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	payload, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM favorite_ai_translations WHERE favorite_id IN (SELECT value FROM json_each(?))`, string(payload)); err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, `DELETE FROM favorite_ai_summaries WHERE favorite_id IN (SELECT value FROM json_each(?))`, string(payload))
+	return err
+}
+
+// selectFavoriteIDs 按给定 SQL 选出收藏 id（占位符参数由 args 提供）。
+func (r *favoriteRepository) selectFavoriteIDs(ctx context.Context, query string, args ...interface{}) ([]int64, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (r *favoriteRepository) DeleteMissing(ctx context.Context, source string, keepIDs []string) (int64, error) {
@@ -426,12 +470,19 @@ func (r *favoriteRepository) DeleteMissing(ctx context.Context, source string, k
 	if err != nil {
 		return 0, fmt.Errorf("encode favorite keep ids: %w", err)
 	}
+	ids, err := r.selectFavoriteIDs(ctx, `SELECT id FROM favorites WHERE source = ? AND source_item_id NOT IN (SELECT value FROM json_each(?))`, source, string(payload))
+	if err != nil {
+		return 0, fmt.Errorf("select missing favorites: %w", err)
+	}
 	res, err := r.db.ExecContext(ctx, `
 		DELETE FROM favorites
 		WHERE source = ? AND source_item_id NOT IN (SELECT value FROM json_each(?))
 	`, source, string(payload))
 	if err != nil {
 		return 0, fmt.Errorf("delete missing favorites: %w", err)
+	}
+	if err := r.deleteFavoriteAICache(ctx, ids); err != nil {
+		return 0, fmt.Errorf("delete missing favorite ai cache: %w", err)
 	}
 	deleted, _ := res.RowsAffected()
 	return deleted, nil
@@ -578,6 +629,26 @@ func (r *favoriteRepository) DeleteMissingForAccount(ctx context.Context, source
 	// 只清理目标账号自己名下（有目标账号关联）、且未被其他账号关联、且本次未抓到的条目；
 	// 未关联任何账号的历史/遗留条目不动，避免升级迁移刚回填后误删其他账号旧收藏。
 	// 调用方必须在本方法之后再执行 SyncAccountLinks（本方法依赖旧的账号关联判断归属）。
+	ids, err := r.selectFavoriteIDs(ctx, `
+		SELECT id FROM favorites
+		WHERE source = ?
+		  AND source_item_id NOT IN (SELECT value FROM json_each(?))
+		  AND EXISTS (
+			SELECT 1 FROM favorite_accounts own
+			WHERE own.favorite_id = favorites.id
+			  AND own.source = favorites.source
+			  AND own.account_key = ?
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM favorite_accounts other
+			WHERE other.favorite_id = favorites.id
+			  AND other.source = favorites.source
+			  AND other.account_key <> ?
+		  )
+	`, source, string(payload), accountKey, accountKey)
+	if err != nil {
+		return 0, fmt.Errorf("select missing favorites for account: %w", err)
+	}
 	res, err := r.db.ExecContext(ctx, `
 		DELETE FROM favorites
 		WHERE source = ?
@@ -597,6 +668,9 @@ func (r *favoriteRepository) DeleteMissingForAccount(ctx context.Context, source
 	`, source, string(payload), accountKey, accountKey)
 	if err != nil {
 		return 0, fmt.Errorf("delete missing favorites for account: %w", err)
+	}
+	if err := r.deleteFavoriteAICache(ctx, ids); err != nil {
+		return 0, fmt.Errorf("delete missing favorite ai cache for account: %w", err)
 	}
 	deleted, _ := res.RowsAffected()
 	return deleted, nil
@@ -624,6 +698,27 @@ func (r *favoriteRepository) PruneLegacyPublicOutOfScope(ctx context.Context, so
 		args = append(args, escapeLikePattern(legacyIDPrefix)+"%")
 	}
 	args = append(args, accountKey, accountKey)
+	selectArgs := append([]interface{}{source}, args[1:]...)
+	ids, err := r.selectFavoriteIDs(ctx, `
+		SELECT id FROM favorites
+		WHERE source = ?
+		  AND `+scope+`
+		  AND EXISTS (
+			SELECT 1 FROM favorite_accounts own
+			WHERE own.favorite_id = favorites.id
+			  AND own.source = favorites.source
+			  AND own.account_key = ?
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM favorite_accounts other
+			WHERE other.favorite_id = favorites.id
+			  AND other.source = favorites.source
+			  AND other.account_key <> ?
+		  )
+	`, selectArgs...)
+	if err != nil {
+		return 0, fmt.Errorf("select pruned legacy public favorites: %w", err)
+	}
 	res, err := r.db.ExecContext(ctx, `
 		DELETE FROM favorites
 		WHERE source = ?
@@ -643,6 +738,9 @@ func (r *favoriteRepository) PruneLegacyPublicOutOfScope(ctx context.Context, so
 	`, args...)
 	if err != nil {
 		return 0, fmt.Errorf("prune legacy public favorites: %w", err)
+	}
+	if err := r.deleteFavoriteAICache(ctx, ids); err != nil {
+		return 0, fmt.Errorf("delete pruned favorite ai cache: %w", err)
 	}
 	deleted, _ := res.RowsAffected()
 	return deleted, nil
@@ -1041,6 +1139,12 @@ func (r *favoriteRepository) deleteOrphanFavorites(ctx context.Context, tx *sql.
 			  AND NOT EXISTS (SELECT 1 FROM favorites WHERE id = favorite_accounts.favorite_id)
 		`, string(payload)); err != nil {
 			return 0, fmt.Errorf("clean orphan favorite account links: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM favorite_ai_translations WHERE favorite_id IN (SELECT value FROM json_each(?))`, string(payload)); err != nil {
+			return 0, fmt.Errorf("clean orphan favorite ai translations: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM favorite_ai_summaries WHERE favorite_id IN (SELECT value FROM json_each(?))`, string(payload)); err != nil {
+			return 0, fmt.Errorf("clean orphan favorite ai summaries: %w", err)
 		}
 	}
 	return deleted, nil

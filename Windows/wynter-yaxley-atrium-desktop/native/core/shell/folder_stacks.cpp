@@ -409,42 +409,43 @@ void FolderStackModel::OpenFolder(const std::wstring& path, bool forceNewWindow,
     cv_.notify_one();
 }
 
+void FolderStackModel::DrainOpenJobs(std::unique_lock<std::mutex>& lock)
+{
+    while (!stop_ && !openJobs_.empty()) {
+        OpenJob job = std::move(openJobs_.front());
+        openJobs_.pop_front();
+        lock.unlock();
+        if (job.isFile) {
+            OpenFile(job.path);
+        } else {
+            const bool probe =
+                ShouldProbeStackExplorer(job.forceNewWindow, IsRemotePath(job.path), [](const wchar_t* cls) { return FindWindowW(cls, nullptr) != nullptr; });
+            if (!probe || !ShellResponsive(GetShellWindow(), 300, false) || !TryFocusOpenExplorer(job.path))
+                LaunchExplorer(job.path);
+        }
+        lock.lock();
+    }
+}
+
 void FolderStackModel::Worker()
 {
     const StaComScope com;
     for (;;) {
-        OpenJob openJob;
-        bool hasOpen = false;
         std::vector<std::wstring> folders, files;
         int iconPx = 32;
         uint64_t gen = 0;
         {
             std::unique_lock g(mutex_);
             cv_.wait(g, [&] { return stop_ || !openJobs_.empty() || pendingGen_ != resolvedGen_; });
+            DrainOpenJobs(g);
             if (stop_)
                 break;
-            if (!openJobs_.empty()) {
-                openJob = std::move(openJobs_.front());
-                openJobs_.pop_front();
-                hasOpen = true;
-            } else {
-                folders = pendingFolders_;
-                files = pendingFiles_;
-                iconPx = pendingIconPx_;
-                gen = pendingGen_;
-            }
-        }
-        if (hasOpen) {
-            if (openJob.isFile) {
-                OpenFile(openJob.path);
+            if (pendingGen_ == resolvedGen_)
                 continue;
-            }
-            // Explorer's windows are asked only while it answers: a hung shell never holds this thread
-            // (nor Atrium's exit, which joins it).
-            const bool tryFocus = !openJob.forceNewWindow && !IsRemotePath(openJob.path) && ShellResponsive(GetShellWindow(), 300, false);
-            if (!tryFocus || !TryFocusOpenExplorer(openJob.path))
-                LaunchExplorer(openJob.path);
-            continue;
+            folders = pendingFolders_;
+            files = pendingFiles_;
+            iconPx = pendingIconPx_;
+            gen = pendingGen_;
         }
         ResolveBatch(folders, files, iconPx, gen);
     }
@@ -457,7 +458,9 @@ void FolderStackModel::ResolveBatch(const std::vector<std::wstring>& folders, co
     auto append = [&](const std::vector<std::wstring>& paths, bool isFile) {
         for (const std::wstring& path : paths) {
             {
-                std::lock_guard g(mutex_);
+                // A click on the previous snapshot only waits for the current icon, not the entire batch.
+                std::unique_lock g(mutex_);
+                DrainOpenJobs(g);
                 if (stop_ || pendingGen_ != gen)
                     return false;
             }

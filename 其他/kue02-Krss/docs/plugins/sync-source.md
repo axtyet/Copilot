@@ -10,7 +10,7 @@
 - 同步源插件必须是已安装、**已启用**且用户显式授权了 `sync.source` 权限、并在注册表注册了 `sync.source` 能力的插件。
 - 同步源当前选中的插件记录在设置 `plugin.provider.sync.source`（值为 `ProviderRef` JSON：`{"kind":"sync.source","pluginId":"<id>","id":"<providerId>"}`）。当可用 `sync.source` Provider 只有一个时，无需用户显式选择，ProviderService 自动将其视为当前生效同步源；多个同步源插件时由用户在插件卡片内部的「当前同步源」选择器切换。
 - 插件由用户主动安装并授权；同步源能力调用走宿主的插件能力派发通道（`InvokeCapability`），不直接暴露给其他插件。
-- 同步源创建的本地订阅 `source_type = "plugin"`（`model.FeedSourcePlugin`）。这类订阅的标题/文件夹/地址/额外字段/删除都经由通用同步源写网关先回写远端、成功后才落本地；远端失败本地保持不变。本地展示设置（阅读模式、自动翻译/摘要、R18 标记、代理覆盖等）仍只改本地，不回写远端。文件夹子树内含有插件源订阅时整棵拒绝删除的保护仍然有效。
+- 同步源创建的本地订阅 `source_type = "plugin"`（`model.FeedSourcePlugin`）。这类订阅的标题/文件夹/地址/额外字段/删除都经由通用同步源写网关先回写远端、成功后才落本地；远端失败本地保持不变。本地展示设置（阅读模式、自动翻译/摘要、代理覆盖等）仍只改本地，不回写远端。文件夹子树内含有插件源订阅时整棵拒绝删除的保护仍然有效。
 
 ## 2. 能力契约（`sync.source`）
 
@@ -183,7 +183,7 @@
 - 编辑/移动/删除托管订阅时，宿主先按本地映射反查 `pluginId + remote feedKey` 调对应 op；插件停用/未授权/缺能力/不可达时保留本地订阅并返回错误。
 - 删除远端返回 404 / `alreadyGone` 视为成功；本地无映射时直接清本地。
 - 文件夹嵌套约束由插件 manifest `sync.allowNestedFolders` 声明：`false` 时托管订阅只能放顶层文件夹，宿主按插件名生成拒绝文案，不写死具体同步源。
-- 本地展示设置（阅读模式、翻译/摘要、R18、代理等）不进入上述 op，只改本地。
+- 本地展示设置（阅读模式、翻译/摘要、代理等）不进入上述 op，只改本地。
 - **OPML 导入**：自动新增策略开启时，OPML 里每条订阅同样先走插件创建分支（落为 `plugin` 托管订阅，不抓取、不重复抓取）；目标文件夹被插件声明为不允许嵌套时，该条被拒绝。单条远端创建失败按现有 OPML 导入行为中止整批并回显错误，不静默回退成本地 RSS。
 
 ## 3. 持久化（迁移 81）
@@ -198,8 +198,8 @@
 
 ### 插件清单与 Provider 展示字段
 
-- 外部插件 `plugin.json` 支持可选 `"icon": "<图标名>"`，必须命中 SDK 图标白名单（`plugin.IsIconName` / 前端 `PLUGIN_ICONS`），未知图标名在扫描/上传时拒绝；`miniflux` 为内置白名单图标。插件清单 `GET /api/plugins` 返回 `icon` 与 `permissions`（停用壳也保留）。
-- `GET /api/plugins/providers` 的每个 Provider 额外返回 `icon`（取自所属插件 manifest 图标名），供插件卡片内部同步源区、Provider 选项等通用渲染，不写死具体插件。
+- 外部插件 `plugin.json` 支持可选 `icon`：包内相对路径文件或外部 `https://` 网址（规则见 [manifest.md](manifest.md#icon)）；未声明 / 非法 / 拉取失败回落默认图标，不拒装。插件清单 `GET /api/plugins` 返回 `icon` 与 `permissions`（停用壳也保留）。
+- `GET /api/plugins/providers` 的每个 Provider 额外返回 `icon`（取自所属插件 manifest 图标），供插件卡片内部同步源区、Provider 选项等通用渲染，不写死具体插件。
 - `GET /api/feeds` 为 `sourceType=plugin` 的订阅附加 `syncSource: { pluginId, label, icon }`（由同步源映射 + 插件/Provider 元信息动态解析），供设置订阅表与侧栏在 Feed 图标右下角绘制同步源角标。
 
 ## 4. HTTP API（登录态 `/api`）

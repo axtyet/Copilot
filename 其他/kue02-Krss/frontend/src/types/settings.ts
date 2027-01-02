@@ -69,6 +69,49 @@ export interface AISettings {
   sceneRecommendProfile?: string;
   /** 推荐 · 阅读判定场景：只接受 typesafe（jev）提供商；空 = 不判定（不跟随当前使用） */
   sceneRecommendJudge?: string;
+  /** 语义检索 · 向量化场景：只接受 openai / compatible 提供商；空 = 不启用（不跟随当前使用） */
+  sceneEmbedding?: string;
+  /** 语义检索参数（issue #23）：范围天数 / 条目上限 / 批量 / 文本截断字符数 / 前缀 / 最低相似度 */
+  embeddingScopeDays?: number;
+  embeddingMaxEntries?: number;
+  embeddingBatchSize?: number;
+  embeddingTextChars?: number;
+  embeddingQueryPrefix?: string;
+  embeddingDocPrefix?: string;
+  embeddingMinSimilarity?: number;
+}
+
+/** GET /api/ai/embedding/status：语义检索索引状态（设置页状态卡） */
+export interface EmbeddingStatus {
+  configured: boolean;
+  ready: boolean;
+  source?: "ai" | "plugin" | string;
+  providerName?: string;
+  model?: string;
+  dim: number;
+  embedded: number;
+  failed: number;
+  pending: number;
+  limitReached: boolean;
+  needsRebuild: boolean;
+  running: boolean;
+  scopeDays: number;
+  maxEntries: number;
+  batchSize: number;
+  textChars: number;
+  queryPrefix: string;
+  docPrefix: string;
+  minSimilarity: number;
+  lastError?: string;
+  lastErrorAt?: string;
+  reason?: string;
+  message?: string;
+}
+
+export interface EmbeddingRebuildResult {
+  queued: number;
+  dim: number;
+  model: string;
 }
 
 /** 单条条目的 AI 质量打分结果（issue #12） */
@@ -194,8 +237,12 @@ export interface DomainRateLimitListResponse {
   items: DomainRateLimit[];
 }
 
-/** 设置 → 外观「分类视图」里可排序/隐藏的一级视图：六种内容类型 + 收藏 + 推荐。 */
-export type AppearanceViewType = ContentType | "favorites" | "recommended";
+/** 设置 → 外观「分类视图」里可排序/隐藏的一级视图：六种内容类型 + 收藏 + 推荐 + 全部。 */
+export type AppearanceViewType =
+  | ContentType
+  | "favorites"
+  | "recommended"
+  | "allview";
 
 export interface AppearanceSettings {
   contentTypes: AppearanceViewType[];

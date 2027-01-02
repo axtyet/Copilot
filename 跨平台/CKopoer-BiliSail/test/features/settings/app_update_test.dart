@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../support/douyin_sans_test_font.dart';
 import '../../support/television_test_host.dart';
 
 import 'package:flutter/services.dart';
@@ -22,8 +23,10 @@ import 'package:bilisail/features/settings/domain/settings_repository.dart';
 import 'package:bilisail/features/settings/application/settings_controller.dart';
 import 'package:bilisail/features/settings/presentation/app_update_host.dart';
 import 'package:bilisail/features/settings/presentation/settings_screen.dart';
+import 'package:bilisail/features/settings/presentation/update_download_panel.dart';
 import 'package:bilisail/shared/ui/app_notice.dart';
 import 'package:bilisail/shared/ui/app_network_image.dart';
+import 'package:bilisail/shared/ui/bili_theme.dart';
 import 'package:drift/native.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -85,7 +88,7 @@ Widget _app(
   List<Uri> opened, {
   Widget home = const Scaffold(body: Text('首页')),
   bool openSucceeds = true,
-  Brightness brightness = Brightness.light,
+  ThemeData? theme,
   DateTime? now,
   _SettingsRepository? settings,
   UpdateFiles? files,
@@ -110,7 +113,7 @@ Widget _app(
       }),
     ],
     child: MaterialApp(
-      theme: ThemeData(brightness: brightness),
+      theme: theme,
       navigatorKey: navigatorKey,
       builder: (context, child) => AppUpdateHost(
         navigatorKey: navigatorKey,
@@ -122,6 +125,41 @@ Widget _app(
 }
 
 void main() {
+  group('update download progress', () {
+    final release = _downloadable();
+    final asset = release.assets.single;
+
+    test('scales the speed at binary unit boundaries', () {
+      const kib = 1024;
+      const mib = 1024 * kib;
+      const gib = 1024 * mib;
+      for (final (speed, expected) in [
+        (0, '0 B/s'),
+        (1, '1 B/s'),
+        (1023, '1023 B/s'),
+        (kib, '1.0 KiB/s'),
+        (1536, '1.5 KiB/s'),
+        (512 * kib, '512.0 KiB/s'),
+        (mib, '1.0 MiB/s'),
+        (mib + 512 * kib, '1.5 MiB/s'),
+        (gib, '1.0 GiB/s'),
+      ]) {
+        final task = UpdateDownload(release, asset, bytes: 25, speed: speed);
+        expect(updateDownloadProgressText(task), '25% · $expected');
+      }
+    });
+
+    test('replaces the speed with the verification message at completion', () {
+      final task = UpdateDownload(
+        release,
+        asset,
+        bytes: asset.size,
+        speed: 512,
+      );
+      expect(updateDownloadProgressText(task), '正在校验 SHA-256…');
+    });
+  });
+
   testWidgets(
     'switch source, continue after dismissing the prompt, explicitly install from About',
     (tester) async {
@@ -159,6 +197,7 @@ void main() {
       expect(settings.settings.updateMirror, 'https://proxy.example/base/');
       await tester.tap(find.text('下载更新'));
       await tester.pump();
+      expect(find.text('0% · 0 B/s'), findsWidgets);
       expect(files.mirror, settings.settings.updateMirror);
       expect(files.calls, 1);
       await tester.tap(find.text('稍后再说'));
@@ -202,13 +241,57 @@ void main() {
     },
   );
 
-  testWidgets('startup update waits for setup and the active layout dialog', (
+  testWidgets('font migration waits for setup and does not require an update', (
+    tester,
+  ) async {
+    final store = _FontMigration({MigratedFont.danmaku});
+    final container = _container(_UpdateRepository(), _CheckStore());
+    final navigator = GlobalKey<NavigatorState>();
+    Widget app({required bool ready}) => UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        navigatorKey: navigator,
+        builder: (context, child) => AppUpdateHost(
+          enabled: ready,
+          fontMigration: store,
+          navigatorKey: navigator,
+          child: child!,
+        ),
+        home: const Scaffold(),
+      ),
+    );
+    await tester.pumpWidget(app(ready: false));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(store.shown, 0);
+    await tester.pumpWidget(app(ready: true));
+    await tester.pumpAndSettle();
+    expect(find.text('字体变更'), findsOneWidget);
+    expect(find.textContaining('抖音美好体'), findsOneWidget);
+    expect(find.textContaining('设置 → 弹幕 → 弹幕字体'), findsOneWidget);
+    expect(find.textContaining('界面字体'), findsNothing);
+    expect(find.textContaining('字幕字体'), findsNothing);
+    expect(store.shown, 1);
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(app(ready: true));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(store.shown, 1);
+  });
+
+  testWidgets('startup prompts wait for setup and the active layout dialog', (
     tester,
   ) async {
     final repo = _UpdateRepository()..release = _release('0.2.0');
     final container = _container(repo, _CheckStore());
     final navigator = GlobalKey<NavigatorState>();
     final enabled = ValueNotifier(false);
+    final fonts = _FontMigration({
+      MigratedFont.interface,
+      MigratedFont.subtitle,
+    });
     addTearDown(enabled.dispose);
     Route<Object?>? active;
     await tester.pumpWidget(
@@ -220,6 +303,7 @@ void main() {
             valueListenable: enabled,
             builder: (context, ready, _) => AppUpdateHost(
               enabled: ready,
+              fontMigration: fonts,
               activeDialog: () => active,
               navigatorKey: navigator,
               child: child!,
@@ -241,9 +325,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(repo.calls, 1);
     expect(find.text('界面模式'), findsOneWidget);
+    expect(fonts.shown, 0);
     expect(find.text('发现新版本 0.2.0'), findsNothing);
     active = null;
     navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('设置 → 外观与显示 → 界面字体'), findsOneWidget);
+    expect(find.textContaining('播放器设置 → 字幕 → 字幕字体'), findsOneWidget);
+    expect(find.text('发现新版本 0.2.0'), findsNothing);
+    expect(fonts.shown, 1);
+    await tester.tap(find.text('知道了'));
     await tester.pumpAndSettle();
     expect(find.text('发现新版本 0.2.0'), findsOneWidget);
   });
@@ -1179,6 +1270,47 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  group('update dialog actions', () {
+    setUpAll(loadDouyinSansTestFont);
+
+    for (final (label, release) in [
+      ('with download', _downloadable()),
+      ('without download', _release('0.2.0')),
+    ]) {
+      testWidgets('wrap as needed $label', (tester) async {
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        await tester.pumpWidget(
+          _app(
+            _UpdateRepository()..release = release,
+            _CheckStore(),
+            [],
+            files: _UpdateFiles(),
+            theme: BiliTheme.light(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        for (final width in [404.0, 360.0, 320.0, 800.0]) {
+          tester.view.physicalSize = Size(width, 821);
+          await tester.pumpAndSettle();
+          final later = tester.getCenter(find.text('稍后再说').hitTestable());
+          final skip = tester.getCenter(find.text('跳过此版本').hitTestable());
+          final open = tester.getCenter(find.text('前往 Release').hitTestable());
+          expect(skip.dy, later.dy, reason: 'width $width');
+          expect(skip.dx, greaterThan(later.dx));
+          if (width == 320) {
+            expect(open.dy, greaterThan(skip.dy));
+          } else {
+            expect(open.dy, skip.dy, reason: 'width $width');
+            expect(open.dx, greaterThan(skip.dx));
+          }
+        }
+        expect(tester.takeException(), isNull);
+      });
+    }
+  });
   for (final brightness in Brightness.values) {
     testWidgets(
       'Markdown release notes fit narrow windows with large text: $brightness',
@@ -1221,7 +1353,12 @@ ${'long-code-line-' * 20}
           );
         final opened = <Uri>[];
         await tester.pumpWidget(
-          _app(repository, _CheckStore(), opened, brightness: brightness),
+          _app(
+            repository,
+            _CheckStore(),
+            opened,
+            theme: ThemeData(brightness: brightness),
+          ),
         );
         await tester.pumpAndSettle();
         expect(find.text('更新亮点'), findsOneWidget);
@@ -1245,7 +1382,12 @@ ${'long-code-line-' * 20}
         await tester.ensureVisible(find.text('说明末尾'));
         await tester.pumpAndSettle();
         expect(find.text('说明末尾').hitTestable(), findsOneWidget);
-        expect(find.text('跳过此版本').hitTestable(), findsOneWidget);
+        final skip = tester.getCenter(find.text('跳过此版本').hitTestable());
+        expect(skip.dy, tester.getCenter(find.text('稍后再说')).dy);
+        expect(
+          tester.getCenter(find.text('前往 Release').hitTestable()).dy,
+          greaterThan(skip.dy),
+        );
         await tester.tap(find.text('稍后再说'));
         await tester.pumpAndSettle();
         expect(find.byType(AlertDialog), findsNothing);
@@ -1415,7 +1557,7 @@ ${'long-code-line-' * 20}
         _CheckStore()..day = '2026-10-06',
         opened,
         openSucceeds: false,
-        brightness: Brightness.dark,
+        theme: ThemeData.dark(),
         home: const Scaffold(
           body: SettingsScreen(category: SettingsCategory.about),
         ),
@@ -1570,6 +1712,20 @@ final class _CheckStore implements UpdateCheckStore {
       throw const AppFailure(AppFailureKind.storage, '无法保存跳过记录，下次仍会提醒');
     }
     skippedVersions.add(version.label);
+  }
+}
+
+final class _FontMigration implements FontMigrationStore {
+  _FontMigration(this.pending);
+  Set<MigratedFont> pending;
+  int shown = 0;
+
+  @override
+  Future<Set<MigratedFont>> pendingFontMigration() async => pending;
+  @override
+  Future<void> markFontMigrationShown() async {
+    shown++;
+    pending = const {};
   }
 }
 

@@ -8,6 +8,8 @@ import { listImportedThemes, upsertImportedTheme } from "@/themes/imported-theme
 import { AreaEntryList, AreaHostDialog, AreaQueryPanel } from "./AreaHost";
 import { openAreaView, useAreaHostStore } from "./areaHostStore";
 import { normalizeArea, type AreaContribution } from "./areas";
+import { registerPluginHostNavigate } from "./plugin-navigate-host";
+import { useSettingsModalStore } from "@/stores/settings-modal-store";
 import { emptyGrants } from "./grants";
 import { resetPluginAreas } from "./useAreas";
 import type { PluginSelection } from "./types";
@@ -179,6 +181,7 @@ function press(element: Element) {
 beforeEach(() => {
   vi.clearAllMocks();
   useAreaHostStore.getState().clear();
+  useSettingsModalStore.setState({ open: false, initialTab: null, focusPluginId: null });
   window.localStorage.clear();
   // 贡献表是模块级小仓：每个用例从「还没拉过」开始，别让上一个用例的字典漏过来
   resetPluginAreas();
@@ -339,6 +342,27 @@ describe("行内动作", () => {
     );
   });
 
+  it("行内动作回执 navigate：宿主处理器恰好被调一次（data 分支不重复派发）", async () => {
+    const hostNavigate = vi.fn();
+    registerPluginHostNavigate(hostNavigate);
+    try {
+      mocks.invokePluginAction.mockResolvedValue({
+        kind: "data",
+        payload: { items: [ROW_A], total: 1 },
+        navigate: { entryId: "1024" },
+      });
+
+      renderHost(<AreaQueryPanel contribution={area()} selection={NO_SELECTION} />);
+      await screen.findByText("订阅源 A");
+      press(screen.getByRole("button", { name: "探测" }));
+
+      await waitFor(() => expect(hostNavigate).toHaveBeenCalledTimes(1));
+      expect(hostNavigate).toHaveBeenCalledWith({ entryId: "1024" }, "feed-health");
+    } finally {
+      registerPluginHostNavigate(null);
+    }
+  });
+
   it("带 confirm 的动作：先弹宿主确认框，确认后才调", async () => {
     mocks.invokePluginAction.mockResolvedValue({ kind: "data", payload: { items: [ROW_A], total: 1 } });
 
@@ -409,6 +433,51 @@ describe("动作结果分派", () => {
     expect(screen.getByText("plugin_area.unknown_kind:hologram")).toBeTruthy();
     expect(document.body.textContent).not.toContain("不该被画出来");
     expect(mocks.showToast).not.toHaveBeenCalled();
+  });
+
+  it("回执带 navigate：交给注册的宿主处理器，归属插件随目标一起传", async () => {
+    const hostNavigate = vi.fn();
+    registerPluginHostNavigate(hostNavigate);
+    try {
+      mocks.invokePluginAction.mockResolvedValue({
+        message: "已打开",
+        navigate: { entryId: "1024", settings: true },
+      });
+
+      renderHost(
+        <AreaEntryList area="settings.general" contributions={[actionArea()]} variant="block" />,
+      );
+      press(await screen.findByRole("button", { name: "plugin_area.run" }));
+
+      await waitFor(() => expect(hostNavigate).toHaveBeenCalledTimes(1));
+      expect(hostNavigate).toHaveBeenCalledWith(
+        { entryId: "1024", settings: true },
+        "feed-health",
+      );
+    } finally {
+      registerPluginHostNavigate(null);
+    }
+  });
+
+  it("回执 navigate 为坏形状：类型边界丢弃，不触发宿主跳转", async () => {
+    const hostNavigate = vi.fn();
+    registerPluginHostNavigate(hostNavigate);
+    try {
+      mocks.invokePluginAction.mockResolvedValue({
+        message: "ok",
+        navigate: { viewId: "   ", entryId: 42, url: "https://evil.example" },
+      });
+
+      renderHost(
+        <AreaEntryList area="settings.general" contributions={[actionArea()]} variant="block" />,
+      );
+      press(await screen.findByRole("button", { name: "plugin_area.run" }));
+
+      await waitFor(() => expect(mocks.invokePluginAction).toHaveBeenCalled());
+      expect(hostNavigate).not.toHaveBeenCalled();
+    } finally {
+      registerPluginHostNavigate(null);
+    }
   });
 
   it("kind=modal：payload 是 ModalSpec ⇒ 宿主模态框里画声明式组件树", async () => {
@@ -1247,5 +1316,241 @@ describe("AreaHostDialog · formModal / linkResult（宿主原生声明式弹框
     } finally {
       openSpy.mockRestore();
     }
+  });
+
+  it("formModal 提交回执 navigate：宿主处理器恰好被调一次", async () => {
+    const hostNavigate = vi.fn();
+    registerPluginHostNavigate(hostNavigate);
+    try {
+      mocks.invokePluginAction.mockResolvedValue({
+        kind: "linkResult",
+        payload: {
+          title: "分享链接已生成",
+          items: [{ label: "网页", url: "https://krss.example/share/abc", open: true }],
+          doneLabel: "完成",
+        },
+        navigate: { settings: true },
+      });
+
+      renderHost(<div />);
+      act(() => {
+        openAreaView({
+          kind: "formModal",
+          plugin: "demo",
+          surface: "settings.section",
+          selection: { folderId: "7" },
+          spec: formSpec,
+        });
+      });
+      await screen.findByTestId("plugin-area-form-modal");
+
+      press(screen.getByRole("button", { name: "生成链接" }));
+
+      await waitFor(() => expect(hostNavigate).toHaveBeenCalledTimes(1));
+      expect(hostNavigate).toHaveBeenCalledWith({ settings: true }, "demo");
+    } finally {
+      registerPluginHostNavigate(null);
+    }
+  });
+});
+
+describe("AreaHost · 资产路径图标", () => {
+  it("贡献声明的包内资产图标渲染为 img，src 指向宿主资产地址", async () => {
+    renderHost(
+      <AreaEntryList
+        area="sidebar"
+        contributions={[actionArea({ icon: "icons/logo.svg", area: "sidebar" })]}
+        variant="block"
+      />,
+    );
+    await screen.findByText("订阅源健康检查");
+    expect(document.querySelector("img")?.getAttribute("src")).toBe(
+      "/api/plugin-icons/feed-health/assets/icons/logo.svg",
+    );
+  });
+});
+
+describe("查询筛选 / 排序 / 游标分页 / 按需详情", () => {
+  const queryWithExtras = {
+    ...AREA_FIXTURE.query,
+    filters: [
+      {
+        key: "status",
+        label: "状态",
+        type: "select",
+        default: "active",
+        options: [
+          { value: "active", label: "进行中" },
+          { value: "done", label: "已完成" },
+        ],
+      },
+    ],
+    sortOptions: [{ key: "updated", label: "最新", direction: "desc", default: true }],
+    pageSize: 20,
+    detail: { action: "detail", label: "详情" },
+  };
+
+  it("缺省筛选 / 排序随首次查询带进动作参数", async () => {
+    mocks.invokePluginAction.mockResolvedValue({ kind: "data", payload: { items: [ROW_A], total: 1 } });
+    renderHost(<AreaQueryPanel contribution={area({ query: queryWithExtras })} selection={NO_SELECTION} />);
+    await screen.findByText("订阅源 A");
+
+    await waitFor(() =>
+      expect(mocks.invokePluginAction).toHaveBeenCalledWith(
+        "feed-health",
+        "check",
+        expect.objectContaining({
+          params: expect.objectContaining({
+            filters: { status: "active" },
+            sort: { key: "updated", direction: "desc" },
+            pageSize: 20,
+          }),
+        }),
+      ),
+    );
+  });
+
+  it("切换筛选后重查：带上新的筛选值，游标重置", async () => {
+    mocks.invokePluginAction.mockResolvedValue({ kind: "data", payload: { items: [ROW_A], total: 1 } });
+    renderHost(<AreaQueryPanel contribution={area({ query: queryWithExtras })} selection={NO_SELECTION} />);
+    await screen.findByText("订阅源 A");
+    mocks.invokePluginAction.mockClear();
+
+    press(screen.getByRole("button", { name: "状态" }));
+    press(await screen.findByRole("option", { name: "已完成" }));
+
+    await waitFor(() =>
+      expect(mocks.invokePluginAction).toHaveBeenCalledWith(
+        "feed-health",
+        "check",
+        expect.objectContaining({
+          params: expect.objectContaining({ filters: { status: "done" } }),
+        }),
+      ),
+    );
+  });
+
+  it("游标分页：加载更多带上游标追加行，不重拉首屏", async () => {
+    mocks.invokePluginAction
+      .mockResolvedValueOnce({
+        kind: "data",
+        payload: { items: [ROW_A], total: 9, nextCursor: "cursor-1", hasMore: true },
+      })
+      .mockResolvedValueOnce({
+        kind: "data",
+        payload: { items: [ROW_B], total: 9, hasMore: false },
+      });
+
+    renderHost(<AreaQueryPanel contribution={area({ query: queryWithExtras })} selection={NO_SELECTION} />);
+    await screen.findByText("订阅源 A");
+    expect(screen.queryByText("订阅源 B")).toBeNull();
+
+    press(screen.getByRole("button", { name: "plugin_area.query.load_more" }));
+
+    await waitFor(() =>
+      expect(mocks.invokePluginAction).toHaveBeenNthCalledWith(
+        2,
+        "feed-health",
+        "check",
+        expect.objectContaining({
+          params: expect.objectContaining({ cursor: "cursor-1" }),
+        }),
+      ),
+    );
+    await screen.findByText("订阅源 B");
+    expect(screen.getByText("订阅源 A")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "plugin_area.query.load_more" })).toBeNull();
+  });
+
+  it("按需详情：初始只查一次；点行才调详情动作，结果进详情层", async () => {
+    mocks.invokePluginAction
+      .mockResolvedValueOnce({ kind: "data", payload: { items: [ROW_A], total: 1 } })
+      .mockResolvedValueOnce({
+        kind: "data",
+        payload: { items: [{ key: "a", props: { title: "详情：订阅源 A" } }], total: 1 },
+      });
+
+    renderHost(<AreaQueryPanel contribution={area({ query: queryWithExtras })} selection={NO_SELECTION} />);
+    await screen.findByText("订阅源 A");
+    expect(mocks.invokePluginAction).toHaveBeenCalledTimes(1);
+
+    const row = document.querySelector('[data-slot="plugin-area-row-detail"]');
+    expect(row).toBeTruthy();
+    press(row as Element);
+
+    await waitFor(() =>
+      expect(mocks.invokePluginAction).toHaveBeenCalledWith(
+        "feed-health",
+        "detail",
+        expect.objectContaining({
+          params: expect.objectContaining({
+            filters: { status: "active" },
+            sort: { key: "updated", direction: "desc" },
+          }),
+          payload: { key: "a", props: ROW_A.props },
+        }),
+      ),
+    );
+    await screen.findByText("详情：订阅源 A");
+  });
+
+  it("详情动作回执 navigate：宿主处理器恰好被调一次", async () => {
+    const hostNavigate = vi.fn();
+    registerPluginHostNavigate(hostNavigate);
+    try {
+      mocks.invokePluginAction
+        .mockResolvedValueOnce({ kind: "data", payload: { items: [ROW_A], total: 1 } })
+        .mockResolvedValueOnce({
+          kind: "data",
+          payload: { items: [{ key: "a", props: { title: "详情：订阅源 A" } }], total: 1 },
+          navigate: { viewId: "stats" },
+        });
+
+      renderHost(<AreaQueryPanel contribution={area({ query: queryWithExtras })} selection={NO_SELECTION} />);
+      await screen.findByText("订阅源 A");
+
+      const row = document.querySelector('[data-slot="plugin-area-row-detail"]');
+      expect(row).toBeTruthy();
+      press(row as Element);
+
+      await waitFor(() => expect(hostNavigate).toHaveBeenCalledTimes(1));
+      expect(hostNavigate).toHaveBeenCalledWith({ viewId: "stats" }, "feed-health");
+    } finally {
+      registerPluginHostNavigate(null);
+    }
+  });
+
+  it("页面模态框沙箱的 navigate settings 同样打开设置弹窗的插件标签页", async () => {
+    renderHost(<div />);
+    act(() => {
+      openAreaView({
+        kind: "pageModal",
+        plugin: "share-links",
+        spec: {
+          title: "分享文件夹",
+          page: "dialog.html",
+          size: "md",
+          context: {},
+        },
+        permissions: ["ui:custom"],
+      });
+    });
+    const dialog = await screen.findByTestId("plugin-page-modal");
+    const iframe = screen.getByTitle("分享文件夹") as HTMLIFrameElement;
+    const win = iframe.contentWindow as Window;
+    fireEvent.load(iframe);
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: win,
+          data: { type: "plugin:navigate", payload: { settings: true } },
+        }),
+      );
+    });
+
+    expect(dialog.textContent).toContain("分享文件夹");
+    expect(useSettingsModalStore.getState().open).toBe(true);
+    expect(useSettingsModalStore.getState().initialTab).toBe("plugins");
   });
 });

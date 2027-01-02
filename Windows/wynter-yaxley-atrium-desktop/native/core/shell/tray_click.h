@@ -63,12 +63,17 @@ template<class Invoke, class Observe> DispatchResult Dispatch(Action action, boo
     } else if (action == Action::Double || action == Action::DoubleContinuation) {
         if (classic)
             routes.push_back(Route::Toolbar); // Invoke twice is NOT a double click
-    } else {
-        routes.push_back(action == Action::Right ? Route::ContextMenu : Route::Invoke);
+    } else if (action == Action::Right) {
+        // Classic ShowContextMenu can accept a request without opening a menu (#667).
+        // Prefer the validated toolbar gesture, falling back only before delivery.
         if (classic)
             routes.push_back(Route::Toolbar);
-        if (action == Action::Left)
-            routes.push_back(Route::LegacyDefault);
+        routes.push_back(Route::ContextMenu);
+    } else {
+        routes.push_back(Route::Invoke);
+        if (classic)
+            routes.push_back(Route::Toolbar);
+        routes.push_back(Route::LegacyDefault);
     }
     for (Route route : routes) {
         const int32_t status = invoke(route);

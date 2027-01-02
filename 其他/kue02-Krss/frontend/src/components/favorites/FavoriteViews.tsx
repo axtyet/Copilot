@@ -18,16 +18,24 @@ import { ArticleProse } from "@/components/entry-content/ArticleProse";
 import { PodcastPlayerPanel } from "@/components/podcast/PodcastPlayerPanel";
 import { HeadphonesIcon } from "@/components/ui/icons";
 import { WideIcon } from "@/components/ui/video-control-extras";
+import type {
+  FavoriteAIState,
+  FavoriteItem,
+} from "@/types/favorites";
 import { PluginSidebar } from "@/plugins/PluginSidebar";
 import { EntryCommentSlot } from "@/components/comments/EntryComments";
 import type { Entry } from "@/types/api";
-import type { FavoriteItem } from "@/types/favorites";
 import { getFavoriteSourceMeta, formatFavoriteDate } from "./favorites-meta";
+import { useFavoriteFilterStore } from "@/stores/favorite-filter-store";
 
 interface FavoriteViewProps {
   item: FavoriteItem;
   /** 详情页滚动容器（供评论分页哨兵与回到顶部按钮绑定） */
   scrollNode?: HTMLElement | null;
+  /** AI 缓存状态（翻译 / 总结），由详情页统一注入。 */
+  ai?: FavoriteAIState | null;
+  /** 是否展示译文（false 时回退原文标题 / 摘要 / 正文）。 */
+  showTranslation?: boolean;
 }
 
 function isBilibiliUrl(url: string): boolean {
@@ -81,7 +89,8 @@ function favoriteVideoHost(item: FavoriteItem): EntryVideoHost {
 
 /** 与现有正文/视频/播客详情一致的署名行：来源徽标 · 作者 · 发布日期。 */
 function FavoriteByline({ item }: { item: FavoriteItem }) {
-  const meta = getFavoriteSourceMeta(item.source);
+  const sourceNames = useFavoriteFilterStore((state) => state.sourceNames);
+  const meta = getFavoriteSourceMeta(item.source, sourceNames[item.source]);
   const publishedLabel = formatFavoriteDate(item.publishedAt);
   const fields: { key: string; node: ReactNode }[] = [
     {
@@ -133,13 +142,40 @@ function FavoriteByline({ item }: { item: FavoriteItem }) {
   );
 }
 
-function FavoriteHeading({ item }: { item: FavoriteItem }) {
-  const title = item.title || item.url;
+function FavoriteHeading({
+  item,
+  ai,
+  showTranslation = false,
+}: {
+  item: FavoriteItem;
+  ai?: FavoriteAIState | null;
+  showTranslation?: boolean;
+}) {
+  const translatedTitle = showTranslation ? ai?.translatedTitle?.trim() : undefined;
+  const title = translatedTitle || item.title || item.url;
+  const repoAvatar = item.stats && item.coverUrl?.trim() ? item.coverUrl.trim() : "";
   return (
     <header>
-      <h1 className="text-[24px] font-semibold leading-[1.22] tracking-[-0.02em] text-foreground wrap-anywhere sm:text-[28px] sm:leading-[1.2]">
-        {title}
-      </h1>
+      <div className="flex items-start gap-2.5">
+        {repoAvatar && (
+          <img
+            src={repoAvatar}
+            alt=""
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            className="mt-1 size-7 shrink-0 rounded-md object-cover"
+            onError={(event) => {
+              event.currentTarget.style.display = "none";
+            }}
+          />
+        )}
+        <h1
+          title={translatedTitle ? item.title : undefined}
+          className="min-w-0 text-[24px] font-semibold leading-[1.22] tracking-[-0.02em] text-foreground wrap-anywhere sm:text-[28px] sm:leading-[1.2]"
+        >
+          {title}
+        </h1>
+      </div>
       <FavoriteByline item={item} />
       <div aria-hidden="true" className="relative mt-5 h-px w-full bg-border/50">
         <span className="absolute left-0 top-1/2 h-[2px] w-10 -translate-y-1/2 rounded-full bg-primary" />
@@ -148,8 +184,21 @@ function FavoriteHeading({ item }: { item: FavoriteItem }) {
   );
 }
 
+/** 译文摘要优先、否则原文摘要；showTranslation 关闭时始终回退原文。 */
+function favoriteSummary(
+  item: FavoriteItem,
+  ai: FavoriteAIState | null | undefined,
+  showTranslation?: boolean,
+): string | undefined {
+  if (showTranslation) {
+    const translated = ai?.translatedSummary?.trim();
+    if (translated) return translated;
+  }
+  return item.summary;
+}
+
 /** 视频详情：复用视频视图的播放器切换（应用内播放 / 官方播放器 / 移动播放器）与直链播放器。 */
-export function FavoriteVideoView({ item, scrollNode }: FavoriteViewProps) {
+export function FavoriteVideoView({ item, scrollNode, ai, showTranslation }: FavoriteViewProps) {
   const { t } = useTranslation();
   const extraHosts = useUISettingKey("iframeVideoHosts") ?? [];
   const [biliPlayer, setBiliPlayer] = useState<BilibiliPlayerMode | "native">("native");
@@ -182,7 +231,7 @@ export function FavoriteVideoView({ item, scrollNode }: FavoriteViewProps) {
     return () => window.clearTimeout(timer);
   }, [isBilibili, biliPlayer, iframeSrc]);
 
-  const description = item.summary?.trim() ?? "";
+  const description = favoriteSummary(item, ai, showTranslation)?.trim() ?? "";
 
   return (
     <div
@@ -259,7 +308,7 @@ export function FavoriteVideoView({ item, scrollNode }: FavoriteViewProps) {
       </EntryVideoContext.Provider>
 
       <div className="mt-5">
-        <FavoriteHeading item={item} />
+        <FavoriteHeading item={item} ai={ai} showTranslation={showTranslation} />
       </div>
 
       {description ? (
@@ -298,7 +347,7 @@ export function FavoriteVideoView({ item, scrollNode }: FavoriteViewProps) {
 }
 
 /** 播客详情：走播客视图（封面 + 节目信息 + 播客播放器面板 + 简介）；原「音乐」形态已并入这里。 */
-export function FavoritePodcastView({ item, scrollNode }: FavoriteViewProps) {
+export function FavoritePodcastView({ item, scrollNode, ai, showTranslation }: FavoriteViewProps) {
   const { t } = useTranslation();
   const { data: content, isLoading, isError, error, refetch } =
     useFavoriteContent(item.id, true);
@@ -355,7 +404,7 @@ export function FavoritePodcastView({ item, scrollNode }: FavoriteViewProps) {
           <div className="text-xs font-medium text-muted-foreground">
             {t("favorites.podcast_card_label")}
           </div>
-          <FavoriteHeading item={item} />
+          <FavoriteHeading item={item} ai={ai} showTranslation={showTranslation} />
         </div>
       </header>
 
@@ -393,9 +442,9 @@ export function FavoritePodcastView({ item, scrollNode }: FavoriteViewProps) {
         <h2 className="text-sm font-semibold text-foreground">
           {t("podcast.show_notes")}
         </h2>
-        {item.summary ? (
+        {favoriteSummary(item, ai, showTranslation) ? (
           <div className="mt-2 whitespace-pre-line text-[14px] leading-7 text-foreground/85">
-            {item.summary}
+            {favoriteSummary(item, ai, showTranslation)}
           </div>
         ) : (
           <p className="mt-2 text-sm text-muted-foreground">
@@ -415,7 +464,7 @@ export function FavoritePodcastView({ item, scrollNode }: FavoriteViewProps) {
 }
 
 /** 文章详情：按需抓取原文，复用正文阅读排版（ArticleProse）加载全文。 */
-export function FavoriteArticleView({ item, scrollNode }: FavoriteViewProps) {
+export function FavoriteArticleView({ item, scrollNode, ai, showTranslation }: FavoriteViewProps) {
   const { t } = useTranslation();
   const { data: content, isLoading, isError, error, refetch } =
     useFavoriteContent(item.id, true);
@@ -423,12 +472,13 @@ export function FavoriteArticleView({ item, scrollNode }: FavoriteViewProps) {
     error instanceof Error && error.message.trim()
       ? error.message.trim()
       : t("favorites.content_load_failed");
-  const html = content?.content?.trim() ?? "";
+  const translatedContent = showTranslation ? ai?.translatedContent?.trim() : undefined;
+  const html = translatedContent || (content?.content?.trim() ?? "");
 
   return (
     <div className="entry-content mx-auto w-full max-w-[clamp(45ch,60vw,65ch)] px-4 py-5 sm:px-5">
       <div className="mb-6">
-        <FavoriteHeading item={item} />
+        <FavoriteHeading item={item} ai={ai} showTranslation={showTranslation} />
       </div>
 
       {isLoading ? (
@@ -459,9 +509,9 @@ export function FavoriteArticleView({ item, scrollNode }: FavoriteViewProps) {
               {t("favorites.article_retry")}
             </Button>
           </div>
-          {item.summary ? (
+          {favoriteSummary(item, ai, showTranslation) ? (
             <p className="whitespace-pre-wrap break-words text-[15px] leading-7 text-foreground/85">
-              {item.summary}
+              {favoriteSummary(item, ai, showTranslation)}
             </p>
           ) : (
             <p className="text-sm text-muted-foreground">
@@ -484,7 +534,7 @@ export function FavoriteArticleView({ item, scrollNode }: FavoriteViewProps) {
 }
 
 /** 其他形态：社交/图文卡片式展示，不强制跳原站。 */
-export function FavoriteOtherView({ item, scrollNode }: FavoriteViewProps) {
+export function FavoriteOtherView({ item, scrollNode, ai, showTranslation }: FavoriteViewProps) {
   const { t } = useTranslation();
   const cover = useAuthedImageUrl(
     item.coverUrl ? getProxiedImageUrl(item.coverUrl, item.url) : undefined,
@@ -501,10 +551,10 @@ export function FavoriteOtherView({ item, scrollNode }: FavoriteViewProps) {
           />
         </div>
       ) : null}
-      <FavoriteHeading item={item} />
-      {item.summary ? (
+      <FavoriteHeading item={item} ai={ai} showTranslation={showTranslation} />
+      {favoriteSummary(item, ai, showTranslation) ? (
         <p className="mt-4 whitespace-pre-wrap break-words text-[15px] leading-7 text-foreground/85">
-          {item.summary}
+          {favoriteSummary(item, ai, showTranslation)}
         </p>
       ) : (
         <p className="mt-4 text-sm text-muted-foreground">

@@ -123,6 +123,9 @@ func TestHelperLogsOverSocket(t *testing.T) {
 	if l.Crash != "fatal error: unexpected signal\n" || l.Log != "linker helper: starting pid 7\n" || l.Dir != dir || l.CrashModified == nil {
 		t.Fatalf("got %+v", l)
 	}
+	if l.OpenFiles == 0 {
+		t.Fatal("no open file count")
+	}
 	if runtime.GOOS != "linux" || os.Getuid() != 0 {
 		return // the refusal below needs root to connect as another user
 	}

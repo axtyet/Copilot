@@ -1,11 +1,14 @@
-/* 订阅图标角标（v7 定稿几何）：
-   身份角标整枚钉在头像右缘 − 10px 处，其余往右紧叠；最多出头像右缘 6px，到边界后收紧步进；
-   悬浮 / 聚焦 / 点击钉住时身份不动，后层向左下汇成一列（步进 12px）。 */
+/* 订阅图标角标（v7 定稿几何；2026-12-31 角标右/下各外探 2px，与左上未读标记镜像对齐）：
+   身份角标整枚钉在头像右下角，右缘与下缘各外探 2px（镜像变体在左下，左缘与下缘各外探 2px）；
+   其余往右（镜像往左）紧叠，最多出头像右缘 6px，到边界后收紧步进；
+   悬浮 / 聚焦 / 点击钉住时身份不动，后层向左下（镜像向右下）汇成一列（步进 12px）。 */
 .krss-fb-avatar {
   --fb-avsize: 20px;
   --fb-chip: 10px;
   --fb-step: 3px;
   --fb-maxi: 0;
+  --fb-out: 2px;
+  --fb-dir: 1;
   --fb-ring: var(--background);
   position: relative;
   display: inline-flex;
@@ -42,18 +45,30 @@
 
 .krss-fb-stack {
   position: absolute;
-  left: calc(100% - var(--fb-chip));
+  left: calc(100% - var(--fb-chip) + var(--fb-out));
   right: auto;
-  bottom: 0;
+  bottom: calc(-1 * var(--fb-out));
   display: flex;
   align-items: center;
   width: max-content;
   height: var(--fb-chip);
   z-index: 2;
 }
+/* 镜像：未读标记在右下时角标排到左下，水平镜像（首枚钉左下 −2px，其余往左紧叠、展开时往右下汇列） */
+.krss-fb-avatar--mirror {
+  --fb-dir: -1;
+}
 .krss-fb-avatar--mirror .krss-fb-stack {
-  left: 0;
+  left: calc(-1 * var(--fb-out) - var(--fb-maxi) * var(--fb-step));
   right: auto;
+  flex-direction: row-reverse;
+}
+.krss-fb-avatar--mirror .krss-fb-chip {
+  margin-left: 0;
+  margin-right: calc(var(--fb-step) - var(--fb-chip));
+}
+.krss-fb-avatar--mirror .krss-fb-chip:first-child {
+  margin-right: 0;
 }
 .krss-fb-chip {
   position: relative;
@@ -108,7 +123,7 @@
 .krss-fb-avatar:focus-visible .krss-fb-chip,
 .krss-fb-avatar[data-open="true"] .krss-fb-chip {
   transform: translate(
-    calc(var(--fb-i) * var(--fb-step) * -1),
+    calc(var(--fb-i) * var(--fb-step) * var(--fb-dir) * -1),
     calc(var(--fb-i) * 12px)
   );
   transition-delay: calc(var(--fb-i) * 30ms);
@@ -136,7 +151,7 @@
   left: -4px;
   width: calc(var(--fb-avsize) + 8px);
   top: -6px;
-  bottom: calc(-1 * (var(--fb-maxi) * 12px) - 4px);
+  bottom: calc(-1 * (var(--fb-maxi) * 12px) - 6px);
   border-radius: 8px;
   background: var(--fb-card, #fff);
   box-shadow: 0 0 0 1px var(--fb-card-ring, rgba(9, 9, 11, 0.08)),
@@ -181,11 +196,24 @@
   pointer-events: none;
   isolation: isolate;
   --fb-chip: 10px;
+  --fb-out: 2px;
+  --fb-dir: 1;
   --fb-ring: var(--background);
 }
+.krss-fb-portal--mirror {
+  --fb-dir: -1;
+}
 .krss-fb-portal--mirror .krss-fb-stack {
-  left: 0;
+  left: calc(-1 * var(--fb-out) - var(--fb-maxi) * var(--fb-step));
   right: auto;
+  flex-direction: row-reverse;
+}
+.krss-fb-portal--mirror .krss-fb-chip {
+  margin-left: 0;
+  margin-right: calc(var(--fb-step) - var(--fb-chip));
+}
+.krss-fb-portal--mirror .krss-fb-chip:first-child {
+  margin-right: 0;
 }
 .krss-fb-portal .krss-fb-stack {
   z-index: 2;
@@ -198,7 +226,7 @@
   z-index: 0;
   left: -4px;
   top: -6px;
-  bottom: calc(-1 * (var(--fb-maxi) * 12px) - 4px);
+  bottom: calc(-1 * (var(--fb-maxi) * 12px) - 6px);
   width: calc(var(--fb-avsize) + 8px);
   border-radius: 8px;
   background: var(--fb-card, #fff);
@@ -263,7 +291,7 @@
   }
   to {
     transform: translate(
-      calc(var(--fb-i) * var(--fb-step) * -1),
+      calc(var(--fb-i) * var(--fb-step) * var(--fb-dir) * -1),
       calc(var(--fb-i) * 12px)
     );
   }
@@ -278,7 +306,7 @@
   }
   .krss-fb-portal-stack .krss-fb-chip {
     transform: translate(
-      calc(var(--fb-i) * var(--fb-step) * -1),
+      calc(var(--fb-i) * var(--fb-step) * var(--fb-dir) * -1),
       calc(var(--fb-i) * 12px)
     );
   }

@@ -652,10 +652,14 @@ final class PortraitPlaybackModeTests: XCTestCase {
     @MainActor
     func testSwipeFeedBottomToolbarRendersAllThreeGroupsWithoutOverflowWhenCountsAreVisible() async throws {
         final class HorizontalContainerVC: UIViewController {
-            @available(iOS 27.1, *) override var preferredVerticalBarBehavior: UIVerticalBarBehavior { .disabled }
+            #if compiler(>=6.4)
+                @available(iOS 27.1, *) override var preferredVerticalBarBehavior: UIVerticalBarBehavior { .disabled }
+            #endif
         }
         final class HorizontalHostingVC<Content: View>: UIHostingController<Content> {
-            @available(iOS 27.1, *) override var preferredVerticalBarBehavior: UIVerticalBarBehavior { .disabled }
+            #if compiler(>=6.4)
+                @available(iOS 27.1, *) override var preferredVerticalBarBehavior: UIVerticalBarBehavior { .disabled }
+            #endif
         }
         func findNavigationController(in vc: UIViewController) -> UINavigationController? {
             if let nav = vc as? UINavigationController { return nav }
@@ -1472,6 +1476,7 @@ final class PortraitPlaybackModeTests: XCTestCase {
             let rect = region.intersection(window.bounds).integral
             XCTAssertFalse(rect.isNull || rect.isEmpty, "\(name) must have visible bounds")
             guard !rect.isNull, !rect.isEmpty else { return }
+            var darkPixels = 0
             var luminances = [Double]()
             for y in stride(from: max(0, Int(rect.minY)), to: min(height, Int(rect.maxY)), by: 2) {
                 for x in stride(from: max(0, Int(rect.minX)), to: min(width, Int(rect.maxX)), by: 2) {
@@ -1480,13 +1485,17 @@ final class PortraitPlaybackModeTests: XCTestCase {
                     let g = Double(pixels[offset + 1])
                     let b = Double(pixels[offset + 2])
                     let luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+                    if luminance < 0.25 { darkPixels += 1 }
                     if luminance > 0.06 && luminance < 0.75 { luminances.append(luminance) }
                 }
             }
-            XCTAssertGreaterThan(luminances.count, 200, "\(name) must contain visible glass pixels")
-            guard !luminances.isEmpty else { return }
-            luminances.sort()
-            XCTAssertLessThan(luminances[luminances.count / 2], 0.25, "\(name) glass must remain dark")
+            if luminances.count > 200 {
+                luminances.sort()
+                XCTAssertLessThan(luminances[luminances.count / 2], 0.25, "\(name) glass must remain dark")
+            } else {
+                // On iOS 26.5 software-rendered simulators, dark glass bars over black render below 0.06 luminance.
+                XCTAssertGreaterThan(darkPixels, 200, "\(name) must remain dark without light-mode bleed")
+            }
         }
         assertDarkGlass(in: nav.navigationBar.convert(nav.navigationBar.bounds, to: window), name: "Navigation bar")
         assertDarkGlass(in: toolbarRect, name: "Toolbar")
@@ -1842,10 +1851,14 @@ final class PortraitPlaybackModeTests: XCTestCase {
     @MainActor
     func testLightModePushToPortraitFeedLocksToolbarDarkBeforeLoadedContentAndRestoresOnPop() async throws {
         final class HorizontalContainerVC: UIViewController {
-            @available(iOS 27.1, *) override var preferredVerticalBarBehavior: UIVerticalBarBehavior { .disabled }
+            #if compiler(>=6.4)
+                @available(iOS 27.1, *) override var preferredVerticalBarBehavior: UIVerticalBarBehavior { .disabled }
+            #endif
         }
         final class HorizontalHostingVC<Content: View>: UIHostingController<Content> {
-            @available(iOS 27.1, *) override var preferredVerticalBarBehavior: UIVerticalBarBehavior { .disabled }
+            #if compiler(>=6.4)
+                @available(iOS 27.1, *) override var preferredVerticalBarBehavior: UIVerticalBarBehavior { .disabled }
+            #endif
         }
         final class PushDriver: ObservableObject {
             @Published var path: [Int] = []

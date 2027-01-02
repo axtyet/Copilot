@@ -169,8 +169,16 @@ enum BackupSettingsTransfer {
             }
         }
 
-        let speechKeys = Set(ordinarySettings.lazy.map(\.key).filter { $0.hasPrefix("tr_speech") })
-        let speechProfiles = speechKeys.isEmpty ? nil
+        let hasExplicitV2PlaybackRate = incomingKeys.contains("com.mtsk.readaloud.playback_rate")
+        let hasV2TTSPreferences = hasExplicitV2PlaybackRate
+            || incomingKeys.contains("com.mtsk.tts.enable_prefetch.v1")
+            || incomingKeys.contains("com.mtsk.tts.max_cache_size.v1")
+        var speechKeys = Set(ordinarySettings.lazy.map(\.key).filter { $0.hasPrefix("tr_speech") })
+        // 新旧倍速并存时以新版 `com.mtsk.readaloud.playback_rate` 为准，防止旧版 `tr_speechRate` 覆盖。
+        if hasExplicitV2PlaybackRate {
+            speechKeys.remove("tr_speechRate")
+        }
+        let speechProfiles = (speechKeys.isEmpty && !hasV2TTSPreferences) ? nil
             : (speechProfileStore ?? (userDefaults === UserDefaults.standard ? .shared : nil))
         let resolvedAppearanceLibrary = appearanceLibrary ?? (userDefaults === UserDefaults.standard ? .shared : nil)
         var globalAppearanceFallback = BackupGlobalAppearanceRestoreFallback()
@@ -346,7 +354,15 @@ enum BackupSettingsTransfer {
         } else if hasSelectedItemsSetting, !incomingKeys.contains(ICloudBackupController.includeBooksKey) {
             ICloudBackupController.syncLegacyIncludeLocalBooksFromSelectedItems(in: userDefaults)
         }
-        speechProfiles?.restoreLegacySpeechSettings(keys: speechKeys)
+        if !speechKeys.isEmpty {
+            speechProfiles?.restoreLegacySpeechSettings(keys: speechKeys)
+        }
+        if hasV2TTSPreferences {
+            speechProfiles?.reloadPreferencesFromDefaults()
+            if userDefaults === UserDefaults.standard {
+                ReadAloudSessionStore.shared.reloadPlaybackRateFromDefaults()
+            }
+        }
         if let webDAVChangeResult,
            userDefaults === UserDefaults.standard,
            webDAVChangeResult.targetChanged || webDAVChangeResult.didChangeSchedule {

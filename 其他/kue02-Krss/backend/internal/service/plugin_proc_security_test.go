@@ -450,6 +450,49 @@ func TestPluginWrapper_RemoteAccessSkipsCPUAndAS(t *testing.T) {
 	}
 }
 
+// TestSandboxProfile_LocalNetworkAllowsLoopbackOutbound local.network 插件：回环出站放行到
+// 本机任意端口（Nowledge Mem 等），回环入站 / 本地绑定 / fork / 文件隔离仍保持拒绝。
+func TestSandboxProfile_LocalNetworkAllowsLoopbackOutbound(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("profile 仅 Darwin 生成")
+	}
+	pluginsDir := shortTempDir(t)
+	pluginDir := filepath.Join(pluginsDir, "sb-localnet")
+	require.NoError(t, os.MkdirAll(pluginDir, 0o755))
+	path, err := service.WriteSandboxProfileLocalNetworkForTest(pluginDir, pluginsDir, true)
+	require.NoError(t, err)
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	profile := string(raw)
+	require.Contains(t, profile, `(allow network-outbound (remote ip "localhost:*"))`)
+	require.NotContains(t, profile, `(deny network-outbound (remote ip "localhost:*"))`)
+	require.Contains(t, profile, "(deny network-inbound)")
+	require.Contains(t, profile, "(deny process-fork)")
+	require.NotContains(t, profile, "(allow network-bind")
+	require.NotContains(t, profile, `(allow network-inbound (local ip "localhost:*"))`)
+	// localNetwork=false 时仍按普通插件封死回环出站。
+	path, err = service.WriteSandboxProfileLocalNetworkForTest(pluginDir, pluginsDir, false)
+	require.NoError(t, err)
+	raw, err = os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `(deny network-outbound (remote ip "localhost:*"))`)
+
+	if !service.SandboxExecAvailable() {
+		t.Skip("本机无 sandbox-exec")
+	}
+	helper := buildTempGoBinary(t, sandboxEscapeProbeSource)
+	helperCopy := filepath.Join(pluginDir, "probe")
+	copyFile(helper, helperCopy)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	path, err = service.WriteSandboxProfileLocalNetworkForTest(pluginDir, pluginsDir, true)
+	require.NoError(t, err)
+	out, err := exec.Command("/usr/bin/sandbox-exec", "-f", path, helperCopy, "tcp", ln.Addr().String()).CombinedOutput()
+	require.NoError(t, err, "local.network 插件应可直连本机服务: %s", out)
+	require.Contains(t, string(out), "OK")
+}
+
 // TestPluginSandbox_AllowsHostAPILoopbackOnly：插件回调宿主 HTTP API 时，seatbelt 必须只放行
 // 宿主 API 基址的精确回环端口（KRSS_PLUGIN_API），其它回环端口仍然拒绝。
 func TestPluginSandbox_AllowsHostAPILoopbackOnly(t *testing.T) {

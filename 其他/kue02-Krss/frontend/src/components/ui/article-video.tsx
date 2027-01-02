@@ -23,7 +23,10 @@ import {
 import { useEmbeddedVideoHost } from "@/components/video/use-embedded-video-host";
 import { useVideoPlayerStore, type VideoSourceKind } from "@/stores/video-player-store";
 import { VideoStageSlot } from "@/components/video/video-stage";
-import { useVideoStageAvailable } from "@/components/video/video-stage-hooks";
+import {
+  useVideoStageAvailable,
+  useVideoStageSlotApi,
+} from "@/components/video/video-stage-hooks";
 import {
   activateStageEntry,
   getActiveStageKey,
@@ -256,6 +259,14 @@ function ArticleVideoBody({
   const entryId = entryIdProp ?? hostEntryId ?? null;
   const kind: VideoSourceKind = dash ? "bili-dash" : "direct";
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageSlotApi = useVideoStageSlotApi();
+
+  // 滚回原位置自动归位要观察「稳定的宿主槽位」：舞台模式下播放器容器会被搬进小窗，
+  // 只有槽位还留在列表/正文原位（搬走后由 :empty 占位撑住 16:9）。
+  const getVisibilityTarget = useCallback((): HTMLElement | null => {
+    if (stageSlotApi) return stageSlotApi.getHostSlot();
+    return containerRef.current;
+  }, [stageSlotApi]);
 
   // 宿主槽位是否仍在场（正文 / 列表内嵌被路由卸载时为 false）：
   // 常驻舞台下组件本身不会随宿主卸载，靠这个信号触发 detachEmbed / 恢复时 attachEmbed。
@@ -283,6 +294,7 @@ function ArticleVideoBody({
     containerRef,
     hostConnected,
     isMiniOwned: isMiniOwnedByStage,
+    getVisibilityTarget,
   });
 
   // 最新闭包镜像：会话归属可能在 play 懒登记之后才翻转为 self，事件回调必须在发生时

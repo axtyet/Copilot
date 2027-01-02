@@ -31,7 +31,7 @@ public sealed partial class MainWindow
         double StartX, double TrayX, double ImeX, double StatusX, double BellX,
         double K, double Centre, double Range,
         double LoupeX0, double LoupeY0, double LoupeW, double LoupeH, double StatusExtra = 0, double DeskX = -1,
-        double LaunchX = -1, double MusicX = -1, double StacksX = -1, double SpotlightX = -1)
+        double LaunchX = -1, double MusicX = -1, double StacksX = -1, double SpotlightX = -1, double TaskViewX = -1)
     {
         public double PlateX(int i) => BaseX + (AppsLeft + i * Pitch) * S;
 
@@ -174,7 +174,7 @@ public sealed partial class MainWindow
         double statusExtra = s.StatusStyle == "icons" ? (1 + (BarFace.HasBattery() ? 1 : 0)) * (p + gap) : 0;
         double rightW = (rightCount - (s.ShowClock ? 1 : 0) - (s.ShowDesktop ? 1 : 0)) * p +
             (s.ShowStatus ? statusExtra : 0) + clockW + deskW + Math.Max(0, rightCount - 1) * gap;
-        int leftCount = (s.ShowStart ? 1 : 0) + (s.LaunchpadOnTaskbar ? 1 : 0) + (s.SpotlightOnTaskbar ? 1 : 0);
+        int leftCount = (s.ShowStart ? 1 : 0) + (s.ShowTaskView ? 1 : 0) + (s.LaunchpadOnTaskbar ? 1 : 0) + (s.SpotlightOnTaskbar ? 1 : 0);
         double leftW = leftCount > 0 ? leftCount * p + (leftCount + 1) * gap : 0;
         double Content(int n) => Math.Max(2 * h,
             2 * pad + leftW + n * p + Math.Max(0, n - 1) * gap + (rightCount > 0 ? 2 * sepGap + rightW : 0));
@@ -215,7 +215,8 @@ public sealed partial class MainWindow
             leftCursor += p + gap;
             return x;
         }
-        double startLeft = NextLeft(s.ShowStart), launchLeft = NextLeft(s.LaunchpadOnTaskbar), spotlightLeft = NextLeft(s.SpotlightOnTaskbar);
+        double startLeft = NextLeft(s.ShowStart), taskViewLeft = NextLeft(s.ShowTaskView);
+        double launchLeft = NextLeft(s.LaunchpadOnTaskbar), spotlightLeft = NextLeft(s.SpotlightOnTaskbar);
 
         // As if the pointer rested on the bar, just above the second app: the icons take the wave
         // with 栏上方提前放大图标 (magnifyNear); the glass rises on its own switch below.
@@ -238,7 +239,7 @@ public sealed partial class MainWindow
             k, centre, range,
             right - (lw - 10) * scale, by - 10 * scale, lw * scale, lh * scale, statusExtra * scale,
             deskLeft < 0 ? -1 : bx + (deskLeft + deskW / 2) * scale,
-            X(launchLeft), X(musicLeft), X(stacksLeft), X(spotlightLeft));
+            X(launchLeft), X(musicLeft), X(stacksLeft), X(spotlightLeft), X(taskViewLeft));
     }
 
     private void UpdateHero()

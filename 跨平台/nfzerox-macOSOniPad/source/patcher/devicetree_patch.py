@@ -154,8 +154,11 @@ def patch_devicetree_for_macos(
     enable_aop: bool = False,
     enable_macaudio: bool = False,
     rw_system: bool = True,
+    sep_mode: str = "off",
 ) -> list[str]:
     """Apply macOS DeviceTree mutations onto an iPadOS ADT."""
+    if sep_mode not in ("off", "rsep", "sepi"):
+        raise ValueError(f"Invalid sep_mode {sep_mode!r}; expected 'off', 'rsep', or 'sepi'")
     raw = Path(in_path).read_bytes()
     root = parse_adt(raw)
     # Sanity check: lossless roundtrip before mutation
@@ -365,10 +368,15 @@ def patch_devicetree_for_macos(
                     changes.append(
                         "/arm-io/sep/iop-sep-nub/xART pruned (skip macOS gigalocker init)"
                     )
-            chosen.set_prop("sepfw-load-at-boot", struct.pack("<I", 0))
+            # rsep mode keeps sepfw-load-at-boot=0 so launchd init_data_protection does not panic
+            # on missing /System/Volumes/iSCPreboot/SFR/current/sep-firmware.img4; iBEC rsepfirmware
+            # locks TZ0 and runtime `seputil --restore` boots SEPOS.
+            sepfw_val = 1 if sep_mode == "sepi" else 0
+            chosen.set_prop("sepfw-load-at-boot", struct.pack("<I", sepfw_val))
             chosen.set_prop("protected-data-access", struct.pack("<I", 0))
             changes.append(
-                "/chosen/sepfw-load-at-boot = 0, protected-data-access = 0 (skip Mac iSCPreboot SEP reload)"
+                f"/chosen/sepfw-load-at-boot = {sepfw_val}, protected-data-access = 0 "
+                f"(sep_mode={sep_mode}, xART stays pruned)"
             )
         else:
             if not system_spec or not data_spec:
@@ -412,12 +420,20 @@ def patch_devicetree_for_macos(
                 vm_node.set_prop("vol.fs_role", struct.pack("<I", 0x8))
                 vm_node.set_prop("vol.fs_name", b"VM\x00")
                 changes.append(f"/filesystems/fstab/vm-vol -> /System/Volumes/VM (rw, spec={vm_spec})")
-            # Still prune xART/SEP auto-boot until iSCPreboot/gigalocker support is implemented
+            # Still prune xART until independent xART/gigalocker support is implemented.
             sep_nub = root.resolve("/arm-io/sep/iop-sep-nub")
             if sep_nub is not None:
                 sep_nub.children = [c for c in sep_nub.children if c.name != "xART"]
-            chosen.set_prop("sepfw-load-at-boot", struct.pack("<I", 0))
+            # rsep mode keeps sepfw-load-at-boot=0 so launchd init_data_protection does not panic
+            # on missing /System/Volumes/iSCPreboot/SFR/current/sep-firmware.img4; iBEC rsepfirmware
+            # locks TZ0 and runtime `seputil --restore` boots SEPOS.
+            sepfw_val = 1 if sep_mode == "sepi" else 0
+            chosen.set_prop("sepfw-load-at-boot", struct.pack("<I", sepfw_val))
             chosen.set_prop("protected-data-access", struct.pack("<I", 0))
+            changes.append(
+                f"/chosen/sepfw-load-at-boot = {sepfw_val}, protected-data-access = 0 "
+                f"(sep_mode={sep_mode}, xART stays pruned)"
+            )
 
     out_bytes = serialize_adt(root)
     # Re-parse to guarantee structural validity

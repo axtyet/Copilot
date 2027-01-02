@@ -19,7 +19,8 @@ import { LS_KEYS } from "@/lib/settings-storage";
  * 语义约束（务必保留）：
  * - 只持久化白名单里的查询（条目列表 `["entries", ...]` 为主，条目详情 `["entry", id]` 为辅）。
  *   未读数 / 视图计数 / 各种 mutation / 未完成（pending / fetching）查询一律不落盘。
- * - 恢复出来的缓存是「有意保留的旧数据」：组件挂载后靠既有 staleTime=30s 自动后台重拉，
+ * - 恢复出来的缓存是「有意保留的旧数据」：组件挂载后靠各查询自己的 staleTime（条目列表 5 分钟、
+ *   其他默认查询 30 秒）自动后台重拉，
  *   乐观更新、延迟摘除（deferred-removal）等语义完全不动。
  * - 浏览器专属；无 window / 无 indexedDB（测试）时全部降级为 no-op。
  */

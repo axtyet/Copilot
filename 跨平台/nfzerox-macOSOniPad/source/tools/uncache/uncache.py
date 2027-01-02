@@ -11,6 +11,7 @@ Validate with `dyld_info -fixups`, then stamp iOS + sign.
 Usage: uncache.py <main-cache> <image-substr> <dyldextractor-output> <final-output>
 """
 import sys, struct, logging, subprocess, re, os
+import setuptools  # ensure distutils shim for capstone on Python 3.12 (uncache venv)
 import progressbar
 from DyldExtractor.extraction_context import ExtractionContext
 from DyldExtractor.macho.macho_context import MachOContext

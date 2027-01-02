@@ -74,3 +74,54 @@ func TestEntryRepository_RecommendedScopedBeforeLimit(t *testing.T) {
 		require.Equal(t, noise, cand.Entry.FeedID)
 	}
 }
+
+// TestEntryRepository_RecommendedCandidates_CarryFeedType 候选要带上订阅类型与标题，供推荐服务判断社媒豁免与「来自 XX」理由。
+func TestEntryRepository_RecommendedCandidates_CarryFeedType(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	repo := repository.NewEntryRepository(db)
+	ctx := context.Background()
+
+	articleFeed := testutil.SeedFeed(t, db, model.Feed{Title: "技术周刊", URL: "article-feed", Type: "article"})
+	socialFeed := testutil.SeedFeed(t, db, model.Feed{Title: "社媒号", URL: "social-feed", Type: "social"})
+	article := newFeedbackEntry(t, repo, articleFeed, "文章", "https://example.com/feedtype-article")
+	social := newFeedbackEntry(t, repo, socialFeed, "社媒", "https://example.com/feedtype-social")
+
+	since := time.Now().Add(-7 * 24 * time.Hour)
+	candidates, err := repo.ListRecommendedCandidates(ctx, since, 500)
+	require.NoError(t, err)
+	byID := map[int64]repository.RecommendedCandidate{}
+	for _, cand := range candidates {
+		byID[cand.Entry.ID] = cand
+	}
+	require.Equal(t, "技术周刊", byID[article.ID].FeedTitle)
+	require.Equal(t, "article", byID[article.ID].FeedType)
+	require.Equal(t, "社媒号", byID[social.ID].FeedTitle)
+	require.Equal(t, "social", byID[social.ID].FeedType)
+
+	all, err := repo.ListRecommendedAll(ctx, since, 500)
+	require.NoError(t, err)
+	byID = map[int64]repository.RecommendedCandidate{}
+	for _, cand := range all {
+		byID[cand.Entry.ID] = cand
+	}
+	require.Equal(t, "social", byID[social.ID].FeedType)
+}
+
+// TestEntryRepository_GetFeedTypeByID 诊断打分补订阅类型用。
+func TestEntryRepository_GetFeedTypeByID(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	repo := repository.NewEntryRepository(db)
+	lookup := repo.(interface {
+		GetFeedTypeByID(ctx context.Context, feedID int64) (string, error)
+	})
+	ctx := context.Background()
+	socialFeed := testutil.SeedFeed(t, db, model.Feed{Title: "社媒号", URL: "feedtype-lookup", Type: "social"})
+
+	got, err := lookup.GetFeedTypeByID(ctx, socialFeed)
+	require.NoError(t, err)
+	require.Equal(t, "social", got)
+
+	missing, err := lookup.GetFeedTypeByID(ctx, 999999999)
+	require.NoError(t, err)
+	require.Empty(t, missing)
+}

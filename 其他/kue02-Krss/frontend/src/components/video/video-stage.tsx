@@ -99,6 +99,7 @@ function StageSlotRuntime({
     () => ({
       key: slotKey,
       setActive: (next: boolean) => setStageEntryActive(slotKey, next),
+      getHostSlot: () => slotRef.current,
     }),
     [slotKey],
   );

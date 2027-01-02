@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -9,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { PluginsSettings } from "./PluginsSettings";
 import { ApiError } from "@/api";
+import { useSettingsModalStore } from "@/stores/settings-modal-store";
 import type { MarketBundleMember, MarketPlugin } from "@/plugins/api";
 import type { PluginMeta, PluginSection } from "@/plugins/types";
 
@@ -242,6 +244,7 @@ function cardSwitch(id: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useSettingsModalStore.setState({ open: false, initialTab: null, focusPluginId: null });
   mocks.lang = "zh";
   mocks.dictionaries = {};
   mocks.refreshPluginAreas.mockImplementation(() => Promise.resolve());
@@ -348,6 +351,52 @@ describe("设置 → 插件（55-8）", () => {
     render(<PluginsSettings />);
     expect(await screen.findByText("Feed health check")).toBeTruthy();
     expect(screen.queryByText("订阅源健康检查")).toBeNull();
+  });
+
+  it("已安装页不被市场请求阻塞：市场清单还没回来时，本机插件列表先渲染", async () => {
+    // 市场请求一直挂着：旧实现下已安装页会因为 market === null 一直停在「加载中」。
+    mocks.fetchPluginMarket.mockImplementation(() => new Promise(() => {}));
+    render(<PluginsSettings />);
+
+    expect(await screen.findByText("Demo 插件")).toBeTruthy();
+    expect(screen.queryByText("common.loading")).toBeNull();
+  });
+
+  it("本机插件为空且市场清单还没回来时，已安装页保持加载态而不误判空态", async () => {
+    mocks.fetchPlugins.mockResolvedValue([]);
+    mocks.fetchPluginMarket.mockImplementation(() => new Promise(() => {}));
+    render(<PluginsSettings />);
+
+    expect(await screen.findByText("common.loading")).toBeTruthy();
+    expect(screen.queryByText("plugins.installed_empty_title")).toBeNull();
+  });
+
+  it("市场请求失败且本机插件为空时，已安装页显示空态而不是卡在加载中", async () => {
+    mocks.fetchPlugins.mockResolvedValue([]);
+    mocks.fetchPluginMarket.mockRejectedValue(new Error("network down"));
+    render(<PluginsSettings />);
+
+    expect(await screen.findByText("plugins.installed_empty_title")).toBeTruthy();
+    expect(screen.queryByText("common.loading")).toBeNull();
+  });
+
+  it("市场清单稍后返回时，已安装页的已安装插件包区随后出现", async () => {
+    let resolveMarket: ((items: MarketPlugin[]) => void) | undefined;
+    mocks.fetchPluginMarket.mockImplementation(
+      () =>
+        new Promise<MarketPlugin[]>((resolve) => {
+          resolveMarket = resolve;
+        }),
+    );
+    render(<PluginsSettings />);
+
+    // 本机插件先渲染，此时市场还没回来，包区不出现。
+    expect(await screen.findByText("Demo 插件")).toBeTruthy();
+    expect(screen.queryByTestId("plugin-bundle-item-starter")).toBeNull();
+
+    resolveMarket?.([marketBundle({ bundleInstalled: true })]);
+    expect(await screen.findByTestId("plugin-bundle-item-starter")).toBeTruthy();
+    expect(screen.queryByText("common.loading")).toBeNull();
   });
 
   it("列出插件：名称 + 已停用 + 开关未勾；默认折叠，折叠箭头紧邻图标右侧", async () => {
@@ -815,6 +864,53 @@ describe("设置 → 插件（55-8）", () => {
     );
     // 未声明 height 时容器回落通用高度 420px
     expect(iframe?.parentElement?.style.height).toBe("420px");
+  });
+
+  it("设置页内嵌沙箱的 navigate：settings 打开插件设置页；entryId/viewId 静默忽略", async () => {
+    mocks.fetchPlugins.mockResolvedValue([plugin({ enabled: true })]);
+    mocks.useContributions.mockImplementation((surface: string) =>
+      surface === "settings.section"
+        ? [
+            {
+              plugin: "demo",
+              id: "demo-page",
+              surface: "settings.section",
+              action: "",
+              label: "插件自定义设置",
+              selection: "none",
+              page: "settings.html",
+              permissions: ["settings"],
+            },
+          ]
+        : [],
+    );
+    render(<PluginsSettings />);
+    await screen.findByText("Demo 插件");
+    const iframe = (await screen.findByTitle("插件自定义设置")) as HTMLIFrameElement;
+    const win = iframe.contentWindow as Window;
+    fireEvent.load(iframe);
+
+    // 没有列表上下文：entryId / viewId 被静默忽略，不打开设置弹窗
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: win,
+          data: { type: "plugin:navigate", payload: { entryId: "e9", viewId: "stats" } },
+        }),
+      );
+    });
+    expect(useSettingsModalStore.getState().open).toBe(false);
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: win,
+          data: { type: "plugin:navigate", payload: { settings: true } },
+        }),
+      );
+    });
+    expect(useSettingsModalStore.getState().open).toBe(true);
+    expect(useSettingsModalStore.getState().initialTab).toBe("plugins");
   });
 
   it("settings.section 空 label 不渲染页头标题，iframe 容器无多余圆角边框", async () => {
@@ -1711,6 +1807,130 @@ describe("设置 → 插件 · 声明式面板（settings.section panel 贡献�
       expect(within(row).queryByText("plugins.tier_reviewed")).toBeNull();
     });
 
+    it("包内成员复用市场单插件的行结构与同一套列栅格，只缩小一号", async () => {
+      mocks.fetchPlugins.mockResolvedValue([]);
+      mocks.fetchPluginMarket.mockResolvedValue([
+        marketBundle({
+          plugins: [
+            bundleMember("bili", { name: "哔哩哔哩", version: "0.0.3" }),
+          ],
+        }),
+        {
+          id: "bark",
+          name: "Bark 推送",
+          description: "推送到手机",
+          version: "0.0.2",
+          tier: "official",
+          platforms: {
+            "darwin-arm64": { url: "https://x", sha256: "a", size: 1 },
+          },
+          installed: false,
+          updateAvailable: false,
+        },
+      ]);
+
+      render(<PluginsSettings />);
+      fireEvent.click(screen.getByText("plugins.tab_discover"));
+      await screen.findByTestId("plugin-market-item-bark");
+      fireEvent.click(await screen.findByTestId("plugin-bundle-item-starter"));
+      const member = await screen.findByTestId("bundle-member-bili");
+      const single = screen.getByTestId("plugin-market-item-bark");
+
+      // 两处共用 PluginListRow：同一组行槽位 + 同一份「名称后紧跟徽章/版本号、单行不换行」样式
+      for (const slot of [
+        "plugin-row-meta",
+        "plugin-row-name",
+        "plugin-row-kind",
+        "plugin-row-tier",
+        "plugin-row-version",
+        "plugin-row-icon",
+      ]) {
+        expect(member.querySelector(`[data-slot="${slot}"]`)).toBeTruthy();
+        expect(single.querySelector(`[data-slot="${slot}"]`)).toBeTruthy();
+      }
+      const memberMeta = member.querySelector('[data-slot="plugin-row-meta"]')!;
+      const singleMeta = single.querySelector('[data-slot="plugin-row-meta"]')!;
+      const header = screen.getByTestId("plugin-bundle-header-starter");
+      const headerMeta = header.querySelector('[data-slot="plugin-row-meta"]')!;
+      for (const meta of [memberMeta, singleMeta, headerMeta]) {
+        expect(meta.className).toContain("flex-nowrap");
+        expect(meta.className).toContain("whitespace-nowrap");
+        expect(meta.className).not.toContain("grid");
+      }
+      expect(singleMeta.className).toBe(memberMeta.className);
+      expect(headerMeta.className).toBe(memberMeta.className);
+      // 空类型槽位退化为 hidden 不占位；插件包包头才显示「插件包」徽章
+      expect(member.querySelector('[data-slot="plugin-row-kind"]')!.className).toContain(
+        "hidden",
+      );
+      expect(single.querySelector('[data-slot="plugin-row-kind"]')!.className).toContain(
+        "hidden",
+      );
+      expect(header.querySelector('[data-slot="plugin-row-kind"]')!.className).toContain(
+        "inline-flex",
+      );
+      for (const row of [member, single, header]) {
+        const tier = row.querySelector('[data-slot="plugin-row-tier"]')!;
+        expect(tier.className).toContain("flex-nowrap");
+        expect(tier.className).toContain("whitespace-nowrap");
+        expect(tier.className).not.toContain("flex-wrap");
+      }
+      const tierBadges = header.querySelector('[data-testid="plugin-tier-badges"]')!;
+      expect(tierBadges.className).toContain("flex-nowrap");
+      expect(tierBadges.className).toContain("whitespace-nowrap");
+      expect(tierBadges.className).not.toContain("flex-wrap");
+
+      // 包内成员 compact：图标盒与名称字号比外面的单插件小一号
+      const memberName = member.querySelector('[data-slot="plugin-row-name"]')!;
+      const singleName = single.querySelector('[data-slot="plugin-row-name"]')!;
+      expect(memberName.className).toContain("text-[13px]");
+      expect(singleName.className).toContain("text-sm");
+      expect(
+        member.querySelector('[data-slot="plugin-row-icon"]')!.className,
+      ).toContain("size-7");
+      expect(
+        single.querySelector('[data-slot="plugin-row-icon"]')!.className,
+      ).toContain("size-8");
+      // 插件包包头不能被包内成员同化：图标盒恢复 32px，文字用普通行字号
+      expect(
+        header.querySelector('[data-slot="plugin-row-icon"]')!.className,
+      ).toContain("size-8");
+      expect(header.querySelector('[data-slot="plugin-row-name"]')!.className).toContain(
+        "text-sm",
+      );
+    });
+
+    it("英文界面的社区/未审核徽章保持单行不换行", async () => {
+      mocks.lang = "en";
+      mocks.fetchPlugins.mockResolvedValue([]);
+      mocks.fetchPluginMarket.mockResolvedValue([
+        {
+          id: "bark",
+          name: "Bark",
+          description: "Push to phone",
+          version: "0.0.2",
+          tier: "community",
+          reviewed: false,
+          platforms: {
+            "darwin-arm64": { url: "https://x", sha256: "a", size: 1 },
+          },
+          installed: false,
+          updateAvailable: false,
+        },
+      ]);
+      render(<PluginsSettings />);
+      fireEvent.click(screen.getByText("plugins.tab_discover"));
+      const row = await screen.findByTestId("plugin-market-item-bark");
+      const meta = row.querySelector('[data-slot="plugin-row-meta"]')!;
+      expect(meta.className).toContain("flex-nowrap");
+      expect(meta.className).not.toContain("grid");
+      const tierBadges = row.querySelector('[data-testid="plugin-tier-badges"]')!;
+      expect(tierBadges.className).toContain("flex-nowrap");
+      expect(tierBadges.children).toHaveLength(2);
+      expect(within(row).getByText("plugins.tier_community")).toBeTruthy();
+      expect(within(row).getByText("plugins.tier_unreviewed")).toBeTruthy();
+    });
+
     it("搜索命中的包按社区审核徽章展示，与发现列表口径一致", async () => {
       mocks.fetchPlugins.mockResolvedValue([]);
       mocks.fetchPluginMarket.mockResolvedValue([]);
@@ -1884,7 +2104,10 @@ describe("设置 → 插件 · 声明式面板（settings.section panel 贡献�
       fireEvent.click(screen.getByText("plugins.tab_discover"));
       const card = await screen.findByTestId("plugin-bundle-item-starter");
       expect(within(card).getByText("开箱即用")).toBeTruthy();
-      expect(within(card).getByText("plugins.bundle_badge")).toBeTruthy();
+      const bundleBadge = within(card).getByText("plugins.bundle_badge");
+      expect(bundleBadge).toBeTruthy();
+      // 「插件包」徽章带 Package 图标，与官方/社区/审核徽章的图标规格一致
+      expect(bundleBadge.querySelector("svg")).toBeTruthy();
       expect(
         within(card).getByText("plugins.bundle_members_count(count=3)"),
       ).toBeTruthy();

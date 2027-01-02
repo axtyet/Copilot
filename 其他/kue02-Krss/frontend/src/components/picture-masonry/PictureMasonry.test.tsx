@@ -12,6 +12,7 @@ const {
   mockVisibleEntryCount,
   mockWindowScrollTo,
   mockPictureRefresh,
+  mockDecorationStates,
 } = vi.hoisted(() => ({
   mockMarkManyAsRead: vi.fn(),
   mockRemoveFromUnreadList: vi.fn(),
@@ -20,6 +21,18 @@ const {
   mockVisibleEntryCount: { value: Number.POSITIVE_INFINITY },
   mockWindowScrollTo: vi.fn(),
   mockPictureRefresh: vi.fn(async () => {}),
+  mockDecorationStates: new Map<string, "unknown" | "clear" | "blur">(),
+}));
+
+vi.mock("@/plugins/entry-card-decorations", () => ({
+  useEntryCardDecoration: (id?: string) =>
+    mockDecorationStates.get(String(id)) ?? "clear",
+  useEntryCardDecorations: (ids: readonly string[]) =>
+    new Map(ids.map((id) => [id, mockDecorationStates.get(id) ?? "clear"])),
+  getEntryCardDecorationState: (id?: string) =>
+    mockDecorationStates.get(String(id)) ?? "clear",
+  invalidateEntryCardDecorations: vi.fn(),
+  resetEntryCardDecorations: vi.fn(),
 }));
 
 vi.mock("@/hooks/useViewRefresh", () => ({
@@ -181,6 +194,7 @@ vi.mock("@/components/entry-list/EntryListHeader", () => ({
 }));
 
 import { PictureMasonry } from "./PictureMasonry";
+import { useMasonryColumn } from "@/hooks/useMasonryColumn";
 import { useEntriesInfinite } from "@/hooks/useEntries";
 import { useGeneralSettings } from "@/hooks/useGeneralSettings";
 import { useListTitleTranslations } from "@/hooks/useListTitleTranslations";
@@ -977,6 +991,65 @@ describe("PictureMasonry scroll mark read", () => {
     }
   });
 
+  it("桌面端首屏小页撑不满容器时会主动续页（无需用户滚动）", async () => {
+    mockEntries(entries, true);
+    mockFetchNextPage.mockClear();
+    render(<PictureMasonry {...defaultProps} />);
+    const scroller = screen.getByTestId("picture-masonry-scroll");
+    Object.defineProperty(scroller, "clientHeight", {
+      configurable: true,
+      value: 600,
+    });
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      value: 500,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(20);
+      await Promise.resolve();
+    });
+
+    expect(mockFetchNextPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("桌面端内部滚动容器可滚动时首屏小页不主动续页", async () => {
+    mockEntries(entries, true);
+    mockFetchNextPage.mockClear();
+    render(<PictureMasonry {...defaultProps} />);
+    const scroller = screen.getByTestId("picture-masonry-scroll");
+    Object.defineProperty(scroller, "clientHeight", {
+      configurable: true,
+      value: 600,
+    });
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      value: 1000,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(20);
+      await Promise.resolve();
+    });
+
+    expect(mockFetchNextPage).not.toHaveBeenCalled();
+  });
+
+  it("瀑布流列数测量完成前不启用首屏查询", () => {
+    mockEntries(entries, false);
+    vi.mocked(useEntriesInfinite).mockClear();
+    const { current: currentContainer } = { current: null };
+    vi.mocked(useMasonryColumn).mockReturnValueOnce({
+      containerRef: { current: currentContainer },
+      currentColumn: 3,
+      isReady: false,
+    });
+
+    render(<PictureMasonry {...defaultProps} />);
+
+    expect(vi.mocked(useEntriesInfinite).mock.calls.at(-1)?.[1]).toBe(false);
+  });
+
   it("切换多图叠加后重建 Virtuoso：新滚动容器接管触底翻页，旧容器监听已移除", async () => {
     mockEntries(entries, true);
     mockFetchNextPage.mockClear();
@@ -1234,6 +1307,57 @@ describe("PictureMasonry scroll mark read", () => {
     } finally {
       mockVisibleEntryCount.value = Number.POSITIVE_INFINITY;
       setUISetting("pictureMultiStack", true);
+    }
+  });
+
+  it("悬停大图档只渲染装饰状态明确为 clear 的条目（R18 模糊与未取回状态都剔除）", () => {
+    setUISetting("pictureLayout", "hover");
+    setUISetting("experimentalFeaturesEnabled", true);
+    setUISetting("experimentalPictureHover", true);
+    mockDecorationStates.set("safe", "clear");
+    mockDecorationStates.set("r18", "blur");
+    mockDecorationStates.set("pending", "unknown");
+    try {
+      mockEntries([makeEntry("safe"), makeEntry("r18"), makeEntry("pending")]);
+
+      render(<PictureMasonry {...defaultProps} />);
+
+      expect(screen.getAllByTestId("hover-item-safe")).toHaveLength(1);
+      expect(screen.queryByTestId("hover-item-r18")).toBeNull();
+      expect(screen.queryByTestId("hover-item-pending")).toBeNull();
+      // 只把模糊条目计入隐藏数量，未取回状态不提示
+      expect(
+        screen.getByText("appearance_view.picture_hover_hidden_count"),
+      ).toBeTruthy();
+    } finally {
+      mockDecorationStates.clear();
+      setUISetting("pictureLayout", "grid");
+      setUISetting("experimentalFeaturesEnabled", false);
+      setUISetting("experimentalPictureHover", false);
+    }
+  });
+
+  it("悬停大图档在装饰状态全部未取回时不渲染任何清晰条目", () => {
+    setUISetting("pictureLayout", "hover");
+    setUISetting("experimentalFeaturesEnabled", true);
+    setUISetting("experimentalPictureHover", true);
+    mockDecorationStates.set("pending-a", "unknown");
+    mockDecorationStates.set("pending-b", "unknown");
+    try {
+      mockEntries([makeEntry("pending-a"), makeEntry("pending-b")]);
+
+      render(<PictureMasonry {...defaultProps} />);
+
+      expect(screen.queryByTestId("hover-item-pending-a")).toBeNull();
+      expect(screen.queryByTestId("hover-item-pending-b")).toBeNull();
+      expect(
+        screen.queryByText("appearance_view.picture_hover_hidden_count"),
+      ).toBeNull();
+    } finally {
+      mockDecorationStates.clear();
+      setUISetting("pictureLayout", "grid");
+      setUISetting("experimentalFeaturesEnabled", false);
+      setUISetting("experimentalPictureHover", false);
     }
   });
 

@@ -43,7 +43,8 @@ const (
 
 // PluginGrantState 一个插件的权限同意态（plugin_grant_state 表，迁移 52 加 consent 列）。
 //
-// Consent 是「用户已确认过的声明快照」规范化 JSON：`{"capabilities":[...],"hosts":[...]}`。
+// Consent 是「用户已确认过的声明快照」规范化 JSON：
+// `{"capabilities":[...],"hosts":[...],"replaces":[...]}`（replaces 缺省时省略）。
 // 空串 = 还没确认过（首次启用要弹权限确认）。
 type PluginGrantState struct {
 	PluginID string
@@ -62,6 +63,10 @@ type PluginGrantRepository interface {
 	// Sync 把某个插件的授权同步成 grants 这一份：
 	// 不在 grants 里的行删掉（用户关掉的）；在 grants 里的行按调用方给的 source / granted_by 落库。
 	Sync(ctx context.Context, pluginID string, grants []PluginGrant) error
+	// SyncWithConsent 在同一事务里同步授权行并写同意快照（Sync + SetConsent 的原子版本）：
+	// consent 为 nil 时保留既有同意态（部分 / 空保存不覆盖旧快照）；非 nil 时按传入 JSON 落库（空串清空）。
+	// 授权行与同意态要么一起生效，要么一起回滚，不会出现授权已写、同意态没写的中间态。
+	SyncWithConsent(ctx context.Context, pluginID string, grants []PluginGrant, consent *string) error
 	// DeleteAll 删掉某个插件的全部授权行与同意态（卸载清残留；幂等，返回删了多少授权行）。
 	DeleteAll(ctx context.Context, pluginID string) (int64, error)
 	// SetConsent 写入「已确认声明快照」（规范化 JSON，空串表示清空）。
@@ -151,7 +156,14 @@ func (r *pluginGrantRepository) Sync(ctx context.Context, pluginID string, grant
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := syncGrantsTx(ctx, tx, pluginID, grants); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+// syncGrantsTx 在调用方给的事务里同步授权行：删掉不在 grants 里的旧行，补齐 / 更新 grants 里的行。
+func syncGrantsTx(ctx context.Context, tx *sql.Tx, pluginID string, grants []PluginGrant) error {
 	keep := make(map[string]bool, len(grants))
 	for _, g := range grants {
 		keep[g.Kind+"\x00"+g.Value] = true
@@ -193,6 +205,37 @@ func (r *pluginGrantRepository) Sync(ctx context.Context, pluginID string, grant
 			ON CONFLICT(plugin_id, kind, value) DO UPDATE SET
 				source = excluded.source, granted_at = excluded.granted_at, granted_by = excluded.granted_by
 		`, pluginID, g.Kind, g.Value, g.Source, now, g.GrantedBy); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *pluginGrantRepository) SyncWithConsent(ctx context.Context, pluginID string, grants []PluginGrant, consent *string) error {
+	if strings.TrimSpace(pluginID) == "" {
+		return ErrPluginGrantInvalid
+	}
+	for _, g := range grants {
+		if err := validatePluginGrant(g); err != nil {
+			return err
+		}
+		if g.PluginID != pluginID {
+			return ErrPluginGrantInvalid
+		}
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := syncGrantsTx(ctx, tx, pluginID, grants); err != nil {
+		return err
+	}
+	if consent != nil {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO plugin_grant_state (plugin_id, consent) VALUES (?, ?)
+			ON CONFLICT(plugin_id) DO UPDATE SET consent = excluded.consent
+		`, pluginID, *consent); err != nil {
 			return err
 		}
 	}

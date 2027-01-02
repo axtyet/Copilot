@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -287,6 +288,16 @@ class FilesetKernel:
         # Scan com.apple.kernel.__TEXT_EXEC first; if none fits (e.g. tight __TEXT_EXEC),
         # fall back to outer MH_FILESET __TEXT_EXEC inter-kext page-alignment padding.
         candidates = [kseg] + [s for s in self.segments if s.name == "__TEXT_EXEC"]
+        # A12 (T8020) 26.x kernels have ~0x8200 B total free in __TEXT_EXEC (vs much more
+        # on A12Z 27.x), which is not enough for the audit/xml/firmlink caves. As a last
+        # resort allow executable trailing zero slack in __PPLTEXT / __PPLTRAMP (same
+        # pages where pmap_4k_cave already executes from __PPLTEXT slack). Only A12
+        # boards opt in; A12X/A12Z keep the upstream allocator behavior unchanged.
+        if os.environ.get("MACOSONIPAD_BOARD", "") in {"j210", "j211", "j217", "j218", "j171a", "j172a"} and os.environ.get("MACOSONIPAD_PPL_CAVES", "1") == "1":
+            for pn in ("__PPLTEXT", "__PPLTRAMP"):
+                ps = self.entries["com.apple.kernel"].segments.get(pn)
+                if ps is not None:
+                    candidates.append(ps)
         need = ((size + align - 1) // align) * align
         guard = 0x20
 
@@ -310,6 +321,9 @@ class FilesetKernel:
                             (max(run_lo, alo), min(run_hi, ahi))
                             for alo, ahi in (*self._allocated_caves, *forbidden_ranges)
                             if not (ahi <= run_lo or alo >= run_hi)
+                            # When scanning a PPL segment as a last-resort cave pool,
+                            # do not treat that segment itself as forbidden.
+                            and not (alo <= seg.vmaddr and ahi >= seg.vmaddr + seg.vmsize)
                         )
                         cur = run_lo
                         gaps: list[tuple[int, int]] = []

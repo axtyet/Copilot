@@ -30,17 +30,17 @@
 
 ### 2.2 收起态：钉住右下角、只往右长、到边界收紧
 
-- **锚点**：身份角标整枚钉在头像右下角原位（`left: calc(100% - 10px); bottom: 0`），不随枚数移动；其余角标叠在它右边。头像左下角 6px 宽始终空着（不往左顶）。
+- **锚点**（2026-12-31 修订）：身份角标整枚钉在头像右下角、右缘与下缘各外探 2px，与左上角未读标记的外探距离镜像一致（`left: calc(100% - var(--fb-chip) + var(--fb-out)); bottom: calc(-1 * var(--fb-out)); --fb-out: 2px`；20px 头像 x=12..22、y=12..22，16px 侧栏图标 x=8..18），不随枚数移动；其余角标叠在它右边。
 - **形态**：每枚 10px 圆片，1px 背景色接缝描边（`box-shadow: 0 0 0 1px var(--ring)`）；插件徽标图标占满圆片，同步源 / 视图图标 6.5px 居中。
 - **叠法**：flex 横排，从左到右 = 前 → 后（`z-index: calc(9 - var(--i))`，`--i:0` 是身份），相邻 `margin-left: calc(var(--step) - 10px)`；默认步进 3px（每枚露 2px 边 + 1px 接缝）。
-- **枚数总占**：1 枚 10px（右缘内缩 6px）、2 枚 13px（右缘出头像 3px）、3 枚 16px（右缘出头像 6px = **边界**）。20px 头像同理（左缘距头像左缘 10px，右缘最多出头像 6px）。
-- **到边界后的兜底**：步进取 `min(3px, 6px / (n - 1))`（3 枚 3px、4 枚 2px、5 枚 1.5px），总占恒为 16px（右缘 = 头像右缘 +6px）。**到边界后不是继续外扩，而是自动收紧步进**。
+- **枚数总占**（2026-12-31 修订）：首枚右缘已外探头像 2px（20px 头像右缘 22px）；其余往右紧叠，整摞右缘仍锁死在头像右缘 +6px（条目正文 / 侧栏名字从 +8px 起，留 2px 间隙）。
+- **到边界后的兜底**：首枚占掉 2px 后剩余步进预算 4px，步进取 `min(3px, 4px / (n - 1))`（2 枚 3px、3 枚 2px、4 枚 4/3px、5 枚 1px），右缘恒为头像右缘 +6px。**到边界后不是继续外扩，而是自动收紧步进**。
 - **层序（左 → 右 = 前 → 后）**：身份（同步源优先，否则图标徽标）→ 其余图标徽标（双存时保留不再被顶掉）→ 插件通用徽标（`pluginBadges`，后端按插件 id / 徽标键稳定排序）→ 视图角标（`view`）。只有视图角标时它独自站最左（身份）。
 
 ### 2.3 展开态：向下汇成一列（悬浮 / 点击 / 键盘聚焦）
 
 - **触发**：鼠标悬浮头像 / 角标、点击钉住（触屏点按）、键盘聚焦（`:focus-visible`）；移开、点击外部或 `Esc` 收回（`Esc` 同时把焦点移出头像，避免 `:focus-visible` 让展开态残留）。
-- **形态**：身份（`--i:0`）留在角上不动，后层 `translate(calc(var(--i) * var(--step) * -1), calc(var(--i) * 12px))` 向左下汇到身份正下方一列（从上到下：身份 → 后层），列步进 12px（2px 缝），每枚整枚露出；后层延迟 `i × 30ms`。
+- **形态**：身份（`--i:0`）留在角上不动，后层 `translate(calc(var(--i) * var(--step) * var(--fb-dir) * -1), calc(var(--i) * 12px))` 向左下汇到身份正下方一列（镜像变体 `--fb-dir: -1` 向右下汇列；从上到下：身份 → 后层），列步进 12px（2px 缝），每枚整枚露出；后层延迟 `i × 30ms`。
 - **展开态统一走顶层 portal 浮层（订阅栏与条目栏共用）**：侧栏 `.list-box` 的 `overflow: clip`、`FeedCategory` 折叠容器的 `overflow-hidden`，以及条目行的 `overflow-hidden` 都会裁切/盖住向下展开的角标（曾出现分类标题「社交」盖在展开列上）。展开态用 `createPortal` 挂到 `document.body` 下的 `[data-slot="feed-icon-badges-overlay"]`：`position: fixed`（rect 取头像 / 图标根的 `getBoundingClientRect`，监听 scroll / resize 更新）、`z-index: 100002`（高于移动端 HeroUI Drawer overlay `100000`，低于 toast `100010`）。**订阅栏**多一层白底卡片 `.krss-fb-portal-card`（宽 = 浮层头像宽 + 8px、以头像为中心左右各 4px；上缘头像上方 6px、下缘到展开列最后一枚下方 4px；圆角 8px、1px 描边 + 轻投影）与头像副本：侧栏头像副本放大到 24px（常态 16px 的 1.5 倍，白卡 32px 宽，居中原 16px 头像、左/上各偏移 -4px），身份角标钉在 24px 头像右下角，避免 16px 图标在 24px 宽白条里被 10px 角标盖掉大半而显得过小（§7.8 实测）；**条目栏**不画卡片/头像副本，沿用原 20px 头像尺寸，只放展开角标栈，落在头像下方左侧沟，不压标题正文。root 加 `data-portal-active` 隐藏内联栈与旧 `::before` 卡片。悬停/聚焦/钉住状态由 JS 维护（160ms 离开缓冲、浮层内 pointerdown 不触发外部关闭、点击浮层等价点击头像、`Esc` 收起并失焦、`suppressHoverRef` 防止收起后指针仍在立刻复开）；`style` 里的自定义 CSS 变量（如 `--fb-ring`）透传到浮层。
 - **悬浮桥**：浮层角标栈自身承接指针事件，指针从一排移到下方任一枚跨过 2px 缝也不断 hover。
 - **动效**：只动 `transform`，`0.2s cubic-bezier(.2,.75,.3,1)`；portal 卡片与角标用 keyframes 淡入/展开；`prefers-reduced-motion: reduce` 关闭过渡。
@@ -49,7 +49,7 @@
 ### 2.4 规则与边界
 
 1. **左上未读不动**：未读（墨点 / 数字）默认仍在左上。
-2. **未读被自定义到右下时**：未读优先，角标排镜像到左下（`left:0`），仍向下展开（`mirror`）。
+2. **未读被自定义到右下时**：未读优先，角标排水平镜像到左下（首枚钉左下、左缘与下缘各外探 2px，`left: calc(-1 * var(--fb-out) - var(--fb-maxi) * var(--fb-step))` + `flex-direction: row-reverse`，其余往左紧叠、展开时向右下汇列），浮层 portal 同一套几何（`mirror`）。
 3. **视图只留图标**：推荐视图在桌面与移动统一用角标；侧栏订阅行、推荐流顶行的「视图类型」文字药丸收进角标（范围含条目时）。文件夹行无头像，保留行尾 16px 图标 chip。
 4. **关掉总开关**：所有角标隐藏，推荐视图恢复名称旁文字药丸，条目恢复「同步源」文字标签。
 5. **通用徽标能力**：宿主、同步源、插件图标徽标、插件 manifest 徽标统一成一张「徽标目录」；视图与显隐只认徽标键。
@@ -166,7 +166,7 @@ UI settings 键（`useUISettings.ts`，同步登记默认值 / 归一化 / 导�
 
 ### 7.1 单元测试（最终质量门见 §7.3）
 
-- 前端：`FeedIconBadges.test.tsx`（3 枚 step=3px / 5 枚 step=1.5px；点击 / Enter / Esc（含失焦）/ 外部点击；全局开关 / 范围 / 隐藏 / 订阅覆盖；未命中范围 count=0；单枚点击回调；未读右下镜像）；`folder-overrides-diff.test.ts` 追加角标开关 / 范围 / 逐徽标 diff 与 `badgeUpdates`、清除覆盖为 `null`；`EditFeedDialog.test.tsx` 追加角标覆盖即时保存与失败回滚；旧断言迁移到 `feed-icon-badges`。
+- 前端：`FeedIconBadges.test.tsx`（2 枚 step=3px / 3 枚 step=2px / 5 枚 step=1px；外探 2px 与镜像几何样式断言；点击 / Enter / Esc（含失焦）/ 外部点击；全局开关 / 范围 / 隐藏 / 订阅覆盖；未命中范围 count=0；单枚点击回调；未读右下镜像及浮层镜像类）；`unread-indicator.test.tsx`（未读标记 z-index 高于悬浮图标 30 层）；`folder-overrides-diff.test.ts` 追加角标开关 / 范围 / 逐徽标 diff 与 `badgeUpdates`、清除覆盖为 `null`；`EditFeedDialog.test.tsx` 追加角标覆盖即时保存与失败回滚；旧断言迁移到 `feed-icon-badges`。
 - 后端：SDK `FeedBadgeSpec` 解析校验；`service/feed_badge_test.go`、`plugin_badge_internal_test.go`；`repository/feed_badge_test.go`；`handler/feed_badge_handler_test.go`、`routes_test.go`（PATCH overrides）；`plugin_handler_test.go` 新增 `/api/plugins` `badges` 投影断言。
 
 ### 7.2 ego 浏览器真实 UI 实测（隔离后端 18092 + Vite 15173，1440×900 / 390×844）

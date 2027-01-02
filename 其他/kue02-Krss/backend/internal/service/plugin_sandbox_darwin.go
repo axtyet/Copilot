@@ -48,8 +48,11 @@ func sandboxExecAvailable() bool {
 // remoteAccess=true（声明 remote.access 且已授权的隧道插件）：在文件隔离 / fork 拒绝全部保留的
 // 前提下，额外放行回环出站（连 KRSS_PLUGIN_API 与本地 metrics 监听）、回环网络入站与本地地址
 // 绑定（network-inbound / network-bind）；公网出站仍走 allow default，不额外放开。
+//
+// localNetwork=true（声明 local.network 且已授权）：仅额外放行回环出站（连接本机服务，如
+// Nowledge Mem），不放开回环入站 / 本地绑定；与 remoteAccess 可同时成立。
 // 路径必须用 EvalSymlinks 解析后的真实路径（/tmp 在 macOS 上指向 /private/tmp，不解析会导致 deny 不命中）。
-func (h *PluginHost) writeSandboxProfile(pluginDir string, remoteAccess bool) (string, error) {
+func (h *PluginHost) writeSandboxProfile(pluginDir string, remoteAccess, localNetwork bool) (string, error) {
 	dataDir := h.dataDir
 	if dataDir == "" {
 		dataDir = filepath.Dir(h.dir)
@@ -93,6 +96,10 @@ func (h *PluginHost) writeSandboxProfile(pluginDir string, remoteAccess bool) (s
 		// 远程访问隧道插件：回环出站（KRSS_PLUGIN_API / 本地 metrics）、回环入站与本地绑定放行；
 		// fork 拒绝与文件隔离保持不变。allow default 已允许回环出站，这里无需再写 allow。
 		b.WriteString("; 远程访问插件：放行回环出站 / 回环入站 / 本地地址绑定（隧道与本地 metrics 监听）\n")
+		b.WriteString("(allow network-outbound (remote ip \"localhost:*\"))\n")
+	} else if localNetwork {
+		// 本机服务访问插件：只放行回环出站（连接本机 Nowledge Mem 等），入站/绑定仍由下面 deny。
+		b.WriteString("; local.network 插件：放行回环出站（连接本机服务）\n")
 		b.WriteString("(allow network-outbound (remote ip \"localhost:*\"))\n")
 	} else {
 		b.WriteString("(deny network-outbound (remote ip \"localhost:*\"))\n")

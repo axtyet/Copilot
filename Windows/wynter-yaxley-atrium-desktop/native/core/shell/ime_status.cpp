@@ -15,19 +15,6 @@ namespace {
 
 ImeWatcher* g_watcher = nullptr; // one watcher, installed on the UI thread
 
-// CapsLock's latch when the foreground belongs to this thread; otherwise keeps `fallback` without
-// attaching thread input queues (AttachThreadInput across threads deadlocks modal dialogs).
-bool ForegroundCapsLock(HWND foreground, bool fallback)
-{
-    if (!foreground || IsHungAppWindow(foreground))
-        return fallback;
-    const DWORD foregroundThread = GetWindowThreadProcessId(foreground, nullptr);
-    const DWORD current = GetCurrentThreadId();
-    if (!foregroundThread || foregroundThread == current)
-        return (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
-    return fallback;
-}
-
 // The focus window of the foreground thread (it can differ from the top-level
 // window in an Electron/WebView2/WinUI3 host): the IME state belongs to it.
 HWND FocusWindow(HWND foreground)
@@ -157,7 +144,6 @@ ImeWatcher::ImeWatcher(HWND window, UINT message)
     : window_(window),
       message_(message),
       wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr)),
-      caps_((GetKeyState(VK_CAPITAL) & 0x0001) != 0), // initial latch on the UI thread; keyboard hook tracks toggles
       foreground_(SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT)),
       ime_(SetWinEventHook(EVENT_OBJECT_IME_SHOW, EVENT_OBJECT_IME_CHANGE, nullptr, OnWinEvent, 0, 0, WINEVENT_OUTOFCONTEXT)),
       keyToken_(KeyboardHook::Instance().Add(&ImeWatcher::OnKey, this))
@@ -199,7 +185,6 @@ void ImeWatcher::Run()
 {
     SetThreadDescription(GetCurrentThread(), L"Atrium IME");
     ImeStatus last; // the last complete read: carried through a stalled one
-    HWND lastForeground = nullptr;
     ImeReadSchedule schedule;
     while (!stop_) {
         const DWORD wait = WaitForSingleObject(wake_, schedule.timeout);
@@ -222,10 +207,6 @@ void ImeWatcher::Run()
         }
         if (foreground != GetForegroundWindow() || FocusWindow(foreground) != focus)
             continue; // the foreground moved while the IME was asked: not a state of anything
-        if (foreground != lastForeground) {
-            lastForeground = foreground;
-            caps_ = ForegroundCapsLock(foreground, caps_.load());
-        }
         if (!status.reliable && !status.Empty() && !last.Empty() && status.layout == last.layout)
             ImeCarryForward(status, last);
         if (status.reliable && !status.Empty())
@@ -258,14 +239,6 @@ bool ImeWatcher::OnKey(void* context, DWORD vk, DWORD /*scan*/, bool /*extended*
     auto* self = static_cast<ImeWatcher*>(context);
     if (!self)
         return false;
-    if (vk == VK_CAPITAL) {
-        if (!down) {
-            self->capsDown_ = false;
-        } else if (!self->capsDown_) {
-            self->capsDown_ = true;
-            self->caps_ = !self->caps_.load();
-        }
-    }
     const bool synthetic = extraInfo == kAtriumSyntheticKey;
     // Win+Space commits when Win is released, so track the combination in key order instead of
     // racing GetAsyncKeyState.

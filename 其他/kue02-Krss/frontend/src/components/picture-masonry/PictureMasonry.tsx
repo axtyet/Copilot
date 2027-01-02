@@ -26,6 +26,9 @@ import {
   type SelectionType,
 } from "@/hooks/useSelection";
 import { flattenUniqueEntries } from "@/lib/entry-pagination";
+import { entriesFirstPageSize, entriesInfiniteQueryKey } from "@/lib/entries-query-key";
+import { syncEntriesHeadOnActivate } from "@/lib/entries-head-sync";
+import { queryClient } from "@/lib/queryClient";
 import { computeFolderSubtreeUnread } from "@/lib/folder-tree";
 import { cn } from "@/lib/utils";
 import { useImageDimensionsStore } from "@/stores/image-dimensions-store";
@@ -37,6 +40,10 @@ import { useReadDecisionSetting } from "@/hooks/useReadDecisionSetting";
 import { useListTitleTranslations } from "@/hooks/useListTitleTranslations";
 import { useScrollToTop } from "@/hooks/useScrollToTop";
 import { useMasonryScrollMarkRead } from "./useMasonryScrollMarkRead";
+import {
+  getEntryCardDecorationState,
+  useEntryCardDecorations,
+} from "@/plugins/entry-card-decorations";
 import {
   useUISettingKey,
   useUISettingActions,
@@ -51,7 +58,8 @@ import { getProxiedImageUrl } from "@/lib/image-proxy";
 import { EntryListHeader } from "@/components/entry-list/EntryListHeader";
 import { MobileDocumentHeader } from "@/components/layout/MobileDocumentHeader";
 import { MobilePullToRefresh } from "@/components/mobile/MobilePullToRefresh";
-import { useEntryListScrollSurface } from "@/components/entry-list/scroll-surface";
+import { shouldWaitForScrollBeforeNextPage,
+  useEntryListScrollSurface } from "@/components/entry-list/scroll-surface";
 import { useViewRefresh } from "@/hooks/useViewRefresh";
 import type { LightboxGalleryItem } from "@/stores/lightbox-store";
 import type { ContentType, Entry, Feed } from "@/types/api";
@@ -308,8 +316,20 @@ export function PictureMasonry({
     hasThumbnail: true,
     ...(starred ? { includeMuted: true } : {}),
   };
+  const entriesListKey = JSON.stringify(
+    entriesInfiniteQueryKey(entriesListParams),
+  );
+  // 切回缓存的列表时（staleTime 内不会自动重拉）补一次刷新后的头部同步
+  useEffect(() => {
+    void syncEntriesHeadOnActivate(queryClient, contentType);
+  }, [entriesListKey, contentType]);
+  // 等瀑布流列数测量完成再发首屏查询，避免首次请求用默认列数估算后多发/少发。
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
-    useEntriesInfinite(entriesListParams);
+    useEntriesInfinite(entriesListParams, isReady, {
+      firstPageSize: entriesFirstPageSize(contentType, {
+        pictureColumns: currentColumn,
+      }),
+    });
   useRegisterMobileEntryList(entriesListParams);
   // 星标态未读数：按当前星标列表口径取（全局全部星标不带范围），不能拿订阅未读之和。
   const { data: starredUnreadCountData } = useEntryCount(
@@ -498,30 +518,10 @@ export function PictureMasonry({
     }
   }, [items, loadFromDB]);
 
-  /**
-   * hover 档的 R18 保护：这一档直接把条目标题与正文原图铺出来（PictureHoverList
-   * 不做模糊），所以 R18 订阅若混进来会原样清晰露出：
-   * 把 R18 条目整条剔除，记下被隐藏数量用于视图顶部提示。
-   */
-  const r18Protection = useUISettingKey("r18Protection");
-  const hoverItems = useMemo(
-    () => items.filter((it) => !(r18Protection && it.feed?.isR18)),
-    [items, r18Protection],
-  );
-  const r18ProtectedFeedIds = useMemo(
-    () =>
-      new Set(
-        (r18Protection ? feeds.filter((feed) => feed.isR18) : []).map(
-          (feed) => feed.id,
-        ),
-      ),
-    [feeds, r18Protection],
-  );
   const shouldSkipScrollRead = useCallback(
-    (entry: Entry) => r18ProtectedFeedIds.has(entry.feedId),
-    [r18ProtectedFeedIds],
+    (entry: Entry) => getEntryCardDecorationState(entry.id) !== "clear",
+    [],
   );
-  const hiddenHoverCount = items.length - hoverItems.length;
 
   /**
    * 灯箱画廊：把「当前已加载的条目」按顺序交给灯箱，这样左右箭头能跨条目走
@@ -590,6 +590,14 @@ export function PictureMasonry({
 
     const handleScroll = () => {
       if (
+        shouldWaitForScrollBeforeNextPage(
+          scrollSurface,
+          data?.pages.length ?? 0,
+        )
+      ) {
+        return;
+      }
+      if (
         scrollSurface.getDistanceToBottom() < 300 &&
         hasNextPage &&
         !isFetchingNextPage
@@ -606,6 +614,17 @@ export function PictureMasonry({
 
     let internalScroller: HTMLElement | null = null;
     let observer: MutationObserver | null = null;
+    let initialCheckFrame: number | null = null;
+
+    // 桌面端容器不会像移动端文档滚动那样在挂载时自动触发 scroll；首屏小页
+    // 若没撑满视口（不可滚动，也就没有滚动事件），需要主动检查一次续页。
+    const scheduleInitialCheck = () => {
+      if (initialCheckFrame !== null) return;
+      initialCheckFrame = requestAnimationFrame(() => {
+        initialCheckFrame = null;
+        handleScroll();
+      });
+    };
 
     const setupScrollListener = () => {
       const nextScroller = findScrollableElement(wrapper);
@@ -618,6 +637,7 @@ export function PictureMasonry({
       scrollElementRef.current = nextScroller;
       setInternalScroller(nextScroller);
       nextScroller.addEventListener("scroll", handleScroll, { passive: true });
+      scheduleInitialCheck();
       return true;
     };
 
@@ -629,10 +649,15 @@ export function PictureMasonry({
         }
       });
       observer.observe(wrapper, { childList: true, subtree: true });
+    } else {
+      scheduleInitialCheck();
     }
 
     return () => {
       observer?.disconnect();
+      if (initialCheckFrame !== null) {
+        cancelAnimationFrame(initialCheckFrame);
+      }
       internalScroller?.removeEventListener("scroll", handleScroll);
       scrollElementRef.current = null;
       setInternalScroller((current) =>
@@ -640,6 +665,7 @@ export function PictureMasonry({
       );
     };
   }, [
+    data?.pages.length,
     fetchNextPage,
     filterKey,
     hasNextPage,
@@ -802,13 +828,8 @@ export function PictureMasonry({
           </div>
         ) : isReady && isHover ? (
           <div className={cn("p-4", !usesDocumentScroll && "h-full overflow-auto")}>
-            {hiddenHoverCount > 0 && (
-              <div className="mb-3 flex items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">
-                <span>{t("appearance_view.picture_hover_r18_hidden")}</span>
-              </div>
-            )}
-            <PictureHoverList
-              items={hoverItems}
+            <PictureHoverProtectedList
+              items={items}
               rowHeight={hoverRowHeight}
               imageSize={hoverImageSize}
               onSelectFeedFromEntry={onSelectFeedFromEntry}
@@ -832,6 +853,72 @@ export function PictureMasonry({
         {isFetchingNextPage && <LoadingMore />}
       </div>
     </div>
+  );
+}
+
+/**
+ * 图片视图 · hover 大图档的内容保护容器。
+ *
+ * 这一档会把条目标题与正文原图直接铺出来（PictureHoverList 不做模糊），因此：
+ * - 先为这一批条目批量订阅装饰状态（`entry.card.decorate`），不能只读同步缓存，
+ *   否则从未订阅过的条目永远停在 `unknown`，R18 条目会原样清晰露出；
+ * - 只渲染明确为 `clear` 的条目：`unknown`（取回前）与 `blur` 都不进 HoverImg，
+ *   避免请求返回前闪一下清晰原图/标题；
+ * - 仅把 `blur` 条数记入顶部提示，`unknown` 不计入隐藏数量。
+ */
+function PictureHoverProtectedList({
+  items,
+  rowHeight,
+  imageSize,
+  onSelectFeedFromEntry,
+}: {
+  items: MasonryItem[];
+  rowHeight?: "compact" | "comfortable";
+  imageSize?: "small" | "large";
+  onSelectFeedFromEntry?: (feedId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const entryIds = useMemo(
+    () => items.map((it) => String(it.entry.id)),
+    [items],
+  );
+  const decorationStates = useEntryCardDecorations(entryIds);
+  const clearItems = useMemo(
+    () =>
+      items.filter(
+        (it) => decorationStates.get(String(it.entry.id)) === "clear",
+      ),
+    [items, decorationStates],
+  );
+  const hiddenCount = useMemo(
+    () =>
+      items.reduce(
+        (count, it) =>
+          count + (decorationStates.get(String(it.entry.id)) === "blur" ? 1 : 0),
+        0,
+      ),
+    [items, decorationStates],
+  );
+
+  if (items.length > 0 && clearItems.length === 0 && hiddenCount === 0) {
+    // 装饰状态尚未取回：先不渲染任何条目，避免清晰原图/标题闪现
+    return null;
+  }
+
+  return (
+    <>
+      {hiddenCount > 0 && (
+        <div className="mb-3 flex items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">
+          <span>{t("appearance_view.picture_hover_hidden_count")}</span>
+        </div>
+      )}
+      <PictureHoverList
+        items={clearItems}
+        rowHeight={rowHeight}
+        imageSize={imageSize}
+        onSelectFeedFromEntry={onSelectFeedFromEntry}
+      />
+    </>
   );
 }
 

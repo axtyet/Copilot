@@ -275,6 +275,10 @@ type summaryRepoStub struct {
 	lastSummary   string
 }
 
+func (s *summaryRepoStub) LatestSummary(context.Context, int64) (string, error) {
+	return "", nil
+}
+
 func (s *summaryRepoStub) Get(ctx context.Context, entryID int64, isReadability bool, language string) (*model.AISummary, error) {
 	if s.getErr != nil {
 		return nil, s.getErr
@@ -726,7 +730,7 @@ func TestAIService_GetTranslationStatuses_RepoError(t *testing.T) {
  */
 func TestAIService_TranslateBatch_FreeChannelWithoutModelDoesNotFailFast(t *testing.T) {
 	repo := newSettingsRepoStub()
-	repo.data["ai.translate_channel"] = "google"
+	repo.data["ai.translate_channel"] = "plugin:google-translate.google"
 	repo.data["ai.summary_language"] = "zh-CN"
 	// 故意不配 ai.api_key / ai.model
 	listRepo := &listTranslationRepoStub{batchResult: map[int64]*model.AIListTranslation{}}
@@ -826,35 +830,54 @@ func TestAIService_AIProxyEnabled_DefaultFalse(t *testing.T) {
 	require.False(t, service.AIProxyEnabledForTest(svc, context.Background()))
 }
 
-// getFreeTranslateChannels 三条路径：全新安装→全部；仅旧单值→只保留它；显式空→关闭。
+// getFreeTranslateChannels：目录未装配时全新安装为空、旧内置裸名被丢弃、显式空关闭；
+// 目录已装配时全新安装默认勾选目录通道、配置按目录可用性过滤。
 func TestAIService_GetFreeTranslateChannels_Defaults(t *testing.T) {
 	newSvc := func(repo *settingsRepoStub) service.AIService {
 		return service.NewAIService(&summaryRepoStub{}, &translationRepoStub{}, &listTranslationRepoStub{}, repo, ai.NewRateLimiter(0))
 	}
 
-	// 1) 两个键都不存在 → 全新安装，默认全部免费通道。
+	// 1) 目录未装配 + 两个键都不存在 → 全新安装，无默认通道。
 	repo := newSettingsRepoStub()
 	got := service.FreeTranslateChannelsForTest(newSvc(repo), context.Background())
-	require.Equal(t, []string{"google", "youdao", "microsoft", "bilibili"}, got)
+	require.Empty(t, got)
 
-	// 2) 只有 legacy=google → 只保留 google，不再扩容。
+	// 2) 只有 legacy=google（旧内置裸名）→ 丢弃，空。
 	repo2 := newSettingsRepoStub()
 	repo2.data["ai.translate_channel"] = "google"
 	got2 := service.FreeTranslateChannelsForTest(newSvc(repo2), context.Background())
-	require.Equal(t, []string{"google"}, got2)
+	require.Empty(t, got2)
 
-	// 3) 显式空列表 + 旧键为空 → 关闭免费通道（空）。
+	// 3) 显式空列表 + 旧键为空 → 关闭插件通道（空）。
 	repo3 := newSettingsRepoStub()
 	repo3.data["ai.translate_channels"] = "[]"
 	repo3.data["ai.translate_channel"] = ""
 	got3 := service.FreeTranslateChannelsForTest(newSvc(repo3), context.Background())
 	require.Empty(t, got3)
+
+	// 4) 目录已装配：全新安装默认勾选目录全部可用通道；配置里的旧裸名被过滤掉。
+	service.SetPluginTranslateCatalog(fakeTranslateCatalog{
+		providers: []service.PluginTranslateProvider{
+			{PluginID: "deepl", ProviderID: "deepl", Label: "DeepL", Channel: "plugin:deepl.deepl"},
+			{PluginID: "google-translate", ProviderID: "google", Label: "Google", Channel: "plugin:google-translate.google"},
+		},
+	})
+	t.Cleanup(func() { service.SetPluginTranslateCatalog(nil) })
+
+	repo4 := newSettingsRepoStub()
+	got4 := service.FreeTranslateChannelsForTest(newSvc(repo4), context.Background())
+	require.Equal(t, []string{"plugin:deepl.deepl", "plugin:google-translate.google"}, got4)
+
+	repo5 := newSettingsRepoStub()
+	repo5.data["ai.translate_channels"] = `["google", "plugin:deepl.deepl"]`
+	got5 := service.FreeTranslateChannelsForTest(newSvc(repo5), context.Background())
+	require.Equal(t, []string{"plugin:deepl.deepl"}, got5)
 }
 
 func TestAIService_SummarizeLocal_FreeModeTranslatesTitleAndBodyViaFreeChannels(t *testing.T) {
 	repo := newSettingsRepoStub()
 	repo.data["ai.scene_summary"] = "free"
-	repo.data["ai.translate_channels"] = `["google"]`
+	repo.data["ai.translate_channels"] = `["plugin:google-translate.google"]`
 	repo.data["ai.summary_language"] = "zh-CN"
 	repo.data["ai.fallback_to_model"] = "true"
 	var modelCalls atomic.Int32
@@ -909,7 +932,7 @@ func TestAIService_SummarizeLocal_FreeModeTranslatesTitleAndBodyViaFreeChannels(
 func TestAIService_SummarizeLocal_FreeModeFallsBackWhenChannelsFail(t *testing.T) {
 	repo := newSettingsRepoStub()
 	repo.data["ai.scene_summary"] = "free"
-	repo.data["ai.translate_channels"] = `["google"]`
+	repo.data["ai.translate_channels"] = `["plugin:google-translate.google"]`
 	repo.data["ai.fallback_to_model"] = "true"
 	var modelCalls atomic.Int32
 	modelServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -945,7 +968,7 @@ func TestAIService_TranslateFreeOnly_FreeFailureNeverFallsBackToModel(t *testing
 	t.Cleanup(modelServer.Close)
 	repo := newSettingsRepoStub()
 	repo.data["ai.scene_translate"] = "free"
-	repo.data["ai.translate_channels"] = `["google"]`
+	repo.data["ai.translate_channels"] = `["plugin:google-translate.google"]`
 	repo.data["ai.fallback_to_model"] = "true"
 	repo.data["ai.provider"] = "openai"
 	repo.data["ai.api_key"] = "sk-model"

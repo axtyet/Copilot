@@ -64,6 +64,27 @@ TEST(FolderStacksTest, DedupeFolders)
     EXPECT_TRUE(capped[0] == L"C:\\Users\\Docs" && capped[1] == L"D:\\Projects") << "dedupe truncates to maxCount";
 }
 
+TEST(FolderStacksTest, ReuseChecksOnlyLocalFoldersWithAnExplorerWindow)
+{
+    std::vector<std::wstring> probes;
+    std::wstring present;
+    const auto find = [&](const wchar_t* cls) {
+        probes.emplace_back(cls);
+        return present == cls;
+    };
+    EXPECT_FALSE(ShouldProbeStackExplorer(true, false, find));
+    EXPECT_FALSE(ShouldProbeStackExplorer(false, true, find));
+    EXPECT_TRUE(probes.empty());
+    EXPECT_FALSE(ShouldProbeStackExplorer(false, false, find));
+    EXPECT_EQ(probes, (std::vector<std::wstring>{L"CabinetWClass", L"ExploreWClass"}));
+    probes.clear();
+    present = L"CabinetWClass";
+    EXPECT_TRUE(ShouldProbeStackExplorer(false, false, find));
+    EXPECT_EQ(probes.size(), 1u);
+    present = L"ExploreWClass";
+    EXPECT_TRUE(ShouldProbeStackExplorer(false, false, find));
+}
+
 TEST(FolderStacksTest, ModelRemoteAndMissing)
 {
     FolderStackModel model(nullptr, 0);

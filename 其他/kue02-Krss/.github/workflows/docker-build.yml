@@ -60,6 +60,11 @@ jobs:
           else
             NEXT="0.0.1"
           fi
+          # Krss 版本线固定以 1 开头：异常标签/无稳定 tag 导致算出 0.x 或更高主版本时直接拦截，避免开发版串线。
+          if [[ "$NEXT" != 1.* ]]; then
+            echo "::error::Krss dev version line must start with 1 (computed: ${NEXT})"
+            exit 1
+          fi
           SKIP_DEV=false
           if [ -n "$LATEST" ] && [ "$PKG_VERSION" != "$BASE" ] && \
              [ "$(printf '%s\n%s\n' "$BASE" "$PKG_VERSION" | sort -V | tail -n 1)" = "$PKG_VERSION" ]; then

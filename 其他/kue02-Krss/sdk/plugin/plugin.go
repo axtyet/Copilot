@@ -83,6 +83,13 @@ type Meta struct {
 	APIRoutes []APIRoute `json:"apiRoutes,omitempty"`
 	// Dependencies 插件声明的依赖（manifest 的 dependencies；宿主按声明校验启停 / 卸载门禁）。
 	Dependencies []PluginDependency `json:"dependencies,omitempty"`
+	// Provides 本插件对外派发的能力 key 声明（manifest 的 "provides"）。
+	// 每项可以是宿主内置能力词（与 Permissions 同源），也可以是本插件命名空间的自定义 key
+	// （`<pluginId>.<name>`，规则见 capability_keys.go）。自定义 key 必须归属本插件命名空间；
+	// 加载时校验，非法 / 跨命名空间的 key 拒装。声明 ≠ 授权：通用派发仍要过目标侧门禁。
+	Provides []string `json:"provides,omitempty"`
+	// CLI 声明式 CLI 运行时（transport = "cli-json"）的命令声明；仅该传输形态使用。
+	CLI *CliJSONSpec `json:"cli,omitempty"`
 }
 
 // NetworkConfig 插件 manifest 的网络策略。插件只能声明「怎么走」（模式），
@@ -152,14 +159,16 @@ func NormalizeNetworkConfig(c *NetworkConfig) *NetworkConfig {
 var requestHeaderToken = regexp.MustCompile(`^[!#$%&'*+.^_` + "`" + `|~0-9A-Za-z-]+$`)
 
 // blockedRequestHeaders 不允许插件声明透传的敏感 / 逐跳头。
-// 这些头要么带宿主身份（Authorization / Cookie / Proxy-Authorization），要么是
-// 逐跳、连接控制头（Host / Connection / Transfer-Encoding …），由 transport 自己管，
+// 这些头要么是逐跳 / 连接控制头（Host / Connection / Transfer-Encoding …）由 transport
+// 自己管，要么是代理认证 / 宿主会话相关头（Cookie / Set-Cookie / Proxy-Authorization），
 // 插件无权指定。基础白名单里保留的 Cookie 是历史口径，不在此处恢复声明。
+// Authorization 例外：宿主不往代抓请求注入自身身份，插件需要向第三方 API 出示自己的
+// 凭证（如 GitHub PAT Bearer）时，可在 manifest.network.requestHeaders 显式声明后透传；
+// 未声明仍丢弃。
 var blockedRequestHeaders = map[string]bool{
 	"host":                true,
 	"cookie":              true,
 	"set-cookie":          true,
-	"authorization":       true,
 	"proxy-authorization": true,
 	"proxy-authenticate":  true,
 	"proxy-connection":    true,

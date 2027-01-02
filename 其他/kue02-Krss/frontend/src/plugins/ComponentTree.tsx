@@ -164,6 +164,7 @@ export function ListItemView({
   variant,
   actions,
   onAction,
+  pluginId,
   className,
 }: {
   title: string;
@@ -181,6 +182,8 @@ export function ListItemView({
   variant?: "card";
   actions?: ResolvedRowAction[];
   onAction?: (action: ResolvedRowAction) => void;
+  /** 所属插件 id：包内资产图标必需；来自 TextContext.plugin */
+  pluginId?: string;
   className?: string;
 }) {
   // 头像不合法（外网直连 / 脚本协议）就当没有：宁可少画一个头像，也不让插件借浏览器发请求
@@ -239,7 +242,9 @@ export function ListItemView({
               {action.pending ? (
                 <Spinner size="sm" />
               ) : (
-                action.icon && <PluginIcon name={action.icon} className="size-4" />
+                action.icon && (
+                  <PluginIcon name={action.icon} pluginId={pluginId} className="size-4" />
+                )
               )}
               {action.label}
             </Button>
@@ -308,7 +313,9 @@ export function ListItemView({
               {action.pending ? (
                 <Spinner size="sm" />
               ) : (
-                action.icon && <PluginIcon name={action.icon} className="size-3.5" />
+                action.icon && (
+                  <PluginIcon name={action.icon} pluginId={pluginId} className="size-3.5" />
+                )
               )}
               {action.label}
             </Button>
@@ -654,6 +661,7 @@ function ComponentNodeView({
           badgeTone={parseTone<ChipTone>(props.badgeTone, CHIP_TONES)}
           badgeVariant={asString(props.badgeVariant) === "default" ? "default" : undefined}
           variant={asString(props.variant) === "card" ? "card" : undefined}
+          pluginId={ctx.plugin}
         />
       );
 
@@ -692,7 +700,9 @@ function ComponentNodeView({
       return (
         <EmptyState data-slot="plugin-empty">
           <div className="flex flex-col items-center gap-1 py-6 text-center">
-            {icon && <PluginIcon name={icon} className="size-6 text-muted-foreground" />}
+            {icon && (
+              <PluginIcon name={icon} pluginId={ctx.plugin} className="size-6 text-muted-foreground" />
+            )}
             {title && <p className="text-sm font-medium text-foreground">{title}</p>}
             {description && (
               <p className="text-xs text-muted-foreground">{description}</p>

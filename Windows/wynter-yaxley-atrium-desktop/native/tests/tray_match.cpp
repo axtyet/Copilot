@@ -547,11 +547,15 @@ TEST(TrayMatchTest, HostedArtworkPriorityAndOwnerIdentity)
 
     // P2-4: Owner identity backfill and invalidation.
     const HWND h1 = reinterpret_cast<HWND>(100), h2 = reinterpret_cast<HWND>(200);
-    EXPECT_TRUE(atrium::tray::ShouldQueryHostOwnerIdentity(false, nullptr, 0, L"", h1, 10)) << "queries when icon is new";
-    EXPECT_TRUE(atrium::tray::ShouldQueryHostOwnerIdentity(true, h1, 10, L"", h1, 10)) << "queries when existing icon has empty exe";
-    EXPECT_TRUE(atrium::tray::ShouldQueryHostOwnerIdentity(true, h1, 10, L"a.exe", h2, 10)) << "queries when hwnd changed";
-    EXPECT_TRUE(atrium::tray::ShouldQueryHostOwnerIdentity(true, h1, 10, L"a.exe", h1, 20)) << "queries when pid changed";
-    EXPECT_FALSE(atrium::tray::ShouldQueryHostOwnerIdentity(true, h1, 10, L"a.exe", h1, 10)) << "skips query when hwnd, pid, and exe already match";
+    atrium::HostIcon ownerIcon;
+    ownerIcon.hwnd = h1;
+    ownerIcon.pid = 10;
+    EXPECT_TRUE(ShouldQueryHostOwnerIdentity(nullptr, h1, 10)) << "queries when icon is new";
+    EXPECT_TRUE(ShouldQueryHostOwnerIdentity(&ownerIcon, h1, 10)) << "queries when existing icon has empty exe";
+    ownerIcon.exe = L"a.exe";
+    EXPECT_TRUE(ShouldQueryHostOwnerIdentity(&ownerIcon, h2, 10)) << "queries when hwnd changed";
+    EXPECT_TRUE(ShouldQueryHostOwnerIdentity(&ownerIcon, h1, 20)) << "queries when pid changed";
+    EXPECT_FALSE(ShouldQueryHostOwnerIdentity(&ownerIcon, h1, 10)) << "skips query when hwnd, pid, and exe already match";
 
     HWND curHwnd = h1;
     DWORD curPid = 10;
@@ -964,6 +968,16 @@ std::vector<BYTE> EncodeTestPng(UINT w, UINT h, uint8_t alpha)
     return out;
 }
 
+auto MakeTrayIcon(auto paint)
+{
+    constexpr int kSize = 16;
+    std::vector<uint8_t> px(size_t(kSize) * kSize * 4, 0);
+    for (int y = 0; y < kSize; ++y)
+        for (int x = 0; x < kSize; ++x)
+            paint(x, y, px.data() + (size_t(y) * kSize + x) * 4);
+    return atrium::IconImage::FromBgra(kSize, kSize, std::move(px));
+}
+
 } // namespace
 
 TEST(TrayMatchTest, DecodeIconSnapshotPngScalesOversizedAndRejectsInvalid)
@@ -1047,27 +1061,33 @@ TEST(TrayMatchTest, FiltersBuiltInWin11StatusPlaceholders)
     EXPECT_EQ(res.items[1].record, 4u) << "non-explorer record remains visible";
 }
 
+TEST(TrayMatchTest, TwoToneTilesPreserveContrastInBothThemes)
+{
+    for (bool lightTile : {false, true}) {
+        const auto twoTone = MakeTrayIcon([&](int x, int y, uint8_t* p) {
+            if (x < 2 || x >= 14 || y < 2 || y >= 14)
+                return;
+            const bool centre = x >= 5 && x <= 10 && y >= 5 && y <= 10;
+            p[0] = p[1] = p[2] = lightTile != centre ? 250 : 20;
+            p[3] = 255;
+        });
+        EXPECT_EQ(atrium::tray_detail::MakeInked(twoTone).first, nullptr);
+    }
+}
+
 TEST(TrayMatchTest, GlyphToneSkipsColoredAppTilesAndKeepsMonochromeGlyphs)
 {
-    constexpr int kSize = 16;
-    auto makeIcon = [](auto paint) {
-        std::vector<uint8_t> px(size_t(kSize) * kSize * 4, 0);
-        for (int y = 0; y < kSize; ++y)
-            for (int x = 0; x < kSize; ++x)
-                paint(x, y, px.data() + (size_t(y) * kSize + x) * 4);
-        return atrium::IconImage::FromBgra(kSize, kSize, std::move(px));
-    };
     auto setBgra = [](uint8_t* p, uint8_t b, uint8_t g, uint8_t r, uint8_t a) { p[0] = b, p[1] = g, p[2] = r, p[3] = a; };
 
     // Pure white monochrome glyph (outline): adapts on light glass.
-    const auto whiteGlyph = makeIcon([&](int x, int y, uint8_t* p) {
+    const auto whiteGlyph = MakeTrayIcon([&](int x, int y, uint8_t* p) {
         if ((x == 4 || x == 11 || y == 2 || y == 13) && x >= 4 && x <= 11 && y >= 2 && y <= 13)
             setBgra(p, 250, 250, 250, 255);
     });
     EXPECT_EQ(atrium::tray_detail::GlyphTone(whiteGlyph), 1);
 
     // White monochrome glyph with a tiny colored status dot (~8% colorful): still adapts.
-    const auto badgedGlyph = makeIcon([&](int x, int y, uint8_t* p) {
+    const auto badgedGlyph = MakeTrayIcon([&](int x, int y, uint8_t* p) {
         if (x >= 11 && x <= 12 && y >= 11 && y <= 12)
             setBgra(p, 40, 200, 40, 255);
         else if ((x == 4 || x == 11 || y == 2 || y == 13) && x >= 4 && x <= 11 && y >= 2 && y <= 13)
@@ -1076,7 +1096,7 @@ TEST(TrayMatchTest, GlyphToneSkipsColoredAppTilesAndKeepsMonochromeGlyphs)
     EXPECT_EQ(atrium::tray_detail::GlyphTone(badgedGlyph), 1);
 
     // Pure dark monochrome glyph: adapts on dark glass.
-    const auto darkGlyph = makeIcon([&](int x, int y, uint8_t* p) {
+    const auto darkGlyph = MakeTrayIcon([&](int x, int y, uint8_t* p) {
         if ((x == 4 || x == 11 || y == 2 || y == 13) && x >= 4 && x <= 11 && y >= 2 && y <= 13)
             setBgra(p, 20, 20, 20, 255);
     });
@@ -1084,7 +1104,7 @@ TEST(TrayMatchTest, GlyphToneSkipsColoredAppTilesAndKeepsMonochromeGlyphs)
 
     // Padded white squircle tile + saturated blue mark (~66% opaque, ~22% colorful, like atrium.ico):
     // must stay full-colour so its white tile is never inverted to black on light glass.
-    const auto whiteColorTile = makeIcon([&](int x, int y, uint8_t* p) {
+    const auto whiteColorTile = MakeTrayIcon([&](int x, int y, uint8_t* p) {
         if (x < 2 || x >= 14 || y < 2 || y >= 14)
             return;
         if (x >= 5 && x <= 10 && y >= 5 && y <= 10)
@@ -1096,7 +1116,7 @@ TEST(TrayMatchTest, GlyphToneSkipsColoredAppTilesAndKeepsMonochromeGlyphs)
     EXPECT_EQ(atrium::tray_detail::MakeInked(whiteColorTile).first, nullptr);
 
     // Padded dark tile + colored mark: also stays full-colour.
-    const auto darkColorTile = makeIcon([&](int x, int y, uint8_t* p) {
+    const auto darkColorTile = MakeTrayIcon([&](int x, int y, uint8_t* p) {
         if (x < 2 || x >= 14 || y < 2 || y >= 14)
             return;
         if (x >= 5 && x <= 10 && y >= 5 && y <= 10)
@@ -1105,6 +1125,33 @@ TEST(TrayMatchTest, GlyphToneSkipsColoredAppTilesAndKeepsMonochromeGlyphs)
             setBgra(p, 24, 24, 24, 255);
     });
     EXPECT_EQ(atrium::tray_detail::GlyphTone(darkColorTile), 0);
+}
+
+TEST(TrayMatchTest, VersionReceivedBeforeFirstUpdateBelongsOnlyToThatRegistration)
+{
+    const HWND owner = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1010));
+    RememberedCallback entry{owner, 100, 0x8001};
+    atrium::HostIcon icon;
+    icon.hwnd = owner;
+    icon.pid = 100;
+    RememberPendingVersion(entry, owner, 100, NOTIFYICON_VERSION_4);
+    EXPECT_EQ(entry.callback, 0x8001u);
+    ConsumePendingVersion(entry, NIM_MODIFY, icon);
+    EXPECT_EQ(icon.version, 4u);
+    EXPECT_TRUE(icon.versionExplicit);
+    EXPECT_FALSE(entry.pendingVersion);
+
+    RememberPendingVersion(entry, owner, 100, 0);
+    ConsumePendingVersion(entry, NIM_MODIFY, icon);
+    EXPECT_EQ(icon.version, 0u);
+    RememberPendingVersion(entry, owner, 100, NOTIFYICON_VERSION_4);
+    ConsumePendingVersion(entry, NIM_ADD, icon);
+    EXPECT_FALSE(entry.pendingVersion);
+    EXPECT_EQ(icon.version, 0u);
+    RememberPendingVersion(entry, owner, 200, NOTIFYICON_VERSION_4);
+    EXPECT_EQ(entry.callback, 0u);
+    ConsumePendingVersion(entry, NIM_MODIFY, icon);
+    EXPECT_EQ(icon.version, 0u);
 }
 
 TEST(TrayMatchTest, HostCallbackNonClobberAndRememberedRestore)

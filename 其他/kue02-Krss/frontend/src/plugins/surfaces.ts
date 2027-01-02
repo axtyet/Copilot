@@ -19,6 +19,7 @@ export const SURFACES = [
   "view.toolbar",
   "entry.detail.footer",
   "feed.edit",
+  "folder.edit",
   "add-feed.source",
   "reader.sidebar",
   "entry.detail.sidebar",

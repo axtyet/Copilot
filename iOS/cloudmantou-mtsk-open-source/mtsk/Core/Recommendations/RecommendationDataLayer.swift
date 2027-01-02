@@ -961,6 +961,144 @@ enum RecommendationRankingRecall {
         let rotated = Array(deduped[shift...] + deduped[..<shift])
         return Array(rotated.prefix(limit))
     }
+
+    /// 单个书源内选出的发现/榜单入口及其归属召回通道。
+    struct SelectedEntry: Equatable, Sendable {
+        let entryID: String
+        let lane: RecommendationLane
+        let isRanking: Bool
+    }
+
+    /// 单源发现入口定向选择（纯函数）：跳过 `.data` 与未授权小众性向入口，
+    /// 复用 `ContentTaxonomy` 将 `.category` / `.ranking` 入口按用户偏好题材、频道与探索题材
+    /// 分派到个性化 / 热门榜单 / 换口味通道，并随 `rotation` 轮换避免每次抓同一页。
+    static func selectEntries(
+        _ entries: [DiscoverFilterEntry],
+        preferredGenres: [String],
+        preferredChannels: Set<ContentChannel>,
+        preferredOrientations: Set<ContentOrientation> = [],
+        exploreGenre: String? = nil,
+        additionalExploreGenres: [String] = [],
+        preferExplore: Bool = false,
+        rankingOnly: Bool = false,
+        rotation: Int = 0,
+        maxPerSource: Int = 2
+    ) -> [SelectedEntry] {
+        guard maxPerSource > 0 else { return [] }
+
+        let preferredGenreSet = ContentTaxonomy.expandedGenreNames(preferredGenres.prefix(4))
+        let familiarGenreSet = ContentTaxonomy.expandedGenreNames(preferredGenres.prefix(2))
+        let exploreInputs = ([exploreGenre].compactMap { $0 }) + additionalExploreGenres
+        let exploreGenreSet = exploreInputs.isEmpty ? Set<String>() : ContentTaxonomy.expandedGenreNames(exploreInputs)
+
+        struct ScoredEntry {
+            let entry: DiscoverFilterEntry
+            let priority: Int
+        }
+
+        var personalizedPool: [ScoredEntry] = []
+        var explorePool: [DiscoverFilterEntry] = []
+        var preferredRankingPool: [DiscoverFilterEntry] = []
+        var otherRankingPool: [DiscoverFilterEntry] = []
+        var preferredFallbackCategory: DiscoverFilterEntry?
+        var otherFallbackCategory: DiscoverFilterEntry?
+
+        for entry in entries {
+            guard entry.group != .data, trimmedNonEmptyString(entry.label) != nil else { continue }
+            if rankingOnly, entry.group != .ranking { continue }
+            let taxonomy = ContentTaxonomy.classify(category: entry.label)
+            // 未读过纯爱/百合/女尊时，不主动拉取对应小众性向发现页，避免串推。
+            if taxonomy.orientations.contains(where: { $0.requiresExplicitPreference && !preferredOrientations.contains($0) }) {
+                continue
+            }
+
+            var entryGenres = Set<String>()
+            for match in taxonomy.genres {
+                entryGenres.insert(match.genre.rawValue)
+                entryGenres.insert(match.genre.legacyBucket)
+            }
+            let entryChannels = Set(taxonomy.channels.keys)
+            let channelCompatible = preferredChannels.isEmpty
+                || entryChannels.isEmpty
+                || !entryChannels.isDisjoint(with: preferredChannels)
+
+            if !preferredGenreSet.isEmpty || !preferredChannels.isEmpty {
+                let genreMatch = !entryGenres.isDisjoint(with: preferredGenreSet)
+                let channelMatch = !entryChannels.isDisjoint(with: preferredChannels)
+                if genreMatch || channelMatch {
+                    // 优先精准命中题材（+4），其次命中频道（+2）；榜单入口略优（+1）提高口碑命中率。
+                    let priority = (genreMatch ? 4 : 0) + (channelMatch ? 2 : 0) + (entry.group == .ranking ? 1 : 0)
+                    personalizedPool.append(ScoredEntry(entry: entry, priority: priority))
+                }
+            }
+
+            if !exploreGenreSet.isEmpty,
+               !entryGenres.isDisjoint(with: exploreGenreSet),
+               entryGenres.isDisjoint(with: familiarGenreSet) {
+                explorePool.append(entry)
+            }
+
+            if entry.group == .ranking {
+                if channelCompatible {
+                    preferredRankingPool.append(entry)
+                } else {
+                    otherRankingPool.append(entry)
+                }
+            } else if channelCompatible, preferredFallbackCategory == nil {
+                preferredFallbackCategory = entry
+            } else if otherFallbackCategory == nil {
+                otherFallbackCategory = entry
+            }
+        }
+        let rankingPool = preferredRankingPool.isEmpty ? otherRankingPool : preferredRankingPool
+        let fallbackCategory = preferredFallbackCategory ?? otherFallbackCategory
+
+        func pickRotated(_ pool: [DiscoverFilterEntry], excluding used: Set<String>) -> DiscoverFilterEntry? {
+            let available = pool.filter { !used.contains($0.id) }
+            guard !available.isEmpty else { return nil }
+            let index = ((rotation % available.count) + available.count) % available.count
+            return available[index]
+        }
+
+        var selected: [SelectedEntry] = []
+        var usedIDs = Set<String>()
+
+        func append(_ entry: DiscoverFilterEntry?, lane: RecommendationLane) {
+            guard selected.count < maxPerSource, let entry, usedIDs.insert(entry.id).inserted else { return }
+            selected.append(SelectedEntry(entryID: entry.id, lane: lane, isRanking: entry.group == .ranking))
+        }
+
+        // 1. 「多换口味」档位优先为探索池留首槽；其余档位优先取命中用户偏好的分类/细分榜入口。
+        if preferExplore {
+            append(pickRotated(explorePool, excluding: usedIDs), lane: .explore)
+        }
+        if let topPriority = personalizedPool.map(\.priority).max() {
+            let topTier = personalizedPool.filter { $0.priority >= topPriority - 1 }.map(\.entry)
+            append(pickRotated(topTier, excluding: usedIDs), lane: .personalized)
+        }
+
+        // 2. 其余名额按 rotation 交替补充「探索题材分类页」与「综合榜单页」，冷启动时顺延补满。
+        let preferExploreSecond = preferExplore || (rotation & 1) == 1
+        if preferExploreSecond {
+            append(pickRotated(explorePool, excluding: usedIDs), lane: .explore)
+            append(pickRotated(rankingPool, excluding: usedIDs), lane: .popular)
+        } else {
+            append(pickRotated(rankingPool, excluding: usedIDs), lane: .popular)
+            append(pickRotated(explorePool, excluding: usedIDs), lane: .explore)
+        }
+
+        // 若单源仍有空位且探索/排名池有更多条目，继续轮换补足；全无榜单时才兜底取第一个分类入口。
+        if selected.count < maxPerSource {
+            if preferExplore {
+                append(pickRotated(explorePool, excluding: usedIDs), lane: .explore)
+            }
+            append(pickRotated(rankingPool, excluding: usedIDs), lane: .popular)
+        }
+        if selected.isEmpty {
+            append(fallbackCategory, lane: .popular)
+        }
+        return selected
+    }
 }
 
 // MARK: - 列表分页与增量发布（UI 层纯逻辑）

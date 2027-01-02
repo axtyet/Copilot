@@ -283,8 +283,11 @@ func (s *Service) ListBackups() (api.BackupList, error) {
 
 // checkRestoreLocked validates against current resources without changing
 // selections, network overlays, modules, or the core's desired selections.
-// It drops from selected the choices of groups that no longer exist.
-func (s *Service) checkRestoreLocked(p *profile.Profile, selected map[string]string, mods []backup.Module) error {
+// It drops from selected the choices of groups that no longer exist, and
+// those of lines their group does not have here. gone are the places that
+// name a line that does not exist here and the choices so dropped: a
+// restore goes on without them, as loading a profile does (profile.GoneRef).
+func (s *Service) checkRestoreLocked(p *profile.Profile, selected map[string]string, mods []backup.Module) (gone []goneNote, err error) {
 	prevSel, prevOv, prevWant, prevFiles := s.st.Selected, s.netOv, s.wantSel, s.compiledFiles
 	if mods != nil {
 		prevMetas, prevMods := s.swapModules(s.restoredModules(mods))
@@ -307,9 +310,13 @@ func (s *Service) checkRestoreLocked(p *profile.Profile, selected map[string]str
 	s.netOv = overlayFor(p, n, known, prevOv)
 	r, err := s.resolve(p)
 	if err != nil {
-		return errorf(api.CodeInvalid, "check node, group, subscription and rule references", "backup profile validation failed")
+		return nil, errorf(api.CodeInvalid, "check node, group, subscription and rule references", "backup profile validation failed")
 	}
-	for name, member := range selected {
+	for _, g := range r.Gone {
+		gone = append(gone, noteGone(g))
+	}
+	for _, name := range slices.Sorted(maps.Keys(selected)) {
+		member := selected[name]
 		g, ok := r.Group(name)
 		if !ok {
 			// A choice left behind by a group deleted before the backup
@@ -317,17 +324,23 @@ func (s *Service) checkRestoreLocked(p *profile.Profile, selected map[string]str
 			delete(selected, name)
 			continue
 		}
-		if g.Type != profile.GroupSelect || !slices.Contains(g.Members, member) {
-			return errorf(api.CodeInvalid, "refresh the required subscriptions before previewing again", "unavailable saved selection in group %q", name)
+		if g.Type != profile.GroupSelect {
+			// It picks by itself (selectOnly, for a group p only gets here).
+			delete(selected, name)
+			continue
+		}
+		if !slices.Contains(g.Members, member) {
+			delete(selected, name)
+			gone = append(gone, noteGoneChoice(name, member))
 		}
 	}
 	views := s.saveViews()
 	_, _, _, err = s.trialBuild(p)
 	s.restoreViews(views)
 	if err != nil {
-		return errorf(api.CodeInvalid, "check node, group, rule and resource settings", "backup core validation failed")
+		return nil, errorf(api.CodeInvalid, "check node, group, rule and resource settings", "backup core validation failed")
 	}
-	return nil
+	return gone, nil
 }
 func (s *Service) PreviewRestore(req api.RestorePreviewRequest) (api.RestorePreview, error) {
 	return s.PreviewRestoreContext(context.Background(), req)
@@ -344,9 +357,14 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 		}
 		req = api.RestorePreviewRequest{Data: data}
 	}
+	var gone []goneNote
 	defer func() {
 		out.IssueDetails = backupMessages(out.Issues)
 		out.WarningDetails = backupMessages(out.Warnings)
+		for _, g := range gone {
+			out.Warnings = append(out.Warnings, g.text)
+			out.WarningDetails = append(out.WarningDetails, g.message)
+		}
 	}()
 	if req.Data != "" && backup.IsEncrypted([]byte(req.Data)) {
 		data, err := s.openBackup([]byte(req.Data), req.Passphrase)
@@ -395,7 +413,10 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 	// pick by themselves are dropped, not refused.
 	migrateAutoGroups(p)
 	selected := selectOnly(p, d.Selected)
-	out.Changes = append(backup.Diff(s.prof, p, s.personalSelectionsLocked(), selected), backup.ModuleDiff(s.backupModulesLocked(), prep.Modules)...)
+	changes := func() []backup.Difference {
+		return append(backup.Diff(s.prof, p, s.personalSelectionsLocked(), selected), backup.ModuleDiff(s.backupModulesLocked(), prep.Modules)...)
+	}
+	out.Changes = changes()
 	for _, name := range prep.MissingCredentials {
 		out.Warnings = append(out.Warnings, nodeNoCredentials+name)
 	}
@@ -420,7 +441,7 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 	for name, c := range fetched {
 		s.subs[name] = c
 	}
-	err = s.checkRestoreLocked(p, selected, prep.Modules)
+	found, err := s.checkRestoreLocked(p, selected, prep.Modules)
 	s.subs = oldSubs
 	if len(fetched) > 0 {
 		out.Warnings = append(out.Warnings, "Required subscriptions were read for validation; no cache files are saved until you apply.")
@@ -430,6 +451,8 @@ func (s *Service) PreviewRestoreContext(ctx context.Context, req api.RestorePrev
 		out.Issues = append(out.Issues, err.Error())
 		return out, nil
 	}
+	gone = fewGone(found)
+	out.Changes = changes() // without the choices dropped above
 	if s.restorePreviews == nil {
 		s.restorePreviews = map[string]restorePreview{}
 	}
@@ -461,7 +484,16 @@ func (s *Service) writeStateLocked() error {
 	return writeFileSynced(s.statePath(), b)
 }
 func (s *Service) RestoreBackup(req api.RestoreRequest) (result api.RestoreResult, retErr error) {
-	defer func() { result.WarningDetails = backupMessages(result.Warnings) }()
+	var gone []goneNote
+	defer func() {
+		result.WarningDetails = backupMessages(result.Warnings)
+		// The build warns about the same places as the preview did.
+		for i, w := range result.Warnings {
+			if j := slices.IndexFunc(gone, func(g goneNote) bool { return g.text == w }); j >= 0 {
+				result.WarningDetails[i] = gone[j].message
+			}
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, ok := s.restorePreviews[req.PreviewID]
@@ -484,7 +516,8 @@ func (s *Service) RestoreBackup(req api.RestoreRequest) (result api.RestoreResul
 			s.subs = originalSubs
 		}
 	}()
-	if err := s.checkRestoreLocked(v.Profile, v.Selected, v.Modules); err != nil {
+	var err error
+	if gone, err = s.checkRestoreLocked(v.Profile, v.Selected, v.Modules); err != nil {
 		return api.RestoreResult{}, err
 	}
 	if req.DryRun {
@@ -537,7 +570,7 @@ func (s *Service) RestoreBackup(req api.RestoreRequest) (result api.RestoreResul
 			return api.RestoreResult{}, errorf(api.CodeInternal, "use the retained recovery point after fixing file permissions", "restore failed and group choices could not be restored")
 		}
 		if applyErr != nil {
-			return api.RestoreResult{}, errorf(api.CodeUnavailable, "configuration was not replaced; recovery point is available", "restore did not apply")
+			return api.RestoreResult{}, notRestored(applyErr)
 		}
 	}
 	delete(s.restorePreviews, req.PreviewID)
@@ -561,6 +594,26 @@ func (s *Service) RestoreBackup(req api.RestoreRequest) (result api.RestoreResul
 		result.Warnings = append(result.Warnings, result.ReloadError)
 	}
 	return result, nil
+}
+
+// notRestored is the error of a restore that changed nothing because of
+// cause: cause's code, reason and next step, with what became of the
+// configuration. "Recovery point" alone read as a leftover installation.
+func notRestored(cause error) *api.Error {
+	const kept = "your configuration was not changed (a copy of it was saved first)"
+	out := errorf(api.CodeInternal, kept, "the backup was not restored: %v", cause)
+	var e *api.Error
+	if errors.As(cause, &e) {
+		out.Code, out.Retryable = e.Code, e.Retryable
+		if e.Suggestion != "" {
+			out.Suggestion = e.Suggestion + "; " + kept
+		}
+		if e.ReasonCode != "" {
+			out.ReasonCode, out.ReasonArgs = e.ReasonCode, e.ReasonArgs
+			return out
+		}
+	}
+	return reason(out, api.ReasonBackupNotApplied, "detail", cause.Error())
 }
 
 // Called with mu held; it releases the lock for bounded read-only network IO.

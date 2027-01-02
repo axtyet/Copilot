@@ -163,6 +163,42 @@ describe("syncEntriesHeads", () => {
     expect(mockedListEntries).not.toHaveBeenCalled();
   });
 });
+
+describe("syncEntriesHeads —— 文章列表整窗重取", () => {
+  it("刷新时前台文章列表缓存早于本次刷新：整窗重取一次，同一刷新戳不重复", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const articleParams: EntryListParams = { contentType: "article", limit: 50 };
+    const articleKey = ["entries", articleParams] as const;
+    client.setQueryData(
+      articleKey,
+      {
+        pages: [makeResponse(["30", "31"]), makeResponse(["32"])],
+        pageParams: [0, 2],
+      },
+      { updatedAt: Date.now() - 60_000 },
+    );
+    const observer = new QueryObserver(client, {
+      queryKey: articleKey,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    const stamp = Date.now();
+
+    const summary = await syncEntriesHeads(client, stamp);
+
+    expect(summary).toEqual({ queries: 0, added: 0, reloads: 1 });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: articleKey });
+    expect(mockedListEntries).not.toHaveBeenCalled();
+
+    const again = await syncEntriesHeads(client, stamp);
+    expect(again).toEqual({ queries: 0, added: 0, reloads: 0 });
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+});
 describe("syncEntriesHeadOnActivate", () => {
   const folderParams: EntryListParams = {
     contentType: "social",
@@ -242,6 +278,229 @@ describe("syncEntriesHeadOnActivate", () => {
 
     expect(summary).toEqual({ queries: 0, added: 0, reloads: 0 });
     expect(mockedListEntries).toHaveBeenCalledTimes(calls);
+    unsubscribe();
+  });
+});
+
+describe("syncEntriesHeadOnActivate —— 文章列表的整窗重取只跟在刷新之后", () => {
+  const articleParams: EntryListParams = { contentType: "article", limit: 50 };
+  const articleKey = ["entries", articleParams] as const;
+
+  it("刷新后切回文章列表：按整窗重取处理一次（不重拉第 0 页、不混排）", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    // 先把刷新戳推到 now（此时没有任何挂载中的列表）
+    await requestEntriesHeadSync(client);
+    client.setQueryData(
+      articleKey,
+      {
+        pages: [makeResponse(["30", "31"]), makeResponse(["32"])],
+        pageParams: [0, 2],
+      },
+      { updatedAt: Date.now() - 60_000 },
+    );
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    const observer = new QueryObserver(client, {
+      queryKey: articleKey,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+
+    const summary = await syncEntriesHeadOnActivate(client);
+
+    expect(summary).toEqual({ queries: 0, added: 0, reloads: 1 });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: articleKey });
+    expect(mockedListEntries).not.toHaveBeenCalled();
+
+    // 同一刷新戳下再次激活不重复重取
+    const second = await syncEntriesHeadOnActivate(client);
+    expect(second).toEqual({ queries: 0, added: 0, reloads: 0 });
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it("文章缓存比刷新戳新（刷新时就在前台或缓存重建过）：不触发重取", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    await requestEntriesHeadSync(client);
+    client.setQueryData(articleKey, {
+      pages: [makeResponse(["30", "31"])],
+      pageParams: [0],
+    });
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    const observer = new QueryObserver(client, {
+      queryKey: articleKey,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+
+    const summary = await syncEntriesHeadOnActivate(client);
+
+    expect(summary).toEqual({ queries: 0, added: 0, reloads: 0 });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+});
+
+describe("文章列表边界 —— 订阅范围 queryKey 不带 contentType", () => {
+  it("刷新时按 feeds 缓存识别订阅的文章列表并整窗重取一次", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const feedParams: EntryListParams = { feedId: "feed-article", limit: 50 };
+    const feedKey = ["entries", feedParams] as const;
+    client.setQueryData(["feeds"], [
+      { id: "feed-article", type: "article", title: "文章订阅", url: "https://a" },
+    ]);
+    client.setQueryData(
+      feedKey,
+      {
+        pages: [makeResponse(["1", "2"]), makeResponse(["3"])],
+        pageParams: [0, 2],
+      },
+      { updatedAt: Date.now() - 60_000 },
+    );
+    const observer = new QueryObserver(client, {
+      queryKey: feedKey,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+
+    const summary = await syncEntriesHeads(client, Date.now());
+
+    expect(summary).toEqual({ queries: 0, added: 0, reloads: 1 });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: feedKey });
+    expect(mockedListEntries).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
+  it("视图激活时调用方传入 contentType=article，可覆盖订阅 queryKey 缺少 contentType 的情况", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    await requestEntriesHeadSync(client);
+    const feedParams: EntryListParams = { feedId: "feed-article", limit: 50 };
+    const feedKey = ["entries", feedParams] as const;
+    client.setQueryData(
+      feedKey,
+      {
+        pages: [makeResponse(["1", "2"])],
+        pageParams: [0],
+      },
+      { updatedAt: Date.now() - 60_000 },
+    );
+    const observer = new QueryObserver(client, {
+      queryKey: feedKey,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+
+    const summary = await syncEntriesHeadOnActivate(client, "article");
+
+    expect(summary).toEqual({ queries: 0, added: 0, reloads: 1 });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: feedKey });
+    expect(mockedListEntries).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+});
+
+describe("文章列表刷新进行中不重复触发整窗重取", () => {
+  it("文章 query 正在 fetching 时不打断在途请求，待其结束再补一次整窗重取", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const articleParams: EntryListParams = { contentType: "article", limit: 50 };
+    const articleKey = ["entries", articleParams] as const;
+    client.setQueryData(
+      articleKey,
+      {
+        pages: [makeResponse(["1", "2"])],
+        pageParams: [0],
+      },
+      { updatedAt: Date.now() - 60_000 },
+    );
+    let resolveFetch!: (value: EntryListResponse) => void;
+    const pending = new Promise<EntryListResponse>((resolve) => {
+      resolveFetch = resolve;
+    });
+    const observer = new QueryObserver(client, {
+      queryKey: articleKey,
+      staleTime: Infinity,
+      queryFn: () => pending,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    const refetchPromise = observer.refetch();
+    expect(observer.getCurrentResult().fetchStatus).toBe("fetching");
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    const stamp = Date.now() + 1;
+
+    const summary = await syncEntriesHeads(client, stamp);
+
+    expect(summary).toEqual({ queries: 0, added: 0, reloads: 0 });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    resolveFetch(makeResponse(["9"], false));
+    await refetchPromise;
+    await vi.waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: articleKey });
+    expect(summary.reloads).toBe(1);
+
+    const again = await syncEntriesHeads(client, stamp);
+    expect(again).toEqual({ queries: 0, added: 0, reloads: 0 });
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it("翻页请求在刷新戳之后才返回，也不会吞掉本次刷新的整窗重取", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const articleParams: EntryListParams = { contentType: "article", limit: 50 };
+    const articleKey = ["entries", articleParams] as const;
+    client.setQueryData(
+      articleKey,
+      {
+        pages: [makeResponse(["1", "2"])],
+        pageParams: [0],
+      },
+      { updatedAt: Date.now() - 60_000 },
+    );
+    let resolveFetch!: (value: EntryListResponse) => void;
+    const pending = new Promise<EntryListResponse>((resolve) => {
+      resolveFetch = resolve;
+    });
+    const observer = new QueryObserver(client, {
+      queryKey: articleKey,
+      staleTime: Infinity,
+      queryFn: () => pending,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    const refetchPromise = observer.refetch();
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    const stamp = Date.now();
+
+    const summary = await syncEntriesHeads(client, stamp);
+    expect(summary).toEqual({ queries: 0, added: 0, reloads: 0 });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    // 下一页请求在刷新戳之后才返回，dataUpdatedAt 会变成 >= stamp；
+    // 但它不是整窗重取，仍须补一次没有 cancelRefetch 的整窗刷新。
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    resolveFetch(makeResponse(["1", "2", "3"], false));
+    await refetchPromise;
+    expect(
+      client.getQueryState(articleKey)?.dataUpdatedAt,
+    ).toBeGreaterThanOrEqual(stamp);
+    await vi.waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: articleKey });
     unsubscribe();
   });
 });

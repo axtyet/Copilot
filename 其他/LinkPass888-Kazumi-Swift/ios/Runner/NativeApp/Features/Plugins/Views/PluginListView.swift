@@ -4,13 +4,11 @@ import UniformTypeIdentifiers
 struct PluginListView: View {
     @Environment(PluginsController.self) private var plugins
     @Environment(AppRouter.self) private var router
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var isShowingImportSheet = false
-    @State private var isShowingShop = false
-    @State private var isShowingNewRule = false
-    @State private var selectedRule: Plugin?
     @State private var loginRule: Plugin?
     @State private var pendingDeletion: Plugin?
     @State private var pendingBatchDeletion = false
@@ -93,11 +91,47 @@ struct PluginListView: View {
     }
 
     var body: some View {
+        listContent
+            .toolbar { toolbarContent }
+            .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
+            .task {
+                _ = try? await plugins.ensurePluginCatalog()
+            }
+            .sheet(item: $loginRule) { plugin in
+                RuleLoginScreen(plugin: plugin)
+            }
+            .sheet(isPresented: $isShowingImportSheet) {
+                PluginImportSheet { summary in
+                    await applyImport(summary)
+                }
+            }
+            .alert("提示", isPresented: Binding(
+                get: { updateSummary != nil },
+                set: { if !$0 { updateSummary = nil } }
+            )) {
+                Button("好", role: .cancel) { updateSummary = nil }
+            } message: {
+                Text(updateSummary ?? "")
+            }
+            .alert("操作失败", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("好", role: .cancel) { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
+            }
+            .onAppear {
+                if plugins.pluginList.isEmpty { plugins.load() }
+            }
+    }
+
+    private var listContent: some View {
         List {
             Section {
                 Group {
                     Button {
-                        isShowingShop = true
+                        openShop()
                     } label: {
                         HStack(spacing: 0) {
                             Label("规则仓库", systemImage: "shippingbox")
@@ -180,56 +214,22 @@ struct PluginListView: View {
         .environment(\.defaultMinListRowHeight, 48)
         .environment(\.editMode, editModeBinding)
         .scrollContentBackground(.hidden)
-        .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle("规则管理")
-        .navigationBarTitleDisplayMode(.large)
+        .settingsDetailNavigationTitle("规则管理", .large)
         .scrollEdgeEffectStyle(.soft, for: .top)
-        .task {
-            _ = try? await plugins.ensurePluginCatalog()
-        }
-        .toolbar { toolbarContent }
-        .navigationDestination(isPresented: Binding(
-            get: { selectedRule != nil },
-            set: { if !$0 { selectedRule = nil } }
-        )) {
-            if let selectedRule {
-                PluginEditorView(original: selectedRule)
-            }
-        }
-        .navigationDestination(isPresented: $isShowingShop) {
-            PluginShopView()
-        }
-        .navigationDestination(isPresented: $isShowingNewRule) {
-            PluginEditorView(original: Plugin.template(apiLevel: KazumiAppInfo.ruleAPILevel))
-        }
-        .sheet(item: $loginRule) { plugin in
-            RuleLoginScreen(plugin: plugin)
-        }
-        .sheet(isPresented: $isShowingImportSheet) {
-            PluginImportSheet { summary in
-                await applyImport(summary)
-            }
-        }
-        .alert("提示", isPresented: Binding(
-            get: { updateSummary != nil },
-            set: { if !$0 { updateSummary = nil } }
-        )) {
-            Button("好", role: .cancel) { updateSummary = nil }
-        } message: {
-            Text(updateSummary ?? "")
-        }
-        .alert("操作失败", isPresented: Binding(
-            get: { errorMessage != nil },
-            set: { if !$0 { errorMessage = nil } }
-        )) {
-            Button("好", role: .cancel) { errorMessage = nil }
-        } message: {
-            Text(errorMessage ?? "")
-        }
-        .onAppear {
-            if plugins.pluginList.isEmpty { plugins.load() }
+    }
+
+    private var allSelected: Bool {
+        !plugins.pluginList.isEmpty && selection.count == plugins.pluginList.count
+    }
+
+    private func toggleAllSelected() {
+        if allSelected {
+            selection.removeAll()
+        } else {
+            selection = Set(plugins.pluginList.map(\.name))
         }
     }
+
     // MARK: - 行
 
     @ViewBuilder
@@ -239,7 +239,7 @@ struct PluginListView: View {
                 if isEditingSelection {
                     toggle(plugin)
                 } else {
-                    selectedRule = plugin
+                    openEditor(plugin)
                 }
             } label: {
                 PluginRowView(
@@ -306,17 +306,41 @@ struct PluginListView: View {
         .accessibilityLabel(String(localized: "更新规则「\(plugin.name)」"))
     }
 
+    private func openRuleTest(_ plugin: Plugin) {
+        navigate(.pluginTest(ruleID: plugin.name))
+    }
+
+    private func openEditor(_ plugin: Plugin) {
+        navigate(.pluginEditor(ruleID: plugin.name))
+    }
+
+    private func openNewRule() {
+        navigate(.pluginEditor(ruleID: nil))
+    }
+
+    private func openShop() {
+        navigate(.pluginShop)
+    }
+
+    private func navigate(_ route: AppRoute) {
+        if let settingsDetailPush {
+            settingsDetailPush.push(route)
+        } else {
+            router.push(route)
+        }
+    }
+
     private func rowMenu(_ plugin: Plugin) -> some View {
         let isUpdatable = plugins.pluginUpdateStatus(plugin) == .updatable
         let isBusy = isUpdating || updatingRuleIDs.contains(plugin.id)
         return Menu {
             Button {
-                selectedRule = plugin
+                openEditor(plugin)
             } label: {
                 Label("编辑规则", systemImage: "square.and.pencil")
             }
             Button {
-                router.push(.pluginTest(ruleID: plugin.name))
+                openRuleTest(plugin)
             } label: {
                 Label("测试规则", systemImage: "testtube.2")
             }
@@ -396,7 +420,7 @@ struct PluginListView: View {
         }
         Divider()
         Button {
-            isShowingNewRule = true
+            openNewRule()
         } label: {
             Label("新建规则", systemImage: "square.and.pencil")
         }
@@ -406,13 +430,8 @@ struct PluginListView: View {
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             if isEditingSelection {
-                let allSelected = selection.count == plugins.pluginList.count
                 Button {
-                    if allSelected {
-                        selection.removeAll()
-                    } else {
-                        selection = Set(plugins.pluginList.map(\.name))
-                    }
+                    toggleAllSelected()
                 } label: {
                     Text(allSelected ? String(localized: "取消全选") : String(localized: "全选"))
                         .foregroundStyle(Color.primary)

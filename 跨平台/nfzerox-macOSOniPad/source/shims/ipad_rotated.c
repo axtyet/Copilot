@@ -317,6 +317,15 @@ static void compute_sky_crop(double cur_aspect, double native_aspect, int hw,
     }
 }
 
+/* Only iPad Air 3 (j217/j218) ships the 270-degree TouchRotateServiceFilter layout this
+ * pass-through state targets; keep other boards on the upstream behavior. */
+static bool is_ipad11_air3(void) {
+    char model[32] = {0};
+    size_t len = sizeof(model) - 1;
+    if (sysctlbyname("hw.model", model, &len, NULL, 0) != 0) return false;
+    return strcmp(model, "iPad11,3") == 0 || strcmp(model, "iPad11,4") == 0;
+}
+
 static void publish_display_crop(CGDirectDisplayID did) {
     if (!g_crop_valid) {
         if (notify_register_check(kNotifyNameDisplayCrop, &g_crop_token) == NOTIFY_STATUS_OK) {
@@ -361,8 +370,21 @@ static void publish_display_crop(CGDirectDisplayID did) {
     size_t ch = CGDisplayPixelsHigh(master);
 
     if (!mirrored || g_native_panel_aspect <= 0.0 || cw == 0 || ch == 0) {
-        /* Standalone native display (or uninitialized): 0 triggers zero-overhead fast path. */
-        notify_set_state(g_crop_token, 0ULL);
+        /* Standalone native display (or uninitialized). Normally 0 triggers the
+         * TouchRotateServiceFilter's zero-overhead fast path (filter pre-rotates 270
+         * deg; correct when the display itself is at rotation 0).
+         *
+         * When the panel is actually rotated 270 deg (J217/J218 default), SkyLight
+         * applies that rotation itself, so the filter must emit raw coordinates
+         * (magic_v2 pass-through, phys_idx=1 has no effect with unit scale). Otherwise
+         * touch is double-rotated. Publish it here, from the daemon that owns rotation,
+         * so the state is right from the start of the GUI session instead of relying
+         * on a later watcher that may start seconds after login. */
+        uint64_t standalone_state = 0ULL;
+        if (normalize_deg(g_current_deg) == 270 && is_ipad11_air3()) {
+            standalone_state = 0x3100000000000000ULL;
+        }
+        notify_set_state(g_crop_token, standalone_state);
         return;
     }
 

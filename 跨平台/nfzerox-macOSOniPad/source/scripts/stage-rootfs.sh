@@ -353,11 +353,14 @@ if [ "$ATTACHED_SYSOS" -eq 1 ]; then
     rsync -aH --exclude='/System/Library/dyld/*' "$SYSOS_MNT/" "$TARGET/System/Volumes/Preboot/Cryptexes/OS/"
 fi
 # Stage Cryptex1,RosettaOS (x86_64 dyld_shared_cache + AOT shared caches for Rosetta 2; optional, ~16.5 GB)
-ln -sfn ../../System/Volumes/Preboot/Cryptexes/Rosetta "$TARGET/System/Cryptexes/Rosetta"
 if [ "$ATTACHED_ROSETTA" -eq 1 ]; then
+    ln -sfn ../../System/Volumes/Preboot/Cryptexes/Rosetta "$TARGET/System/Cryptexes/Rosetta"
     echo "  [*] Staging Cryptex1,RosettaOS (x86_64 + AOT shared caches)..."
     mkdir -p "$TARGET/System/Volumes/Preboot/Cryptexes/Rosetta"
     rsync -aH "$ROSETTA_MNT/" "$TARGET/System/Volumes/Preboot/Cryptexes/Rosetta/"
+else
+    rm -rf "$TARGET/System/Volumes/Preboot/Cryptexes/Rosetta"
+    rm -f "$TARGET/System/Cryptexes/Rosetta"
 fi
 ln -sfn ../../System/Volumes/Preboot/Cryptexes/OS "$TARGET/System/Cryptexes/OS"
 ln -sfn ../../System/Volumes/Preboot/Cryptexes/App "$TARGET/System/Cryptexes/App"
@@ -617,6 +620,14 @@ install -m 755 "$REPO/out/shims/libagxa12_macos_glue.dylib" \
         "$A12_DST/Contents/Frameworks/libagxa12_macos_glue.dylib"
 ln -sfn "/System/Library/Extensions/AGXMetalA12.bundle/Contents/Frameworks/libagxa12_macos_glue.dylib" \
         "$TARGET/usr/lib/libagx.dylib"
+# If Rosetta staging is disabled, never reuse a universal (x86_64+arm64e) cached AGXMetalA12:
+# the x86_64 slice is only needed by Rosetta, and codesign cannot re-seal a universal binary
+# that already carries per-slice signatures (bundle _CodeSignature would be missing).
+if [ "${STAGE_ROSETTA_CRYPTEX:-1}" -ne 1 ] && [ -f "$RETAG_CACHE/AGXMetalA12" ] && \
+   lipo -info "$RETAG_CACHE/AGXMetalA12" 2>/dev/null | grep -q "x86_64"; then
+    echo "  [*] Rosetta disabled but cached AGXMetalA12 is universal; rebuilding thin arm64e..."
+    rm -f "$RETAG_CACHE/AGXMetalA12"
+fi
 extract_and_retag "/System/Library/Extensions/AGXMetalA12.bundle/AGXMetalA12" \
                   "AGXMetalA12" "$A12_DST/Contents/MacOS/AGXMetalA12" \
                   --add-dylib "@loader_path/../Frameworks/libagxa12_macos_glue.dylib"
@@ -705,13 +716,21 @@ cp "$TARGET/System/Library/Extensions/AGXGPURawCounterBundleG9G12.bundle/AGXGPUR
 # 6d. H10ISP camera stack (H10ISP.mediacapture, H10ISPServices.framework, applecamerad.ipad)
 #     and retagged BuiltinAudioPlugin.driver + the media configs of the board
 echo "[6d] Staging H10ISP camera stack, BuiltinAudioPlugin.driver, and ${BOARD:-j417} media configs..."
-extract_and_retag "/System/Library/MediaCapture/H10ISP.mediacapture" \
+if extract_and_retag "/System/Library/MediaCapture/H10ISP.mediacapture" \
                   "H10ISP.mediacapture" \
                   "$TARGET/System/Library/MediaCapture/H10ISP.mediacapture" \
                   --replace-dylib "/System/Library/PrivateFrameworks/AppleCVHWA.framework/AppleCVHWA=/usr/local/lib/libAppleCVHWA_ipad.dylib" \
-                  --weaken-dylib "/System/Library/PrivateFrameworks/JasperDepth.framework/JasperDepth"
-/usr/bin/codesign -f -s - --timestamp=none "$TARGET/System/Library/MediaCapture/H10ISP.mediacapture" >/dev/null 2>&1
-cp "$TARGET/System/Library/MediaCapture/H10ISP.mediacapture" "$TRANSPLANTED_DIR/H10ISP.mediacapture"
+                  --weaken-dylib "/System/Library/PrivateFrameworks/JasperDepth.framework/JasperDepth"; then
+    /usr/bin/codesign -f -s - --timestamp=none "$TARGET/System/Library/MediaCapture/H10ISP.mediacapture" >/dev/null 2>&1
+    cp "$TARGET/System/Library/MediaCapture/H10ISP.mediacapture" "$TRANSPLANTED_DIR/H10ISP.mediacapture"
+elif [ "${BOARD:-j417}" = "j217" ] || [ "${BOARD:-j417}" = "j218" ]; then
+    echo "  [!] H10ISP.mediacapture uncache failed on A12 (non-empty __auth_stubs); skipping camera mediacapture (optional)."
+    rm -f "$TARGET/System/Library/MediaCapture/H10ISP.mediacapture"
+else
+    # Non-A12 boards keep upstream behavior: continue with codesign/copy.
+    /usr/bin/codesign -f -s - --timestamp=none "$TARGET/System/Library/MediaCapture/H10ISP.mediacapture" >/dev/null 2>&1
+    cp "$TARGET/System/Library/MediaCapture/H10ISP.mediacapture" "$TRANSPLANTED_DIR/H10ISP.mediacapture"
+fi
 
 H10S_DST="$TARGET/System/Library/PrivateFrameworks/H10ISPServices.framework"
 rm -rf "$H10S_DST"
@@ -776,20 +795,30 @@ if [ -d "$AVD_DST/Contents/MacOS" ]; then
        ! has_export "$RETAG_CACHE/AppleVideoDecoder" _AppleAVDWrapperHEVCDecoderCreateInstance; then
         rm -f "$RETAG_CACHE/AppleVideoDecoder"
     fi
-    extract_and_retag "/System/Library/VideoDecoders/AVD.videodecoder" \
+    if extract_and_retag "/System/Library/VideoDecoders/AVD.videodecoder" \
                       "AppleVideoDecoder" \
                       "$AVD_DST/Contents/MacOS/AppleVideoDecoder" \
                       --make-bundle \
                       --export-symbol _AppleAVDWrapperHEVCDecoderCreateInstance \
                       --export-symbol _AppleAVDWrapperH264DecoderCreateInstance \
                       --export-symbol _AppleAVDWrapperLghrnDecoderCreateInstance \
-                      --export-symbol _AppleAVDWrapperFghrnDecoderCreateInstance
-    # CodeResources is hardlinked across 6,400+ stock macOS bundles (preserved by rsync -aH),
-    # and `codesign` writes it in place. Unlink it first so AppleVideoDecoder.bundle gets its own inode.
-    rm -rf "$AVD_DST/Contents/_CodeSignature"
-    /usr/bin/codesign -f -s - --timestamp=none "$AVD_DST" >/dev/null 2>&1
-    cp "$AVD_DST/Contents/MacOS/AppleVideoDecoder" "$RETAG_CACHE/AppleVideoDecoder"
-    cp "$AVD_DST/Contents/MacOS/AppleVideoDecoder" "$TRANSPLANTED_DIR/AppleVideoDecoder"
+                      --export-symbol _AppleAVDWrapperFghrnDecoderCreateInstance; then
+        # CodeResources is hardlinked across 6,400+ stock macOS bundles (preserved by rsync -aH),
+        # and `codesign` writes it in place. Unlink it first so AppleVideoDecoder.bundle gets its own inode.
+        rm -rf "$AVD_DST/Contents/_CodeSignature"
+        /usr/bin/codesign -f -s - --timestamp=none "$AVD_DST" >/dev/null 2>&1
+        cp "$AVD_DST/Contents/MacOS/AppleVideoDecoder" "$RETAG_CACHE/AppleVideoDecoder"
+        cp "$AVD_DST/Contents/MacOS/AppleVideoDecoder" "$TRANSPLANTED_DIR/AppleVideoDecoder"
+    elif [ "${BOARD:-j417}" = "j217" ] || [ "${BOARD:-j417}" = "j218" ]; then
+        echo "  [!] AVD.videodecoder uncache failed on A12; skipping hardware video decoder (optional)."
+        rm -f "$AVD_DST/Contents/MacOS/AppleVideoDecoder"
+    else
+        # Non-A12 boards keep upstream behavior: continue with codesign/copy.
+        rm -rf "$AVD_DST/Contents/_CodeSignature"
+        /usr/bin/codesign -f -s - --timestamp=none "$AVD_DST" >/dev/null 2>&1
+        cp "$AVD_DST/Contents/MacOS/AppleVideoDecoder" "$RETAG_CACHE/AppleVideoDecoder"
+        cp "$AVD_DST/Contents/MacOS/AppleVideoDecoder" "$TRANSPLANTED_DIR/AppleVideoDecoder"
+    fi
 fi
 
 # 6e. Apple Pencil 2 OOB Bluetooth pairing (CoreAccessories plugins + frameworks)
@@ -971,6 +1000,56 @@ if [ -f "$BTD_PLIST" ]; then
         /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:DYLD_INSERT_LIBRARIES string /usr/local/lib/libbt_btsync.dylib" "$BTD_PLIST"
 fi
 
+# J217/J218 macOS 27 on A12: QuartzCore's precompiled default.metallib has no apple5 binary slice,
+# so CoreAnimation's precompiled render pipelines fail to load ("Unable to find function ... in
+# binary archives") and WindowServer composites nothing. Make WindowServer, loginwindow/SecurityAgent
+# and late-spawned GUI daemons ignore precompiled CA pipelines and compile at runtime instead.
+case "${BOARD:-j417}" in
+j217 | j218)
+    WS_PLIST="$TARGET/System/Library/LaunchDaemons/com.apple.WindowServer.plist"
+    if [ -f "$WS_PLIST" ]; then
+        /usr/libexec/PlistBuddy -c "Delete :EnvironmentVariables" "$WS_PLIST" 2>/dev/null || true
+        /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables dict" "$WS_PLIST" 2>/dev/null || true
+        # Verified working on A12 (g11p) in v49: skip the precompiled CA pipelines (archive has no
+        # applegpu_g11p slice) and force generic shaders so CA runtime-compiles them via MTLCompilerService.
+        for _kv in "CA_DISABLE_PRECOMPILED_PIPELINES 1" "CA_FORCE_GENERIC_SHADERS 1"; do
+            _k="${_kv%% *}"; _v="${_kv##* }"
+            /usr/libexec/PlistBuddy -c "Set :EnvironmentVariables:${_k} ${_v}" "$WS_PLIST" 2>/dev/null || \
+                /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:${_k} string ${_v}" "$WS_PLIST"
+        done
+    fi
+    LW_PLIST="$TARGET/System/Library/LaunchDaemons/com.apple.loginwindow.plist"
+    if [ -f "$LW_PLIST" ]; then
+        /usr/libexec/PlistBuddy -c "Delete :EnvironmentVariables" "$LW_PLIST" 2>/dev/null || true
+        /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables dict" "$LW_PLIST" 2>/dev/null || true
+        for _kv in "CA_DISABLE_PRECOMPILED_PIPELINES 1" "CA_FORCE_GENERIC_SHADERS 1"; do
+            _k="${_kv%% *}"; _v="${_kv##* }"
+            /usr/libexec/PlistBuddy -c "Set :EnvironmentVariables:${_k} ${_v}" "$LW_PLIST" 2>/dev/null || \
+                /usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:${_k} string ${_v}" "$LW_PLIST"
+        done
+    fi
+    mkdir -p "$TARGET/Library/LaunchDaemons"
+    cat > "$TARGET/Library/LaunchDaemons/com.macosonipad.caenv.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.macosonipad.caenv</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>/bin/launchctl setenv CA_DISABLE_PRECOMPILED_PIPELINES 1; /bin/launchctl setenv CA_FORCE_GENERIC_SHADERS 1</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+PLIST
+    maybe_chown root:wheel "$TARGET/Library/LaunchDaemons/com.macosonipad.caenv.plist"
+    chmod 644 "$TARGET/Library/LaunchDaemons/com.macosonipad.caenv.plist"
+    ;;
+esac
+
 # Stage retagged iPadOS Apple Pencil HID plugins (DM service plugin + session filters)
 # Rewrite iOS flat framework paths to macOS Versions/A paths so hidd loads USBPairingModule,
 # TetheredInkingModule (Apple Pencil USB-C 0x05AC:0x0421 / 0x004C:0x01E2), and Pencil 2 cleanly.
@@ -1060,9 +1139,16 @@ if [ -d "$IPAD_WLAN_DEXT" ]; then
     rsync -aH "$IPAD_WLAN_DEXT/" "$MAC_WLAN_DEXT/"
     # The iPadOS dext posts the iPadOS layout of apple80211_lqm_event_data, but the DriverKit cache is the
     # macOS one: without this patch every Wi-Fi link is dropped after 60 s ("missed beacons timeout").
-    "$PYTHON" "$REPO/tools/patch_wlan_dext.py" "$IPAD_WLAN_DEXT/com.apple.DriverKit-AppleBCMWLAN" \
-        -o "$TRANSPLANTED_DIR/com.apple.DriverKit-AppleBCMWLAN"
-    install -m 755 "$TRANSPLANTED_DIR/com.apple.DriverKit-AppleBCMWLAN" "$MAC_WLAN_DEXT/com.apple.DriverKit-AppleBCMWLAN"
+    if "$PYTHON" "$REPO/tools/patch_wlan_dext.py" "$IPAD_WLAN_DEXT/com.apple.DriverKit-AppleBCMWLAN" \
+        -o "$TRANSPLANTED_DIR/com.apple.DriverKit-AppleBCMWLAN"; then
+        install -m 755 "$TRANSPLANTED_DIR/com.apple.DriverKit-AppleBCMWLAN" "$MAC_WLAN_DEXT/com.apple.DriverKit-AppleBCMWLAN"
+    elif [ "${BOARD:-j417}" = "j217" ] || [ "${BOARD:-j417}" = "j218" ]; then
+        echo "  [!] patch_wlan_dext failed on A12 23H250 binary; using stock iPadOS DriverKit-AppleBCMWLAN (60s Wi-Fi drop workaround skipped)."
+        rm -f "$TRANSPLANTED_DIR/com.apple.DriverKit-AppleBCMWLAN"
+    else
+        echo "  [!] patch_wlan_dext failed; aborting (non-A12 boards keep strict behavior)." >&2
+        exit 1
+    fi
 fi
 
 # Patch XprotectService to keep New Gatekeeper enabled while SIP is disabled (0xfef),
@@ -1073,11 +1159,29 @@ if [ -f "$MAC_XPROTECT_SVC" ]; then
         -o "$TRANSPLANTED_DIR/XprotectService"
     install -m 755 "$TRANSPLANTED_DIR/XprotectService" "$MAC_XPROTECT_SVC"
 fi
+
+# Keep opendirectoryd from adding a Secure Token (needs the Secure Enclave) when it sets the password of an account:
+# it crashes on the way, and accounts made in System Settings cannot log in.
+MAC_PLISTFILE="$TARGET/System/Library/OpenDirectory/Modules/PlistFile.bundle/Contents/MacOS/PlistFile"
+if [ -f "$MAC_PLISTFILE" ]; then
+    "$PYTHON" "$REPO/tools/patch_opendirectory.py" "$MAC_PLISTFILE" -o "$TRANSPLANTED_DIR/PlistFile"
+    install -m 755 "$TRANSPLANTED_DIR/PlistFile" "$MAC_PLISTFILE"
+fi
 for rev in C-4378__s-B0 C-4378__s-B1; do
     if [ -d "$IPAD_WLAN_DEXT/Firmware/$rev" ]; then
         rsync -aH "$IPAD_WLAN_DEXT/Firmware/$rev/" "$TARGET/usr/share/firmware/wifi/$rev/"
     fi
 done
+# J217/J218 BCM4377 revision-id=3 may probe C-4377__s-B3; mirror B2 when B3 is absent.
+case "${BOARD:-j417}" in
+j217 | j218)
+    if [ -d "$MAC_WLAN_DEXT/Firmware/C-4377__s-B2" ] && [ ! -d "$MAC_WLAN_DEXT/Firmware/C-4377__s-B3" ]; then
+        mkdir -p "$MAC_WLAN_DEXT/Firmware/C-4377__s-B3" "$TARGET/usr/share/firmware/wifi/C-4377__s-B3"
+        rsync -aH "$MAC_WLAN_DEXT/Firmware/C-4377__s-B2/" "$MAC_WLAN_DEXT/Firmware/C-4377__s-B3/"
+        rsync -aH "$MAC_WLAN_DEXT/Firmware/C-4377__s-B2/" "$TARGET/usr/share/firmware/wifi/C-4377__s-B3/"
+    fi
+    ;;
+esac
 for pc in "$IPAD_WLAN_DEXT/PlatformConfig/iOS/"*-PlatformConfig.plist; do
     [ -f "$pc" ] || continue
     cp "$pc" "$TARGET/usr/share/firmware/wifi/"
@@ -1280,6 +1384,8 @@ if [ "$STAGE_ROSETTA_CRYPTEX" -eq 1 ]; then
         echo "  [!] Host Mac does not have Rosetta 2 installed (/Library/Apple/usr/libexec/oah/libRosettaRuntime missing); skipping Rosetta userspace libraries (install later with ./start.sh install-rosetta)."
     fi
 else
+    rm -rf "$TARGET/System/Volumes/Preboot/Cryptexes/Rosetta"
+    rm -f "$TARGET/System/Cryptexes/Rosetta"
     echo "  [*] Skipping Rosetta 2 staging (MACOSONIPAD_STAGE_ROSETTA_CRYPTEX=0, saves ~16.5 GB; install anytime later with ./start.sh install-rosetta)."
 fi
 
@@ -1398,7 +1504,7 @@ esac
 # The 12.9" panel (2732x2048, i.e. 1366x1024 in HiDPI) has the same problem: every larger size
 # System Settings offers is 1x and blurry. Add HiDPI sizes around 1366x1024.
 case "${BOARD:-j417}" in
-j420 | j421)
+j420 | j421 | j320 | j320x | j321 | j321x)
     DISP_OVR="$TARGET/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-610"
     mkdir -p "$DISP_OVR"
     "$PYTHON" - "$DISP_OVR/DisplayProductID-756e6b6e" <<'PY'
@@ -1410,6 +1516,30 @@ with open(sys.argv[1], "wb") as f:
         "scale-resolutions": [struct.pack(">III", w * 2, h * 2, 1) for w, h in sizes],
     }, f)
 PY
+    ;;
+esac
+
+# J217/J218 portrait 1668x2224 panel: expose Retina logical sizes (native 1112x834 @2x).
+case "${BOARD:-j417}" in
+j217 | j218)
+    DISP_OVR="$TARGET/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-610"
+    mkdir -p "$DISP_OVR"
+    "$PYTHON" - "$DISP_OVR/DisplayProductID-756e6b6e" <<'PY'
+import plistlib, struct, sys
+sizes = [(1112, 834), (1024, 768), (1152, 864), (1280, 960), (1400, 1050), (1600, 1200), (960, 720)]
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump({
+        "DisplayVendorID": 0x610, "DisplayProductID": 0x756E6B6E, "DisplayProductName": "iPad",
+        "scale-resolutions": [struct.pack(">III", w * 2, h * 2, 1) for w, h in sizes],
+    }, f)
+PY
+    # Some j217 staging layouts have no /Library/Displays at first boot; WindowServer reads the
+    # System/Library copy on-device, so stage both paths with identical contents.
+    DISP_OVR_SYS="$TARGET/System/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-610"
+    mkdir -p "$DISP_OVR_SYS"
+    cp "$DISP_OVR/DisplayProductID-756e6b6e" "$DISP_OVR_SYS/DisplayProductID-756e6b6e"
+    maybe_chown root:wheel "$DISP_OVR/DisplayProductID-756e6b6e" "$DISP_OVR_SYS/DisplayProductID-756e6b6e"
+    chmod 644 "$DISP_OVR/DisplayProductID-756e6b6e" "$DISP_OVR_SYS/DisplayProductID-756e6b6e"
     ;;
 esac
 
@@ -1959,6 +2089,142 @@ PLIST
 maybe_chown root:wheel "$BTM_LD_DIR/com.macosonipad.login-user.plist"
 chmod 644 "$BTM_LD_DIR/com.macosonipad.login-user.plist"
 
+# J217/J218: TouchRotateServiceFilter defaults to a 270 deg pre-rotation, but SkyLight already
+# applies the display rotation. With rotation 270 (Home button right) that double-rotates touch by
+# 180 deg. Publish the "pass-through" state (phys_idx=1, hw_idx=0, scale=1) at every boot; notifyd
+# state is volatile, so a LaunchDaemon re-applies it and enforces rotation 270.
+case "${BOARD:-j417}" in
+j217 | j218)
+    mkdir -p "$TARGET/Library/LaunchDaemons"
+    cat > "$TARGET/usr/local/bin/macosonipad_touchfix.sh" <<'SCRIPT'
+#!/bin/sh
+# J217/J218: persist 270-deg landscape + TouchRotateServiceFilter pass-through after boot.
+# TouchRotateServiceFilter pre-rotates 270 deg, but SkyLight already applies display rotation;
+# the magic_v2 state with phys_idx=1, hw_idx=0 and unit scale makes the filter emit raw touch
+# coordinates so SkyLight's own rotation aligns touch 1:1.
+# NOTE: ipad_rotated republishes display_crop=0 on every standalone display reconfig, so this
+# daemon watches the state continuously and restores pass-through whenever it is reset.
+LOG=/var/log/macosonipad_touchfix.log
+exec >>"$LOG" 2>&1
+echo "=== $(date '+%Y-%m-%d %H:%M:%S') bootfix start"
+i=0
+st=''
+while [ $i -lt 120 ]; do
+  st=$(/usr/local/bin/ipad_rotated --status 2>/dev/null || true)
+  case "$st" in
+    *display=0*|*rotation=-1*|'') ;;
+    *display=*) break;;
+  esac
+  sleep 1; i=$((i+1))
+done
+echo "status: $st"
+case "$st" in
+  *rotation=270*) echo 'rotation already 270';;
+  *) echo 'forcing rotation 270'; /usr/local/bin/ipad_rotated --set 270; sleep 2;;
+esac
+V=3530822107858468864  # 0x3100000000000000
+cur=$(/usr/bin/notifyutil -g com.macosonipad.display_crop 2>/dev/null | awk '{print $2}')
+echo "initial display_crop=$cur"
+last=''
+while true; do
+  cur=$(/usr/bin/notifyutil -g com.macosonipad.display_crop 2>/dev/null | awk '{print $2}')
+  if [ "$cur" != "$V" ]; then
+    /usr/bin/notifyutil -s com.macosonipad.display_crop "$V"
+    now=$(/usr/bin/notifyutil -g com.macosonipad.display_crop 2>/dev/null | awk '{print $2}')
+    echo "display_crop reset ($cur) -> restored $now"
+  fi
+  sleep 2
+done
+SCRIPT
+    chmod 755 "$TARGET/usr/local/bin/macosonipad_touchfix.sh"
+    cat > "$TARGET/Library/LaunchDaemons/com.macosonipad.touchfix.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.macosonipad.touchfix</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>/usr/local/bin/macosonipad_touchfix.sh</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/macosonipad_touchfix.stderr</string>
+</dict>
+</plist>
+
+PLIST
+    maybe_chown root:wheel "$TARGET/usr/local/bin/macosonipad_touchfix.sh" "$TARGET/Library/LaunchDaemons/com.macosonipad.touchfix.plist"
+    chmod 644 "$TARGET/Library/LaunchDaemons/com.macosonipad.touchfix.plist"
+    ;;
+esac
+
+case "${BOARD:-j417}" in
+j217 | j218)
+    # J217/J218: the LaunchDaemons can start after login on this 3 GB device. A user LaunchAgent
+    # re-applies the touch pass-through state for the first 40 s of the GUI session so touch is
+    # correct even during the slow first minutes. Logs must be user-writable (not /var/log).
+    mkdir -p "$TARGET/Library/LaunchAgents"
+    cat > "$TARGET/usr/local/bin/macosonipad_touchstart.sh" <<'SCRIPT'
+#!/bin/sh
+LOG=/tmp/macosonipad_touchstart.log
+exec >>"$LOG" 2>&1
+echo "=== $(date '+%Y-%m-%d %H:%M:%S') touchstart"
+V=3530822107858468864
+i=0
+while [ $i -lt 20 ]; do
+  /usr/bin/notifyutil -s com.macosonipad.display_crop "$V"
+  sleep 2
+  i=$((i+1))
+done
+echo "=== $(date '+%Y-%m-%d %H:%M:%S') touchstart done"
+SCRIPT
+    chmod 755 "$TARGET/usr/local/bin/macosonipad_touchstart.sh"
+    cat > "$TARGET/Library/LaunchAgents/com.macosonipad.touchstart.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.macosonipad.touchstart</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>/usr/local/bin/macosonipad_touchstart.sh</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/macosonipad_touchstart.stderr</string>
+</dict>
+</plist>
+PLIST
+    maybe_chown root:wheel "$TARGET/usr/local/bin/macosonipad_touchstart.sh" "$TARGET/Library/LaunchAgents/com.macosonipad.touchstart.plist"
+    chmod 644 "$TARGET/Library/LaunchAgents/com.macosonipad.touchstart.plist"
+    ;;
+esac
+
+# J217/J218: the iPadOS kernel (CONFIG_JETSAM) kills macOS processes by the desktop
+# Jetsam bands, but macOS launchd leaves display/input/login processes too low. Raise
+# the keys bands (only raise, never lower) and relax the tight hidd/loginwindow soft
+# limits, following the refract j81 PR #71 approach. Safe to re-run / already-up-to-date.
+case "${BOARD:-j417}" in
+j217 | j218)
+    if [ -f "$TARGET/System/Library/LaunchDaemons/com.apple.jetsamproperties.Mac.plist" ]; then
+        "$PYTHON" "$REPO/tools/apply_jetsam_table.py" "$TARGET" || echo "[!] apply_jetsam_table failed"
+    fi
+    ;;
+esac
+
 # Stage event-driven user HID preferences & keyboard modifier-mapping restorer in BTM LaunchAgents
 # (suppresses spurious "Background Items Added" notifications while launchd auto-bootstraps it).
 # Replaces the old one-shot hardcoded hid-accel script so user Mouse/Scroll/Trackpad/Double-Click
@@ -2378,7 +2644,6 @@ for check in \
     "$TARGET/System/Library/Extensions/AGXMetalA12.bundle/Contents/Frameworks/libagxa12_macos_glue.dylib" \
     "$TARGET/System/Library/PrivateFrameworks/AGXCompilerCoreG9G12.framework/AGXCompilerCoreG9G12" \
     "$TARGET/System/Library/PrivateFrameworks/AGXCompilerCoreG9G12.framework/agxa_compiler_hash" \
-    "$TARGET/System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/Firmware/C-4378__s-B0/mulana.trx" \
     "$TARGET/System/Cryptexes/App/System/Applications/Safari.app/Contents/Info.plist" \
     "$TARGET/System/Cryptexes/OS/System/DriverKit/System/Library/dyld/dyld_shared_cache_arm64e" \
     "$TARGET/System/Library/dyld/dyld_shared_cache_arm64e" \
@@ -2409,6 +2674,14 @@ for check in \
     "$TARGET/private/var/run"; do
     [ -e "$check" ] || { echo "Verification failed: missing $check" >&2; exit 1; }
 done
+if ls "$TARGET/System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/Firmware/C-4377__s-B2/"*.trx >/dev/null 2>&1; then
+    :
+elif [ -f "$TARGET/System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/Firmware/C-4378__s-B0/mulana.trx" ]; then
+    :
+else
+    echo "Verification failed: missing Wi-Fi firmware (neither C-4377__s-B2/*.trx nor C-4378__s-B0/mulana.trx)." >&2
+    exit 1
+fi
 if ! grep -q '/Library/Audio/Tunings' "$TARGET/System/Library/Sandbox/Profiles/com.apple.audio.coreaudiod.sb"; then
     echo "Verification failed: com.apple.audio.coreaudiod.sb missing /Library/Audio/Tunings sandbox rule." >&2
     exit 1

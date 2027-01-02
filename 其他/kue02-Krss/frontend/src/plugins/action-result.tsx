@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Button } from "@heroui/react";
 import { invokePluginAction, savePluginCredential } from "./api";
 import { copyToClipboard, showToast } from "@/stores/toast-store";
+import { useSettingsModalStore } from "@/stores/settings-modal-store";
 import { writeOrDownload } from "./useInvokePluginAction";
+import { dispatchPluginResultNavigate } from "./plugin-navigate-host";
+import { normalizePluginErrorCode, type PluginErrorCode } from "./action-error-codes";
 import { isSafeHref, isSafeImageSrc, parsePageModalSpec } from "./areas";
 import type {
   ActionResponse,
@@ -43,12 +47,15 @@ export function parseActionResult(result: PluginInvokeResult): ActionResponse {
   const kind = result.kind ?? "";
   const payload = (result.payload ?? {}) as Record<string, unknown>;
   const message = result.message ?? "";
+  // 结构化错误码：认不出的码归一为 undefined，结果里不带引导条。
+  const errorCode = normalizePluginErrorCode(result.errorCode);
+  const codeField = errorCode ? { errorCode } : {};
 
   switch (kind) {
     case "toast":
-      return { kind: "toast", message: strOr(payload.message, message), level: levelOf(payload.level) };
+      return { kind: "toast", message: strOr(payload.message, message), level: levelOf(payload.level), ...codeField };
     case "inline":
-      return { kind: "inline", message: strOr(payload.message, message), level: levelOf(payload.level) };
+      return { kind: "inline", message: strOr(payload.message, message), level: levelOf(payload.level), ...codeField };
     case "dialog":
       return {
         kind: "dialog",
@@ -56,11 +63,12 @@ export function parseActionResult(result: PluginInvokeResult): ActionResponse {
         body: strOr(payload.body, message),
         danger: payload.danger === true,
         copy: optStr(payload.copy),
+        ...codeField,
       };
     case "pageModal": {
       const spec = parsePageModalSpec(payload);
       if (!spec) return { kind: "unknown", kindName: kind };
-      return { kind: "pageModal", ...spec };
+      return { kind: "pageModal", ...spec, ...codeField };
     }
     case "qr":
       return {
@@ -72,6 +80,7 @@ export function parseActionResult(result: PluginInvokeResult): ActionResponse {
         statusMap: isQrStatusMap(payload.statusMap) ? payload.statusMap : undefined,
         message: optStr(payload.message),
         redirect: optStr(payload.redirect),
+        ...codeField,
       };
     case "preview":
       return {
@@ -79,6 +88,7 @@ export function parseActionResult(result: PluginInvokeResult): ActionResponse {
         title: optStr(payload.title),
         rows: Array.isArray(payload.rows) ? (payload.rows as PreviewRow[]) : [],
         diff: Array.isArray(payload.diff) ? (payload.diff as DiffBlock[]) : undefined,
+        ...codeField,
       };
     case "review":
       return {
@@ -86,6 +96,7 @@ export function parseActionResult(result: PluginInvokeResult): ActionResponse {
         title: optStr(payload.title),
         rows: Array.isArray(payload.rows) ? (payload.rows as ReviewRow[]) : [],
         submitAction: payload.submitAction as Extract<ActionResponse, { kind: "review" }>["submitAction"],
+        ...codeField,
       };
     case "hostOps":
       return {
@@ -94,6 +105,7 @@ export function parseActionResult(result: PluginInvokeResult): ActionResponse {
         ok: typeof payload.ok === "boolean" ? payload.ok : undefined,
         applied: typeof payload.applied === "number" ? payload.applied : undefined,
         errors: Array.isArray(payload.errors) ? payload.errors.map((item) => String(item)) : undefined,
+        ...codeField,
       };
     case "files":
       return {
@@ -101,10 +113,11 @@ export function parseActionResult(result: PluginInvokeResult): ActionResponse {
         files: Array.isArray(payload.files)
           ? (payload.files as { filename: string; content: string }[])
           : (result.files ?? []),
+        ...codeField,
       };
     default:
       // 空 kind = 旧动作：inline + message 兜底。
-      if (!kind) return { kind: "inline", message };
+      if (!kind) return { kind: "inline", message, ...codeField };
       // 未知 kind：宿主自己的错误态（不画插件内容）。K0 的 `data` / `modal` 由 area 宿主处理，
       // 走到这里的都是旧挂点 —— 对它们来说这两个 kind 确实「不认识」。
       return { kind: "unknown", kindName: kind };
@@ -153,6 +166,28 @@ function ActionResultBody({
   onSettled?: () => void;
   onReplace: (next: ActionResponse) => void;
 }) {
+  const banner = <ActionErrorBanner plugin={plugin} errorCode={response.errorCode} />;
+  const body = renderActionBody({ plugin, response, onSettled, onReplace });
+  if (!banner && !body) return null;
+  return (
+    <div className="space-y-2">
+      {banner}
+      {body}
+    </div>
+  );
+}
+
+function renderActionBody({
+  plugin,
+  response,
+  onSettled,
+  onReplace,
+}: {
+  plugin: string;
+  response: ActionResponse;
+  onSettled?: () => void;
+  onReplace: (next: ActionResponse) => void;
+}): ReactNode {
   switch (response.kind) {
     case "toast":
       // toast 由调用方在 invoke 后立刻弹；这里不重复占版面。
@@ -195,6 +230,65 @@ function ActionResultBody({
       return null;
     }
   }
+}
+
+/* ------------------------------------------------------- 结构化错误码引导条 */
+
+/** 各错误码的引导文案与可选跳转入口（rate_limited / upstream_error 不带按钮）。 */
+const ERROR_CODE_META: Record<
+  PluginErrorCode,
+  { messageKey: string; actionLabelKey?: string }
+> = {
+  not_configured: {
+    messageKey: "plugins.err_code_not_configured",
+    actionLabelKey: "plugins.err_code_action_settings",
+  },
+  auth_expired: {
+    messageKey: "plugins.err_code_auth_expired",
+    actionLabelKey: "plugins.err_code_action_auth",
+  },
+  rate_limited: { messageKey: "plugins.err_code_rate_limited" },
+  upstream_error: { messageKey: "plugins.err_code_upstream_error" },
+};
+
+/**
+ * 结构化错误码引导条：识别已知码才渲染；未知码 / 缺省一律返回 null，
+ * 原 message 由对应 kind 的视图正常展示，行为与旧插件一致。
+ */
+function ActionErrorBanner({
+  plugin,
+  errorCode,
+}: {
+  plugin: string;
+  errorCode?: string;
+}) {
+  const { t } = useTranslation();
+  const code = normalizePluginErrorCode(errorCode);
+  if (!code) return null;
+  const meta = ERROR_CODE_META[code];
+  // 入口统一落到「设置 → 插件」该插件卡片（设置区 / 凭证区都在卡片内）；
+  // 由 settings-modal-store 的 focusPluginId 把卡片展开并滚动到可视位置。
+  const openPluginSettings = () => useSettingsModalStore.getState().openWithPlugin(plugin);
+
+  return (
+    <div
+      className="space-y-1.5 rounded-lg border border-border/60 bg-surface p-3"
+      data-slot="plugin-action-error"
+      data-error-code={code}
+    >
+      <p className="text-xs text-foreground">{t(meta.messageKey)}</p>
+      {meta.actionLabelKey && (
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={openPluginSettings}
+          className="min-h-11 rounded-lg px-2.5 text-xs sm:h-7 sm:min-h-0"
+        >
+          {t(meta.actionLabelKey)}
+        </Button>
+      )}
+    </div>
+  );
 }
 
 /* --------------------------------------------------------------- unknown */
@@ -291,6 +385,7 @@ function QrResult({ plugin, response }: { plugin: string; response: Extract<Acti
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let failCount = 0;
+    let navigateDispatched = false;
     const interval = Math.max(1000, poll.intervalMs ?? 2000);
     const tick = async () => {
       if (stopped) return;
@@ -300,6 +395,10 @@ function QrResult({ plugin, response }: { plugin: string; response: Extract<Acti
           selection: {},
           params: poll.params ?? {},
         });
+        if (!navigateDispatched && res.navigate) {
+          navigateDispatched = true;
+          dispatchPluginResultNavigate(res, plugin);
+        }
         // 外层没有 payload 时用 result 本身（契约 v2 §4.4：插件动作直接回 { status, message?, credentials? }）。
         const raw = (res.payload ?? res) as Record<string, unknown>;
         const rawStatus = typeof raw.status === "string" ? raw.status : "";
@@ -509,6 +608,7 @@ function ReviewResult({
         selection: {},
         params: { decisions: decisionList },
       });
+      dispatchPluginResultNavigate(result, plugin);
       if (result.message) showToast(result.message);
       onSettled?.();
       onReplace(parseActionResult(result));

@@ -39,6 +39,8 @@ type pluginHostWriteService interface {
 	PluginHostEntrySetStarred(ctx context.Context, pluginID, entryID string, starred bool) error
 	PluginHostUpdateEntriesState(ctx context.Context, pluginID string, in plugin.HostEntryStateUpdate) (plugin.HostEntryStateResult, error)
 	PluginHostMarkAllRead(ctx context.Context, pluginID string, in plugin.HostMarkAllReadRequest) error
+	PluginHostRecordImpressions(ctx context.Context, pluginID string, entryIDs []string) (int, error)
+	PluginHostRecordDwell(ctx context.Context, pluginID, entryID string, dwellMs int64) error
 
 	PluginHostCreateFeed(ctx context.Context, pluginID string, in plugin.HostFeedInput) (plugin.HostFeed, error)
 	PluginHostUpdateFeed(ctx context.Context, pluginID, id string, in plugin.HostFeedUpdate) error
@@ -56,6 +58,9 @@ type pluginHostWriteService interface {
 	PluginHostDeleteFilter(ctx context.Context, pluginID, id string, revert bool) error
 
 	PluginHostCredentials(ctx context.Context, pluginID, site string) (map[string]string, error)
+	PluginHostCredentialsForAccount(ctx context.Context, pluginID, site, accountID string) (map[string]string, error)
+	PluginHostCredentialAccounts(ctx context.Context, pluginID, site string) ([]plugin.HostCredentialAccount, error)
+	PluginHostRSSHub(ctx context.Context, pluginID string) (plugin.RSSHubConfig, error)
 	PluginHostSaveCredentials(ctx context.Context, pluginID, site string, values map[string]string) error
 }
 
@@ -397,14 +402,23 @@ func (h *PluginHandler) PluginHostDeleteFilter(c echo.Context) error {
 // 站点凭证
 // ---------------------------------------------------------------------------
 
-// PluginHostCredentials 读取声明站点凭证字段。
+// PluginHostCredentials 读取声明站点凭证字段；accountId 非空 = 读指定账号，否则默认账号。
 func (h *PluginHandler) PluginHostCredentials(c echo.Context) error {
 	svc, ok := h.hostWriteService(c)
 	if !ok {
 		return nil
 	}
-	values, err := svc.PluginHostCredentials(c.Request().Context(), strings.TrimSpace(c.Param("id")),
-		strings.TrimSpace(c.QueryParam("site")))
+	ctx := c.Request().Context()
+	pluginID := strings.TrimSpace(c.Param("id"))
+	site := strings.TrimSpace(c.QueryParam("site"))
+	accountID := strings.TrimSpace(c.QueryParam("accountId"))
+	var values map[string]string
+	var err error
+	if accountID != "" {
+		values, err = svc.PluginHostCredentialsForAccount(ctx, pluginID, site, accountID)
+	} else {
+		values, err = svc.PluginHostCredentials(ctx, pluginID, site)
+	}
 	if err != nil {
 		return h.writeHostWriteError(c, err)
 	}
@@ -412,6 +426,36 @@ func (h *PluginHandler) PluginHostCredentials(c echo.Context) error {
 		values = map[string]string{}
 	}
 	return c.JSON(http.StatusOK, map[string]any{"values": values})
+}
+
+// PluginHostCredentialAccounts 列出声明站点凭证库账号（不含明文）。
+func (h *PluginHandler) PluginHostCredentialAccounts(c echo.Context) error {
+	svc, ok := h.hostWriteService(c)
+	if !ok {
+		return nil
+	}
+	accounts, err := svc.PluginHostCredentialAccounts(c.Request().Context(), strings.TrimSpace(c.Param("id")),
+		strings.TrimSpace(c.QueryParam("site")))
+	if err != nil {
+		return h.writeHostWriteError(c, err)
+	}
+	if accounts == nil {
+		accounts = []plugin.HostCredentialAccount{}
+	}
+	return c.JSON(http.StatusOK, map[string]any{"accounts": accounts})
+}
+
+// PluginHostRSSHub 读取宿主 RSSHub 实例配置。
+func (h *PluginHandler) PluginHostRSSHub(c echo.Context) error {
+	svc, ok := h.hostWriteService(c)
+	if !ok {
+		return nil
+	}
+	cfg, err := svc.PluginHostRSSHub(c.Request().Context(), strings.TrimSpace(c.Param("id")))
+	if err != nil {
+		return h.writeHostWriteError(c, err)
+	}
+	return c.JSON(http.StatusOK, cfg)
 }
 
 // PluginHostSaveCredentials 写入声明站点凭证字段。
@@ -430,4 +474,47 @@ func (h *PluginHandler) PluginHostSaveCredentials(c echo.Context) error {
 		return h.writeHostWriteError(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]any{"status": http.StatusOK})
+}
+
+type hostImpressionsRequest struct {
+	EntryIDs []string `json:"entryIds"`
+}
+
+type hostDwellRequest struct {
+	DwellMs int64 `json:"dwellMs"`
+}
+
+// PluginHostRecordImpressions 上报推荐曝光（entries:write）。
+func (h *PluginHandler) PluginHostRecordImpressions(c echo.Context) error {
+	svc, ok := h.hostWriteService(c)
+	if !ok {
+		return nil
+	}
+	var req hostImpressionsRequest
+	if err := c.Bind(&req); err != nil {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "entryIds 非法"})
+	}
+	recorded, err := svc.PluginHostRecordImpressions(c.Request().Context(), strings.TrimSpace(c.Param("id")), req.EntryIDs)
+	if err != nil {
+		return h.writeHostWriteError(c, err)
+	}
+	return c.JSON(http.StatusOK, map[string]any{"recorded": recorded})
+}
+
+// PluginHostRecordDwell 上报停留时长（entries:write）。
+func (h *PluginHandler) PluginHostRecordDwell(c echo.Context) error {
+	svc, ok := h.hostWriteService(c)
+	if !ok {
+		return nil
+	}
+	var req hostDwellRequest
+	if err := c.Bind(&req); err != nil {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "dwellMs 非法"})
+	}
+	err := svc.PluginHostRecordDwell(c.Request().Context(), strings.TrimSpace(c.Param("id")),
+		strings.TrimSpace(c.Param("entryId")), req.DwellMs)
+	if err != nil {
+		return h.writeHostWriteError(c, err)
+	}
+	return c.JSON(http.StatusOK, map[string]any{"recorded": true})
 }

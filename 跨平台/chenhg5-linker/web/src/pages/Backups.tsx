@@ -36,6 +36,9 @@ const isEncrypted = (text: string) => {
   }
 };
 
+// A place in the backup that names a line that does not exist here.
+const isGone = (m: BackupMessage) => m.code.startsWith("gone_");
+
 export default function Backups() {
   const { refresh } = useApp();
   const { t, lang } = useT();
@@ -100,6 +103,7 @@ export default function Backups() {
     })[name] || name;
   const messageText = (message: BackupMessage): string => {
     let name = message.params?.name || "";
+    const line = message.params?.line || "";
     const policy = /^dns\.policy\.(\d+)$/.exec(name);
     if (message.code === "setting") {
       name = policy
@@ -133,6 +137,19 @@ export default function Backups() {
         return t("backup.msg.missing_credentials", { name });
       case "module_files_failed":
         return t("backup.msg.module_files_failed", { name });
+      case "gone_rule":
+        return t("backup.msg.gone_rule", { name, line, using: message.params?.using || "" });
+      case "gone_member":
+        return t("backup.msg.gone_member", { name, line });
+      case "gone_choice":
+        return t("backup.msg.gone_choice", { name, line });
+      case "gone_place":
+        // The global policy has no name of its own.
+        return t("backup.msg.gone_place", { name: name || label("global"), line });
+      case "gone_loop":
+        return t("backup.msg.gone_loop", { name });
+      case "gone_more":
+        return t("backup.msg.gone_more", { n: message.params?.n || "" });
       // The page already explains these conditions beside the controls.
       case "preserve":
       case "missing_hint":
@@ -256,8 +273,11 @@ export default function Backups() {
         setNotice(t("backup.applied"));
         toast.ok(t("backup.applied"));
       }
+      // The preview named the lines that are gone; "validation" is a note of
+      // the build without words here, not a restore that failed.
       result.warning_details
-        ?.map(messageText)
+        ?.filter((w) => !isGone(w) && w.code !== "validation")
+        .map(messageText)
         .filter(Boolean)
         .forEach((w) => toast.fail(w));
     });
@@ -527,6 +547,17 @@ export default function Backups() {
                   <p className="leading-relaxed">{t("backup.missingHint")}</p>
                 </div>
               )}
+              {preview.warning_details.some(isGone) && (
+                <div className="space-y-2 rounded-xl bg-warn/10 p-3 text-[12px]" role="status" data-backup-gone>
+                  <p className="font-medium">{t("backup.gone")}</p>
+                  <ul className="list-inside list-disc break-words">
+                    {preview.warning_details.filter(isGone).map((w, i) => (
+                      <li key={i}>{messageText(w)}</li>
+                    ))}
+                  </ul>
+                  <p className="leading-relaxed">{t("backup.goneHint")}</p>
+                </div>
+              )}
               {!preview.changes.length && (
                 <p className="text-[12px] text-muted">
                   {t("backup.noChanges")}
@@ -583,6 +614,7 @@ export default function Backups() {
                 {t("backup.confirmHint")}
               </p>
               {preview.warning_details
+                .filter((w) => !isGone(w))
                 .map(messageText)
                 .filter(Boolean)
                 .map((warning, i) => (

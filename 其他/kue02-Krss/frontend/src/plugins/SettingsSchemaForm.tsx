@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { AlertDialog, Button, TextArea } from "@heroui/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
+import { invalidateEntryCardDecorations } from "./entry-card-decorations";
 import { showToast } from "@/stores/toast-store";
 import { Select } from "@/components/ui/select";
 import { HeroSwitch } from "@/components/ui/hero-switch";
@@ -24,6 +25,7 @@ import type { CredentialSiteLabels } from "./settings-schema";
 import { CredentialField } from "./CredentialField";
 import { ActionResultView, parseActionResult } from "./action-result";
 import { QrLoginModal } from "./QrLoginModal";
+import { dispatchPluginResultNavigate } from "./plugin-navigate-host";
 import { credentialSiteName } from "./credential-display";
 import { pluginHasCredentialAccess } from "./permissions";
 import { PLUGIN_MASKED_VALUE } from "./types";
@@ -303,6 +305,8 @@ export function SettingsSchemaForm({ plugin, onSaved }: SettingsSchemaFormProps)
       void queryClient.invalidateQueries({ queryKey: SYNC_ADD_POLICY_QUERY_KEY });
       // 提供订阅图标的插件保存设置后头像可能已经换新（如主头像/徽标切换），让订阅列表立即重取。
       void queryClient.invalidateQueries({ queryKey: ["feeds"] });
+      // R18 保护这类「卡片装饰」插件的开关/配置保存后，列表里的整卡模糊必须立即跟着变。
+      invalidateEntryCardDecorations();
       showToast(t("plugins.settings_saved"));
       onSaved?.();
       return true;
@@ -330,7 +334,11 @@ export function SettingsSchemaForm({ plugin, onSaved }: SettingsSchemaFormProps)
   const invalidate = useCallback(
     (names: string[] | undefined) => {
       for (const name of names ?? []) {
-        const key = name === "feeds" || name === "entries" || name === "filters" || name === "views" || name === "decorations" ? name : null;
+        if (name === "decorations") {
+          invalidateEntryCardDecorations();
+          continue;
+        }
+        const key = name === "feeds" || name === "entries" || name === "filters" || name === "views" ? name : null;
         if (key) void queryClient.invalidateQueries({ queryKey: [key] });
       }
     },
@@ -352,6 +360,7 @@ export function SettingsSchemaForm({ plugin, onSaved }: SettingsSchemaFormProps)
           selection: {},
           params: values,
         });
+        dispatchPluginResultNavigate(result, plugin.id);
         if (result.message) showToast(result.message);
         invalidate(result.refresh);
         const parsed = parseActionResult(result);

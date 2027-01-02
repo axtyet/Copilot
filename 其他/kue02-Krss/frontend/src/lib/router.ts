@@ -21,6 +21,9 @@ function parseContentType(value: string | null): ListViewType {
   if (value === "recommended") {
     return "recommended";
   }
+  if (value === "allview") {
+    return "allview";
+  }
   return "article";
 }
 

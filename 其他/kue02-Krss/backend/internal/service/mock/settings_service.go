@@ -247,6 +247,21 @@ func (mr *MockSettingsServiceMockRecorder) GetReadingProfile(ctx any) *gomock.Ca
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetReadingProfile", reflect.TypeOf((*MockSettingsService)(nil).GetReadingProfile), ctx)
 }
 
+// GetRecommendPreferences mocks base method.
+func (m *MockSettingsService) GetRecommendPreferences(ctx context.Context) (*service.RecommendPreferences, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetRecommendPreferences", ctx)
+	ret0, _ := ret[0].(*service.RecommendPreferences)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetRecommendPreferences indicates an expected call of GetRecommendPreferences.
+func (mr *MockSettingsServiceMockRecorder) GetRecommendPreferences(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetRecommendPreferences", reflect.TypeOf((*MockSettingsService)(nil).GetRecommendPreferences), ctx)
+}
+
 // GetUISettings mocks base method.
 func (m *MockSettingsService) GetUISettings(ctx context.Context) (*service.UISettings, error) {
 	m.ctrl.T.Helper()
@@ -399,6 +414,20 @@ func (m *MockSettingsService) SetReadingProfileLearned(ctx context.Context, lear
 func (mr *MockSettingsServiceMockRecorder) SetReadingProfileLearned(ctx, learned, learnedAt any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetReadingProfileLearned", reflect.TypeOf((*MockSettingsService)(nil).SetReadingProfileLearned), ctx, learned, learnedAt)
+}
+
+// SetRecommendPreferences mocks base method.
+func (m *MockSettingsService) SetRecommendPreferences(ctx context.Context, prefs *service.RecommendPreferences) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetRecommendPreferences", ctx, prefs)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetRecommendPreferences indicates an expected call of SetRecommendPreferences.
+func (mr *MockSettingsServiceMockRecorder) SetRecommendPreferences(ctx, prefs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetRecommendPreferences", reflect.TypeOf((*MockSettingsService)(nil).SetRecommendPreferences), ctx, prefs)
 }
 
 // SetUISettings mocks base method.

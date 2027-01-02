@@ -37,7 +37,6 @@ import {
   VIDEO_COLUMNS_OPTIONS,
   VIDEO_LAYOUT_OPTIONS,
 } from "@/lib/video-grid-layout";
-import type { ListViewType } from "@/types/api";
 import type { TimelineGranularity, TimelineTimeBasis } from "@/lib/timeline-model";
 import type { ArticlePaneFrame } from "@/lib/article-pane-style";
 import { cn } from "@/lib/utils";
@@ -78,6 +77,8 @@ type ThumbKind =
   | "picture-hover"
   | "video-grid"
   | "video-list"
+  | "mixed-stream"
+  | "favorites-list"
   | "push-right"
   | "push-bottom"
   | "push-down"
@@ -143,17 +144,50 @@ const VIEW_CONFIG: Partial<
       list: LayoutList,
     },
   },
+  // 推荐 / 全部视图：唯一档位「混合布局」（混排流）。
+  recommended: {
+    labelPrefix: "appearance_view.layout",
+    thumbs: {
+      mixed: "mixed-stream",
+    },
+    triggerIcons: {
+      mixed: LayoutGrid,
+    },
+  },
+  allview: {
+    labelPrefix: "appearance_view.layout",
+    thumbs: {
+      mixed: "mixed-stream",
+    },
+    triggerIcons: {
+      mixed: LayoutGrid,
+    },
+  },
+  // 收藏视图：列表布局（默认）/ 混合布局。
+  favorites: {
+    labelPrefix: "appearance_view.layout",
+    thumbs: {
+      list: "favorites-list",
+      mixed: "mixed-stream",
+    },
+    triggerIcons: {
+      list: LayoutList,
+      mixed: LayoutGrid,
+    },
+  },
 };
 
-/** 浮层内可切换的 7 个视图标签（顺序与「外观 → 按视图设置」一致） */
-const VIEW_TAB_ORDER: ListViewType[] = [
+/** 浮层内可切换的 9 个视图标签（顺序与「外观 → 按视图设置」一致） */
+const VIEW_TAB_ORDER: EntryViewOptionsView[] = [
   "recommended",
+  "allview",
   "article",
   "picture",
   "notification",
   "social",
   "video",
   "podcast",
+  "favorites",
 ];
 
 /** 「正文展现方式」推入方向四档（仅文章视图渲染） */
@@ -293,6 +327,30 @@ function LayoutThumb({
               <path d={`M9 ${y + 3} L12.5 ${y + 5} L9 ${y + 7} Z`} fill="currentColor" opacity={lineOpacity} />
               <rect x="21" y={y + 1} width="19" height="3" rx="1" fill="currentColor" opacity={lineOpacity} />
               <rect x="21" y={y + 6} width="12" height="2.4" rx="1" fill="currentColor" opacity={0.3} />
+            </g>
+          ))}
+        </>
+      )}
+      {kind === "mixed-stream" && (
+        <>
+          {/* 混合布局：大小卡片混排的流 —— 一行大块（带缩略图骨架）/ 一行两条小块 / 一行媒体块 */}
+          <rect x="4" y="3" width="40" height="9" rx="1.8" fill="currentColor" opacity={0.2} />
+          <rect x="7" y="4" width="7" height="7" rx="1.2" fill="currentColor" opacity={0.34} />
+          <rect x="17" y="5.5" width="20" height="2.4" rx="1" fill="currentColor" opacity={lineOpacity} />
+          <rect x="17" y="9" width="13" height="2.2" rx="1" fill="currentColor" opacity={0.28} />
+          <rect x="4" y="14" width="19" height="5" rx="1.4" fill="currentColor" opacity={0.15} />
+          <rect x="25" y="14" width="19" height="5" rx="1.4" fill="currentColor" opacity={0.15} />
+          <rect x="4" y="21" width="40" height="6" rx="1.6" fill="currentColor" opacity={0.15} />
+          <rect x="7" y="23" width="10" height="2.2" rx="1" fill="currentColor" opacity={lineOpacity} />
+        </>
+      )}
+      {kind === "favorites-list" && (
+        <>
+          {[4, 12, 20].map((y) => (
+            <g key={y}>
+              <rect x="4" y={y} width="9" height="6" rx="1.2" fill="currentColor" opacity={0.25} />
+              <rect x="16" y={y + 0.5} width="24" height="2.4" rx="1" fill="currentColor" opacity={lineOpacity} />
+              <rect x="16" y={y + 3.4} width="15" height="2" rx="1" fill="currentColor" opacity={0.3} />
             </g>
           ))}
         </>
@@ -548,14 +606,12 @@ function EntryViewOptionsPanelContent({
   order,
   anchor,
 }: EntryViewOptionsPanelContentProps) {
-  const { t, i18n } = useTranslation();
-  // 英文标签明显更长：7 个视图标签改为 3+4 两行网格（上排 3 个较宽放下 Recommended，
-  // 下排 4 个放较短的 Notifications / Social / Videos / Podcasts），避免 300px 面板内横向溢出。
-  const twoRowViewTabs = Boolean(i18n?.language?.startsWith("en"));
+  const { t } = useTranslation();
+  // 9 个视图标签：固定 3 列 × 3 行网格（中英文都放得下），避免 300px 面板内横向溢出 / 挤成竖排。
   const actions = useUISettingActions();
   const panelRef = useRef<HTMLDivElement>(null);
   const closePanel = useEntryViewOptionsStore((state) => state.closePanel);
-  const [activeView, setActiveView] = useState<ListViewType>(view);
+  const [activeView, setActiveView] = useState<EntryViewOptionsView>(view);
 
   const articleLayout = (useUISettingKey("articleLayout") ?? "list") as ArticleLayout;
   const notificationLayout = (useUISettingKey("notificationLayout") ??
@@ -581,6 +637,9 @@ function EntryViewOptionsPanelContent({
   };
   const recommendMediaInlineHeader =
     useUISettingKey("recommendMediaInlineHeader") === true;
+  const favoritesLayout = (useUISettingKey("favoritesLayout") ?? "list") as
+    | "list"
+    | "mixed";
   const cardImageSize = (useUISettingKey("cardImageSize") ?? "small") as CardImageSize;
   const cardPreviewLines = useUISettingKey("cardPreviewLines") ?? 2;
   const articleListRowHeight = useUISettingKey("articleListRowHeight") ?? "compact";
@@ -642,11 +701,14 @@ function EntryViewOptionsPanelContent({
           ? [...order]
           : ["grid", ...(expVisibility.pictureHover ? ["hover"] : [])],
       video: [...VIDEO_LAYOUT_OPTIONS],
+      recommended: ["mixed"],
+      allview: ["mixed"],
+      favorites: ["list", "mixed"],
     }),
     [activeView, view, order, expVisibility.articleRows, expVisibility.pictureHover],
   );
 
-  const currentLayout = (target: ListViewType): string => {
+  const currentLayout = (target: EntryViewOptionsView): string => {
     switch (target) {
       case "article":
         return articleLayout;
@@ -656,6 +718,11 @@ function EntryViewOptionsPanelContent({
         return resolvedPictureLayout;
       case "video":
         return videoLayout;
+      case "recommended":
+      case "allview":
+        return "mixed";
+      case "favorites":
+        return favoritesLayout;
       default:
         return "";
     }
@@ -719,6 +786,9 @@ function EntryViewOptionsPanelContent({
       case "video":
         setUISetting("videoLayout", normalizeVideoLayout(value));
         break;
+      case "favorites":
+        setUISetting("favoritesLayout", value as "list" | "mixed");
+        break;
     }
   };
 
@@ -773,14 +843,14 @@ function EntryViewOptionsPanelContent({
       <div className="shrink-0 px-3 pb-2.5">
         <SegmentedControl
           value={activeView}
-          onValueChange={(next) => setActiveView(next as ListViewType)}
+          onValueChange={(next) =>
+            setActiveView(next as EntryViewOptionsView)
+          }
           fullWidth
           ariaLabel={t("entry.view_options_switch_view")}
           className={cn(
             "w-full gap-0.5 rounded-xl p-1 [&>button]:h-8 [&>button]:min-w-0 [&>button]:gap-0 [&>button]:font-medium",
-            twoRowViewTabs
-              ? "grid h-auto grid-cols-12 [&>button]:col-span-4 [&>button:nth-child(n+4)]:col-span-3 [&>button]:flex-none [&>button]:px-0.5 [&>button]:text-[10px]"
-              : "h-10 [&>button]:flex-1 [&>button]:px-0 [&>button]:text-[11.5px]",
+            "grid h-auto grid-cols-3 gap-1 [&>button]:flex-none [&>button]:px-1 [&>button]:text-[10.5px]",
           )}
           options={VIEW_TAB_ORDER.map((tab) => ({
             value: tab,
@@ -888,9 +958,11 @@ function EntryViewOptionsPanelContent({
           </PanelSection>
         )}
 
-        {/* 当前视图在「外观 → 按视图设置」里的其余全部选项（布局依赖项 + 已读判定） */}
+        {/* 当前视图在「外观 → 按视图设置」里的其余全部选项（布局依赖项 + 已读判定）；
+            收藏视图没有已读状态、本区块为空，整块不渲染。 */}
+        {activeView !== "favorites" && (
         <PanelSection title={t("entry.view_options_view_settings")}>
-          {activeView === "recommended" && (
+          {(activeView === "recommended" || activeView === "allview") && (
             <PanelRow
               stacked
               label={t("appearance_view.recommend_media_layout")}
@@ -1312,12 +1384,13 @@ function EntryViewOptionsPanelContent({
             </PanelRow>
           )}
 
+          {/* 收藏视图没有已读状态：整个「视图设置」区块对收藏不渲染（见外层守卫）。 */}
           <PanelRow
             label={t("appearance_view.read_decision")}
             hint={
               activeView === "video" || activeView === "podcast"
                 ? t("appearance_view.read_decision_hint_media")
-                : activeView === "recommended"
+                : activeView === "recommended" || activeView === "allview"
                   ? t("appearance_view.read_decision_hint_recommended")
                   : t("appearance_view.read_decision_hint")
             }
@@ -1336,9 +1409,10 @@ function EntryViewOptionsPanelContent({
               }))}
             />
           </PanelRow>
-        </PanelSection>
-      </div>
-    </div>
+       </PanelSection>
+        )}
+     </div>
+   </div>
   );
 }
 

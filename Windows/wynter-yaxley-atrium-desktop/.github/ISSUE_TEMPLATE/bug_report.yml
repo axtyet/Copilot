@@ -15,7 +15,9 @@ body:
           - `core.log`：任务栏、开始菜单、台前调度、小组件、通知等的日志；上一份是 `core.1.log` / the taskbar, start menu, Stage Manager, widgets, notifications…; the previous one is `core.1.log`
           - `settings.log`：设置中心崩溃或出错时才有 / only when the settings app crashed or failed
           - `crash-*.dmp`：闪退/崩溃时尽力生成的小型转储文件（极早期崩溃或被强杀时可能没有），可能含少量周边内存数据，公开上传前请确认不含敏感内容 / best-effort minidump written on crash (may be absent on early/forced termination); may include nearby memory, review before posting publicly
-        - **截图和录屏 / Screenshots and videos**：直接拖进输入框即可上传；视频建议 10 MB 以内的 mp4 / drag them into a text box; keep videos under 10 MB (mp4)
+
+        **请直接将附件拖入下方输入框，等 GitHub 上传完成后再提交。请勿粘贴网盘链接或提取码。**
+        **Drag files into the fields below and wait for uploads to finish. Do not post cloud storage links or access codes.**
   - type: checkboxes
     id: faq_checked
     attributes:
@@ -51,8 +53,8 @@ body:
     attributes:
       label: 截图或录屏 / Screenshots or video
       description: |
-        强烈建议附上，动画、闪烁、位置不对这类问题有录屏最好。直接把图片或视频拖进来；注意遮住聊天记录等个人内容。
-        Strongly recommended, a video is best for animation, flicker or placement problems. Drag images or videos in; hide personal content such as chats.
+        动画、闪烁或位置异常建议附短录屏。请遮住个人信息后直接拖到这里。视频太大时，请只保留复现片段（建议 10 MB 以内的 MP4），或改用几张关键截图。
+        For animation, flicker or layout issues, drag a short recording here after hiding personal information. Trim large videos to the relevant steps (ideally an MP4 under 10 MB) or attach a few screenshots.
   - type: input
     id: version
     attributes:
@@ -82,8 +84,8 @@ body:
     attributes:
       label: 日志（core.log）/ Log (core.log)
       description: |
-        必填。问题出现后尽快把 `%LOCALAPPDATA%\Atrium\logs\core.log` 拖进来（设置中心的问题再加 `settings.log`），并写上大概几点发生的。如果上传不了 .log 文件，把扩展名改成 .txt 再拖；缺少日志通常无法定位，请勿留空或只填“无”。
-        Required. Soon after the problem happens, drag `%LOCALAPPDATA%\Atrium\logs\core.log` in (plus `settings.log` for settings app problems) and note roughly when it happened. If .log files are refused, rename it to .txt; issues without logs usually cannot be diagnosed.
+        必填。问题出现后请尽快将 `%LOCALAPPDATA%\Atrium\logs\core.log` 拖到这里，注明发生时间。设置中心的问题请再附上 `settings.log`。若无法上传，请将后缀改为 `.txt` 或压缩为 `.zip` 后直接上传，请勿用网盘链接代替日志。
+        Required. Drag `%LOCALAPPDATA%\Atrium\logs\core.log` here soon after the issue occurs and note the time. Include `settings.log` for Settings issues. If the upload fails, rename the file to `.txt` or compress it into a `.zip` and attach it here. Do not link to a cloud drive.
       placeholder: 请拖入 core.log（上传不了可改后缀为 .txt），并注明发生时间（例如：大约 21:35 出现） / Attach core.log (rename to .txt if needed) and note the time (e.g. around 21:35)
     validations:
       required: true

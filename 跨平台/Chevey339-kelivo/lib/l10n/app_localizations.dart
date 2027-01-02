@@ -8671,11 +8671,35 @@ abstract class AppLocalizations {
   /// **'Recognized by API Base URL. The query sends the API key only to {host}.'**
   String providerQuotaHost(String host);
 
-  /// Validation message when a balance request would send credentials outside the configured provider.
+  /// Error in provider quota or balance settings when the API base or query address is invalid or unsafe.
   ///
   /// In en, this message translates to:
-  /// **'Use HTTPS and the same host as the API Base URL.'**
-  String get providerQuotaSameHost;
+  /// **'Check the API Base URL and use a valid HTTPS address for balance queries.'**
+  String get providerQuotaInvalidAddress;
+
+  /// Short status in provider details and next to Check Balance while an external balance gateway awaits approval.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm external address'**
+  String get providerBalanceGatewayPending;
+
+  /// Confirmation dialog title in custom balance settings before querying an address outside the provider's API origin.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow external balance queries?'**
+  String get providerBalanceGatewayTitle;
+
+  /// Warning in the provider balance confirmation dialog. The origin is the external HTTPS scheme, hostname and optional port that will receive balance requests. Keep it on its own line.
+  ///
+  /// In en, this message translates to:
+  /// **'By default, balance checks and automatic refreshes send this provider’s API key to the address below. Only allow this if you trust it.\n\n{origin}'**
+  String providerBalanceGatewayMessage(String origin);
+
+  /// Confirmation button in provider balance settings. Trusts the external address for this provider on this device and checks the balance immediately.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow and check'**
+  String get providerBalanceGatewayAllow;
 
   /// Action in relay settings to try known usage endpoints once.
   ///
@@ -35519,10 +35543,16 @@ abstract class AppLocalizations {
   /// **'Check the provider balance and the spending limit for this API key.'**
   String get creationPaymentHint;
 
-  /// Category on a failed Creation job and in its request log. Use paymentRequired for insufficient funds or a spending cap and unavailable for a missing model or API endpoint.
+  /// Shown on failed image and video generation cards, in chat and in request details. The client stopped waiting after {minutes} consecutive minutes without response data. The provider may still complete and bill the request.
   ///
   /// In en, this message translates to:
-  /// **'{kind, select, network{Network connection} rateLimited{Rate limit} server{Provider error} rejected{Request rejected} login{Sign-in required} unavailable{Model or endpoint unavailable} parameters{Invalid parameters} referenceTooLarge{Reference too large} download{Download failed} paymentRequired{Payment required} invalidResponse{Invalid response} other{Generation error}}'**
+  /// **'No data received for {minutes} minutes. The provider may still be processing your request. Check its status before retrying to avoid duplicate charges.'**
+  String creationReceiveTimeoutHint(int minutes);
+
+  /// Short label for the failure kind on a Creation job and in its request log. receiveTimeout means the client timed out waiting for response data after submitting a generation request. paymentRequired means insufficient funds or a spending cap and unavailable means a missing model or API endpoint.
+  ///
+  /// In en, this message translates to:
+  /// **'{kind, select, network{Network connection} receiveTimeout{Response timed out} rateLimited{Rate limit} server{Provider error} rejected{Request rejected} login{Sign-in required} unavailable{Model or endpoint unavailable} parameters{Invalid parameters} referenceTooLarge{Reference too large} download{Download failed} paymentRequired{Payment required} invalidResponse{Invalid response} other{Generation error}}'**
   String creationFailureCategory(String kind);
 
   /// Explanation on an interrupted generation card.

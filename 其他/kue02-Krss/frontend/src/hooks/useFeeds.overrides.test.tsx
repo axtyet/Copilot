@@ -47,7 +47,6 @@ describe("useUpdateFeedsOverrides", () => {
         autoSummary: undefined,
         qualityAutoScore: undefined,
         articleMode: undefined,
-        isR18: undefined,
         proxyMode: "direct",
       });
     });
@@ -58,7 +57,7 @@ describe("useUpdateFeedsOverrides", () => {
     expect(mockProxy).toHaveBeenCalledWith("f1", { mode: "direct" });
   });
 
-  it("R18 与代理为「不修改」时：AI 请求体不含 isR18 键，且不调用代理接口", async () => {
+  it("AI 与代理为「不修改」时：既不发 AI 请求，也不调用代理接口", async () => {
     const { result } = renderHook(() => useUpdateFeedsOverrides(), { wrapper });
 
     await act(async () => {
@@ -68,7 +67,6 @@ describe("useUpdateFeedsOverrides", () => {
         autoSummary: undefined,
         qualityAutoScore: undefined,
         articleMode: undefined,
-        isR18: undefined,
         proxyMode: undefined,
       });
     });
@@ -78,32 +76,7 @@ describe("useUpdateFeedsOverrides", () => {
     expect(mockProxy).not.toHaveBeenCalled();
   });
 
-  it("只改 R18 时：仍发 AI 请求且请求体只带 isR18，不调用代理接口", async () => {
-    const { result } = renderHook(() => useUpdateFeedsOverrides(), { wrapper });
-
-    await act(async () => {
-      await result.current.mutateAsync({
-        feedIds: ["f1", "f2"],
-        autoTranslate: undefined,
-        autoSummary: undefined,
-        qualityAutoScore: undefined,
-        articleMode: undefined,
-        isR18: true,
-        proxyMode: undefined,
-      });
-    });
-
-    expect(mockAI).toHaveBeenCalledTimes(2);
-    for (const call of mockAI.mock.calls) {
-      const payload = JSON.parse(
-        JSON.stringify(call[1] as Record<string, unknown>),
-      ) as Record<string, unknown>;
-      expect(payload).toEqual({ isR18: true });
-    }
-    expect(mockProxy).not.toHaveBeenCalled();
-  });
-
-  it("有 AI 改动时：AI 请求体不含 isR18 键（不修改），且不调用代理接口", async () => {
+  it("有 AI 改动时：AI 请求体只带显式改动的字段，且不调用代理接口", async () => {
     const { result } = renderHook(() => useUpdateFeedsOverrides(), { wrapper });
 
     await act(async () => {
@@ -113,7 +86,6 @@ describe("useUpdateFeedsOverrides", () => {
         autoSummary: undefined,
         qualityAutoScore: undefined,
         articleMode: undefined,
-        isR18: undefined,
         proxyMode: undefined,
       });
     });
@@ -121,8 +93,11 @@ describe("useUpdateFeedsOverrides", () => {
     expect(mockAI).toHaveBeenCalledTimes(2);
     for (const call of mockAI.mock.calls) {
       const payload = call[1] as Record<string, unknown>;
-      // undefined 会被 JSON.stringify 省略；这里断言键确实不存在
-      expect("isR18" in JSON.parse(JSON.stringify(payload))).toBe(false);
+      // undefined 会被 JSON.stringify 省略；这里断言未改动的键确实不存在
+      const serialized = JSON.parse(JSON.stringify(payload)) as Record<string, unknown>;
+      expect("autoSummary" in serialized).toBe(false);
+      expect("qualityAutoScore" in serialized).toBe(false);
+      expect("articleMode" in serialized).toBe(false);
     }
     expect(mockProxy).not.toHaveBeenCalled();
   });
@@ -134,7 +109,6 @@ describe("useUpdateFeedsOverrides", () => {
       await result.current.mutateAsync({
         feedIds: ["f1", "f2"],
         autoTranslate: true,
-        isR18: true,
         proxyMode: "direct",
       });
     });
@@ -142,9 +116,9 @@ describe("useUpdateFeedsOverrides", () => {
     expect(mockProxy).toHaveBeenCalledTimes(2);
     expect(mockProxy).toHaveBeenCalledWith("f1", { mode: "direct" });
     expect(mockProxy).toHaveBeenCalledWith("f2", { mode: "direct" });
-    // isR18=true 会出现在 AI 请求体里
+    // autoTranslate=true 会出现在 AI 请求体里
     const payload = mockAI.mock.calls[0]![1] as Record<string, unknown>;
-    expect(JSON.parse(JSON.stringify(payload)).isR18).toBe(true);
+    expect(JSON.parse(JSON.stringify(payload)).autoTranslate).toBe(true);
   });
 
   it("部分订阅失败时返回成功/失败统计，且不抛错", async () => {

@@ -17,7 +17,6 @@ import {
 } from "@/components/settings/settings-primitives";
 import { useGeneralSettings } from "@/hooks/useGeneralSettings";
 import { VideoEmbedSettings } from "@/components/settings/tabs/VideoEmbedSettings";
-import { setUISetting, useUISettingKey } from "@/hooks/useUISettings";
 import { setUILang } from "@/lib/ui-lang";
 import { AreaMount } from "@/plugins/AreaHost";
 
@@ -48,9 +47,6 @@ export function GeneralSettings() {
   }, [generalSettings]);
 
   const settingsDisabled = isGeneralSettingsLoading || !generalSettings;
-
-  /** R18 保护（默认开）：开启后 R18 订阅条目在列表/预览里整卡模糊，详情清晰 */
-  const r18Protection = useUISettingKey("r18Protection");
 
   /**
    * 12-7：本页只有「后备 UA」是要点保存的（其余开关是即时写入），
@@ -125,7 +121,7 @@ export function GeneralSettings() {
 
   return (
     <div className="space-y-5">
-      {/* 基础：语言 / 自动阅读模式 / R18 保护（草图 B：一张卡内三行，分隔线隔开） */}
+      {/* 基础：语言 / 自动阅读模式（草图 B：一张卡内三行，分隔线隔开） */}
       <SectionCard
         icon={<SlidersHorizontal className="size-4" strokeWidth={1.75} />}
         title={t("settings.basic")}
@@ -153,21 +149,6 @@ export function GeneralSettings() {
               onCheckedChange={handleAutoReadabilityChange}
               disabled={settingsDisabled}
               aria-label={t("settings.auto_readability")}
-            />
-          </SettingRow>
-
-          {/* R18 保护：开启后属于 R18 订阅的条目在列表/预览里整卡模糊，详情仍清晰 */}
-          <SettingRow
-            label={t("settings.r18_protection")}
-            hint={t("settings.r18_protection_description")}
-          >
-            <Switch
-              className="shrink-0"
-              checked={r18Protection}
-              onCheckedChange={(checked) =>
-                setUISetting("r18Protection", checked)
-              }
-              aria-label={t("settings.r18_protection")}
             />
           </SettingRow>
         </div>

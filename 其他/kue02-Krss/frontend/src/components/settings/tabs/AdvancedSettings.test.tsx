@@ -30,6 +30,16 @@ vi.mock("@/api", () => ({
     timeoutSeconds: 15,
   })),
   updateFetchSettings: vi.fn(),
+  diagnoseRecommendEntry: vi.fn(async () => null),
+  getRecommendMemoryStatus: vi.fn(async () => null),
+  refreshRecommendMemory: vi.fn(async () => null),
+}));
+
+vi.mock("@/plugins/api", () => ({
+  MEMORY_PROVIDER_KIND: "memory",
+  fetchProviders: vi.fn(async () => []),
+  selectProvider: vi.fn(),
+  clearPluginProvider: vi.fn(),
 }));
 
 const RECORD = {
@@ -258,5 +268,15 @@ describe("AdvancedSettings（高级页外壳）", () => {
     expect(switches[0]?.disabled).toBe(false);
     expect(switches[1]?.disabled).toBe(true);
     expect(switches[2]?.disabled).toBe(true);
+  });
+});
+
+describe("AdvancedSettings 推荐设置迁移后", () => {
+  it("保留条目诊断、移除外部记忆（已迁到推荐设置页）", async () => {
+    renderShell();
+    await waitFor(() =>
+      expect(screen.getByText("recommend_settings.diagnosis_title")).toBeTruthy(),
+    );
+    expect(screen.queryByText("recommend_settings.memory_title")).toBeNull();
   });
 });

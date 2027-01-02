@@ -133,6 +133,10 @@ Require(new BarSettings().MenuBarAutoHide == "never" &&
         BarSettings.FromJson(JsonNode.Parse("""{"menuBarDodge":true}""")!.AsObject(), new()) is { MenuBarDodge: true } &&
         !new BarSettings().MenuBarDodge,
     "The menu bar stays visible by default; fullscreen/always and dodge survive round trips and invalid modes fall back to never.");
+var desktopOnly = BarSettings.FromJson(JsonNode.Parse("""{"menuBarAutoHide":"desktop"}""")!.AsObject(), new());
+Require(desktopOnly.MenuBarAutoHide == "desktop" && !new BarSettings().SameAs(desktopOnly) &&
+        BarSettings.FromJson(desktopOnly.ToJson(), new()) is { MenuBarAutoHide: "desktop", MenuBarDodge: false },
+    "Desktop-only visibility marks settings dirty and survives a round trip without enabling dodge.");
 var dodgeOn = BarSettings.FromJson(JsonNode.Parse("""{"barDodge":true}""")!.AsObject(), new());
 Require(!new BarSettings().BarDodge && dodgeOn.BarDodge &&
         BarSettings.FromJson(dodgeOn.ToJson(), new()).BarDodge && !new BarSettings().SameAs(dodgeOn) &&
@@ -216,6 +220,13 @@ Require(excludedMalformed.StageExcluded.SequenceEqual(excluded.StageExcluded),
 Require(!BarSettings.FromJson([], new()).ShowClockSeconds, "Old files must keep the clock at minutes.");
 Require(!new BarSettings().MagnifyNear && !BarSettings.FromJson([], new()).MagnifyNear,
     "Icons must not magnify above the bar unless chosen.");
+var taskView = BarSettings.FromJson(JsonNode.Parse("""{"showTaskView":true}""")!.AsObject(), new());
+Require(!BarSettings.FromJson([], new()).ShowTaskView && taskView.ShowTaskView && !taskView.ShowDesktop &&
+    !new BarSettings().SameAs(taskView) && BarSettings.FromJson(taskView.ToJson(), new()).SameAs(taskView),
+    "Task View must be opt-in, independent of Show Desktop, saved and tracked for revert.");
+Require(BarSettings.FromJson([], taskView).ShowTaskView &&
+    BarSettings.FromJson(JsonNode.Parse("""{"showTaskView":"bad"}""")!.AsObject(), taskView).ShowTaskView,
+    "Missing or malformed Task View flags must retain the current value.");
 Require(!new BarSettings().ShowDesktop && BarSettings.FromJson(JsonNode.Parse("""{"showDesktop":true}""")!.AsObject(), new()).ShowDesktop &&
     !new BarSettings().SameAs(BarSettings.FromJson(JsonNode.Parse("""{"showDesktop":true}""")!.AsObject(), new())),
     "The Show Desktop slot is off by default and turning it on is saved.");
@@ -274,6 +285,15 @@ Require(parsed.ShowClockSeconds && parsed.ShowClock &&
 Require(BarSettings.FromJson(JsonNode.Parse("""{"showClockSeconds":"bad"}""")!.AsObject(),
         new() { ShowClockSeconds = true }).ShowClockSeconds,
     "Malformed clock seconds must retain the current value.");
+var menuClock = new BarSettings { ShowClock = false, MenuBar = true, MenuBarItems = ["clock"], ShowClockSeconds = true };
+Require(menuClock.CanShowClockSeconds, "A menu bar clock alone must allow showing seconds.");
+menuClock.MenuBar = false;
+Require(!menuClock.CanShowClockSeconds, "A disabled menu bar must not enable the seconds control.");
+menuClock.MenuBar = true;
+menuClock.MenuBarItems.Clear();
+Require(!menuClock.CanShowClockSeconds && menuClock.ShowClockSeconds, "Hiding both clocks must keep the saved seconds preference.");
+menuClock.ShowClock = true;
+Require(menuClock.CanShowClockSeconds, "The taskbar clock must still work independently.");
 Require(!BarSettings.FromJson([], new()).TaskbarRightPrimaryOnly, "Old files must keep right-side elements on every display.");
 Require(BarSettings.FromJson([], settings).TaskbarRightPrimaryOnly, "Partial updates must retain primary-only visibility.");
 Require(BarSettings.FromJson(JsonNode.Parse("""{"taskbarRightPrimaryOnly":"bad"}""")!.AsObject(), settings).TaskbarRightPrimaryOnly,
@@ -1129,10 +1149,10 @@ finally
     var cppLegacy = CppLegacyRegex().Matches(Slice(cppFacesH, "kLegacy[] =")).ToDictionary(m => m.Groups[2].Value, m => m.Groups[1].Value);
     var csCities = CsCityRegex().Matches(Slice(csFaces, "WorldCities ="))
         .Select(m => (Name: m.Groups[1].Value, Zone: m.Groups[2].Value, Legacy: m.Groups[3].Value)).ToList();
-    Require(cppCities.Count == 29 && csCities.Count == 29 &&
+    Require(cppCities.Count == 30 && csCities.Count == 30 &&
             cppCities.Zip(csCities).All(p => p.First.Name == p.Second.Name && p.First.Zone == p.Second.Zone &&
                                              cppLegacy.TryGetValue(p.Second.Name, out string? leg) && leg == p.Second.Legacy),
-        "WorldCities in widget_faces.{h,cpp} and WidgetFaces.cs must have 29 identical entries.");
+        "WorldCities in widget_faces.{h,cpp} and WidgetFaces.cs must have 30 identical entries.");
     Require(zhHans["Local"]?.GetValue<string>() == "本地" &&
             csCities.All(c => zhHans[c.Name]?.GetValue<string>() == c.Legacy),
         "Every canonical WorldCities key and Local must match locales/zh-Hans.json.");

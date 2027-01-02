@@ -293,7 +293,7 @@ def main():
         symbols, stub_dests, got_dests = exported_symbols(args.dsc, missing)
         # Any still-unresolved addresses (or their decoded stub/GOT targets): batch direct lookup!
         still_missing = [a for a in missing if a not in symbols]
-        if still_missing and a2sb_bin:
+        if still_missing and a2sb_bin and os.path.exists(a2sb_bin):
             query_addrs = set()
             for a in still_missing:
                 if a in stub_dests:

@@ -1,6 +1,6 @@
 # TTS 架构与开发规范
 
-> 状态基线：2026-12-31 23:24 北京时间 / 15:24 UTC。`main` 现为 `f1d97a4`（Merge PR #270）：已合入 PR-01~PR-30（含 #264 `d83b4c8`、#265 `902caca`、#266 `cd58246`、#267 `95c89f1`、#268 `07469ad`、#269 `055e996`、#270 `f1d97a4`，均由 `entyr233` 依序合入）。仅剩文档 PR-31（#271）开放待合入；其前置候选已全部进入 main，最新 head 的 `PR quality` 与 `iOS unit tests` 已原生 CI 绿（见 §5.1）且无未处理评审。
+> 状态基线：2027-01-01 实查。上游 TTS 主干 PR-01~PR-31（含 #264 `d83b4c8` ~ #270 `f1d97a4`、文档归档 #271 `ccf33472`）及后续稳定性与内存修复 #274（`daf1ed05`，系统语音序列稳定性）、#275（`7a3dc47f`，原生桥闭包与 HTTP 响应桥 `JSRuntime` 内存泄漏修复）、#278（`e1c2d853`，CI 模拟器标记透传）均已合入 `main`。本轮补齐项（会话单例/偏好注入隔离与 TTS v2 配置迁移/存活实例刷新）已在工作区落盘、待获构建授权执行 iOS 单测验证。
 
 ## 1. 分层与单向依赖
 
@@ -27,17 +27,17 @@
 - `HTTPTTSProvider.swift` 中大声朗读源 `java.webSocket` / `loginCheckJs` 出声链路不可改动；改动该文件必须真机验证“大声朗读”。
 - 语音服务 Pro 权益判定（`SpeechAccessPolicy` / `PremiumGate`）不得在重构中放宽或删除。
 
-## 2. 已落地与叠放候选组件及职责
+## 2. 已落地组件及职责
 
 状态口径：
 
-- **已合入 `main`（截至 `f1d97a4` / #270）**：配置存储基础（凭据先写失败不切换、未知条目/损坏原文保留、旧键迁移）、会话单一状态机与私有协作者（`OfficialQuotaBilling` / `SleepTimerPolicy` / `BackgroundGapSustainPolicy` / 恢复写入链 / 单一预取判断函数）、Provider 环境显式注入与 HTTP 传输统一、`ListeningSpeed` 7 档、预取/恢复/生命周期/配置观测基线测试；以及本次依序合入的 PR-24 倍速唯一设置入口 `setPlaybackRate`（#264）、PR-25 设置提交边界 `SessionSyncSnapshot`/`applySettingsCommit`（#265）、PR-26 `selectProfile(publishSessionSync:)` 静默写回与目标会话单次强制切换（#266）、PR-27 配置层去会话持有改 `bindSessionSync` 与可选迁移倍速交付（#267）、PR-28 真实播放器命令序列基线测试（#268，纯测试）、PR-29 队列速率/起播辅助去重（#269）、PR-30 旧持有者退出按所有权校验音频会话与接管/锁屏命令回归（#270）。
-- **仅剩文档 PR-31（#271，本 PR）开放待合入**：前置 PR-24~PR-30 已全部合入 main；本 PR 只归档文档，合入后本表状态即完整。各 PR 最新 head/run/结果与 merge commit 见 §5.1。
+- **已合入 `main`（截至 `e1c2d853` / #278）**：PR-01~PR-31 全部合入（含配置存储基础、会话单一状态机与私有协作者、Provider 环境显式注入与 HTTP 传输统一、`ListeningSpeed` 7 档、#264 倍速唯一入口 `setPlaybackRate`、#265 设置提交边界 `SessionSyncSnapshot`/`applySettingsCommit`、#266 `selectProfile(publishSessionSync:)` 静默写回与单次强制切换、#267 配置层去会话持有改 `bindSessionSync`、#268 真实播放器命令序列基线测试、#269 队列速率/起播辅助去重、#270 旧持有者退出按所有权校验音频会话、#271 文档归档），以及后续合入的 #274 系统语音序列稳定性（可控合成器事件源与非 CI 硬门禁）、#275 听书内存泄漏修复（消除原生桥闭包强引用 `JSRuntime` 与 HTTP 响应桥保留环 + `TTSListeningMemoryRetentionTests`）、#278 模拟器 CI 标记透传。
+- **本轮收口（工作区已落盘，待 iOS 单测运行验证）**：消除 `ReadAloudSessionStore` 业务体残留的 6 处 `TTSProfileStore.shared` 与 2 处 `UserDefaults.standard` 直连（改为显式注入参数，保留生产默认值）；登记 TTS v2 偏好键（`com.mtsk.readaloud.playback_rate`、`com.mtsk.tts.enable_prefetch.v1`、`com.mtsk.tts.max_cache_size.v1`）至配置转移与备份注册表并明确排除本机/隐私键；为 `TTSProfileStore` 与 `ReadAloudSessionStore` 接入导入/撤销/重置存活实例刷新（含新旧倍速并存优先新版、不反写磁盘保护与 `AppDataReset` 内存态重置）。
 
 | 组件 | 位置 | 已落地职责与约束 |
 | --- | --- | --- |
-| 配置存储 | [TTSProfileStore](../mtsk/Core/Speech/TTSProfileStore.swift) | 持久化配置/活动配置/未知条目与损坏备份；凭据先写成功再发布。已合入（#265）：`SettingsDraft` 提交返回 `SessionSyncSnapshot`（最终有效配置 + 可用配置列表 + 强制刷新标记），`applySessionSyncSnapshot` 为发布出口；已合入（#267）：`bindSessionSync` 装配绑定、不持有会话、无 `(session ?? .shared)` 回退、可选迁移倍速随快照交付（merge `95c89f1`） |
-| 会话状态机 | [ReadAloudSessionStore](../mtsk/Core/Speech/ReadAloudSessionStore.swift) | 章节/分段/播放/预取/恢复写入/配额/睡眠定时/后台保活；私有协作者 `OfficialQuotaBilling`、`SleepTimerPolicy`、`BackgroundGapSustainPolicy`、`ResumeWriteChain` 等只在同文件收敛。已合入：`setPlaybackRate` 倍速唯一入口（同值短路，#264）、`applyProfileSnapshot`/`applySettingsCommit` 协调倍速与最终快照（#265）、旧持有者退出按所有权校验音频会话（#270，merge `f1d97a4`） |
+| 配置存储 | [TTSProfileStore](../mtsk/Core/Speech/TTSProfileStore.swift) | 持久化配置/活动配置/未知条目与损坏备份；凭据先写成功再发布；`SettingsDraft` 提交返回 `SessionSyncSnapshot`，`bindSessionSync` 装配绑定、不持有会话、无 `(session ?? .shared)` 回退、可选迁移倍速随快照交付（#265/#267）；监听配置导入/重置通知并提供 `reloadPreferencesFromDefaults()` / `resetInMemoryStateAfterAppReset()`（不反写磁盘） |
+| 会话状态机 | [ReadAloudSessionStore](../mtsk/Core/Speech/ReadAloudSessionStore.swift) | 章节/分段/播放/预取/恢复写入/配额/睡眠定时/后台保活；私有协作者只在同文件收敛；`setPlaybackRate` 倍速唯一入口（同值短路，#264）、`applyProfileSnapshot`/`applySettingsCommit` 协调倍速与最终快照（#265）、旧持有者退出按所有权校验音频会话（#270）；业务体经 `profilesProvider` / `activeProfileProvider` / `enablePrefetchProvider` / `selectGlobalProfileHandler` / `userDefaults` 注入隔离，并经 `reloadPlaybackRateFromDefaults()` 响应配置导入与重置 |
 | 倍速档位 | [ListeningSpeed](../mtsk/Core/Speech/ListeningSpeed.swift) | 7 档统一档位（0.5–2.0）；设置页、阅读页、本地朗读、控制条、CarPlay 共用 |
 | 会话协调/合成 | [ReadAloudCoordinator](../mtsk/Core/Speech/ReadAloudCoordinator.swift)、[TTSProviderFactory](../mtsk/Core/Speech/TTSProviderFactory.swift) | 产线构造经工厂显式注入 `AppEnvironment`；HTTP 请求统一走 [TTSHTTPTransport](../mtsk/Core/Speech/Providers/TTSHTTPTransport.swift) 并共用响应校验 |
 | 播放器 | [AudioPlaybackController](../mtsk/Core/Speech/AudioPlaybackController.swift) | 系统语音 / 单段文件 / 连续队列；队列恢复确认与意外暂停恢复策略保持独立纯策略类型。已合入（#269）：`configureQueueRate` / `startQueuePlayback` 收敛重复速率/起播片段；真实命令序列基线见已合入测试 #268（merge `07469ad`） |
@@ -52,7 +52,7 @@
 
 | 需求 | 复用入口 | 使用边界 |
 | --- | --- | --- |
-| 配置提交与同步边界 | `TTSProfileStore.SessionSyncSnapshot`、`bindSessionSync`、`applyProfileSnapshot`、`applySettingsCommit` | 一次完整提交只发布一次最终快照；凭据写入失败不发布；不要订阅列表/活动标识/中间字段驱动重播 |
+| 配置提交与同步边界 | `TTSProfileStore.SessionSyncSnapshot`、`bindSessionSync`、`applyProfileSnapshot`、`applySettingsCommit`、`reloadPreferencesFromDefaults`、`reloadPlaybackRateFromDefaults` | 一次完整提交只发布一次最终快照；凭据写入失败不发布；配置导入/撤销/重置只重载内存态且不反写磁盘；不要订阅列表/活动标识/中间字段驱动重播 |
 | 倍速 | `ReadAloudSessionStore.setPlaybackRate(_:)`、`ListeningSpeed` | 同值短路；文件播放直接 `setRate`，系统语音按当前句与暂停意图重建；视图不直接写 `playbackRate` |
 | 播放命令与状态 | `AudioPlaybackControlling`、`RecordingPlaybackController`（测试替身） | 会话只依赖协议；测试用注入控制器，不启动真实系统语音/音频会话时使用替身 |
 | 队列策略 | `QueueUnexpectedPauseRecoveryPolicy`、`QueueRecoveryConfirmationPolicy`、`NowPlayingRatePolicy` | 纯策略独立单测覆盖；控制器只负责接线，不在策略外复制判定 |
@@ -91,14 +91,17 @@
 | PR-28 / #268 播放器命令序列测试 | 已合入 main（merge `07469ad`，`entyr233` 约 15:11 UTC） | `df99f7c` | `52975041651` success | `52975041664` success | P2 已处理并回复；CI 全绿；仅测试、生产 0 改动 |
 | PR-29 / #269 队列速率/起播去重 | 已合入 main（merge `055e996`，`entyr233` 约 15:23 UTC） | `000e4f7` | `52975057748` success | `52975057771` success | 无评审；CI 全绿 |
 | PR-30 / #270 旧持有者退出校验与接管回归 | 已合入 main（merge `f1d97a4`，`entyr233` 约 15:23 UTC，现 main HEAD） | `da56d05` | `52981087824` success | `52981087677` success | 无评审；CI 全绿（此前一次失败为无关既有 `ComicReaderNavigationTests` 5s 等待超时，重跑通过） |
-| PR-31 / #271 文档归档 | 开放待合入（本 PR，唯一剩余） | 见最新 PR head（证据回填提交 `4fb2b94` 及随后状态回填提交） | `52981099736` success（`e56aed1`）；`4fb2b94` 的 PR quality 成功 | `52981099690` success（`e56aed1`）；最终 head 以 PR checks 为准 | P2 已处理并回复；本 PR 仅归档文档 |
+| PR-31 / #271 文档归档 | 已合入 main（merge `ccf33472`） | `fa1f96e3` | `52981099736` success（`e56aed1`） | `52981099690` success（`e56aed1`） | 仅文档归档；已合入 main |
+| #274 系统语音序列稳定性 | 已合入 main（merge `daf1ed05`） | `e305cc19` | 原生 CI 通过（已合入 main） | 原生 CI 通过（已合入 main） | 可控合成器事件源与非 CI 续报硬门禁 |
+| #275 听书内存泄漏修复 | 已合入 main（merge `7a3dc47f`） | `0339c633` | 原生 CI 通过（已合入 main） | 原生 CI 通过（已合入 main） | 消除原生桥强引用 `JSRuntime` 与 HTTP 响应桥保留环，补 `TTSListeningMemoryRetentionTests` |
+| #278 CI 模拟器标记透传 | 已合入 main（merge `e1c2d853`） | `862df60d` | 原生 CI 通过（已合入 main） | 原生 CI 通过（已合入 main） | 向模拟器测试进程透传 `CI` 标记 |
 
-> 说明：以上 run 均为对应 head 的原生 GitHub Actions 结果；候选 #267~#271 尚未合入 main，仍按候选记录，合入后由维护者/后续窗口把状态改为已合入并回填 merge commit。
+> 说明：#264~#271 及 #274/#275/#278 均已合入 `main`；本轮工作区补充的会话单例隔离与 TTS v2 配置迁移/存活实例刷新改动尚未执行 Xcode/CI 单测，待获构建授权后补录实测 run。
 
 ## 6. 遗留项与待决
 
-- 合入状态：#264~#270 已全部合入 main（merge `d83b4c8` / `902caca` / `cd58246` / `95c89f1` / `07469ad` / `055e996` / `f1d97a4`，现 main HEAD `f1d97a4`）；仅剩文档 PR-31（#271）待合入。本 PR 合入后无需再改代码，后续真机回归按 §5 标注的未重跑范围补录即可。
 - 播放器仍有 `AudioPlaybackController.handleQueueItemPlaybackStalled` 内联 `playImmediately`（该路径原本不重设 `defaultRate`，PR-29 保守未改），如需统一可在确认行为后单独评估。
-- 实时活动组件已被 #249 删除；本文不登记相关组件，若产品恢复该功能需单独立项并重新验收 T10 的实时活动场景。
-- M01/A01/S01/E02 中标注“本轮未重跑”的真机场景（音视频接管、冷启动恢复、备份恢复后重启、StoreKit 全流程）应由后续真机回归批次补录证据。
+- 跨模块数据一致性边界（归入数据底座后续批次）：`SyncReadingProgressFromReadAloudUseCase` 当前仍为先读后写而非同事务提交时校验；`SQLiteBookshelfRemovalRepository` 直接调用 `ReadAloudSessionStore.shared.abandonResume`，待随书架/进度事务批次统一上收至应用用例层。
+- 实时活动组件已被 #249 删除；本文不登记相关组件，若产品恢复该功能需单独立项并重新验收实时活动场景。
+- M01/A01/S01/E02 中标注“本轮未重跑”的真机场景（音视频接管、冷启动恢复、备份恢复后重启、StoreKit 全流程、CarPlay，以及 `#275` 修复 `JSRuntime` 桥内存泄漏后的“大声朗读” `java.webSocket` 真机出声复核）应由后续真机回归批次补录证据。
 - `ListeningActivityController.swift` 等文档旧链接在本仓库已无对应文件，后续引用以源码实际路径为准。

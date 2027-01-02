@@ -115,6 +115,8 @@ extern CFIndex IOHIDEventGetIntegerValue(IOHIDEventRef event, uint32_t field);
 #define DISPLAY_WAKE_NS     (450LL * 1000000LL)
 #define DISPLAY_OFF_GAP_NS  (300ULL * 1000000ULL)
 #define SLEEP_HOLD_NS       (5500LL * 1000000LL)
+#define IGNORE_INPUT_NS     (10ULL * 1000000000ULL)     /* falling asleep takes up to 8 s */
+#define ACTIVITY_GAP_MS     250     /* the default of macOS */
 
 static mach_timebase_info_data_t g_tb;
 static io_connect_t g_pm_root = 0;
@@ -131,7 +133,8 @@ static uint64_t g_power_ts = 0;
 static uint64_t g_last_shot_ts = 0;
 static uint64_t g_last_sleep_ts = 0;
 static _Atomic bool g_cover_closed = false;
-static _Atomic uint64_t g_cover_closed_ts = 0;
+static _Atomic bool g_ignore_input = false;
+static _Atomic uint64_t g_block_ts = 0;
 static _Atomic unsigned g_dropped_keys, g_dropped_touches;
 static CFRunLoopRef g_filter_loop;      /* the next two belong to its thread */
 static bool g_key_dropped[256];
@@ -146,6 +149,7 @@ static void cover_event(bool closed);
 static bool cover_is_closed(void);
 static void display_off(void);
 static void block_input(bool on);
+static void ignore_input(bool on);
 static void on_filter_thread(void (^block)(void));
 static void silence_input(bool on);
 
@@ -155,6 +159,16 @@ static void wake_display(void) {
 
 static uint64_t now_ns(void) {
     return (uint64_t)(((__uint128_t)mach_absolute_time() * g_tb.numer) / g_tb.denom);
+}
+
+static bool is_idle_sleep(void) {
+    io_service_t root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"));
+    if (!root) return false;
+    CFTypeRef reason = IORegistryEntryCreateCFProperty(root, CFSTR("Last Sleep Reason"), kCFAllocatorDefault, 0);
+    IOObjectRelease(root);
+    bool idle = reason && CFEqual(reason, CFSTR("Idle Sleep"));
+    if (reason) CFRelease(reason);
+    return idle;
 }
 
 static void on_power_msg(void *refcon, io_service_t service, natural_t msg_type, void *msg_arg) {
@@ -176,6 +190,7 @@ static void on_power_msg(void *refcon, io_service_t service, natural_t msg_type,
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, SLEEP_HOLD_NS), dispatch_get_main_queue(), ^{
             IOAllowPowerChange(g_pm_root, (long)msg_arg);
         });
+        if (!is_idle_sleep()) ignore_input(true);
         break;
     case kIOMessageSystemWillPowerOn:
         g_in_sleep = false;
@@ -189,7 +204,7 @@ static void on_power_msg(void *refcon, io_service_t service, natural_t msg_type,
         g_power_chord_used = true;
         /* The cover may have closed during sleep, so drop the touches before they keep it awake */
         if (!g_cover_closed && cover_is_closed()) {
-            g_cover_closed_ts = 0;
+            g_block_ts = 0;
             g_cover_closed = true;
             on_filter_thread(^{ block_input(true); });
             silence_input(true);
@@ -207,6 +222,7 @@ static void on_power_msg(void *refcon, io_service_t service, natural_t msg_type,
         g_vol_down_down = false;
         g_power_down = false;
         g_power_chord_used = true;
+        ignore_input(false);
         /* macOS drops the event that woke it, so the cover may have moved unnoticed */
         cover_event(cover_is_closed());
         silence_input(g_cover_closed);      /* the drivers may have been asleep the first time */
@@ -397,27 +413,30 @@ static void cover_check(int64_t delay) {
 
 /* A folio presses its keyboard on the touchscreen while it is closed. macOS takes the touches and
  * key presses for user activity and wakes up again, so they are dropped until the cover opens.
- * Right after closing, releases of what was down before still pass, it would stay down otherwise. */
+ * Right after closing, releases of what was down before still pass, it would stay down otherwise.
+ * While the iPad falls asleep with the cover open (ignore_input), they always pass. */
 static bool on_input_filter(void *target, void *refcon, void *sender, IOHIDEventRef event) {
     (void)target;
     (void)refcon;
     (void)sender;
-    if (!g_cover_closed || !event) return false;
-    bool just_closed = now_ns() - g_cover_closed_ts < RELEASE_NS;
+    bool closed = g_cover_closed;
+    uint64_t blocked = now_ns() - g_block_ts;
+    if (!event || (!closed && !(g_ignore_input && blocked < IGNORE_INPUT_NS))) return false;
+    bool releases_pass = !closed || blocked < RELEASE_NS;
     uint32_t type = IOHIDEventGetType(event);
     if (type == kIOHIDEventTypeKeyboard) {
         CFIndex page = IOHIDEventGetIntegerValue(event, kIOHIDEventFieldKeyboardUsagePage);
         CFIndex usage = IOHIDEventGetIntegerValue(event, kIOHIDEventFieldKeyboardUsage);
         bool down = IOHIDEventGetIntegerValue(event, kIOHIDEventFieldKeyboardDown) != 0;
         if (page == USAGE_PAGE_KEYS && usage >= 0 && usage < 256) {
-            if (!down && !g_key_dropped[usage] && just_closed) return false;
+            if (!down && !g_key_dropped[usage] && releases_pass) return false;
             g_key_dropped[usage] = down;
         }
         g_dropped_keys++;
         return true;
     }
     if (type == kIOHIDEventTypeDigitizer) {
-        if (just_closed && !IOHIDEventGetIntegerValue(event, kIOHIDEventFieldDigitizerTouch)) return false;
+        if (releases_pass && !IOHIDEventGetIntegerValue(event, kIOHIDEventFieldDigitizerTouch)) return false;
         g_dropped_touches++;
         return true;
     }
@@ -515,7 +534,7 @@ static IOHIDEventSystemClientRef add_filter(int page, int usage, HIDEventFilterC
     return c;
 }
 
-/* Only there while the cover is closed: a filter delays every event by a round trip */
+/* Only there while the input is to be dropped: a filter delays every event by a round trip */
 static void block_input(bool on) {
     static const int usages[3][2] = {
         { USAGE_PAGE_DIGITIZER, USAGE_TOUCHSCREEN },
@@ -539,6 +558,37 @@ static void block_input(bool on) {
     }
 }
 
+/* Touches and sensors count as user activity only this long after the last activity. Keys and buttons always do. */
+static void set_activity_gap(int32_t ms) {
+    static dispatch_queue_t queue;
+    if (!queue) queue = dispatch_queue_create("set_activity_gap", DISPATCH_QUEUE_SERIAL);
+    dispatch_async(queue, ^{
+        IOHIDEventSystemClientRef admin = IOHIDEventSystemClientCreateWithType(
+            kCFAllocatorDefault, kIOHIDEventSystemClientTypeAdmin, NULL);
+        if (!admin) return;
+        CFNumberRef value = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &ms);
+        IOHIDEventSystemClientSetProperty(admin, CFSTR("DeclareActivityThreshold"), value);
+        CFRelease(value);
+        CFRelease(admin);
+    });
+}
+
+/* For 5 s after the display went off, macOS lets a touch or the orientation sensor turn it on again, and that ends
+ * the sleep. This is meant for a display that went off by itself. When the sleep was requested, neither counts until
+ * the iPad sleeps, and the touches are dropped: they would still reach the windows on the dark display. */
+static void ignore_input(bool on) {
+    if (on && !g_cover_closed) {
+        g_block_ts = now_ns();
+    } else if (g_ignore_input && !g_cover_closed) {
+        fprintf(stderr, "ipad_buttond: input back on, dropped %u key and %u touch events\n",
+                (unsigned)g_dropped_keys, (unsigned)g_dropped_touches);
+        fflush(stderr);
+    }
+    g_ignore_input = on;
+    on_filter_thread(^{ if (!g_cover_closed) block_input(on); });
+    set_activity_gap(on ? (int32_t)(IGNORE_INPUT_NS / NSEC_PER_MSEC) : ACTIVITY_GAP_MS);
+}
+
 /* A display-off or sleep request from just before the cover opened may only arrive afterwards */
 static void wake_after_opening(int tries) {
     wake_display();
@@ -551,7 +601,7 @@ static void wake_after_opening(int tries) {
 
 static void cover_event(bool closed) {
     if (g_cover_closed == closed) return;
-    if (closed) g_cover_closed_ts = now_ns();
+    if (closed) g_block_ts = now_ns();
     g_cover_closed = closed;
     fprintf(stderr, "ipad_buttond: cover %s%s", closed ? "closed" : "opened", g_in_sleep ? " in sleep" : "");
     if (closed) fprintf(stderr, "\n");
@@ -605,7 +655,10 @@ static void on_hid_event(void *target, void *refcon, IOHIDServiceClientRef servi
     } else if (usage == USAGE_POWER) {
         bool now_down = (down != 0);
         bool any_vol_down = g_vol_up_down || g_vol_down_down;
-        if (now_down && g_in_sleep) wake_display();
+        if (now_down && g_in_sleep) {
+            ignore_input(false);
+            wake_display();
+        }
         if (now_down && !g_power_down) {
             g_power_ts = ts;
             g_power_chord_used = false;
@@ -811,6 +864,7 @@ int main(int argc, char **argv) {
     /* Only noted, so that opening it works. The iPad may have been started with a closed cover. */
     g_cover_closed = cover_is_closed();
     if (!g_cover_closed) silence_input(false);
+    set_activity_gap(ACTIVITY_GAP_MS);  /* it may still be the one of an instance that ended during a sleep */
 
     CFRunLoopRun();
 

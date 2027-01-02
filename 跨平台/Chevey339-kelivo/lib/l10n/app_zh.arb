@@ -1704,7 +1704,18 @@
       }
     }
   },
-  "providerQuotaSameHost": "请使用 HTTPS，域名需与 API Base URL 一致。",
+  "providerQuotaInvalidAddress": "请检查 API Base URL，并使用有效的 HTTPS 地址查询余额。",
+  "providerBalanceGatewayPending": "需确认外部地址",
+  "providerBalanceGatewayTitle": "允许向外部地址查询余额？",
+  "providerBalanceGatewayMessage": "查询余额和自动刷新时，默认会将此供应商的 API Key 发给以下地址。请仅在信任该地址时允许。\n\n{origin}",
+  "@providerBalanceGatewayMessage": {
+    "placeholders": {
+      "origin": {
+        "type": "String"
+      }
+    }
+  },
+  "providerBalanceGatewayAllow": "允许并查询",
   "providerQuotaDetect": "检测一次",
   "providerQuotaUnknown": "还不知道这个中转站能不能查",
   "providerQuotaRelay": "数字由中转站提供，以它的后台为准。",
@@ -7321,7 +7332,8 @@
   "creationTextOnlyVideo": "文生视频",
   "creationCustomCountLabel": "自定义张数",
   "creationPaymentHint": "请检查供应商账户余额和当前 API 密钥的可用额度。",
-  "creationFailureCategory": "{kind, select, network{网络连接} rateLimited{请求频率限制} server{供应商错误} rejected{请求被拒绝} login{需要登录} unavailable{模型或接口不可用} parameters{参数无效} referenceTooLarge{参考图过大} download{下载失败} paymentRequired{余额或额度不足} invalidResponse{响应无效} other{生成错误}}",
+  "creationReceiveTimeoutHint": "已连续 {minutes} 分钟未收到数据。服务端可能仍在处理，请先查看任务状态，避免重复计费。",
+  "creationFailureCategory": "{kind, select, network{网络连接} receiveTimeout{等待响应超时} rateLimited{请求频率限制} server{供应商错误} rejected{请求被拒绝} login{需要登录} unavailable{模型或接口不可用} parameters{参数无效} referenceTooLarge{参考图过大} download{下载失败} paymentRequired{余额或额度不足} invalidResponse{响应无效} other{生成错误}}",
   "creationInterruptedHelp": "这个任务在应用关闭时还没有完成，提示词和参数都保留着。",
   "creationCancelledHelp": "提示词和参数都保留着，可以随时重新生成。",
   "creationChatImageReady": "图像已生成",

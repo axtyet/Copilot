@@ -44,6 +44,9 @@ public:
     // bottom and a newcomer can be born off the screen below it.
     void Show(const ImeStatus& status, RECT work, int screenBottom);
 
+    // The next animation frame picks up Shift without restarting the bubble.
+    void SetGlyph(const std::wstring& glyph) { glyph_ = glyph; }
+
     // Takes a live bubble down at once (its setting was turned off): no glass
     // left behind, no waiting for the model's life to end.
     void Cancel();

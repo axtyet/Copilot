@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import type { CSSProperties } from "react";
@@ -78,23 +81,72 @@ const entryGlobal: FeedBadgeGlobalSettings = {
   hidden: [],
 };
 
+const here = dirname(fileURLToPath(import.meta.url));
+const badgeCss = readFileSync(resolve(here, "feed-icon-badges.css"), "utf8");
+/** 取某个选择器块（遇到第一个右花括号即止，块内没有嵌套规则）。 */
+const cssBlock = (selector: string): string => {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = badgeCss.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+  expect(match, `缺少样式规则 ${selector}`).not.toBeNull();
+  return match![1]!;
+};
+
 describe("FeedIconBadges（v7 右下角徽标摞）", () => {
-  it("3 枚静置步进 3px、5 枚到边界收紧到 1.5px（总宽锁死 16px）", () => {
+  it("2 枚步进 3px、3 枚收紧到 2px、5 枚收紧到 1px（右缘锁死头像右缘 +6px）", () => {
     const { rerender } = render(
       <FeedIconBadges rawLayers={layers(3)} placement="entry" globalOverride={entryGlobal} size={20} />,
     );
     const root = document.querySelector<HTMLElement>('[data-slot="feed-icon-badges"]')!;
     expect(root.getAttribute("data-badge-count")).toBe("3");
-    expect(root.style.getPropertyValue("--fb-step")).toBe("3px");
+    // 首枚自身外探 2px，剩余步进预算 4px：3 枚 → 4 / 2 = 2px
+    expect(root.style.getPropertyValue("--fb-step")).toBe("2px");
     expect(root.style.getPropertyValue("--fb-maxi")).toBe("2");
     expect(root.querySelectorAll("[data-badge-key]")).toHaveLength(3);
 
     rerender(
       <FeedIconBadges rawLayers={layers(5)} placement="entry" globalOverride={entryGlobal} size={20} />,
     );
-    expect(root.style.getPropertyValue("--fb-step")).toBe("1.5px");
+    expect(root.style.getPropertyValue("--fb-step")).toBe("1px");
     expect(root.style.getPropertyValue("--fb-maxi")).toBe("4");
     expect(root.getAttribute("aria-expanded")).toBe("false");
+
+    rerender(
+      <FeedIconBadges rawLayers={layers(2)} placement="entry" globalOverride={entryGlobal} size={20} />,
+    );
+    expect(root.style.getPropertyValue("--fb-step")).toBe("3px");
+    expect(root.style.getPropertyValue("--fb-maxi")).toBe("1");
+  });
+
+  it("几何样式：右下徽标右/下各外探 2px，镜像变体左下各外探 2px 且水平镜像展开", () => {
+    // 基础定位：首枚钉在 (100% - 10 + 2) → 20px 图标 x=12..22、bottom -2 → y=12..22（16px 图标 x=8..18）
+    const base = cssBlock(".krss-fb-avatar");
+    expect(base).toContain("--fb-out: 2px");
+    expect(base).toContain("--fb-dir: 1");
+    const stack = cssBlock(".krss-fb-stack");
+    expect(stack).toContain("left: calc(100% - var(--fb-chip) + var(--fb-out))");
+    expect(stack).toContain("bottom: calc(-1 * var(--fb-out))");
+    // 镜像：左下 -2px，容器 left 按 --fb-maxi * --fb-step 让出左侧叠放空间，条目反排向左紧叠
+    const mirrorStack = cssBlock(".krss-fb-avatar--mirror .krss-fb-stack");
+    expect(mirrorStack).toContain(
+      "left: calc(-1 * var(--fb-out) - var(--fb-maxi) * var(--fb-step))",
+    );
+    expect(mirrorStack).toContain("flex-direction: row-reverse");
+    expect(cssBlock(".krss-fb-avatar--mirror")).toContain("--fb-dir: -1");
+    expect(cssBlock(".krss-fb-avatar--mirror .krss-fb-chip")).toContain(
+      "margin-right: calc(var(--fb-step) - var(--fb-chip))",
+    );
+    // 展开浮层同步同一套外探与镜像几何
+    const portal = cssBlock(".krss-fb-portal");
+    expect(portal).toContain("--fb-out: 2px");
+    expect(portal).toContain("--fb-dir: 1");
+    expect(cssBlock(".krss-fb-portal--mirror")).toContain("--fb-dir: -1");
+    const portalMirrorStack = cssBlock(".krss-fb-portal--mirror .krss-fb-stack");
+    expect(portalMirrorStack).toContain(
+      "left: calc(-1 * var(--fb-out) - var(--fb-maxi) * var(--fb-step))",
+    );
+    expect(portalMirrorStack).toContain("flex-direction: row-reverse");
+    // 展开位移随镜像取反
+    expect(badgeCss).toContain("var(--fb-step) * var(--fb-dir) * -1");
   });
 
   it("多枚时点击 / Enter 展开，Esc 与点击外部收起", () => {
@@ -334,13 +386,22 @@ describe("FeedIconBadges（v7 右下角徽标摞）", () => {
     expect(onAvatarClick).toHaveBeenCalledTimes(1);
   });
 
-  it("mirror 时角标排镜像到左下", () => {
+  it("mirror 时角标排镜像到左下，展开浮层也带镜像类", async () => {
     render(
       <FeedIconBadges rawLayers={layers(2)} placement="entry" mirror globalOverride={entryGlobal} />,
     );
-    expect(
-      document.querySelector('[data-slot="feed-icon-badges"]')?.className,
-    ).toContain("krss-fb-avatar--mirror");
+    const root = document.querySelector<HTMLElement>('[data-slot="feed-icon-badges"]')!;
+    expect(root.className).toContain("krss-fb-avatar--mirror");
+    fireEvent.click(root);
+    const overlay = await waitFor(() => {
+      const node = document.querySelector<HTMLElement>(
+        '[data-slot="feed-icon-badges-overlay"]',
+      );
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(overlay.className).toContain("krss-fb-portal--mirror");
+    fireEvent.pointerDown(document.body);
   });
 });
 

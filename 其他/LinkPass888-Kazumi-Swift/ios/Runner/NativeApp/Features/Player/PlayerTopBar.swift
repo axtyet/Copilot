@@ -77,7 +77,7 @@ struct PlayerTopBar<MoreMenuContent: View>: View {
             }
 
             if !isFullscreen {
-                PlayerDanmakuButton(danmaku: danmaku, toolbarHitSize: toolbarHitSize, l2SymbolSize: l2SymbolSize, onTap: onDanmakuButtonTap)
+                PlayerDanmakuButton(danmaku: danmaku, toolbarHitSize: toolbarHitSize, onTap: onDanmakuButtonTap)
             }
 
             HStack(spacing: 4) {
@@ -370,20 +370,17 @@ private struct PlayerBatterySymbol: View {
 struct PlayerDanmakuButton: View {
     var danmaku: PlayerDanmakuModel
     var toolbarHitSize: CGFloat
-    var l2SymbolSize: CGFloat
     var onTap: () -> Void
 
     var body: some View {
         PlayerIconButton(hitSize: toolbarHitSize) {
             onTap()
         } content: {
-            Image(systemName: danmaku.danmakuEnabled ? "text.bubble.fill" : "text.bubble")
-                .playerIcon(
-                    pointSize: l2SymbolSize,
-                    weight: .medium,
-                    optical: danmaku.danmakuEnabled ? .solid : .standard
-                )
-                .foregroundStyle(.white)
+            Image.danmaku(
+                danmaku.danmakuEnabled ? .on : .off,
+                size: DanmakuGlyph.Size.toolbar
+            )
+            .foregroundStyle(.white)
         }
         .accessibilityLabel(danmaku.danmakuEnabled ? String(localized: "关闭弹幕") : String(localized: "打开弹幕"))
     }
@@ -391,17 +388,13 @@ struct PlayerDanmakuButton: View {
 
 struct PlayerDanmakuSettingsButton: View {
     var toolbarHitSize: CGFloat
-    var l2SymbolSize: CGFloat
-    var colorScheme: ColorScheme
     var onTap: () -> Void
 
     var body: some View {
         PlayerIconButton(hitSize: toolbarHitSize) {
             onTap()
         } content: {
-            Image(uiImage: PlayerDanmakuSettingsIcon.image(colorScheme: colorScheme))
-                .renderingMode(.template)
-                .playerIcon(pointSize: l2SymbolSize, weight: .medium)
+            Image.danmaku(.settings, size: DanmakuGlyph.Size.toolbar)
                 .foregroundStyle(.white)
         }
         .accessibilityLabel(String(localized: "弹幕设置"))
@@ -447,27 +440,5 @@ struct PlayerSkipForwardButton: View {
             }
         }
         .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
-    }
-}
-
-enum PlayerDanmakuSettingsIcon {
-    @MainActor private static var cachedIcons: [String: UIImage] = [:]
-
-    @MainActor static func image(colorScheme: ColorScheme) -> UIImage {
-        let key = colorScheme == .dark ? "dark" : "light"
-        if let cached = Self.cachedIcons[key] { return cached }
-        let rendered = Self.renderIcon(scheme: colorScheme)
-        Self.cachedIcons[key] = rendered
-        return rendered
-    }
-
-    @MainActor private static func renderIcon(scheme: ColorScheme) -> UIImage {
-        let dark = scheme == .dark
-        let renderer = ImageRenderer(
-            content: DanmakuSettingsGlyph(color: dark ? .white : .black)
-                .environment(\.colorScheme, scheme)
-        )
-        renderer.scale = 3
-        return (renderer.uiImage ?? UIImage()).withRenderingMode(.alwaysTemplate)
     }
 }

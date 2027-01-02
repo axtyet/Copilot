@@ -51,6 +51,10 @@ pub(crate) enum Ask<'a> {
     Notice {
         notice: &'a RawValue,
     },
+    /// The platform takes it for on until it is told.
+    CoreIpv6 {
+        on: bool,
+    },
     /// The last one: the system is to take the tunnel down.
     Leave {
         #[serde(skip_serializing_if = "Option::is_none")]

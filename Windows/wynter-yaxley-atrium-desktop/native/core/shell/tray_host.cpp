@@ -516,7 +516,7 @@ LRESULT TrayHost::OnNotifyIcon(WPARAM w, const COPYDATASTRUCT* cds)
             static_cast<void*>(shell), targetPath.empty() ? L"-" : PathFindFileNameW(targetPath.c_str()), targetPid, sent ? 1 : 0, err, long(forwardResult),
             result ? 1 : 0);
     }
-    Record(data->message, cds->cbData, &nid, hwnd, hasGuid, key, std::move(image), result);
+    Record(data->message, cds->cbData, &nid, hwnd, hasGuid, key, std::move(image), data->message == NIM_SETVERSION ? forwardResult : result);
     // Reclaim front before returning from NIM_ADD/NIM_MODIFY so an immediate NIM_SETVERSION
     // (or NIM_ADD after NIM_MODIFY) does not go past the host to Explorer.
     if ((data->message == NIM_ADD || data->message == NIM_MODIFY) && result && !yielded_ && !stopping_ && g_hostAside.load(std::memory_order_acquire) == 0 &&
@@ -536,8 +536,7 @@ void TrayHost::Record(DWORD message, DWORD cbData, const void* nidPtr, HWND hwnd
         std::lock_guard g(mutex_);
         const auto it = FindIconLocked(key, hasGuid, hwnd, nid.uID);
         const HostIcon* cur = (it != icons_.end()) ? &it->second : nullptr;
-        needQuery =
-            tray::ShouldQueryHostOwnerIdentity(cur != nullptr, cur ? cur->hwnd : nullptr, cur ? cur->pid : 0, cur ? cur->exe : std::wstring{}, hwnd, livePid);
+        needQuery = tray::ShouldQueryHostOwnerIdentity(cur, hwnd, livePid);
     }
     bool didQuery = false;
     DWORD queriedPid = 0;
@@ -551,6 +550,8 @@ void TrayHost::Record(DWORD message, DWORD cbData, const void* nidPtr, HWND hwnd
         std::lock_guard g(mutex_);
         auto it = FindIconLocked(key, hasGuid, hwnd, nid.uID);
         if (message == NIM_DELETE) {
+            if (auto saved = rememberedCallbacks_.find(key); saved != rememberedCallbacks_.end())
+                saved->second.pendingVersion.reset();
             if (it != icons_.end()) {
                 tray::RememberHostCallback(rememberedCallbacks_, it->second.key, it->second.hwnd, it->second.pid, it->second.callback);
                 icons_.erase(it), dirty_ = true;
@@ -559,7 +560,9 @@ void TrayHost::Record(DWORD message, DWORD cbData, const void* nidPtr, HWND hwnd
             return;
         }
         if (message == NIM_SETVERSION) {
-            if (it != icons_.end() && hasVersion) {
+            if (it == icons_.end() && hasVersion && result && livePid && livePid != ShellPid())
+                tray::RememberPendingVersion(rememberedCallbacks_[key], hwnd, livePid, nid.uVersion);
+            else if (it != icons_.end() && hasVersion) {
                 tray::UpdateHostIconVersion(it->second.version, it->second.versionExplicit, message, nid.uFlags, hasVersion, nid.uVersion);
                 dirty_ = true;
                 ArmKeepTimer(window_.load(), true);
@@ -583,6 +586,10 @@ void TrayHost::Record(DWORD message, DWORD cbData, const void* nidPtr, HWND hwnd
         HostIcon& icon = it->second;
         tray::ApplyHostOwnerAndResetStaleArtwork(icon, hwnd, livePid, didQuery, queriedPid, std::move(queriedExe), std::move(queriedFamily));
         UpdateRecordIconFields(icon, message, nid, hasVersion, std::move(image), nextImage_, kImageBase);
+        if (firstSeen) {
+            if (auto saved = rememberedCallbacks_.find(key); saved != rememberedCallbacks_.end())
+                tray::ConsumePendingVersion(saved->second, message, icon);
+        }
         tray::SyncRememberedHostCallback(rememberedCallbacks_, icon.key, icon.hwnd, icon.pid, icon.callback);
         // If Explorer received the add, we may first learn of a live icon through
         // an artwork update. Ask only this owner once for its normal registration.

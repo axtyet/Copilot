@@ -25,6 +25,16 @@ type EntryHandler struct {
 	recommend          service.RecommendService
 	// profileLearner 自动画像归纳器：进入推荐视图且无画像时后台触发一次；可空。
 	profileLearner service.ProfileLearner
+	// embedding 语义检索服务（issue #23）：语义搜索 / 找相似；未装配时搜索回退关键词、找相似返回 503。
+	embedding service.EmbeddingService
+	// recommendationSignals 推荐隐式反馈（曝光 / 停留）；未装配时接口返回 503。
+	recommendationSignals service.RecommendationSignalService
+}
+
+// WithRecommendationSignals 装配推荐曝光 / 停留时长上报服务（迁移 95）。
+func (h *EntryHandler) WithRecommendationSignals(signals service.RecommendationSignalService) *EntryHandler {
+	h.recommendationSignals = signals
+	return h
 }
 
 func NewEntryHandler(service service.EntryService, readabilityService service.ReadabilityService, qualityScorer ...service.QualityAutoScorer) *EntryHandler {
@@ -41,6 +51,12 @@ func (h *EntryHandler) WithRecommend(recommend service.RecommendService) *EntryH
 	return h
 }
 
+// WithEmbedding 装配语义检索服务（issue #23：mode=semantic 搜索 + 找相似）。
+func (h *EntryHandler) WithEmbedding(embedding service.EmbeddingService) *EntryHandler {
+	h.embedding = embedding
+	return h
+}
+
 // WithProfileLearner 装配自动画像归纳器（推荐视图无画像但有信号时后台触发一次）。
 func (h *EntryHandler) WithProfileLearner(learner service.ProfileLearner) *EntryHandler {
 	h.profileLearner = learner
@@ -52,6 +68,10 @@ func (h *EntryHandler) RegisterRoutes(g *echo.Group) {
 	g.GET("/entries/count", h.Count)
 	// 注意：/entries/search 必须注册在 /entries/:id 之前，否则会被 :id 吃掉
 	g.GET("/entries/search", h.Search)
+	// 推荐隐式反馈：曝光批量上报（固定段，必须在 /entries/:id 之前）与单条停留累计。
+	g.POST("/entries/impressions", h.RecordImpressions)
+	g.POST("/entries/:id/dwell", h.RecordDwell)
+	g.GET("/entries/:id/similar", h.Similar)
 	g.GET("/entries/:id", h.GetByID)
 	g.PATCH("/entries/read", h.UpdateManyReadStatus)
 	g.PATCH("/entries/:id/read", h.UpdateReadStatus)
@@ -62,6 +82,7 @@ func (h *EntryHandler) RegisterRoutes(g *echo.Group) {
 	g.POST("/entries/:id/read-complete", h.MarkReadComplete)
 	g.POST("/entries/:id/interested", h.MarkInterested)
 	g.POST("/entries/:id/not-interested", h.MarkNotInterested)
+	g.POST("/entries/:id/more-like", h.MarkMoreLike)
 	g.POST("/entries/:id/fetch-readable", h.FetchReadable)
 	g.POST("/entries/:id/quality/rescore", h.RescoreQuality)
 	g.GET("/entries/:id/original-site", h.OriginalSite)
@@ -96,6 +117,7 @@ type entryResponse struct {
 	Interested    bool    `json:"interested"`
 	NotInterested bool    `json:"notInterested"`
 	ReadCompleted bool    `json:"readCompleted"`
+	MoreLike      bool    `json:"moreLike"`
 	OpenedAt      *string `json:"openedAt,omitempty"`
 	OpenCount     int     `json:"openCount"`
 	FilterID      *string `json:"filterId,omitempty"`
@@ -113,6 +135,8 @@ type entryResponse struct {
 	UpdatedAt     string `json:"updatedAt"`
 	// Snippet 仅搜索结果里出现：命中关键词的正文片段（search 接口用）。
 	Snippet string `json:"snippet,omitempty"`
+	// Similarity 仅语义搜索 / 找相似结果出现：余弦相似度（1 - 距离，0–1，越大越像）。
+	Similarity *float64 `json:"similarity,omitempty"`
 }
 
 type readableContentResponse struct {
@@ -126,6 +150,12 @@ type entryListResponse struct {
 	Total int `json:"total"`
 	// ProviderHits 插件搜索扩展来源补充命中（search.provider）；仅搜索接口填。
 	ProviderHits []plugin.SearchHit `json:"providerHits,omitempty"`
+	// Mode 搜索实际生效的模式：semantic（语义）/ keyword（关键词）；仅搜索接口填。
+	Mode string `json:"mode,omitempty"`
+	// Degraded 请求语义搜索但不可用、已回退关键词时为 true；DegradedCode / DegradedReason 说明原因。
+	Degraded       bool   `json:"degraded,omitempty"`
+	DegradedCode   string `json:"degradedCode,omitempty"`
+	DegradedReason string `json:"degradedReason,omitempty"`
 }
 
 type entryCountResponse struct {
@@ -175,6 +205,10 @@ type notInterestedRequest struct {
 	Value *bool `json:"value"`
 }
 
+type moreLikeRequest struct {
+	Value *bool `json:"value"`
+}
+
 type openEntryResponse struct {
 	EntryID   string `json:"entryId"`
 	OpenCount int    `json:"openCount"`
@@ -195,6 +229,11 @@ type notInterestedResponse struct {
 type interestedResponse struct {
 	EntryID    string `json:"entryId"`
 	Interested bool   `json:"interested"`
+}
+
+type moreLikeResponse struct {
+	EntryID  string `json:"entryId"`
+	MoreLike bool   `json:"moreLike"`
 }
 
 type starredCountResponse struct {
@@ -297,14 +336,62 @@ func (h *EntryHandler) Search(c echo.Context) error {
 			feedID = &parsed
 		}
 	}
+	unreadOnly := parseBoolQuery(c.QueryParam("unreadOnly"))
+	starredOnly := parseBoolQuery(c.QueryParam("starredOnly"))
+
+	// mode=semantic（issue #23）：先走向量语义检索；任何不可用 / 失败都回退关键词并标 degraded，
+	// 让搜索框在未配置或上游抖动时仍然可用。
+	requestedMode := strings.ToLower(strings.TrimSpace(c.QueryParam("mode")))
+	degradedCode, degradedReason := "", ""
+	if requestedMode == "semantic" {
+		if h.embedding == nil {
+			degradedCode, degradedReason = "unavailable", "语义检索服务未启用"
+		} else {
+			semanticResult, semanticErr := h.embedding.Search(c.Request().Context(), service.SemanticSearchParams{
+				Query:       keyword,
+				Limit:       limit,
+				Offset:      offset,
+				FeedID:      feedID,
+				UnreadOnly:  unreadOnly,
+				StarredOnly: starredOnly,
+			})
+			if semanticErr == nil {
+				response := entryListResponse{
+					Entries: make([]entryResponse, len(semanticResult.Hits)),
+					HasMore: offset+len(semanticResult.Hits) < semanticResult.Total,
+					Total:   semanticResult.Total,
+					Mode:    "semantic",
+				}
+				for i, hit := range semanticResult.Hits {
+					entryResp := toEntryResponse(hit.Entry)
+					score := hit.Score
+					entryResp.Similarity = &score
+					response.Entries[i] = entryResp
+				}
+				// 插件搜索扩展来源补充命中（search.provider）：语义档同样回填，不因走向量而丢失。
+				if ext, ok := h.service.(interface {
+					SearchProviderHits(context.Context, string) []plugin.SearchHit
+				}); ok {
+					response.ProviderHits = ext.SearchProviderHits(c.Request().Context(), keyword)
+				}
+				return c.JSON(http.StatusOK, response)
+			}
+			degradedCode = service.EmbeddingErrorReason(semanticErr)
+			if degradedCode == "" {
+				degradedCode = "search_failed"
+			}
+			degradedReason = semanticErr.Error()
+			logger.Warn("semantic search unavailable, falling back to keyword", "module", "handler", "action", "search", "resource", "entry", "result", "degraded", "reason", degradedReason)
+		}
+	}
 
 	result, err := h.service.SearchEntries(c.Request().Context(), service.EntrySearchParams{
 		Keyword:         keyword,
 		Limit:           limit,
 		Offset:          offset,
 		FeedID:          feedID,
-		UnreadOnly:      parseBoolQuery(c.QueryParam("unreadOnly")),
-		StarredOnly:     parseBoolQuery(c.QueryParam("starredOnly")),
+		UnreadOnly:      unreadOnly,
+		StarredOnly:     starredOnly,
 		PrioritizeTitle: true,
 	})
 	if err != nil {
@@ -318,6 +405,12 @@ func (h *EntryHandler) Search(c echo.Context) error {
 		Total:   result.Total,
 		// ProviderHits 插件搜索扩展来源补充命中（本地条目之外）。
 		ProviderHits: result.ProviderHits,
+		Mode:         "keyword",
+	}
+	if requestedMode == "semantic" {
+		response.Degraded = true
+		response.DegradedCode = degradedCode
+		response.DegradedReason = degradedReason
 	}
 	for i, hit := range result.Hits {
 		entryResp := toEntryResponse(hit.Entry)
@@ -325,6 +418,75 @@ func (h *EntryHandler) Search(c echo.Context) error {
 		response.Entries[i] = entryResp
 	}
 
+	return c.JSON(http.StatusOK, response)
+}
+
+// similarErrorResponse 找相似接口的错误响应（code 为机器可读原因：not_configured / stale / empty / not_found ...）。
+type similarErrorResponse struct {
+	Error string `json:"error"`
+	Code  string `json:"code,omitempty"`
+}
+
+// Similar 找与某条相似的条目（issue #23）。
+//
+// @Summary Find similar entries
+// @Description Semantic similarity lookup for one entry (cosine KNN over the embedding index)
+// @Tags entries
+// @Produce json
+// @Param id path int true "Entry ID"
+// @Param limit query int false "Max results (default 10, max 50)"
+// @Success 200 {object} entryListResponse
+// @Failure 400 {object} errorResponse
+// @Failure 404 {object} errorResponse
+// @Failure 409 {object} similarErrorResponse
+// @Failure 503 {object} similarErrorResponse
+// @Router /entries/{id}/similar [get]
+func (h *EntryHandler) Similar(c echo.Context) error {
+	entryID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || entryID <= 0 {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid entry id"})
+	}
+	limit := 10
+	if raw := c.QueryParam("limit"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	if h.embedding == nil {
+		return c.JSON(http.StatusServiceUnavailable, similarErrorResponse{Error: "语义检索不可用：服务未启用", Code: "unavailable"})
+	}
+	result, err := h.embedding.Similar(c.Request().Context(), entryID, limit)
+	if err != nil {
+		code := service.EmbeddingErrorReason(err)
+		status := http.StatusServiceUnavailable
+		switch code {
+		case "not_found":
+			status = http.StatusNotFound
+		case "empty_query", "empty_text":
+			status = http.StatusBadRequest
+		case "stale", "empty", "not_configured":
+			status = http.StatusConflict
+		}
+		if code == "" {
+			code = "search_failed"
+		}
+		return c.JSON(status, similarErrorResponse{Error: err.Error(), Code: code})
+	}
+	response := entryListResponse{
+		Entries: make([]entryResponse, len(result.Hits)),
+		HasMore: len(result.Hits) < result.Total,
+		Total:   result.Total,
+		Mode:    "semantic",
+	}
+	for i, hit := range result.Hits {
+		entryResp := toEntryResponse(hit.Entry)
+		score := hit.Score
+		entryResp.Similarity = &score
+		response.Entries[i] = entryResp
+	}
 	return c.JSON(http.StatusOK, response)
 }
 
@@ -352,7 +514,7 @@ func isFoldedOnlyQuery(c echo.Context) bool {
 // @Produce json
 // @Param feedId query int false "Filter by feed ID"
 // @Param folderId query int false "Filter by folder ID"
-// @Param contentType query string false "Filter by content type (article, picture, video, notification, social, podcast, recommended). recommended + starredOnly=true returns plain starred entries across all content types (used by the starred view opened from recommended)."
+// @Param contentType query string false "Filter by content type (article, picture, video, notification, social, podcast, recommended, allview). allview = no content-type filter (all content types). recommended + starredOnly=true returns plain starred entries across all content types (used by the starred view opened from recommended)."
 // @Param unreadOnly query bool false "Only return unread entries (for recommended: false returns all 7-day entries)"
 // @Param starredOnly query bool false "Only return starred entries"
 // @Param includeMuted query bool false "Include entries muted by filter rules"
@@ -408,14 +570,14 @@ func (h *EntryHandler) List(c echo.Context) error {
 		params.ViewID = &id
 	}
 
-	if rawContentType != "" {
-		if rawContentType == "recommended" {
-			// 能走到这里只可能是 starredOnly=true（推荐视图拉星标：推荐混合全部内容类型，按全部星标处理）
-		} else if !isValidContentType(rawContentType) {
-			return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid contentType"})
-		} else {
-			params.ContentType = &rawContentType
-		}
+	// allview（前端新增一级「全部视图」）等同不传 contentType（全部内容类型）；recommended 单独处理，
+	// 能走到这里只可能是 starredOnly=true（推荐视图拉星标：推荐混合全部内容类型，按全部星标处理）。
+	if rawContentType == "recommended" {
+		// 推荐视图拉星标：按全部星标处理，不设 ContentType。
+	} else if contentType, ok := parseContentTypeFilter(rawContentType); !ok {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid contentType"})
+	} else {
+		params.ContentType = contentType
 	}
 
 	if c.QueryParam("unreadOnly") == "true" {
@@ -505,6 +667,7 @@ func parseRecommendPaging(c echo.Context) (limit, offset int) {
 func parseRecommendQuery(c echo.Context) (service.RecommendQuery, error) {
 	query := service.RecommendQuery{
 		UnreadOnly: parseBoolQuery(c.QueryParam("unreadOnly")),
+		Refresh:    parseBoolQuery(c.QueryParam("refresh")),
 	}
 	if raw := c.QueryParam("feedId"); raw != "" {
 		id, err := strconv.ParseInt(raw, 10, 64)
@@ -598,7 +761,7 @@ func (h *EntryHandler) listRecommendedFolded(c echo.Context) error {
 // @Param feedId query int false "Feed ID"
 // @Param folderId query int false "Folder ID"
 // @Param viewId query int false "Saved view ID"
-// @Param contentType query string false "Content type (article, picture, video, notification, social, podcast, recommended); recommended + starredOnly=true counts plain starred entries across all content types"
+// @Param contentType query string false "Content type (article, picture, video, notification, social, podcast, recommended, allview); allview = no content-type filter (all content types); recommended + starredOnly=true counts plain starred entries across all content types"
 // @Param unreadOnly query bool false "Unread only (for recommended: false returns all 7-day entries)"
 // @Param starredOnly query bool false "Starred only"
 // @Param hasThumbnail query bool false "Has thumbnail"
@@ -665,14 +828,14 @@ func (h *EntryHandler) Count(c echo.Context) error {
 		}
 		params.ViewID = &id
 	}
-	if rawContentType != "" {
-		if rawContentType == "recommended" {
-			// 能走到这里只可能是 starredOnly=true（推荐视图拉星标：推荐混合全部内容类型，按全部星标处理）
-		} else if !isValidContentType(rawContentType) {
-			return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid contentType"})
-		} else {
-			params.ContentType = &rawContentType
-		}
+	// allview（前端新增一级「全部视图」）等同不传 contentType（全部内容类型）；recommended 单独处理，
+	// 能走到这里只可能是 starredOnly=true（推荐视图拉星标：推荐混合全部内容类型，按全部星标处理）。
+	if rawContentType == "recommended" {
+		// 推荐视图拉星标：按全部星标处理，不设 ContentType。
+	} else if contentType, ok := parseContentTypeFilter(rawContentType); !ok {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid contentType"})
+	} else {
+		params.ContentType = contentType
 	}
 	if c.QueryParam("unreadOnly") == "true" {
 		params.UnreadOnly = true
@@ -944,14 +1107,20 @@ func (h *EntryHandler) MarkAllAsRead(c echo.Context) error {
 		viewID = &id
 	}
 
-	// Validate contentType if provided；推荐视图是混排内置视图，按推荐候选口径标已读。
+	// Validate contentType if provided；推荐视图是混排内置视图，按推荐候选口径标已读；
+	// allview（前端新增一级「全部视图」）等同不传 contentType（全部内容类型）。
 	var contentType *string
 	if req.ContentType != nil {
 		ct := strings.TrimSpace(*req.ContentType)
-		if ct != "recommended" && !isValidContentType(ct) {
-			return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid contentType"})
+		if ct == "recommended" {
+			contentType = &ct
+		} else {
+			normalized, ok := parseContentTypeFilter(ct)
+			if !ok {
+				return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid contentType"})
+			}
+			contentType = normalized
 		}
-		contentType = &ct
 	}
 
 	var feedIDValue any
@@ -1074,6 +1243,65 @@ func (h *EntryHandler) Unmute(c echo.Context) error {
 	return c.NoContent(http.StatusNoContent)
 }
 
+type recordImpressionsRequest struct {
+	EntryIDs []string `json:"entryIds"`
+}
+
+type recordImpressionsResponse struct {
+	Recorded int `json:"recorded"`
+}
+
+// RecordImpressions 推荐列表曝光批量上报：一屏一条请求，同一请求内重复 id 去重，单次最多 200 条。
+func (h *EntryHandler) RecordImpressions(c echo.Context) error {
+	if h.recommendationSignals == nil {
+		return c.JSON(http.StatusServiceUnavailable, errorResponse{Error: "recommendation signals unavailable"})
+	}
+	var req recordImpressionsRequest
+	if err := c.Bind(&req); err != nil {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid request body"})
+	}
+	ids := make([]int64, 0, len(req.EntryIDs))
+	for _, raw := range req.EntryIDs {
+		id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil || id <= 0 {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid entry id"})
+		}
+		ids = append(ids, id)
+	}
+	recorded, err := h.recommendationSignals.RecordImpressions(c.Request().Context(), ids)
+	if err != nil {
+		return writeServiceError(c, err)
+	}
+	return c.JSON(http.StatusOK, recordImpressionsResponse{Recorded: recorded})
+}
+
+type recordDwellRequest struct {
+	DwellMs int64 `json:"dwellMs"`
+}
+
+type recordDwellResponse struct {
+	Recorded bool `json:"recorded"`
+}
+
+// RecordDwell 累计单条条目的详情停留时长（毫秒）；前端仅在页面可见且 30s 内有操作时上报。
+func (h *EntryHandler) RecordDwell(c echo.Context) error {
+	if h.recommendationSignals == nil {
+		return c.JSON(http.StatusServiceUnavailable, errorResponse{Error: "recommendation signals unavailable"})
+	}
+	id, err := parseIDParam(c, "id")
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid id"})
+	}
+	var req recordDwellRequest
+	if err := c.Bind(&req); err != nil {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid request body"})
+	}
+	if err := h.recommendationSignals.AddDwell(c.Request().Context(), id, req.DwellMs); err != nil {
+		return writeServiceError(c, err)
+	}
+	return c.JSON(http.StatusOK, recordDwellResponse{Recorded: true})
+}
+
 // MarkOpened 记录一次详情打开：open_count 累加、opened_at 刷新（每次调用累加计数，幂等语义）。
 // @Summary Mark entry opened
 // @Description Record an entry detail open (increments open_count, refreshes opened_at)
@@ -1189,16 +1417,58 @@ func (h *EntryHandler) MarkNotInterested(c echo.Context) error {
 	})
 }
 
+// MarkMoreLike 「多看这类」：true 置 more_like=1、已读，清感兴趣/不感兴趣；false 仅撤销 more_like。
+// @Summary Toggle more-like flag
+// @Description Set/clear the more-like flag; true marks the entry read and clears interested/not-interested; false only clears more-like.
+// @Tags entries
+// @Accept json
+// @Produce json
+// @Param id path int true "Entry ID"
+// @Param request body moreLikeRequest true "More-like value"
+// @Success 200 {object} moreLikeResponse
+// @Failure 400 {object} errorResponse
+// @Failure 404 {object} errorResponse
+// @Router /entries/{id}/more-like [post]
+func (h *EntryHandler) MarkMoreLike(c echo.Context) error {
+	id, err := parseIDParam(c, "id")
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid id"})
+	}
+	var req moreLikeRequest
+	if err := c.Bind(&req); err != nil || req.Value == nil {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "value is required"})
+	}
+	moreLike, err := h.service.MarkMoreLike(c.Request().Context(), id, *req.Value)
+	if err != nil {
+		return writeServiceError(c, err)
+	}
+	return c.JSON(http.StatusOK, moreLikeResponse{
+		EntryID:  strconv.FormatInt(id, 10),
+		MoreLike: moreLike,
+	})
+}
+
 // GetStarredCount returns the count of starred entries.
 // @Summary Get starred count
 // @Description Get the total count of starred entries
 // @Tags entries
 // @Produce json
+// @Param contentType query string false "Only count this content type (article, picture, video, notification, social, podcast, allview); allview = no content-type filter (all content types)"
 // @Success 200 {object} starredCountResponse
+// @Failure 400 {object} errorResponse
 // @Router /starred-count [get]
 func (h *EntryHandler) GetStarredCount(c echo.Context) error {
-	// contentType 可选：侧栏「只显示当前内容类型的星标」那一档要按类型数
-	count, err := h.service.GetStarredCount(c.Request().Context(), c.QueryParam("contentType"))
+	// contentType 可选：侧栏「只显示当前内容类型的星标」那一档要按类型数；
+	// allview（前端新增一级「全部视图」）等同不传，按全部类型统计；非法值仍 400。
+	contentType, ok := parseContentTypeFilter(c.QueryParam("contentType"))
+	if !ok {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid contentType"})
+	}
+	rawContentType := ""
+	if contentType != nil {
+		rawContentType = *contentType
+	}
+	count, err := h.service.GetStarredCount(c.Request().Context(), rawContentType)
 	if err != nil {
 		logger.Error("entry starred count failed", "module", "handler", "action", "list", "resource", "entry", "result", "failed", "error", err)
 		return writeServiceError(c, err)
@@ -1213,7 +1483,7 @@ func (h *EntryHandler) GetStarredCount(c echo.Context) error {
 // @Tags entries
 // @Produce json
 // @Param id path int true "View ID"
-// @Param contentType query string false "Only count this content type (article, picture, video, notification, social)"
+// @Param contentType query string false "Only count this content type (article, picture, video, notification, social, podcast, allview); allview = no content-type filter (all content types)"
 // @Success 200 {object} viewMatchedFeedsResponse
 // @Failure 400 {object} errorResponse
 // @Failure 404 {object} errorResponse
@@ -1224,12 +1494,10 @@ func (h *EntryHandler) ViewMatchedFeeds(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid id"})
 	}
 
-	var contentType *string
-	if raw := c.QueryParam("contentType"); raw != "" {
-		if !isValidContentType(raw) {
-			return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid contentType"})
-		}
-		contentType = &raw
+	// allview（前端新增一级「全部视图」）等同不按内容类型过滤；非法值仍 400。
+	contentType, ok := parseContentTypeFilter(c.QueryParam("contentType"))
+	if !ok {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid contentType"})
 	}
 
 	feeds, err := h.service.ListViewMatchedFeeds(c.Request().Context(), id, contentType)
@@ -1304,6 +1572,7 @@ func toEntryResponse(e model.Entry) entryResponse {
 		Interested:      e.Interested,
 		NotInterested:   e.NotInterested,
 		ReadCompleted:   e.ReadCompleted,
+		MoreLike:        e.MoreLike,
 		OpenCount:       e.OpenCount,
 		FilterID:        idPtrToString(e.FilterID),
 		AutoTranslate:   e.AutoTranslate,

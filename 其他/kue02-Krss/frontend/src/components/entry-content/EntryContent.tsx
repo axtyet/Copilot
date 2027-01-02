@@ -8,6 +8,8 @@ import {
   useMarkAsStarred,
 } from "@/hooks/useEntries";
 import { useAISettings } from "@/hooks/useAISettings";
+import { isEmbeddingUsable, useEmbeddingStatus } from "@/hooks/useEmbeddingStatus";
+import { useSimilarViewStore } from "@/stores/similar-view-store";
 import { useFeeds } from "@/hooks/useFeeds";
 import { useGeneralSettings } from "@/hooks/useGeneralSettings";
 import { useEntryContentScroll } from "@/hooks/useEntryContentScroll";
@@ -15,6 +17,7 @@ import {
   useEntryOpenFeedback,
   useEntryReadCompleteFeedback,
 } from "@/hooks/useEntryFeedback";
+import { useEntryDwellFeedback } from "@/hooks/useEntryDwellFeedback";
 import { useScrollToTop } from "@/hooks/useScrollToTop";
 import { useReadability } from "@/hooks/useReadability";
 import { useAISummary } from "@/hooks/useAISummary";
@@ -154,6 +157,17 @@ export function EntryContent({
     return findCachedListEntry(queryClient, entryId);
   }, [isError, entryId, queryClient]);
   const entry = queryEntry ?? fallbackEntry;
+  const embeddingStatus = useEmbeddingStatus();
+  const similarReady = isEmbeddingUsable(embeddingStatus.data);
+  const openSimilar = useSimilarViewStore((state) => state.openSimilar);
+  const similarLoading = useSimilarViewStore((state) => state.loading);
+  const handleFindSimilar = useCallback(() => {
+    if (!entry) return;
+    void openSimilar(entry).then((ok) => {
+      // 移动端正文是整页盖在列表上的：成功后在背后替换了列表，需退回列表才能看到相似结果
+      if (ok && isMobile) onBack?.();
+    });
+  }, [entry, openSimilar, isMobile, onBack]);
   const cachePreviewNotice =
     !queryEntry && fallbackEntry ? t("entry.content_from_cache") : undefined;
   const { data: aiSettings } = useAISettings();
@@ -252,6 +266,7 @@ export function EntryContent({
   // 阅读反馈埋点：打开一次；正文滚动 ≥90% 上报一次（播客进度走播放器 store）。
   // 邻页（pageActive=false）不触发，等它成为当前激活页才算真的「打开」。
   useEntryOpenFeedback(pageActive ? entryId : null);
+  useEntryDwellFeedback(pageActive ? entryId : null);
   useEntryReadCompleteFeedback(
     pageActive ? entryId : null,
     auxScrollNode,
@@ -716,6 +731,8 @@ export function EntryContent({
         onRegenerateSummary={handleRegenerateSummary}
         onRescoreQuality={handleRescoreQuality}
         isRescoringQuality={isRescoringQuality}
+        onFindSimilar={similarReady ? handleFindSimilar : undefined}
+        isFindingSimilar={similarLoading}
         summaryError={summaryError}
         summaryUsage={summaryUsage}
         isTranslating={isTranslating}

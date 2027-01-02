@@ -190,6 +190,7 @@ void main() {
           danmakuFontScale: 1.5,
           danmakuFont: DanmakuFontPreference.system,
           highEnergyProgressEnabled: !defaults.highEnergyProgressEnabled,
+          featuredOverlayMode: FeaturedOverlayMode.hidden,
           featuredOverlayBackgroundOpacity: 0,
           playerControlsMode:
               defaults.playerControlsMode == PlayerControlsMode.click
@@ -200,7 +201,7 @@ void main() {
               ? PlayerDoubleTapAction.toggleFullscreen
               : PlayerDoubleTapAction.playPause,
           danmakuBlockedWords: ['blocked'],
-          subtitlesEnabled: true,
+          subtitlePreference: SubtitlePreference.allowAiWhenMuted,
           sponsorBlockMode: SponsorBlockMode.disabled,
           sponsorBlockServerUrl: 'https://example.com/sponsor',
           sponsorBlockBottomPadding: 40,
@@ -246,6 +247,8 @@ void main() {
         expect(settings.font, AppFontPreference.douyinSans);
         expect(settings.autoCollapsePlaybackSidebar, isFalse);
         expect(settings.rememberPlaybackRate, isTrue);
+        expect(settings.subtitlePreference, SubtitlePreference.off);
+        expect(settings.featuredOverlayMode, FeaturedOverlayMode.shown);
         expect(settings.featuredOverlayBackgroundOpacity, 54);
         expect(settings.featuredAutoPlay, isTrue);
         expect(settings.featuredAutoAdvance, isFalse);
@@ -275,8 +278,8 @@ void main() {
         expect(settings.closeTabOnDoubleClick, isFalse);
         expect(settings.danmakuArea, defaults.danmakuArea);
         expect(settings.danmakuFontScale, defaults.danmakuFontScale);
-        expect(settings.danmakuFont, DanmakuFontPreference.harmonyOsSans);
-        expect(settings.danmakuFontFamily, 'HarmonyOS Sans');
+        expect(settings.danmakuFont, DanmakuFontPreference.douyinSans);
+        expect(settings.danmakuFontFamily, 'Douyin Sans');
         expect(settings.androidAudioOutput, defaultAndroidAudioOutput);
         expect(settings.playerControlsMode, defaults.playerControlsMode);
         expect(settings.quickFavorite, quickFavoriteForPlatform(platform));

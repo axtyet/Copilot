@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { PluginIcon } from "./icons";
-import { PLUGIN_ICONS, type PluginIconName } from "./icon-names";
+import { resolvePluginIcon } from "./plugin-icon-resolve";
 import { listenEscape, registerOpenModal } from "./modal-stack";
 import type { ModalSize } from "./areas";
 
@@ -34,6 +34,8 @@ export interface PluginRadixModalProps {
   title: string;
   description?: string;
   icon?: string;
+  /** 所属插件 id；包内资产图标必需，缺省读上下文 */
+  pluginId?: string;
   size?: ModalSize;
   children: ReactNode;
   /** 页脚内容（宿主包一层「备注 + 关闭」的边框条） */
@@ -48,6 +50,7 @@ export function PluginRadixModal({
   title,
   description,
   icon,
+  pluginId,
   size = "md",
   children,
   footer,
@@ -71,7 +74,7 @@ export function PluginRadixModal({
     };
   }, [isOpen, dialogId]);
 
-  const hasIcon = icon !== undefined && icon !== "" && Boolean(PLUGIN_ICONS[icon as PluginIconName]);
+  const hasIcon = resolvePluginIcon(icon, pluginId).kind !== "none";
 
   return (
     <Dialog
@@ -104,7 +107,7 @@ export function PluginRadixModal({
         <div className="flex shrink-0 items-start gap-3 border-b border-border/50 px-5 py-4">
           {hasIcon && (
             <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-              <PluginIcon name={icon} className="size-5" strokeWidth={1.75} />
+              <PluginIcon name={icon} pluginId={pluginId} className="size-5" strokeWidth={1.75} />
             </span>
           )}
           <div className="min-w-0 flex-1">

@@ -317,7 +317,7 @@ func TestJWTAuthMiddleware_PluginDataToken(t *testing.T) {
 
 	// 通用宿主数据 / 凭证 / 写 API / 主题库：放行自己的 /host/{feeds,folders,filters,entries,credentials,themes}
 	// 及其子路径（写操作走子路径）；未知首段仍要登录或 401。
-	for _, ep := range []string{"feeds", "folders", "filters", "entries", "stats", "entry-ids", "credentials", "themes"} {
+	for _, ep := range []string{"feeds", "folders", "filters", "entries", "stats", "entry-ids", "credentials", "themes", "invoke", "semantic-search", "embedding-status", "tags", "recommend-preferences"} {
 		path := "/api/plugins/annotate/host/" + ep
 		require.Equal(t, http.StatusOK, call(path, "good-token-123456"), "自己的 host/%s 放行", ep)
 		require.Equal(t, http.StatusUnauthorized, call("/api/plugins/bark/host/"+ep, "good-token-123456"), "别人的 host/%s 不许碰", ep)

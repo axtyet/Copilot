@@ -9,6 +9,15 @@
 
 #include <stdint.h>
 
+#ifndef PROC_TASK_OFF
+#define PROC_TASK_OFF 0x768
+#endif
+#ifndef P_LFLAG_OFF
+#define P_LFLAG_OFF 0x448
+#endif
+#define PAR_STR2(x) #x
+#define PAR_STR(x) PAR_STR2(x)
+
 #define EPERM  1
 #define EINVAL 22
 #define EAGAIN 35
@@ -65,9 +74,11 @@ int cave_csrctl(void *p, void *uap, int32_t *retval) {
 uint32_t cave_proc_read_task_asid(void *p, uint32_t cur_pid) {
     uint32_t asid = 0;
     uint32_t tok_pid = 0;
+    /* proc->task / p_lflag offsets differ between kernels; the patcher passes
+     * the matching values via -D (defaults = upstream A12Z 24C101 layout). */
     __asm__ volatile(
-        "add   x8, %2, #0x768\n"
-        "ldrb  w9, [%2, #0x448]\n"
+        "add   x8, %2, #" PAR_STR(PROC_TASK_OFF) "\n"
+        "ldrb  w9, [%2, #" PAR_STR(P_LFLAG_OFF) "]\n"
         "tst   w9, #2\n"
         "csel  x8, xzr, x8, eq\n"
         "cbz   x8, 1f\n"

@@ -51,71 +51,105 @@ enum RecommendationKeywordPlanner {
     static let fallbackKeywords = ["玄幻", "都市", "悬疑", "仙侠", "科幻", "历史", "言情", "军事"]
     static let maxKeywords = 4
 
+    private static let comicKeywords = ["玄幻", "恋爱", "热血", "都市", "古风", "悬疑", "奇幻", "搞笑"]
+    private static let audioKeywords = ["玄幻", "悬疑", "都市", "历史", "仙侠", "盗墓", "言情", "科幻"]
+
+    private static func channelKeywords(for channel: RecommendationChannelFilter) -> [String] {
+        switch channel {
+        case .male: return ["玄幻", "仙侠", "都市", "科幻", "历史", "悬疑"]
+        case .female: return ["古言", "言情", "现代言情", "甜宠", "快穿", "幻想言情"]
+        case .acg: return ["轻小说", "同人", "二次元", "奇幻", "变身"]
+        case .publishing: return ["历史", "科幻", "推理", "文学", "社科"]
+        case .all, .ranking: return fallbackKeywords
+        }
+    }
+
     static func planRoutes(
         profile: UserTasteProfile?,
         historyKeywords: [String],
         historyCount: Int,
-        rotation: Int
+        rotation: Int,
+        explorationPreset: RecommendationExplorationPreset = .balanced,
+        mediaFilter: RecommendationMediaFilter = .all,
+        channelFilter: RecommendationChannelFilter = .all
     ) -> [RecommendationRecallRoute] {
-        let tier = RecommendationColdStartTier.tier(profile: profile, historyCount: historyCount)
         var routes: [RecommendationRecallRoute] = []
+        let exploreCount = explorationPreset == .adventurous ? 2 : 1
 
-        switch tier {
-        case .none:
-            // 冷启动：热门多题材轮换 + 搜索历史（若有）+ 一条探索位。
-            routes.append(contentsOf: rotatedFallback(rotation: rotation, count: 2)
-                .map { RecommendationRecallRoute(lane: .popular, keyword: $0) })
-            if let history = historyKeywords.first {
-                routes.append(RecommendationRecallRoute(lane: .popular, keyword: history))
-            }
-            if let explore = exploreGenre(profile: profile, rotation: rotation, excluding: routes) {
+        // 媒体或频道定向补召回：优先输出贴合目标媒体/频道的轻量词组，确保听书/漫画/女频等切筛选不空。
+        if mediaFilter == .comic || mediaFilter == .audio {
+            let pool = mediaFilter == .comic ? comicKeywords : audioKeywords
+            let picked = rotated(pool, rotation: rotation, count: 2)
+            routes.append(contentsOf: picked.map { RecommendationRecallRoute(lane: .popular, keyword: $0) })
+            if let explore = exploreGenres(profile: profile, rotation: rotation, excluding: routes, count: 1).first {
                 routes.append(RecommendationRecallRoute(lane: .explore, keyword: explore))
             }
-        case .seed:
-            // 种子扩展：代表书名 + Top 题材作个性化路，热门与探索各一。
-            if let profile {
-                if let title = profile.representativeTitles.first, !title.isEmpty {
-                    routes.append(RecommendationRecallRoute(lane: .personalized, keyword: title))
+        } else if channelFilter != .all && channelFilter != .ranking {
+            let pool = channelKeywords(for: channelFilter)
+            let picked = rotated(pool, rotation: rotation, count: 2)
+            routes.append(contentsOf: picked.map { RecommendationRecallRoute(lane: .personalized, keyword: $0) })
+            if let extra = rotated(pool, rotation: rotation + 2, count: 1).first {
+                routes.append(RecommendationRecallRoute(lane: .popular, keyword: extra))
+            }
+        } else {
+            let tier = RecommendationColdStartTier.tier(profile: profile, historyCount: historyCount)
+            switch tier {
+            case .none:
+                // 冷启动：热门多题材轮换 + 搜索历史（若有）+ 探索位（「多换口味」给 2 条独立探索题材）。
+                let popularCount = exploreCount >= 2 ? 1 : 2
+                routes.append(contentsOf: rotated(fallbackKeywords, rotation: rotation, count: popularCount)
+                    .map { RecommendationRecallRoute(lane: .popular, keyword: $0) })
+                if let history = historyKeywords.first {
+                    routes.append(RecommendationRecallRoute(lane: .popular, keyword: history))
                 }
-                if let genre = profile.topGenres.first {
-                    routes.append(RecommendationRecallRoute(lane: .personalized, keyword: genre))
+                routes.append(contentsOf: exploreGenres(profile: profile, rotation: rotation, excluding: routes, count: exploreCount)
+                    .map { RecommendationRecallRoute(lane: .explore, keyword: $0) })
+            case .seed:
+                // 种子扩展：代表书名 + Top 题材作个性化路，热门与探索按档位配比。
+                if let profile {
+                    if let title = profile.representativeTitles.first, !title.isEmpty {
+                        routes.append(RecommendationRecallRoute(lane: .personalized, keyword: title))
+                    }
+                    if exploreCount < 2, let genre = profile.topGenres.first {
+                        routes.append(RecommendationRecallRoute(lane: .personalized, keyword: genre))
+                    }
                 }
-            }
-            if let popular = rotatedFallback(rotation: rotation, count: 1).first {
-                routes.append(RecommendationRecallRoute(lane: .popular, keyword: popular))
-            }
-            if let explore = exploreGenre(profile: profile, rotation: rotation, excluding: routes) {
-                routes.append(RecommendationRecallRoute(lane: .explore, keyword: explore))
-            }
-        case .full:
-            // 全量亲和：Top 题材 + Top-K（K≤5）常读作者/高权重三级细分流派轮换，热门与探索各一。
-            if let profile {
-                let genres = profile.topGenres
-                if !genres.isEmpty {
-                    let genre = genres[((rotation % genres.count) + genres.count) % genres.count]
-                    routes.append(RecommendationRecallRoute(lane: .personalized, keyword: genre))
+                if let popular = rotated(fallbackKeywords, rotation: rotation, count: 1).first {
+                    routes.append(RecommendationRecallRoute(lane: .popular, keyword: popular))
                 }
-                let topAuthors = profile.authorWeights
-                    .sorted { $0.value > $1.value }
-                    .prefix(5)
-                    .map(\.key)
-                    .filter { !$0.isEmpty }
-                let topSubtags = (profile.subtagWeights ?? [:])
-                    .sorted { $0.value > $1.value }
-                    .prefix(3)
-                    .map(\.key)
-                    .filter { !$0.isEmpty }
-                let rotatingPool = topAuthors + topSubtags
-                if !rotatingPool.isEmpty {
-                    let keyword = rotatingPool[((rotation % rotatingPool.count) + rotatingPool.count) % rotatingPool.count]
-                    routes.append(RecommendationRecallRoute(lane: .personalized, keyword: keyword))
+                routes.append(contentsOf: exploreGenres(profile: profile, rotation: rotation, excluding: routes, count: exploreCount)
+                    .map { RecommendationRecallRoute(lane: .explore, keyword: $0) })
+            case .full:
+                // 全量亲和：均衡/贴合给 2 条个性化 + 1 热门 + 1 探索；「多换口味」给 1 个性化 + 1 热门 + 2 探索。
+                if let profile {
+                    let genres = profile.topGenres
+                    if !genres.isEmpty {
+                        let genre = genres[((rotation % genres.count) + genres.count) % genres.count]
+                        routes.append(RecommendationRecallRoute(lane: .personalized, keyword: genre))
+                    }
+                    if exploreCount < 2 {
+                        let topAuthors = profile.authorWeights
+                            .sorted { $0.value > $1.value }
+                            .map(\.key)
+                            .filter(isSearchableAuthorKeyword)
+                            .prefix(5)
+                        let topSubtags = (profile.subtagWeights ?? [:])
+                            .sorted { $0.value > $1.value }
+                            .prefix(3)
+                            .map(\.key)
+                            .filter { !$0.isEmpty }
+                        let rotatingPool = Array(topAuthors) + topSubtags
+                        if !rotatingPool.isEmpty {
+                            let keyword = rotatingPool[((rotation % rotatingPool.count) + rotatingPool.count) % rotatingPool.count]
+                            routes.append(RecommendationRecallRoute(lane: .personalized, keyword: keyword))
+                        }
+                    }
                 }
-            }
-            if let popular = rotatedFallback(rotation: rotation, count: 1).first {
-                routes.append(RecommendationRecallRoute(lane: .popular, keyword: popular))
-            }
-            if let explore = exploreGenre(profile: profile, rotation: rotation, excluding: routes) {
-                routes.append(RecommendationRecallRoute(lane: .explore, keyword: explore))
+                if let popular = rotated(fallbackKeywords, rotation: rotation, count: 1).first {
+                    routes.append(RecommendationRecallRoute(lane: .popular, keyword: popular))
+                }
+                routes.append(contentsOf: exploreGenres(profile: profile, rotation: rotation, excluding: routes, count: exploreCount)
+                    .map { RecommendationRecallRoute(lane: .explore, keyword: $0) })
             }
         }
 
@@ -133,18 +167,46 @@ enum RecommendationKeywordPlanner {
         return Array(unique.prefix(maxKeywords))
     }
 
-    /// 换口味探索题材：画像未覆盖的题材桶，按 rotation 轮换。
-    private static func exploreGenre(profile: UserTasteProfile?, rotation: Int, excluding routes: [RecommendationRecallRoute]) -> String? {
-        let known = Set(profile?.genreWeights.keys ?? [:].keys).union(routes.map { $0.keyword.trimmingCharacters(in: .whitespacesAndNewlines) })
-        let pool = BookRecommendationGenre.names.filter { !known.contains($0) }
-        guard !pool.isEmpty else { return nil }
-        return pool[((rotation % pool.count) + pool.count) % pool.count]
+    /// 历史记录或导入流程产生的占位作者名（如无作者本地书的「本地导入」），不得进入口味画像或全源搜索。
+    private static let placeholderAuthors: Set<String> = [
+        "本地导入", "本地书籍", "未知", "未知作者", "佚名", "无", "暂无", "网络", "整理", "unknown", "anonymous"
+    ]
+
+    /// 判断是否为有效作者名（排除空白与「本地导入」「未知」「佚名」等占位词）。
+    static func isMeaningfulAuthor(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return !placeholderAuthors.contains(trimmed.lowercased())
     }
 
-    private static func rotatedFallback(rotation: Int, count: Int) -> [String] {
-        let pool = fallbackKeywords
+    /// 过滤占位作者、多主播拼接串与超长噪声作者名（如「本地导入」「主播A,主播B,...」），避免白白占用全源搜索召回配额。
+    static func isSearchableAuthorKeyword(_ raw: String) -> Bool {
+        guard isMeaningfulAuthor(raw) else { return false }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count <= 14 else { return false }
+        let separators = CharacterSet(charactersIn: ",，、/;；|")
+        return trimmed.rangeOfCharacter(from: separators) == nil
+    }
+
+    /// 换口味探索题材：画像未覆盖的题材桶，按 rotation 轮换取出多条不重复探索词。
+    private static func exploreGenres(
+        profile: UserTasteProfile?,
+        rotation: Int,
+        excluding routes: [RecommendationRecallRoute],
+        count: Int
+    ) -> [String] {
+        guard count > 0 else { return [] }
+        let known = Set(profile?.genreWeights.keys ?? [:].keys)
+            .union(routes.map { $0.keyword.trimmingCharacters(in: .whitespacesAndNewlines) })
+        let pool = BookRecommendationGenre.names.filter { !known.contains($0) }
+        guard !pool.isEmpty else { return [] }
+        return rotated(pool, rotation: rotation, count: count)
+    }
+
+    private static func rotated(_ pool: [String], rotation: Int, count: Int) -> [String] {
+        guard !pool.isEmpty, count > 0 else { return [] }
         let shift = ((rotation % pool.count) + pool.count) % pool.count
-        let rotated = Array(pool[shift...] + pool[..<shift])
-        return Array(rotated.prefix(count))
+        let shifted = Array(pool[shift...] + pool[..<shift])
+        return Array(shifted.prefix(count))
     }
 }

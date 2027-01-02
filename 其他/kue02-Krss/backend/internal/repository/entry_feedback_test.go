@@ -27,7 +27,17 @@ func newFeedbackEntry(t *testing.T, repo repository.EntryRepository, feedID int6
 	return model.Entry{}
 }
 
-// TestEntryRepository_MarkOpened 累加打开次数、刷新 opened_at（每次调用累加）。
+// hasSampleEntry 判断样本列表中是否存在指定条目；positive=true 查正例，false 查负例。
+func hasSampleEntry(samples []repository.FeedbackSample, entryID int64, positive bool) bool {
+	for _, s := range samples {
+		if s.EntryID == entryID && s.Positive == positive {
+			return true
+		}
+	}
+	return false
+}
+
+// TestEntryRepository_MarkOpened 同一自然日内重复打开只计一次；跨天再次打开才 +1。
 func TestEntryRepository_MarkOpened(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	repo := repository.NewEntryRepository(db)
@@ -40,14 +50,28 @@ func TestEntryRepository_MarkOpened(t *testing.T) {
 	require.Equal(t, 1, count)
 	require.False(t, openedAt.IsZero())
 
+	// 当天再开一次：open_count 不累加，只刷新 opened_at。
+	count, openedAt, err = repo.MarkOpened(ctx, entry.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.NotNil(t, openedAt)
+
+	fetched, err := repo.GetByID(ctx, entry.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, fetched.OpenCount)
+	require.NotNil(t, fetched.OpenedAt)
+
+	// 把上次打开时间改到昨天，再开一次应跨天 +1。
+	yesterday := time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339Nano)
+	_, err = db.ExecContext(ctx, `UPDATE entries SET opened_at = ? WHERE id = ?`, yesterday, entry.ID)
+	require.NoError(t, err)
 	count, _, err = repo.MarkOpened(ctx, entry.ID)
 	require.NoError(t, err)
 	require.Equal(t, 2, count)
 
-	fetched, err := repo.GetByID(ctx, entry.ID)
+	fetched, err = repo.GetByID(ctx, entry.ID)
 	require.NoError(t, err)
 	require.Equal(t, 2, fetched.OpenCount)
-	require.NotNil(t, fetched.OpenedAt)
 }
 
 // TestEntryRepository_MarkReadComplete 置读完并标已读（幂等）。
@@ -87,11 +111,20 @@ func TestEntryRepository_SetNotInterested(t *testing.T) {
 	require.True(t, fetched.Read, "点不感兴趣应同时标已读")
 	require.False(t, fetched.Interested)
 
+	// 置不感兴趣后进入负例样本；撤销后按当前 flags 不再算负例。
+	samples, err := repo.ListRecentFeedbackSamples(ctx, 20, 20)
+	require.NoError(t, err)
+	require.True(t, hasSampleEntry(samples, entry.ID, false), "置不感兴趣应进入负例样本")
+
 	require.NoError(t, repo.SetNotInterested(ctx, entry.ID, false))
 	fetched, err = repo.GetByID(ctx, entry.ID)
 	require.NoError(t, err)
 	require.False(t, fetched.NotInterested)
 	require.True(t, fetched.Read, "撤销不感兴趣保留已读")
+
+	samples, err = repo.ListRecentFeedbackSamples(ctx, 20, 20)
+	require.NoError(t, err)
+	require.False(t, hasSampleEntry(samples, entry.ID, false), "撤销不感兴趣后应撤销负例")
 
 	// 条目仍存在（不删条目）。
 	require.NotZero(t, fetched.ID)
@@ -449,4 +482,203 @@ func boolToIntForTest(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+// TestEntryRepository_ListRecentFeedbackSamples_ImplicitSignalsAndTags 画像样本补齐长停留、
+// 多次曝光未打开与受控标签，并排除显式反馈与已打开条目的误归类。
+func TestEntryRepository_ListRecentFeedbackSamples_ImplicitSignalsAndTags(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	entryRepo := repository.NewEntryRepository(db)
+	tagRepo := repository.NewTagRepository(db)
+	recRepo := repository.NewRecommendationRepository(db)
+	ctx := context.Background()
+	now := time.Now()
+	feedID := testutil.SeedFeed(t, db, model.Feed{Title: "技术周刊", URL: "u"})
+
+	tagAI, err := tagRepo.CreateTag(ctx, repository.Tag{Name: "AI", Slug: "ai", Type: "topic", Status: "active"})
+	require.NoError(t, err)
+	tagRust, err := tagRepo.CreateTag(ctx, repository.Tag{Name: "Rust", Slug: "rust", Type: "topic", Status: "candidate"})
+	require.NoError(t, err)
+
+	starred := newFeedbackEntry(t, entryRepo, feedID, "星标文章", "https://example.com/s1")
+	_, err = db.ExecContext(ctx, `UPDATE entries SET starred = 1 WHERE id = ?`, starred.ID)
+	require.NoError(t, err)
+	_, err = tagRepo.AttachEntryTag(ctx, starred.ID, tagAI.ID, "jev", 1)
+	require.NoError(t, err)
+
+	longDwell := newFeedbackEntry(t, entryRepo, feedID, "长停留文章", "https://example.com/s2")
+	require.NoError(t, recRepo.AddDwell(ctx, longDwell.ID, 45000, now))
+	_, err = tagRepo.AttachEntryTag(ctx, longDwell.ID, tagRust.ID, "jev", 0.8)
+	require.NoError(t, err)
+
+	shortDwell := newFeedbackEntry(t, entryRepo, feedID, "短停留文章", "https://example.com/s3")
+	require.NoError(t, recRepo.AddDwell(ctx, shortDwell.ID, 5000, now))
+
+	ignored := newFeedbackEntry(t, entryRepo, feedID, "刷屏未点开", "https://example.com/s4")
+	require.NoError(t, recRepo.RecordImpressions(ctx, []int64{ignored.ID}, now))
+	require.NoError(t, recRepo.RecordImpressions(ctx, []int64{ignored.ID}, now))
+
+	openedRepeat := newFeedbackEntry(t, entryRepo, feedID, "曝光但已打开", "https://example.com/s5")
+	require.NoError(t, recRepo.RecordImpressions(ctx, []int64{openedRepeat.ID}, now))
+	require.NoError(t, recRepo.RecordImpressions(ctx, []int64{openedRepeat.ID}, now))
+	_, _, err = entryRepo.MarkOpened(ctx, openedRepeat.ID)
+	require.NoError(t, err)
+
+	starredShown := newFeedbackEntry(t, entryRepo, feedID, "星标但没点开", "https://example.com/s6")
+	_, err = db.ExecContext(ctx, `UPDATE entries SET starred = 1 WHERE id = ?`, starredShown.ID)
+	require.NoError(t, err)
+	require.NoError(t, recRepo.RecordImpressions(ctx, []int64{starredShown.ID}, now))
+	require.NoError(t, recRepo.RecordImpressions(ctx, []int64{starredShown.ID}, now))
+
+	muted := newFeedbackEntry(t, entryRepo, feedID, "静音文章", "https://example.com/s7")
+	_, err = db.ExecContext(ctx, `UPDATE entries SET muted = 1 WHERE id = ?`, muted.ID)
+	require.NoError(t, err)
+
+	markedRead := newFeedbackEntry(t, entryRepo, feedID, "手动标已读但没点开", "https://example.com/s8")
+	require.NoError(t, recRepo.RecordImpressions(ctx, []int64{markedRead.ID}, now))
+	require.NoError(t, recRepo.RecordImpressions(ctx, []int64{markedRead.ID}, now))
+	_, err = db.ExecContext(ctx, `UPDATE entries SET read = 1 WHERE id = ?`, markedRead.ID)
+	require.NoError(t, err)
+
+	socialFeedID := testutil.SeedFeed(t, db, model.Feed{Title: "社交媒体", URL: "social", Type: "social"})
+	socialShown := newFeedbackEntry(t, entryRepo, socialFeedID, "社媒全文直读未点开", "https://example.com/s9")
+	require.NoError(t, recRepo.RecordImpressions(ctx, []int64{socialShown.ID}, now))
+	require.NoError(t, recRepo.RecordImpressions(ctx, []int64{socialShown.ID}, now))
+
+	samples, err := entryRepo.ListRecentFeedbackSamples(ctx, 20, 20)
+	require.NoError(t, err)
+	positives := map[int64]repository.FeedbackSample{}
+	negatives := map[int64]repository.FeedbackSample{}
+	for _, sample := range samples {
+		if sample.Positive {
+			positives[sample.EntryID] = sample
+		} else {
+			negatives[sample.EntryID] = sample
+		}
+	}
+	require.Equal(t, repository.FeedbackKindStarred, positives[starred.ID].Kind)
+	require.Contains(t, positives[starred.ID].Tags, "AI")
+	require.Equal(t, repository.FeedbackKindLongDwell, positives[longDwell.ID].Kind)
+	require.Equal(t, int64(45000), positives[longDwell.ID].DwellMs)
+	require.Contains(t, positives[longDwell.ID].Tags, "Rust")
+	require.Contains(t, positives, starredShown.ID, "显式星标优先于隐式负例")
+	require.NotContains(t, positives, shortDwell.ID, "短停留不补成正例")
+	require.NotContains(t, negatives, starredShown.ID)
+
+	require.Equal(t, repository.FeedbackKindMuted, negatives[muted.ID].Kind)
+	require.Equal(t, repository.FeedbackKindShownUnopened, negatives[ignored.ID].Kind)
+	require.Equal(t, 2, negatives[ignored.ID].ShownCount)
+	require.NotContains(t, negatives, openedRepeat.ID, "打开过的条目不算曝光未点")
+	require.NotContains(t, negatives, markedRead.ID, "手动标已读的条目不算曝光未点")
+	require.NotContains(t, negatives, socialShown.ID, "社交媒体条目不算曝光未点负例（可展开全文直读）")
+	require.NotContains(t, negatives, shortDwell.ID)
+}
+
+// TestEntryRepository_ListRecentFeedbackSamples_DwellP75 20 条以上有效停留样本时按 P75 取长停留正例。
+func TestEntryRepository_ListRecentFeedbackSamples_DwellP75(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	entryRepo := repository.NewEntryRepository(db)
+	recRepo := repository.NewRecommendationRepository(db)
+	ctx := context.Background()
+	now := time.Now()
+	feedID := testutil.SeedFeed(t, db, model.Feed{Title: "F", URL: "u"})
+	for i := 0; i < 20; i++ {
+		entry := newFeedbackEntry(t, entryRepo, feedID, "文章", "https://example.com/p75-"+time.Duration(i).String())
+		require.NoError(t, recRepo.AddDwell(ctx, entry.ID, int64(3000+i*1000), now))
+	}
+	samples, err := entryRepo.ListRecentFeedbackSamples(ctx, 20, 0)
+	require.NoError(t, err)
+	require.Len(t, samples, 6, "20 条样本 P75 最近秩为 17000ms，>= 17000 的有 6 条")
+	for _, sample := range samples {
+		require.True(t, sample.Positive)
+		require.Equal(t, repository.FeedbackKindLongDwell, sample.Kind)
+		require.GreaterOrEqual(t, sample.DwellMs, int64(17000))
+	}
+}
+
+// TestEntryRepository_LatestFeedbackSignalAt_IncludesImplicitSignals 长停留与多次曝光未打开也算新信号。
+func TestEntryRepository_LatestFeedbackSignalAt_IncludesImplicitSignals(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	entryRepo := repository.NewEntryRepository(db)
+	recRepo := repository.NewRecommendationRepository(db)
+	ctx := context.Background()
+	feedID := testutil.SeedFeed(t, db, model.Feed{Title: "F", URL: "u"})
+
+	latest, err := entryRepo.LatestFeedbackSignalAt(ctx)
+	require.NoError(t, err)
+	require.Nil(t, latest)
+
+	shortDwell := newFeedbackEntry(t, entryRepo, feedID, "短停留", "https://example.com/latest-short")
+	require.NoError(t, recRepo.AddDwell(ctx, shortDwell.ID, 2999, time.Now().Add(-time.Minute).UTC()))
+	latest, err = entryRepo.LatestFeedbackSignalAt(ctx)
+	require.NoError(t, err)
+	require.Nil(t, latest, "不足 3s 的停留不构成新信号")
+
+	dwellEntry := newFeedbackEntry(t, entryRepo, feedID, "长停留", "https://example.com/latest-dwell")
+	dwellAt := time.Now().Add(2 * time.Second).Truncate(time.Millisecond).UTC()
+	require.NoError(t, recRepo.AddDwell(ctx, dwellEntry.ID, 45000, dwellAt))
+	latest, err = entryRepo.LatestFeedbackSignalAt(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, latest)
+	require.True(t, latest.Equal(dwellAt), "latest=%v want=%v", latest, dwellAt)
+
+	shownEntry := newFeedbackEntry(t, entryRepo, feedID, "重复曝光", "https://example.com/latest-shown")
+	shownAt := dwellAt.Add(2 * time.Second).Truncate(time.Millisecond)
+	require.NoError(t, recRepo.RecordImpressions(ctx, []int64{shownEntry.ID}, shownAt))
+	latest, err = entryRepo.LatestFeedbackSignalAt(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, latest)
+	require.True(t, latest.Equal(dwellAt), "仅 1 次曝光不构成新信号")
+
+	require.NoError(t, recRepo.RecordImpressions(ctx, []int64{shownEntry.ID}, shownAt))
+	latest, err = entryRepo.LatestFeedbackSignalAt(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, latest)
+	require.True(t, latest.Equal(shownAt), "latest=%v want=%v", latest, shownAt)
+
+	// 社交媒体条目的多次曝光未打开不算负反馈信号，不触发画像重学。
+	socialFeedID := testutil.SeedFeed(t, db, model.Feed{Title: "社媒", URL: "social-latest", Type: "social"})
+	socialShown := newFeedbackEntry(t, entryRepo, socialFeedID, "社媒曝光", "https://example.com/latest-social-shown")
+	socialAt := shownAt.Add(time.Second)
+	require.NoError(t, recRepo.RecordImpressions(ctx, []int64{socialShown.ID}, socialAt))
+	require.NoError(t, recRepo.RecordImpressions(ctx, []int64{socialShown.ID}, socialAt))
+	latest, err = entryRepo.LatestFeedbackSignalAt(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, latest)
+	require.True(t, latest.Equal(shownAt), "social shown latest=%v want=%v", latest, shownAt)
+
+	// 单条新信号时间以最近一次为准；显式反馈即使没有隐式信号也进入结果（毫秒级归一）。
+	explicitAt := shownAt.Add(3 * time.Second)
+	_, err = db.ExecContext(ctx, `UPDATE entries SET updated_at = ? WHERE id = ?`, explicitAt.Format(time.RFC3339Nano), dwellEntry.ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE entries SET starred = 1 WHERE id = ?`, dwellEntry.ID)
+	require.NoError(t, err)
+	latest, err = entryRepo.LatestFeedbackSignalAt(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, latest)
+	require.True(t, latest.Equal(explicitAt.Truncate(time.Millisecond)), "latest=%v want=%v", latest, explicitAt)
+}
+
+// TestEntryRepository_ListRecentFeedbackSamples_FallbackThreshold 不足 20 条有效停留样本退回 30s 阈值。
+func TestEntryRepository_ListRecentFeedbackSamples_FallbackThreshold(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	entryRepo := repository.NewEntryRepository(db)
+	recRepo := repository.NewRecommendationRepository(db)
+	ctx := context.Background()
+	now := time.Now()
+	feedID := testutil.SeedFeed(t, db, model.Feed{Title: "F", URL: "u"})
+	// 19 条：首条 40s 超过 30s，其余 3s..20s 都不足 30s。
+	for i := 0; i < 19; i++ {
+		entry := newFeedbackEntry(t, entryRepo, feedID, "文章", "https://example.com/fb-"+time.Duration(i).String())
+		dwell := int64(3000 + i*1000)
+		if i == 0 {
+			dwell = 40000
+		}
+		require.NoError(t, recRepo.AddDwell(ctx, entry.ID, dwell, now))
+	}
+	samples, err := entryRepo.ListRecentFeedbackSamples(ctx, 20, 0)
+	require.NoError(t, err)
+	require.Len(t, samples, 1)
+	require.Equal(t, repository.FeedbackKindLongDwell, samples[0].Kind)
+	require.Equal(t, int64(40000), samples[0].DwellMs)
 }

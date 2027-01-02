@@ -4586,7 +4586,22 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get providerQuotaSameHost => '请使用 HTTPS，域名需与 API Base URL 一致。';
+  String get providerQuotaInvalidAddress =>
+      '请检查 API Base URL，并使用有效的 HTTPS 地址查询余额。';
+
+  @override
+  String get providerBalanceGatewayPending => '需确认外部地址';
+
+  @override
+  String get providerBalanceGatewayTitle => '允许向外部地址查询余额？';
+
+  @override
+  String providerBalanceGatewayMessage(String origin) {
+    return '查询余额和自动刷新时，默认会将此供应商的 API Key 发给以下地址。请仅在信任该地址时允许。\n\n$origin';
+  }
+
+  @override
+  String get providerBalanceGatewayAllow => '允许并查询';
 
   @override
   String get providerQuotaDetect => '检测一次';
@@ -19266,9 +19281,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get creationPaymentHint => '请检查供应商账户余额和当前 API 密钥的可用额度。';
 
   @override
+  String creationReceiveTimeoutHint(int minutes) {
+    return '已连续 $minutes 分钟未收到数据。服务端可能仍在处理，请先查看任务状态，避免重复计费。';
+  }
+
+  @override
   String creationFailureCategory(String kind) {
     String _temp0 = intl.Intl.selectLogic(kind, {
       'network': '网络连接',
+      'receiveTimeout': '等待响应超时',
       'rateLimited': '请求频率限制',
       'server': '供应商错误',
       'rejected': '请求被拒绝',
@@ -25090,7 +25111,22 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   }
 
   @override
-  String get providerQuotaSameHost => '请使用 HTTPS，域名需与 API Base URL 一致。';
+  String get providerQuotaInvalidAddress =>
+      '请检查 API Base URL，并使用有效的 HTTPS 地址查询余额。';
+
+  @override
+  String get providerBalanceGatewayPending => '需确认外部地址';
+
+  @override
+  String get providerBalanceGatewayTitle => '允许向外部地址查询余额？';
+
+  @override
+  String providerBalanceGatewayMessage(String origin) {
+    return '查询余额和自动刷新时，默认会将此供应商的 API Key 发给以下地址。请仅在信任该地址时允许。\n\n$origin';
+  }
+
+  @override
+  String get providerBalanceGatewayAllow => '允许并查询';
 
   @override
   String get providerQuotaDetect => '检测一次';
@@ -39770,9 +39806,15 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get creationPaymentHint => '请检查供应商账户余额和当前 API 密钥的可用额度。';
 
   @override
+  String creationReceiveTimeoutHint(int minutes) {
+    return '已连续 $minutes 分钟未收到数据。服务端可能仍在处理，请先查看任务状态，避免重复计费。';
+  }
+
+  @override
   String creationFailureCategory(String kind) {
     String _temp0 = intl.Intl.selectLogic(kind, {
       'network': '网络连接',
+      'receiveTimeout': '等待响应超时',
       'rateLimited': '请求频率限制',
       'server': '供应商错误',
       'rejected': '请求被拒绝',
@@ -45620,7 +45662,22 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   }
 
   @override
-  String get providerQuotaSameHost => '請使用 HTTPS，網域需與 API Base URL 一致。';
+  String get providerQuotaInvalidAddress =>
+      '請檢查 API Base URL，並使用有效的 HTTPS 位址查詢餘額。';
+
+  @override
+  String get providerBalanceGatewayPending => '需確認外部位址';
+
+  @override
+  String get providerBalanceGatewayTitle => '允許向外部位址查詢餘額？';
+
+  @override
+  String providerBalanceGatewayMessage(String origin) {
+    return '查詢餘額和自動重新整理時，預設會將此供應商的 API Key 傳送至以下位址。請僅在信任該位址時允許。\n\n$origin';
+  }
+
+  @override
+  String get providerBalanceGatewayAllow => '允許並查詢';
 
   @override
   String get providerQuotaDetect => '偵測一次';
@@ -60390,9 +60447,15 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get creationPaymentHint => '請檢查供應商帳戶餘額和目前 API 金鑰的可用額度。';
 
   @override
+  String creationReceiveTimeoutHint(int minutes) {
+    return '已連續 $minutes 分鐘未收到資料。服務端可能仍在處理，請先查看任務狀態，避免重複計費。';
+  }
+
+  @override
   String creationFailureCategory(String kind) {
     String _temp0 = intl.Intl.selectLogic(kind, {
       'network': '網路連線',
+      'receiveTimeout': '等待回應逾時',
       'rateLimited': '請求頻率限制',
       'server': '供應商錯誤',
       'rejected': '請求被拒絕',

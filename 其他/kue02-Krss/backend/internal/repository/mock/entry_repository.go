@@ -535,6 +535,20 @@ func (mr *MockEntryRepositoryMockRecorder) SetInterested(ctx, id, value any) *go
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetInterested", reflect.TypeOf((*MockEntryRepository)(nil).SetInterested), ctx, id, value)
 }
 
+// SetMoreLike mocks base method.
+func (m *MockEntryRepository) SetMoreLike(ctx context.Context, id int64, value bool) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetMoreLike", ctx, id, value)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetMoreLike indicates an expected call of SetMoreLike.
+func (mr *MockEntryRepositoryMockRecorder) SetMoreLike(ctx, id, value any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetMoreLike", reflect.TypeOf((*MockEntryRepository)(nil).SetMoreLike), ctx, id, value)
+}
+
 // SetNotInterested mocks base method.
 func (m *MockEntryRepository) SetNotInterested(ctx context.Context, id int64, value bool) error {
 	m.ctrl.T.Helper()

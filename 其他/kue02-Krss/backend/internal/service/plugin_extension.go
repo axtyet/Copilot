@@ -21,8 +21,23 @@ type PluginExtensionBridge interface {
 	FavoriteSources(ctx context.Context) []plugin.FavoriteSourceEntry
 	// FavoritePull 分页拉取某插件来源的收藏。
 	FavoritePull(ctx context.Context, sourceKey, cursor string) (plugin.FavoriteList, error)
+	// FavoritePullAccount 按账号分页拉取某插件来源的收藏（凭证库账号）。
+	FavoritePullAccount(ctx context.Context, sourceKey, accountID, cursor string) (plugin.FavoriteList, error)
 	// FavoriteRemove 取消某插件来源下一条收藏。
 	FavoriteRemove(ctx context.Context, sourceKey string, ref plugin.FavoriteRef) error
+
+	// FavoriteScopes 列某插件来源的收藏夹 / 列表范围（可选能力，未实现回 ErrPluginCapabilityUnknown）。
+	FavoriteScopes(ctx context.Context, sourceKey, accountID string) (plugin.FavoriteScopeList, error)
+	// FavoriteScopePage 拉某范围某一页。
+	FavoriteScopePage(ctx context.Context, sourceKey, accountID, scopeKey, cursor, meta string) (plugin.FavoriteScopePage, error)
+	// FavoriteContent 解析某条收藏的详情正文 / 音频（可选能力）。
+	FavoriteContent(ctx context.Context, sourceKey, accountID, itemID, url string) (plugin.FavoriteContent, error)
+	// ParsePublicAccount 解析用户输入的公开主页账号（favorites.write 门禁）。
+	ParsePublicAccount(ctx context.Context, sourceKey, input, label string) (plugin.FavoritePublicAccountSpec, error)
+	// RefreshPublicAccount 刷新公开主页资料。
+	RefreshPublicAccount(ctx context.Context, sourceKey string, account plugin.FavoritePublicAccountSpec) (plugin.FavoritePublicAccountSpec, error)
+	// FetchPublicAccount 拉取公开主页账号条目。
+	FetchPublicAccount(ctx context.Context, sourceKey string, account plugin.FavoritePublicAccountSpec) (plugin.FavoriteList, error)
 
 	// MCPTools 已启用且已授权的 MCP 工具（宿主侧已加 `<pluginId>.<toolId>` 前缀）。
 	MCPTools(ctx context.Context) []plugin.MCPToolEntry

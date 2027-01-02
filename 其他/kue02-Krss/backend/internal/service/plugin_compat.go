@@ -94,8 +94,8 @@ func checkPluginCompat(sdkVersion, minHostVersion string) error {
 
 // checkSDKCompat 判定宿主内嵌 SDK 是否满足插件声明的 sdkVersion。
 //
-// 规则：宿主 SDK major 必须与要求一致；0.x 阶段 minor 也视为破坏性变更，必须相等；
-// 其余 patch 段向前兼容（宿主 SDK 更新即可）。
+// 规则：major 必须一致；要求版本不能高于宿主；0.x 阶段允许 [SDKMinCompatibleVersion, 宿主]
+// 向后兼容窗口，低于基线按不兼容拒绝；其余 patch 段向前兼容（宿主 SDK 更新即可）。
 func checkSDKCompat(required string) error {
 	issue := sdkCompatIssue(required)
 	if issue == nil {
@@ -115,14 +115,18 @@ func checkSDKCompat(required string) error {
 }
 
 // sdkCompatIssue 返回 SDK 版本冲突；空声明或满足要求返回 nil。
+//
+// 兼容口径：major 必须一致；要求版本不能高于宿主 SDK。SemVer 0.x 阶段允许一个向后兼容窗口：
+// 插件声明版本落在 [SDKMinCompatibleVersion, 宿主 SDK] 内即兼容，低于基线按 sdk_minor 拒绝；
+// 1.x 及以后 major 相同即走 patch 向前兼容。
 func sdkCompatIssue(raw string) *PluginCompatIssue {
 	required := strings.TrimSpace(raw)
 	if required == "" {
 		return nil
 	}
 	host := plugin.SDKVersion
-	hostMajor, hostMinor, _ := semverParts(host)
-	reqMajor, reqMinor, _ := semverParts(required)
+	hostMajor, _, _ := semverParts(host)
+	reqMajor, _, _ := semverParts(required)
 	if hostMajor != reqMajor {
 		return &PluginCompatIssue{
 			Code:            PluginCompatSDKMajor,
@@ -130,17 +134,17 @@ func sdkCompatIssue(raw string) *PluginCompatIssue {
 			CurrentVersion:  host,
 		}
 	}
-	// SemVer 0.y.z：minor 升级视为破坏性变更，0.x 之间不互通。
-	if hostMajor == 0 && hostMinor != reqMinor {
+	if compareVersions(host, required) < 0 {
 		return &PluginCompatIssue{
-			Code:            PluginCompatSDKMinor,
+			Code:            PluginCompatSDKTooOld,
 			RequiredVersion: required,
 			CurrentVersion:  host,
 		}
 	}
-	if compareVersions(host, required) < 0 {
+	// SemVer 0.x：低于兼容基线视为破坏性不兼容；窗口内（含基线）放行。
+	if hostMajor == 0 && compareVersions(required, plugin.SDKMinCompatibleVersion) < 0 {
 		return &PluginCompatIssue{
-			Code:            PluginCompatSDKTooOld,
+			Code:            PluginCompatSDKMinor,
 			RequiredVersion: required,
 			CurrentVersion:  host,
 		}

@@ -124,8 +124,7 @@ class DuplicationCapture : public BackdropSource {
 public:
     // Null when the monitor cannot be duplicated; `why` says why (temporary:
     // E_ACCESSDENIED while the secure desktop shows).
-    // elsewhere: DXGI lists the monitor under another GPU (a hybrid laptop
-    // that placed this process on the discrete one) - see PreferPowerSavingGpu.
+    // elsewhere: DXGI lists this monitor under a different GPU than its current scan-out adapter.
     static std::unique_ptr<DuplicationCapture> Create(const Gpu& gpu, HMONITOR monitor, HRESULT& why, bool& elsewhere);
     DuplicationCapture(Tag, Gpu gpu, HMONITOR monitor) : gpu_(std::move(gpu)), monitor_(monitor) {}
     ~DuplicationCapture() override;
@@ -159,13 +158,6 @@ private:
     float sdrWhiteScale_ = 1.0f;
     ULONGLONG colorCheckedMs_ = 0;
 };
-
-// On a hybrid laptop DXGI lists the screens only under the GPU Windows placed
-// the process on. Asks Windows (its per-app graphics preference, as in
-// Settings > System > Display > Graphics) to run Atrium on the power-saving
-// GPU, which drives the panel; from the next start. Leaves a choice the user
-// made alone. True if the preference was written.
-bool PreferPowerSavingGpu();
 
 // Atrium's windows: always out of Desktop Duplication (Atrium's own
 // backdrop); out of every other capture too unless `visible`. In remote-control

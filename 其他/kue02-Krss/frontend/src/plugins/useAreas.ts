@@ -100,6 +100,14 @@ export function resetPluginAreas(): void {
   emit();
 }
 
+/** 测试用：直接灌入贡献表（绕过 fetch），便于卡片挂点断言。 */
+export function __setPluginAreas(data: PluginAreasResult): void {
+  requestId += 1;
+  inflight = null;
+  state = { status: "ready", data };
+  emit();
+}
+
 /** 全量贡献表 + 字典（一次拉完，挂点共享同一份） */
 export function usePluginAreas(): PluginAreasResult {
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

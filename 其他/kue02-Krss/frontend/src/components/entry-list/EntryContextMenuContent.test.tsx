@@ -42,6 +42,7 @@ vi.mock("@/hooks/useEntries", () => ({
     useRecommendedCount: () => ({ data: { count: 0 } }),
   useMarkAsRead: () => ({ mutate: vi.fn() }),
   useMarkAsStarred: () => ({ mutate: vi.fn() }),
+  useMoreLikeEntry: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
 vi.mock("@/hooks/useFilters", () => ({
@@ -103,23 +104,25 @@ describe("EntryContextMenuContent 的插件插槽（56-11）", () => {
 
     // 插件项按插件给的 label 原样显示（宿主不翻译）
     expect(screen.getByText("推送到手机（Bark）")).toBeTruthy();
-    // 条目自有的三项照旧（标为已读 / 豁免这类内容 / 按此条新建规则），再加插件那一项
+    // 条目自有的项照旧（标为已读 / 星标 / 多看这类 / 豁免这类内容 / 按此条新建规则），再加插件那一项
     expect(screen.getByText("automation.exception_entry")).toBeTruthy();
     expect(screen.getByText("automation.rule_from_entry")).toBeTruthy();
     // 「已读/未读」下面新增的星标项（未加星时显示「加星标」）
     expect(screen.getByText("entry.star")).toBeTruthy();
-    expect(screen.getAllByRole("menuitem")).toHaveLength(5);
+    expect(screen.getByText("entry.more_like")).toBeTruthy();
+    expect(screen.getAllByRole("menuitem")).toHaveLength(6);
   });
 
   it("② 挂点上没有贡献 → 菜单照常渲染，一个多余项都不加（不崩）", () => {
     contributions.current = [];
     renderMenu();
 
-    // 条目自己的三项都在
+    // 条目自己的项都在
     expect(screen.getByText("automation.exception_entry")).toBeTruthy();
     expect(screen.getByText("automation.rule_from_entry")).toBeTruthy();
     expect(screen.getByText("entry.star")).toBeTruthy();
-    expect(screen.getAllByRole("menuitem")).toHaveLength(4);
+    expect(screen.getByText("entry.more_like")).toBeTruthy();
+    expect(screen.getAllByRole("menuitem")).toHaveLength(5);
     expect(screen.queryByText("推送到手机（Bark）")).toBeNull();
   });
 });

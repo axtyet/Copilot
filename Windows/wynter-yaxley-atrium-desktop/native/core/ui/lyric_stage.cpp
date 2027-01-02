@@ -289,9 +289,15 @@ std::array<D2D1_COLOR_F, 3> ArtworkColors(const IconImage& art)
     return {text(other), text(main), text(third)};
 }
 
+UINT LyricClock::WakeDelayMs(double mediaMs) const
+{
+    const double rate = timeline_.rate > 0 && std::isfinite(timeline_.rate) ? timeline_.rate : 1.0;
+    return UINT(std::clamp(std::ceil(mediaMs / rate), 1.0, 60000.0));
+}
+
 double LyricClock::PositionMs(double nowMs)
 {
-    const double told = double(timeline_.PositionUs(nowMs)) / 1000;
+    const double told = double(timeline_.PositionUs(nowMs) - timeline_.startUs) / 1000;
     if (!initialized_ || !timeline_.playing) {
         initialized_ = true;
         atMs_ = nowMs;

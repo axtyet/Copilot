@@ -15,7 +15,7 @@ import (
 )
 
 // 播客字幕翻译的两种模式，对齐 SIP 的「翻译 / 精翻」口径：
-//   - fast：免费极速通道（Google / 有道 / 微软 / B站）逐句直译；没有免费通道时退回 AI 单遍直译；
+//   - fast：插件翻译极速通道逐句直译；没有可用通道时退回 AI 单遍直译；
 //   - polished：AI 语境精翻 —— 先读节目标题/简介/字幕开头生成概要、说话人与术语表，
 //     再带前后文按批翻译，最后二遍润色（更自然、少翻译腔，耗时更长）。
 const (
@@ -116,6 +116,9 @@ func (s *aiService) TranslatePodcastSubtitles(
 		}, nil
 	}
 
+	// 条目上下文随 ctx 带进插件翻译请求（entryId / feedId）。
+	podcastCtx := WithTranslateEntryContext(ctx, req.EntryID, 0)
+
 	// 按模式解析可用配置
 	cfg, cfgErr := s.getAIConfigForScene(ctx, SceneTranslate)
 	aiReady := cfgErr == nil && cfg.APIKey != "" && cfg.Model != "" && !strings.EqualFold(cfg.Provider, ai.ProviderTypeSafe)
@@ -133,7 +136,7 @@ func (s *aiService) TranslatePodcastSubtitles(
 		return nil, fmt.Errorf("translation scene is set to free channels only, but no free translate channel is enabled")
 	}
 	if mode == PodcastTranslationModeFast && len(freeChannels) > 0 {
-		providerName, usedChannel, freeErr := s.translatePodcastSegmentsFree(ctx, freeChannels, req, todo, out, report)
+		providerName, usedChannel, freeErr := s.translatePodcastSegmentsFree(podcastCtx, freeChannels, req, todo, out, report)
 		if freeErr == nil {
 			return &PodcastSubtitleTranslationResult{
 				Segments: out,
@@ -188,7 +191,7 @@ func (s *aiService) TranslatePodcastSubtitles(
 		if len(freeChannels) > 0 {
 			freeClient := s.httpClientForTranslate(ctx, req.EntryID)
 			for _, idx := range missing {
-				if translated, _, freeErr := translateFreeTextGated(ctx, freeClient, freeChannels, req.Segments[idx], normalizePodcastTargetLang(req.TargetLang)); freeErr == nil && strings.TrimSpace(translated) != "" {
+				if translated, _, freeErr := translateFreeTextGated(podcastCtx, freeClient, freeChannels, req.Segments[idx], normalizePodcastTargetLang(req.TargetLang)); freeErr == nil && strings.TrimSpace(translated) != "" {
 					out[idx] = strings.TrimSpace(translated)
 				}
 			}
@@ -246,10 +249,7 @@ func (s *aiService) translatePodcastSegmentsFree(
 		// 精翻不走免费通道（由调用方保证）；这里只服务 fast。
 		return s.translatePodcastSegmentsFreeSingle(ctx, client, channels, req, ids, out, target, report)
 	}
-	if ai.HasFreeTranslateBatchChannel(channels) {
-		return s.translatePodcastSegmentsFreeBatch(ctx, client, channels, req, ids, out, target, report)
-	}
-	return s.translatePodcastSegmentsFreeSingle(ctx, client, channels, req, ids, out, target, report)
+	return s.translatePodcastSegmentsFreeBatch(ctx, client, channels, req, ids, out, target, report)
 }
 
 type freeTranslationChunk struct {
@@ -430,7 +430,7 @@ func translateFreeTranslationChunk(
 	return out, used, nil
 }
 
-// translatePodcastSegmentsFreeSingle 是仅有不支持批量的通道（如有道）时的逐句兜底。
+// translatePodcastSegmentsFreeSingle 是批量翻译失败时的逐句兜底。
 func (s *aiService) translatePodcastSegmentsFreeSingle(
 	ctx context.Context,
 	client *http.Client,

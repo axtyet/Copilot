@@ -18,6 +18,10 @@ interface RecommendedNotificationCardProps {
   isMobile?: boolean;
   onMarkAboveEntry?: (entryId: string) => void;
   onLongPress?: (entry: Entry, point: { x: number; y: number }) => void;
+  /** 是否显示「感兴趣 / 不感兴趣」反馈按钮；默认显示（推荐流可整体关闭） */
+  showFeedback?: boolean;
+  /** 所属混排视图：推荐 / 全部视图，各自有独立的「按视图设置 → 已读判定」。默认 recommended。 */
+  view?: "recommended" | "allview";
 }
 
 /**
@@ -40,15 +44,15 @@ export const RecommendedNotificationCard = memo(
     isMobile = false,
     onMarkAboveEntry,
     onLongPress,
+    showFeedback = true,
+    view = "recommended",
   }: RecommendedNotificationCardProps) {
     const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
     const { getDecision } = useReadDecisionSetting();
-    // 推荐视图选「跟随所属视图」→ 内嵌通知按通知视图自己的已读判定解析；
-    // 其它档位仍按推荐视图自己的已读判定解析。
+    // 所属混排视图（推荐 / 全部视图）选「跟随所属视图」→ 内嵌通知按通知视图自己的已读判定解析；
+    // 其它档位仍按该混排视图自己的已读判定解析。
     const readDecisionView: ListViewType =
-      getDecision("recommended") === "followEntryView"
-        ? "notification"
-        : "recommended";
+      getDecision(view) === "followEntryView" ? "notification" : view;
 
     /** 本地选中态：再点同一条收起；不在推荐流里回传 App 选择。 */
     const handleSelect = useCallback((entryId: string) => {
@@ -93,6 +97,7 @@ export const RecommendedNotificationCard = memo(
         readDecisionView={readDecisionView}
         isMobile={isMobile}
         onLongPress={onLongPress}
+        showFeedback={showFeedback}
       />
     );
   },

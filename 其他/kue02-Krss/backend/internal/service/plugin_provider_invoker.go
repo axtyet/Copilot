@@ -33,6 +33,10 @@ func providerKindPermission(kind string) string {
 		return plugin.PermissionThemeWrite
 	case plugin.ProviderKindNotify:
 		return plugin.PermissionNotifySend
+	case plugin.ProviderKindEmbedding:
+		return plugin.PermissionEmbeddingGenerate
+	case plugin.ProviderKindMemory:
+		return plugin.PermissionMemoryContext
 	}
 	return ""
 }

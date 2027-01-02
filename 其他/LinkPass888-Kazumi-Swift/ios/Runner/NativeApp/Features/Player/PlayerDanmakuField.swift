@@ -225,7 +225,7 @@ private struct DanmakuEntryField: UIViewRepresentable {
 
         func makeAccessoryBar() -> UIView {
             let bar = DanmakuAccessoryBar()
-            let screenBounds = UIScreen.main.bounds
+            let screenBounds = Self.hostScreenBounds()
             bar.frame = CGRect(
                 x: 0, y: 0,
                 width: max(screenBounds.width, screenBounds.height),
@@ -307,6 +307,20 @@ private struct DanmakuEntryField: UIViewRepresentable {
             accessoryTrailingConstraint = trailing
             mirrorField = mirror
             return bar
+        }
+
+        /// 取当前窗口所在屏幕的尺寸，替代已废弃的 `UIScreen.main`。
+        private static func hostScreenBounds() -> CGRect {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+            if let bounds = scene?.screen.bounds, bounds.width > 0, bounds.height > 0 {
+                return bounds
+            }
+            if let window = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first,
+               window.bounds.width > 0 {
+                return window.bounds
+            }
+            return CGRect(x: 0, y: 0, width: 390, height: 844)
         }
 
         func refreshAccessorySafeAreaInsets() {

@@ -131,7 +131,10 @@ when it was last written, about when the last crash happened: the stacks
 carry no time) and the last 200 lines of `helper.log`. Diagnostics reports
 (`linker diag export`) carry them too, as
 `helper_crash` and `helper_log` (and `helper-crash.txt`, `helper-log.txt` in
-the zip), masked like the rest of the report. These files hold the Helper's
+the zip), masked like the rest of the report. Both also say how many files
+the Helper has open and the most it may have (macOS and Linux; in the report
+`helper_open_files` and `helper_open_files_limit`): near the limit it fails
+with "too many open files". These files hold the Helper's
 own messages and Go stacks, never node data. A Helper from Linker 0.5.1 or
 older cannot hand them over: `linker helper log` and the report say to
 update Linker (Home's **Update now**, or `linker helper update`). While the

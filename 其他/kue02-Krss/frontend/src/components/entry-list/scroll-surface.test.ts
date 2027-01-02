@@ -102,3 +102,58 @@ describe("useEntryListScrollSurface", () => {
     });
   });
 });
+
+describe("shouldWaitForScrollBeforeNextPage", () => {
+  const surface = (opts: { height: number; viewport: number; top: number }) =>
+    ({
+      kind: "element" as const,
+      subscribe: () => () => undefined,
+      getScrollTop: () => opts.top,
+      getScrollHeight: () => opts.height,
+      getDistanceToBottom: () => opts.height - opts.top - opts.viewport,
+      getViewportRect: () => ({
+        top: 0,
+        bottom: opts.viewport,
+        height: opts.viewport,
+      }),
+      getIntersectionRoot: () => null,
+      scrollTo: () => undefined,
+      scrollBy: () => undefined,
+    });
+
+  it("首屏小页已溢出且尚未滚动时拦截自动续页（不立刻再拉 50 条）", async () => {
+    const { shouldWaitForScrollBeforeNextPage } = await import("./scroll-surface");
+    expect(
+      shouldWaitForScrollBeforeNextPage(
+        surface({ height: 1008, viewport: 900, top: 0 }),
+        1,
+      ),
+    ).toBe(true);
+  });
+
+  it("首屏连视口都撑不满时允许自动续页填满第一屏", async () => {
+    const { shouldWaitForScrollBeforeNextPage } = await import("./scroll-surface");
+    expect(
+      shouldWaitForScrollBeforeNextPage(
+        surface({ height: 700, viewport: 900, top: 0 }),
+        1,
+      ),
+    ).toBe(false);
+  });
+
+  it("已开始滚动或已加载多页后恢复原有触底逻辑", async () => {
+    const { shouldWaitForScrollBeforeNextPage } = await import("./scroll-surface");
+    expect(
+      shouldWaitForScrollBeforeNextPage(
+        surface({ height: 1008, viewport: 900, top: 10 }),
+        1,
+      ),
+    ).toBe(false);
+    expect(
+      shouldWaitForScrollBeforeNextPage(
+        surface({ height: 3000, viewport: 900, top: 0 }),
+        2,
+      ),
+    ).toBe(false);
+  });
+});

@@ -2,13 +2,20 @@ import Metal
 import QuartzCore
 import UIKit
 
+extension Notification.Name {
+    /// 与 mpv 侧 MoltenVK 上下文（ios/Scripts/context_moltenvk.m.inc）约定的通知名：
+    /// `CAMetalLayer.drawableSize` 真正变化后由 `MPVMetalLayer` 发出，用于唤醒
+    /// 可能正在休眠的 VO，让它立刻调用 VOCTRL_CHECK_EVENTS 重配 swapchain 与视口。
+    static let kazumiMetalDrawableSizeDidChange = Notification.Name("KazumiMetalDrawableSizeDidChange")
+}
+
 final class MPVMetalLayer: CAMetalLayer {
     override var drawableSize: CGSize {
         get { super.drawableSize }
         set {
             guard newValue.width > 1, newValue.height > 1 else { return }
             if Thread.isMainThread {
-                super.drawableSize = newValue
+                storeDrawableSize(newValue)
             } else {
                 let scale = contentsScale > 0 ? contentsScale : 1
                 let expectedSize = CGSize(
@@ -37,7 +44,19 @@ final class MPVMetalLayer: CAMetalLayer {
         guard bounds.width <= 1 || bounds.height <= 1 || size == expectedSize else {
             return
         }
+        storeDrawableSize(size)
+    }
+
+    /// 只有 drawableSize 真的变了才发通知（主线程调用）：mpv 侧收到通知只做一次
+    /// `vo_wakeup`，随后在 VO 线程比较尺寸再决定是否重配视口，不会重建 VO。
+    private func storeDrawableSize(_ size: CGSize) {
+        let previous = super.drawableSize
         super.drawableSize = size
+        guard super.drawableSize != previous else { return }
+        NotificationCenter.default.post(
+            name: .kazumiMetalDrawableSizeDidChange,
+            object: self
+        )
     }
 
     private static func boxSize(_ size: CGSize) -> NSValue {

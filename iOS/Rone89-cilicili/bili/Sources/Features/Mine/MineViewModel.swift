@@ -544,6 +544,7 @@ import Foundation
             cancelQRCodeLogin()
             try sessionStore.saveLoginCookies(cookies, credentialKind: .web)
             loginMessage = "网页登录成功，首页推荐建议优先选择网页端。"
+            await api.ensureRiskControlSessionReady(force: true)
             await refreshUser()
         } catch { loginMessage = error.localizedDescription }
     }
@@ -595,6 +596,7 @@ import Foundation
         try sessionStore.saveLoginCookies(cookieValues, credentialKind: .appSMS)
         guard sessionStore.isLoggedIn else { throw BiliAPIError.missingSESSDATA }
         loginMessage = sessionStore.appAccessKey() == nil ? "登录成功，但没有拿到 access_key" : "短信登录成功，App 端推荐会更接近官方客户端。"
+        await api.ensureRiskControlSessionReady(force: true)
         await refreshUser()
     }
     private func pollQRCodeLogin(_ info: QRCodeLoginInfo) async {
@@ -632,6 +634,7 @@ import Foundation
                         loginMessage = "扫码登录成功；如 App 端推荐不准，可改用短信登录或网页端推荐。"
                         qrLoginState = .succeeded("扫码登录成功")
                     }
+                    await api.ensureRiskControlSessionReady(force: true)
                     await refreshUser()
                     return
                 case .unknown(let code): qrLoginState = .waiting(info, "\(result.message ?? "未知状态") (\(code))")

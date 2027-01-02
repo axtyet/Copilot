@@ -2,6 +2,7 @@
 #include "shell/shell_taskbar.h"
 #include "shell/system_chrome.h"
 #include "shell/task_model.h"
+#include "shell/task_model_impl.h"
 #include "shell/task_rules.h"
 #include "shell/tray_host.h"
 
@@ -576,6 +577,23 @@ TEST(ShellTaskbarTest, TaskReidentifyPolicyBoundedBackoff)
     EXPECT_EQ(policy.retries, atrium::TaskReidentifyPolicy::kMaxRetries);
     EXPECT_TRUE(policy.exhausted) << "exhausts cleanly after 5 failed retries";
     EXPECT_FALSE(policy.Due(now + 100000)) << "stops retrying once exhausted";
+}
+
+TEST(ShellTaskbarTest, DocumentIconsDoNotChangeGroupIdentityOnActivation)
+{
+    atrium::TaskMeta abc, cba;
+    for (const auto* icon : {L"alpha.ico", L"beta.ico", L"alpha.ico"})
+        abc.MergeRelaunchIcon(icon);
+    for (const auto* icon : {L"beta.ico", L"alpha.ico", L"alpha.ico"})
+        cba.MergeRelaunchIcon(icon);
+    EXPECT_TRUE(abc.source.relaunchIcon.empty());
+    EXPECT_EQ(abc.source.Signature(), cba.source.Signature());
+
+    atrium::TaskMeta shared;
+    shared.MergeRelaunchIcon(L"app.ico");
+    shared.MergeRelaunchIcon(L"");
+    shared.MergeRelaunchIcon(L"app.ico");
+    EXPECT_EQ(shared.source.relaunchIcon, L"app.ico");
 }
 
 TEST(ShellTaskbarTest, IconSourceRequiresTheScannedWindowOwner)

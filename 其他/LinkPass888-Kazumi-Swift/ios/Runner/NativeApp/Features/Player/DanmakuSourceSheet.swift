@@ -216,7 +216,7 @@ struct DanmakuSourceSheet: View {
                                     )
                             }
                             Spacer()
-                            Image(systemName: "captions.bubble")
+                            Image.danmaku(.search, size: DanmakuGlyph.Size.inline)
                                 .foregroundStyle(isCurrent ? KazumiPalette.accent(for: colorScheme) : .secondary)
                         }
                         .contentShape(Rectangle())

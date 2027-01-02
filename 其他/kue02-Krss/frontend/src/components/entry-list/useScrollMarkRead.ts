@@ -70,8 +70,8 @@ interface UseScrollMarkReadOptions {
    */
   entryTiming?: (entry: Entry) => ScrollMarkReadTiming | null;
   /**
-   * 返回 true 的条目**永不**参与滚动/停留自动标已读（R18 保护用：
-   * 被模糊的内容除非用户主动点进正文，否则滑过去不算消费）。
+   * 返回 true 的条目**永不**参与滚动/停留自动标已读（内容保护用：
+   * 被装饰模糊的内容除非用户主动点进正文，否则滑过去不算消费）。
    * 显式操作（点进详情、手动标已读）不受影响。
    */
   shouldSkipEntry?: (entry: Entry) => boolean;

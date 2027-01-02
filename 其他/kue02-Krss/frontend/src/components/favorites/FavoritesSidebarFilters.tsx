@@ -15,12 +15,12 @@ import { feedItemStyles, sidebarItemIconStyles } from "@/components/sidebar/styl
 import { useFavoriteFilterStore } from "@/stores/favorite-filter-store";
 import type {
   FavoriteAccountInfo,
+  FavoriteFolderCount,
   FavoriteKind,
   FavoriteSource,
 } from "@/types/favorites";
 import {
   FAVORITE_KIND_ORDER,
-  FAVORITE_SOURCE_ORDER,
   favoriteKindIcons,
   getFavoriteSourceMeta,
 } from "./favorites-meta";
@@ -231,6 +231,7 @@ export function FavoritesSidebarFilters({
   const accountsBySource = useFavoriteFilterStore(
     (state) => state.accountsBySource,
   );
+  const sourceNames = useFavoriteFilterStore((state) => state.sourceNames);
   const total = useFavoriteFilterStore((state) => state.total);
   const loaded = useFavoriteFilterStore((state) => state.loaded);
   const setSource = useFavoriteFilterStore((state) => state.setSource);
@@ -264,10 +265,15 @@ export function FavoritesSidebarFilters({
   const scopedFolders = source
     ? folders.filter((item) => item.source === source)
     : folders;
-  const folderGroups = FAVORITE_SOURCE_ORDER.map((key) => ({
-    source: key,
-    items: scopedFolders.filter((item) => item.source === key),
-  })).filter((group) => group.items.length > 0);
+  // 收藏夹分组按后端实际返回的来源聚合，不再内置来源顺序。
+  const folderGroups = scopedFolders.reduce<
+    { source: FavoriteSource; items: FavoriteFolderCount[] }[]
+  >((groups, item) => {
+    const existing = groups.find((group) => group.source === item.source);
+    if (existing) existing.items.push(item);
+    else groups.push({ source: item.source, items: [item] });
+    return groups;
+  }, []);
   const folderTotal = scopedFolders.reduce((sum, item) => sum + item.count, 0);
   const currentScopes = source
     ? scopes.filter((scope) => scope.source === source)
@@ -276,9 +282,9 @@ export function FavoritesSidebarFilters({
   const allFoldersLabel = folderProgressLabel(folderTotal, allFoldersSummary);
   const sources: { key: FavoriteSource | null; label: string; count: number }[] = [
     { key: null, label: t("favorites.all"), count: totalAll },
-    ...FAVORITE_SOURCE_ORDER.map((key) => ({
-      key,
-      label: getFavoriteSourceMeta(key).label,
+    ...Object.keys(counts).map((key) => ({
+      key: key as FavoriteSource,
+      label: getFavoriteSourceMeta(key as FavoriteSource, sourceNames[key]).label,
       count: counts[key] ?? 0,
     })),
   ];
@@ -400,10 +406,10 @@ export function FavoritesSidebarFilters({
                       <span
                         className={cn(
                           "size-1.5 rounded-full",
-                          getFavoriteSourceMeta(group.source).dotClass,
+                          getFavoriteSourceMeta(group.source, sourceNames[group.source]).dotClass,
                         )}
                       />
-                      {getFavoriteSourceMeta(group.source).label}
+                      {getFavoriteSourceMeta(group.source, sourceNames[group.source]).label}
                     </div>
                   )}
                   {group.items.map((item) => {

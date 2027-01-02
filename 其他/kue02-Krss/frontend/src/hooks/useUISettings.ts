@@ -234,13 +234,6 @@ interface UISettings {
   /** 视图切换放不下时的排布方式（见 ViewSwitcherOverflow）：横滑、挤压或换行（仅桌面经典样式）。 */
   viewSwitcherOverflow: ViewSwitcherOverflow;
   /**
-   * R18 保护（跨设备同步的全局开关，默认开）：
-   * 开启时，属于 R18 订阅的条目在【所有列表视图 + 悬停/长按预览】里整卡模糊
-   * （缩略图/标题/摘要都看不清），点开详情正文与图片灯箱仍然清晰。
-   * 关闭时一律不模糊。判定见 `hooks/useIsR18.ts`。
-   */
-  r18Protection: boolean;
-  /**
    * 图片视图的排布：
    *  - grid = 网格（按原图比例排；原先的「正方格」样式已按用户要求删除）
    *  - hover = 悬停大图（实验）
@@ -312,6 +305,13 @@ interface UISettings {
   notificationBodyOnHover: boolean;
   /** 通知视图排布：timeline = 时间轴（默认）；cards = 卡片流。 */
   notificationLayout: NotificationLayout;
+  /**
+   * 收藏视图的排布：
+   *  list（默认）= 现有收藏列表（缩略图 + 标题行）；
+   *  mixed = 混合布局（与推荐 / 全部视图混排流同款节奏的卡片流）。
+   * 仅存前端 UI 设置，无需后端字段。
+   */
+  favoritesLayout: "list" | "mixed";
   /**
    * 文章视图第二栏的排布：
    *  list = 传统三栏（默认）；inoreader = 列表（图片悬停大图去掉悬停，静态行）；
@@ -651,6 +651,7 @@ const SILENT_SAVE_UI_KEYS = new Set<string>([
   "pictureLayout",
   "articleLayout",
   "notificationLayout",
+  "favoritesLayout",
   "articlePushDirection",
   "articleCoverList",
   // 正文字体颜色 / 加粗色 / 字重：改动在阅读区当场可见，不必弹「已保存」
@@ -1108,6 +1109,8 @@ export const defaultUISettings: UISettings = {
   hoverMultiImage: { rowWheel: true, floatWheel: false, hSwipe: false },
   notificationBodyOnHover: false,
   notificationLayout: "timeline",
+  // 收藏视图排布：默认保持现有列表（list），可切「混合布局」
+  favoritesLayout: "list",
   articleLayout: "list",
   articlePushDirection: "right",
   articleCoverList: false,
@@ -1235,8 +1238,6 @@ export const defaultUISettings: UISettings = {
   tocDefaultExpanded: false,
   tocOffsetY: 0.5,
   tocPinned: false,
-  // R18 保护：默认开启（跨设备同步，不进 DEVICE_SCOPED_UI_KEYS）
-  r18Protection: true,
   // 整页显示效果：默认关闭（中性参数，不改外观）
   screenEffect: { ...SCREEN_EFFECT_DEFAULT },
 };

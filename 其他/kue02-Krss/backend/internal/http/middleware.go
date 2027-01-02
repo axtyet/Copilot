@@ -278,7 +278,7 @@ func IsPluginUIAssetPath(path string) bool {
 // pluginTokenPathID 从插件进程凭自身 token 可访问的路径里取出插件 id：
 //   - /api/plugins/<id>/data[/...]（插件专属数据）
 //   - /api/plugins/<id>/net（宿主代抓）
-//   - /api/plugins/<id>/host/<feeds|folders|filters|entries|stats|entry-ids|credentials|themes>[/...]（宿主数据 / 统计 / 凭证 / 写 API / 主题库）
+//   - /api/plugins/<id>/host/<feeds|folders|filters|entries|stats|entry-ids|credentials|themes|semantic-search|embedding-status>[/...]（宿主数据 / 统计 / 凭证 / 写 API / 主题库 / 语义检索）
 //
 // 其它插件接口照旧必须登录态 JWT；这里只白名单上述路径，具体权限门由 handler/service 校验。
 func pluginTokenPathID(path string) (string, bool) {
@@ -293,7 +293,7 @@ func pluginTokenPathID(path string) (string, bool) {
 	if id, tail, ok := strings.Cut(rest, "/host/"); ok && id != "" && !strings.Contains(id, "/") {
 		seg := strings.SplitN(tail, "/", 2)
 		switch seg[0] {
-		case "feeds", "folders", "filters", "entries", "stats", "entry-ids", "credentials", "themes":
+		case "feeds", "folders", "filters", "entries", "stats", "entry-ids", "credentials", "themes", "invoke", "semantic-search", "embedding-status", "tags", "recommend-preferences":
 			return id, true
 		}
 		return "", false

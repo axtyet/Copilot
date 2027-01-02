@@ -159,4 +159,34 @@ describe("useEntriesInfinite —— 服务端过滤列表的下一页 offset", (
       offset: 3,
     });
   });
+
+  it("首屏小页只作用于 offset=0，下一页仍按每页 50 条从已加载条数续拉", async () => {
+    vi.mocked(listEntries)
+      .mockResolvedValueOnce(
+        makeResponse([makeEntry("1"), makeEntry("2"), makeEntry("3")], true),
+      )
+      .mockResolvedValueOnce(makeResponse([makeEntry("4")], false));
+    const client = makeClient();
+
+    const { result } = renderHook(
+      () =>
+        useEntriesInfinite({ feedId: "f1" }, true, { firstPageSize: 3 }),
+      { wrapper: wrapper(client) },
+    );
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(vi.mocked(listEntries).mock.calls[0]?.[0]).toMatchObject({
+      offset: 0,
+      limit: 3,
+    });
+    // 首屏小页不改变 queryKey（仍是默认 limit=50），预载与正式查询才能命中同一份缓存
+    expect(client.getQueryData(["entries", { feedId: "f1", limit: 50 }])).toBeTruthy();
+
+    await act(async () => {
+      await result.current.fetchNextPage();
+    });
+    expect(vi.mocked(listEntries).mock.calls[1]?.[0]).toMatchObject({
+      offset: 3,
+      limit: 50,
+    });
+  });
 });

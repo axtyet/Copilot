@@ -40,9 +40,9 @@ type extProbePlugin struct {
 }
 
 func (p *extProbePlugin) FavoriteSources() []plugin.FavoriteSourceDescriptor { return p.favorites }
-func (p *extProbePlugin) PullFavorites(_ context.Context, sourceID, _ string) (plugin.FavoriteList, error) {
+func (p *extProbePlugin) PullFavorites(_ context.Context, req plugin.FavoritePullRequest) (plugin.FavoriteList, error) {
 	p.pullCalls++
-	p.lastPullSourceID = sourceID
+	p.lastPullSourceID = req.SourceID
 	return plugin.FavoriteList{
 		Items: []plugin.FavoriteItem{{ID: "fav-1", Title: "标题", URL: "https://example.com/1"}},
 		Done:  true,
@@ -84,7 +84,14 @@ const extPluginID = "ext-probe"
 type extService interface {
 	FavoriteSources(ctx context.Context) []plugin.FavoriteSourceEntry
 	FavoritePull(ctx context.Context, sourceKey, cursor string) (plugin.FavoriteList, error)
+	FavoritePullAccount(ctx context.Context, sourceKey, accountID, cursor string) (plugin.FavoriteList, error)
 	FavoriteRemove(ctx context.Context, sourceKey string, ref plugin.FavoriteRef) error
+	FavoriteScopes(ctx context.Context, sourceKey, accountID string) (plugin.FavoriteScopeList, error)
+	FavoriteScopePage(ctx context.Context, sourceKey, accountID, scopeKey, cursor, meta string) (plugin.FavoriteScopePage, error)
+	FavoriteContent(ctx context.Context, sourceKey, accountID, itemID, url string) (plugin.FavoriteContent, error)
+	ParsePublicAccount(ctx context.Context, sourceKey, input, label string) (plugin.FavoritePublicAccountSpec, error)
+	RefreshPublicAccount(ctx context.Context, sourceKey string, account plugin.FavoritePublicAccountSpec) (plugin.FavoritePublicAccountSpec, error)
+	FetchPublicAccount(ctx context.Context, sourceKey string, account plugin.FavoritePublicAccountSpec) (plugin.FavoriteList, error)
 	MCPTools(ctx context.Context) []plugin.MCPToolEntry
 	MCPCall(ctx context.Context, qualified string, args map[string]any) (plugin.MCPToolResult, error)
 	SearchProviders(ctx context.Context) []plugin.SearchProviderEntry

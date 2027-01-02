@@ -51,6 +51,222 @@ enum RootTabBarPlacementPolicy {
             }
         }
     }
+
+    @MainActor private static var isReconcilingSearchTabAuxiliary = false
+
+    /// Reconciles `UISearchTab` and its trailing detached `_UITabBarAuxiliaryView` when the root `UITabBar`
+    /// is visible and settled (no active transition), healing iOS 26/27 UIKit desyncs where a lingering
+    /// unselected `UISearchController` overlays non-search tabs or the auxiliary search button remains hidden.
+    @MainActor static func reconcileSearchTabAuxiliaryVisibility(
+        on tabBarController: UITabBarController,
+        expectingSearchTab: Bool
+    ) {
+        guard !isReconcilingSearchTabAuxiliary else { return }
+        guard expectingSearchTab,
+            !tabBarController.isTabBarHidden,
+            tabBarController.viewIfLoaded?.window != nil
+        else { return }
+        let tabBar = tabBarController.tabBar
+        guard !tabBar.isHidden, tabBar.alpha > 0.01 else { return }
+        isReconcilingSearchTabAuxiliary = true
+        defer { isReconcilingSearchTabAuxiliary = false }
+
+        let searchTabs = tabBarController.tabs.compactMap { $0 as? UISearchTab }
+        var didMutateSearchState = false
+        for searchTab in searchTabs where searchTab.isHidden {
+            searchTab.isHidden = false
+            didMutateSearchState = true
+        }
+
+        let controllers = tabBarController.viewControllers ?? []
+        let selectedVC = tabBarController.selectedViewController
+        let isSearchTabSelected: Bool
+        if !searchTabs.isEmpty {
+            isSearchTabSelected =
+                (tabBarController.selectedTab is UISearchTab)
+                || (selectedVC != nil && searchTabs.contains { $0.viewController === selectedVC })
+        } else {
+            isSearchTabSelected = selectedVC != nil && selectedVC === controllers.last
+        }
+        if !isSearchTabSelected {
+            var seen = Set<ObjectIdentifier>()
+            var inactiveRoots: [UIViewController] = []
+            for candidate in searchTabs.compactMap(\.viewController) + controllers {
+                if candidate === selectedVC { continue }
+                if seen.insert(ObjectIdentifier(candidate)).inserted {
+                    inactiveRoots.append(candidate)
+                }
+            }
+            for rootVC in inactiveRoots {
+                for searchController in findSearchControllers(in: rootVC) where searchController.isActive {
+                    UIView.performWithoutAnimation {
+                        searchController.searchBar.resignFirstResponder()
+                        searchController.isActive = false
+                        if searchController.isActive, searchController.presentingViewController != nil {
+                            searchController.dismiss(animated: false)
+                        }
+                    }
+                    didMutateSearchState = true
+                }
+            }
+        }
+
+        if didMutateSearchState {
+            tabBar.setNeedsLayout()
+            tabBar.layoutIfNeeded()
+            tabBarController.view.setNeedsLayout()
+            tabBarController.view.layoutIfNeeded()
+        }
+
+        var hasVisibleHostedSearch = hasVisibleHostedSearchContainer(in: tabBar)
+            || tabBar.superview.map { hasVisibleHostedSearchContainer(in: $0) } == true
+        if !isSearchTabSelected, hasVisibleHostedSearch {
+            UIView.performWithoutAnimation {
+                tabBar.updateTraitsIfNeeded()
+                tabBarController.view.setNeedsLayout()
+                tabBarController.view.layoutIfNeeded()
+            }
+            hasVisibleHostedSearch = hasVisibleHostedSearchContainer(in: tabBar)
+                || tabBar.superview.map { hasVisibleHostedSearchContainer(in: $0) } == true
+        }
+        if isSearchTabSelected {
+            let hasActiveSearchController: Bool
+            if !searchTabs.isEmpty {
+                hasActiveSearchController = searchTabs.contains { searchTab in
+                    guard let rootVC = searchTab.viewController,
+                        let nav = findNavigationController(in: rootVC),
+                        let searchController = nav.topViewController?.navigationItem.searchController
+                    else { return false }
+                    return searchController.isActive
+                }
+            } else if let selectedVC = tabBarController.selectedViewController,
+                let nav = findNavigationController(in: selectedVC),
+                let searchController = nav.topViewController?.navigationItem.searchController
+            {
+                hasActiveSearchController = searchController.isActive
+            } else {
+                hasActiveSearchController = false
+            }
+            if hasVisibleHostedSearch || hasActiveSearchController {
+                return
+            }
+        }
+
+        guard let auxiliaryView = findAuxiliarySearchView(in: tabBar) else { return }
+        guard !isAuxiliarySearchButtonVisible(in: auxiliaryView) else { return }
+
+        tabBar.setNeedsLayout()
+        tabBar.layoutIfNeeded()
+        guard !isAuxiliarySearchButtonVisible(in: auxiliaryView) else { return }
+
+        UIView.performWithoutAnimation {
+            auxiliaryView.isHidden = false
+            auxiliaryView.alpha = 1
+            let isMainBarMinimized = isMainTabBarMinimized(in: tabBar)
+            let expandedPlatter = auxiliaryView.subviews.first {
+                String(describing: type(of: $0)).contains("ItemPlatterView")
+            }
+            let minimizedPlatter = auxiliaryView.subviews.first {
+                let name = String(describing: type(of: $0))
+                return name.contains("PlatterView") && !name.contains("ItemPlatterView")
+            }
+            if let targetPlatter = (isMainBarMinimized ? minimizedPlatter : expandedPlatter)
+                ?? expandedPlatter ?? minimizedPlatter
+            {
+                targetPlatter.isHidden = false
+                targetPlatter.alpha = 1
+            }
+            auxiliaryView.setNeedsLayout()
+            auxiliaryView.layoutIfNeeded()
+        }
+    }
+
+    @MainActor private static func findNavigationController(in controller: UIViewController) -> UINavigationController? {
+        if let nav = controller as? UINavigationController { return nav }
+        for child in controller.children {
+            if let nav = findNavigationController(in: child) { return nav }
+        }
+        return nil
+    }
+
+    @MainActor private static func findSearchControllers(in controller: UIViewController) -> [UISearchController] {
+        var found: [UISearchController] = []
+        var seen = Set<ObjectIdentifier>()
+        func visit(_ vc: UIViewController) {
+            if let searchController = vc.navigationItem.searchController,
+                seen.insert(ObjectIdentifier(searchController)).inserted
+            {
+                found.append(searchController)
+            }
+            if let presentedSearch = vc.presentedViewController as? UISearchController,
+                seen.insert(ObjectIdentifier(presentedSearch)).inserted
+            {
+                found.append(presentedSearch)
+            }
+            if let nav = vc as? UINavigationController {
+                for child in nav.viewControllers {
+                    visit(child)
+                }
+            }
+            for child in vc.children {
+                visit(child)
+            }
+        }
+        visit(controller)
+        return found
+    }
+
+    @MainActor private static func findAuxiliarySearchView(in tabBar: UITabBar) -> UIView? {
+        findAuxiliarySearchView(in: tabBar, maxDepth: 3)
+    }
+
+    @MainActor private static func findAuxiliarySearchView(in view: UIView, maxDepth: Int) -> UIView? {
+        guard maxDepth > 0 else { return nil }
+        for subview in view.subviews {
+            if String(describing: type(of: subview)).contains("Auxiliary") {
+                return subview
+            }
+        }
+        for subview in view.subviews {
+            if let found = findAuxiliarySearchView(in: subview, maxDepth: maxDepth - 1) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    @MainActor private static func isAuxiliarySearchButtonVisible(in auxiliaryView: UIView) -> Bool {
+        guard !auxiliaryView.isHidden, auxiliaryView.alpha > 0.01 else { return false }
+        let platterSubviews = auxiliaryView.subviews.filter {
+            String(describing: type(of: $0)).contains("PlatterView")
+        }
+        guard !platterSubviews.isEmpty else { return true }
+        return platterSubviews.contains { !$0.isHidden && $0.alpha > 0.01 }
+    }
+
+    @MainActor private static func isMainTabBarMinimized(in tabBar: UITabBar) -> Bool {
+        let expandedMain = tabBar.subviews.first {
+            String(describing: type(of: $0)).contains("ItemPlatterView")
+        }
+        let minimizedMain = tabBar.subviews.first {
+            let name = String(describing: type(of: $0))
+            return name.contains("PlatterView") && !name.contains("ItemPlatterView")
+        }
+        guard let expandedMain, let minimizedMain else { return false }
+        return expandedMain.isHidden && !minimizedMain.isHidden
+    }
+
+    @MainActor private static func hasVisibleHostedSearchContainer(in root: UIView) -> Bool {
+        guard !root.isHidden, root.alpha > 0.01 else { return false }
+        let className = String(describing: type(of: root))
+        if className.contains("TabHostedSearchContainer") {
+            return root.bounds.width > 1 && root.bounds.height > 1
+        }
+        for subview in root.subviews {
+            if hasVisibleHostedSearchContainer(in: subview) { return true }
+        }
+        return false
+    }
 }
 
 extension View {
@@ -172,27 +388,14 @@ private struct NativeRootTabBarTransitionSource: UIViewControllerRepresentable {
             // rather than directly inside `viewWillAppear` (where UIKit suppresses animations
             // during pre-transition layout) so `UISearchTab` keeps its search bar docked in the
             // bottom TabBar while playing the official system reveal animation.
-            guard !hidesRootTabBar, let nav = selectedNavigationController(),
+            guard !hidesRootTabBar, !isRevealingForPopTransition, let nav = selectedNavigationController(),
                 let coordinator = transitionCoordinator ?? nav.transitionCoordinator,
                 let toVC = coordinator.viewController(forKey: .to), isDescendant(of: toVC),
                 nav.viewControllers.first === toVC, let tabBarController = enclosingTabBarController(),
                 tabBarController.isTabBarHidden
             else { return }
-            reconcileTask?.cancel()
-            isRevealingForPopTransition = true
-            let shouldAnimate = animated || coordinator.isAnimated
-            coordinator.animate(
-                alongsideTransition: { [weak self] _ in
-                    guard let self else { return }
-                    self.setRootTabBarHidden(false, animated: shouldAnimate)
-                },
-                completion: { [weak self] context in
-                    guard let self else { return }
-                    self.isRevealingForPopTransition = false
-                    if context.isCancelled {
-                        self.setRootTabBarHidden(self.isDetailPresented || self.hidesRootTabBar, animated: false)
-                    } else { self.reconcile(animated: false) }
-                })
+            revealTabBarAlongsidePopTransition(
+                using: coordinator, animated: animated || coordinator.isAnimated, settleWithFullCheck: false)
         }
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
@@ -232,12 +435,19 @@ private struct NativeRootTabBarTransitionSource: UIViewControllerRepresentable {
             self.tabBarColorScheme = tabBarColorScheme
             self.displayedTabs = displayedTabs
             self.showsTabBarLabels = showsTabBarLabels
-            if let tabBarController = enclosingTabBarController() {
+            if let tabBarController = enclosingTabBarController(), isInSelectedTab(of: tabBarController) {
                 syncPadBottomTabBarPlacementIfNeeded(on: tabBarController)
                 syncTabBarInterfaceStyle(on: tabBarController)
+                if !isDetailPresented, !hidesRootTabBar, !isRevealingForPopTransition,
+                    selectedNavigationController()?.transitionCoordinator == nil
+                {
+                    reconcileSearchTabAuxiliaryVisibilityIfNeeded(on: tabBarController)
+                }
             }
             guard self.isDetailPresented != isDetailPresented || self.hidesRootTabBar != hidesRootTabBar else {
-                if appearanceChanged, let tabBarController = enclosingTabBarController() {
+                if appearanceChanged, let tabBarController = enclosingTabBarController(),
+                    isInSelectedTab(of: tabBarController)
+                {
                     syncTabBarInterfaceStyle(on: tabBarController)
                 }
                 return
@@ -251,12 +461,8 @@ private struct NativeRootTabBarTransitionSource: UIViewControllerRepresentable {
                 let navigationController = selectedNavigationController(),
                 let coordinator = navigationController.transitionCoordinator
             {
-                reconcileTask?.cancel()
-                settleCheckTask?.cancel()
-                setRootTabBarHidden(false, animated: true)
-                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                    self?.reconcile(animated: false)
-                }
+                revealTabBarAlongsidePopTransition(
+                    using: coordinator, animated: coordinator.isAnimated, settleWithFullCheck: false)
                 return
             }
             if shouldHide, viewIfLoaded?.window != nil,
@@ -331,26 +537,59 @@ private struct NativeRootTabBarTransitionSource: UIViewControllerRepresentable {
             guard !isDetailPresented, !hidesRootTabBar else { return }
             onRootTabTap?()
         }
+        private func revealTabBarAlongsidePopTransition(
+            using coordinator: UIViewControllerTransitionCoordinator, animated: Bool, settleWithFullCheck: Bool
+        ) {
+            reconcileTask?.cancel()
+            settleCheckTask?.cancel()
+            guard !isRevealingForPopTransition else { return }
+            isRevealingForPopTransition = true
+            coordinator.animate(
+                alongsideTransition: { [weak self] _ in
+                    guard let self else { return }
+                    self.setRootTabBarHidden(false, animated: animated)
+                },
+                completion: { [weak self] context in
+                    guard let self else { return }
+                    self.isRevealingForPopTransition = false
+                    if context.isCancelled {
+                        self.setRootTabBarHidden(self.isDetailPresented || self.hidesRootTabBar, animated: false)
+                    } else if settleWithFullCheck {
+                        self.reconcileSettledState()
+                    } else {
+                        self.reconcile(animated: false)
+                    }
+                })
+        }
         private func reconcileSoon() {
             reconcileTask?.cancel()
             settleCheckTask?.cancel()
             reconcileTask = Task { @MainActor [weak self] in
                 await Task.yield()
-                guard !Task.isCancelled, let self, self.viewIfLoaded?.window != nil,
+                guard !Task.isCancelled, let self, !self.isRevealingForPopTransition, self.viewIfLoaded?.window != nil,
                     let tabBarController = self.enclosingTabBarController(),
                     self.isInSelectedTab(of: tabBarController),
                     let navigationController = self.selectedNavigationController()
                 else { return }
                 let coordinator = navigationController.transitionCoordinator
-                let animated = coordinator != nil
                 let shouldHide = self.isDetailPresented || self.hidesRootTabBar
-                self.setRootTabBarHidden(shouldHide, animated: animated)
                 if let coordinator {
-                    coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                        self?.reconcileSettledState()
+                    if !shouldHide {
+                        self.revealTabBarAlongsidePopTransition(
+                            using: coordinator, animated: coordinator.isAnimated, settleWithFullCheck: true)
+                    } else {
+                        self.setRootTabBarHidden(true, animated: coordinator.isAnimated)
+                        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                            self?.reconcileSettledState()
+                        }
                     }
-                } else if shouldHide && !self.hidesRootTabBar {
-                    self.schedulePostPushSettleCheck()
+                } else {
+                    self.setRootTabBarHidden(shouldHide, animated: false)
+                    if shouldHide && !self.hidesRootTabBar {
+                        self.schedulePostPushSettleCheck()
+                    } else if !shouldHide {
+                        self.reconcileSearchTabAuxiliaryVisibilityIfNeeded(on: tabBarController)
+                    }
                 }
             }
         }
@@ -390,6 +629,9 @@ private struct NativeRootTabBarTransitionSource: UIViewControllerRepresentable {
             let actuallyHasDetail = navigationController.viewControllers.count > 1
             let shouldHide = hidesRootTabBar || (isDetailPresented && actuallyHasDetail)
             setRootTabBarHidden(shouldHide, animated: false)
+            if !shouldHide {
+                reconcileSearchTabAuxiliaryVisibilityIfNeeded(on: tabBarController)
+            }
         }
         private func reconcile(animated: Bool) {
             guard viewIfLoaded?.window != nil, let tabBarController = enclosingTabBarController(),
@@ -400,9 +642,22 @@ private struct NativeRootTabBarTransitionSource: UIViewControllerRepresentable {
                 && navigationController.viewControllers.count <= 1
             {
                 setRootTabBarHidden(false, animated: animated)
+                reconcileSearchTabAuxiliaryVisibilityIfNeeded(on: tabBarController)
                 return
             }
-            setRootTabBarHidden(isDetailPresented || hidesRootTabBar, animated: animated)
+            let shouldHide = isDetailPresented || hidesRootTabBar
+            setRootTabBarHidden(shouldHide, animated: animated)
+            if !shouldHide && navigationController.transitionCoordinator == nil {
+                reconcileSearchTabAuxiliaryVisibilityIfNeeded(on: tabBarController)
+            }
+        }
+        private func reconcileSearchTabAuxiliaryVisibilityIfNeeded(on tabBarController: UITabBarController) {
+            let expectingSearchTab =
+                displayedTabs.isEmpty
+                ? tabBarController.tabs.contains { $0 is UISearchTab }
+                : displayedTabs.contains(.search)
+            RootTabBarPlacementPolicy.reconcileSearchTabAuxiliaryVisibility(
+                on: tabBarController, expectingSearchTab: expectingSearchTab)
         }
         private func setRootTabBarHidden(_ hidden: Bool, animated: Bool) {
             guard let tabBarController = enclosingTabBarController() else { return }
@@ -437,32 +692,80 @@ private struct NativeRootTabBarTransitionSource: UIViewControllerRepresentable {
             let nonSearchTabs = displayedTabs.filter { $0 != .search }
             let effectiveShowsLabels = showsTabBarLabels ?? true
             var nonSearchIndex = 0
-            for uiTab in tabBarController.tabs {
-                if uiTab is UISearchTab { continue }
-                let matchedByText = AppTab.allCases.first {
-                    $0 != .search && ($0.title == uiTab.title || $0.title == uiTab.accessibilityLabel)
-                }
-                let positionalTab = nonSearchIndex < nonSearchTabs.count ? nonSearchTabs[nonSearchIndex] : nil
-                nonSearchIndex += 1
-                guard let appTab = matchedByText ?? positionalTab else {
-                    continue
-                }
-                if uiTab.accessibilityLabel != appTab.title {
-                    uiTab.accessibilityLabel = appTab.title
-                }
-                if let showsTabBarLabels {
-                    let targetTitle = showsTabBarLabels ? appTab.title : ""
-                    if uiTab.title != targetTitle {
-                        uiTab.title = targetTitle
+            if !tabBarController.tabs.isEmpty {
+                for (tabIndex, uiTab) in tabBarController.tabs.enumerated() {
+                    if uiTab is UISearchTab { continue }
+                    let matchedByText = AppTab.allCases.first {
+                        $0 != .search && ($0.title == uiTab.title || $0.title == uiTab.accessibilityLabel)
                     }
+                    let positionalTab = nonSearchIndex < nonSearchTabs.count ? nonSearchTabs[nonSearchIndex] : nil
+                    nonSearchIndex += 1
+                    guard let appTab = matchedByText ?? positionalTab else {
+                        continue
+                    }
+                    if uiTab.accessibilityLabel != appTab.title {
+                        uiTab.accessibilityLabel = appTab.title
+                    }
+                    if let showsTabBarLabels {
+                        let targetTitle = showsTabBarLabels ? appTab.title : ""
+                        if uiTab.title != targetTitle {
+                            uiTab.title = targetTitle
+                        }
+                    }
+                    let unselected = appTab.tabBarIconImage(isSelected: false, showsLabel: effectiveShowsLabels)
+                    let selected = appTab.tabBarIconImage(isSelected: true, showsLabel: effectiveShowsLabels)
+                    if uiTab.image !== unselected {
+                        uiTab.image = unselected
+                    }
+                    #if compiler(>=6.4)
+                        _ = tabIndex
+                        if uiTab.selectedImage !== selected {
+                            uiTab.selectedImage = selected
+                        }
+                    #else
+                        if let tabBarItem = uiTab.viewController?.tabBarItem, tabBarItem.selectedImage !== selected {
+                            tabBarItem.selectedImage = selected
+                        }
+                        if let items = tabBar.items, tabIndex < items.count, items[tabIndex].selectedImage !== selected {
+                            items[tabIndex].selectedImage = selected
+                        }
+                        let setSelectedImageSelector = NSSelectorFromString("setSelectedImage:")
+                        if uiTab.responds(to: setSelectedImageSelector) {
+                            _ = uiTab.perform(setSelectedImageSelector, with: selected)
+                        }
+                    #endif
                 }
-                let unselected = appTab.tabBarIconImage(isSelected: false, showsLabel: effectiveShowsLabels)
-                let selected = appTab.tabBarIconImage(isSelected: true, showsLabel: effectiveShowsLabels)
-                if uiTab.image !== unselected {
-                    uiTab.image = unselected
-                }
-                if uiTab.selectedImage !== selected {
-                    uiTab.selectedImage = selected
+            } else {
+                // On iOS 26.5, SwiftUI TabView(.tabBarOnly) populates `viewControllers` / `tabBar.items`
+                // while leaving `UITabBarController.tabs` empty.
+                let items = tabBar.items ?? tabBarController.viewControllers?.compactMap(\.tabBarItem) ?? []
+                let hasTrailingSearchSlot = displayedTabs.contains(.search) && items.count > nonSearchTabs.count
+                let syncCount = hasTrailingSearchSlot ? max(0, items.count - 1) : items.count
+                for idx in 0..<syncCount {
+                    let item = items[idx]
+                    let matchedByText = AppTab.allCases.first {
+                        $0 != .search && ($0.title == item.title || $0.title == item.accessibilityLabel)
+                    }
+                    let positionalTab = nonSearchIndex < nonSearchTabs.count ? nonSearchTabs[nonSearchIndex] : nil
+                    nonSearchIndex += 1
+                    guard let appTab = matchedByText ?? positionalTab else { continue }
+                    if item.accessibilityLabel != appTab.title {
+                        item.accessibilityLabel = appTab.title
+                    }
+                    if let showsTabBarLabels {
+                        let targetTitle = showsTabBarLabels ? appTab.title : ""
+                        if item.title != targetTitle {
+                            item.title = targetTitle
+                        }
+                    }
+                    let unselected = appTab.tabBarIconImage(isSelected: false, showsLabel: effectiveShowsLabels)
+                    let selected = appTab.tabBarIconImage(isSelected: true, showsLabel: effectiveShowsLabels)
+                    if item.image !== unselected {
+                        item.image = unselected
+                    }
+                    if item.selectedImage !== selected {
+                        item.selectedImage = selected
+                    }
                 }
             }
             if tabBar.overrideUserInterfaceStyle != targetStyle {
@@ -486,11 +789,11 @@ private struct NativeRootTabBarTransitionSource: UIViewControllerRepresentable {
                 navigationController.viewControllers.count > 1 || navigationController.transitionCoordinator != nil
             if hidesRootTabBar || (isDetailPresented && hasDetailOrTransition) {
                 if !tabBarController.isTabBarHidden { tabBarController.setTabBarHidden(true, animated: false) }
-            } else if !isDetailPresented, !hidesRootTabBar, tabBarController.isTabBarHidden,
-                navigationController.transitionCoordinator == nil,
-                navigationController.viewControllers.count <= 1
-            {
-                tabBarController.setTabBarHidden(false, animated: false)
+            } else if !isDetailPresented, !hidesRootTabBar, !hasDetailOrTransition {
+                if tabBarController.isTabBarHidden {
+                    tabBarController.setTabBarHidden(false, animated: false)
+                }
+                reconcileSearchTabAuxiliaryVisibilityIfNeeded(on: tabBarController)
             }
         }
         private func isInSelectedTab(of tabBarController: UITabBarController) -> Bool {

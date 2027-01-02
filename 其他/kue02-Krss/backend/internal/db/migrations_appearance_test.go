@@ -14,6 +14,7 @@ import (
 const appearanceContentTypesKey = "appearance.content_types"
 const appearancePodcastMarker = "migration.appearance_add_podcast"
 const appearanceRecommendedMarker = "migration.appearance_add_recommended"
+const appearanceAllviewMarker = "migration.appearance_add_allview"
 
 func readAppearanceTypes(t *testing.T, database *sql.DB) []string {
 	t.Helper()
@@ -195,4 +196,105 @@ func TestMigrate_AppearancePodcastAndRecommended_OldDatabase(t *testing.T) {
 	require.Equal(t, []string{"recommended", "article", "social", "podcast"}, readAppearanceTypes(t, database))
 	require.True(t, appearanceMarkerSet(t, database, appearancePodcastMarker))
 	require.True(t, appearanceMarkerSet(t, database, appearanceRecommendedMarker))
+}
+
+// 老库已保存的列表缺 allview 且含 favorites：迁移把 allview 插到 favorites 正上方，其余项相对顺序不变，marker 落下。
+func TestMigrate_AppearanceAddAllview_InsertBeforeFavorites(t *testing.T) {
+	database, err := sql.Open("sqlite", "file:appearance_allview_missing?mode=memory&cache=shared&_pragma=foreign_keys(1)")
+	require.NoError(t, err)
+	defer database.Close()
+	require.NoError(t, db.Migrate(database))
+
+	resetAppearanceSetting(t, database, appearanceAllviewMarker, `["article","favorites","social"]`)
+
+	require.NoError(t, db.Migrate(database))
+	require.Equal(t, []string{"article", "allview", "favorites", "social"}, readAppearanceTypes(t, database))
+	require.True(t, appearanceMarkerSet(t, database, appearanceAllviewMarker))
+}
+
+// 老库列表缺 allview 且不含 favorites：迁移追加到末尾。
+func TestMigrate_AppearanceAddAllview_AppendedWithoutFavorites(t *testing.T) {
+	database, err := sql.Open("sqlite", "file:appearance_allview_no_favorites?mode=memory&cache=shared&_pragma=foreign_keys(1)")
+	require.NoError(t, err)
+	defer database.Close()
+	require.NoError(t, db.Migrate(database))
+
+	resetAppearanceSetting(t, database, appearanceAllviewMarker, `["article","social"]`)
+
+	require.NoError(t, db.Migrate(database))
+	require.Equal(t, []string{"article", "social", "allview"}, readAppearanceTypes(t, database))
+	require.True(t, appearanceMarkerSet(t, database, appearanceAllviewMarker))
+}
+
+// 既有列表已含 allview（自定义顺序）：迁移原样保留，顺序不动。
+func TestMigrate_AppearanceAddAllview_KeepsExistingOrder(t *testing.T) {
+	database, err := sql.Open("sqlite", "file:appearance_allview_order?mode=memory&cache=shared&_pragma=foreign_keys(1)")
+	require.NoError(t, err)
+	defer database.Close()
+	require.NoError(t, db.Migrate(database))
+
+	resetAppearanceSetting(t, database, appearanceAllviewMarker, `["video","allview","article"]`)
+
+	require.NoError(t, db.Migrate(database))
+	require.Equal(t, []string{"video", "allview", "article"}, readAppearanceTypes(t, database))
+	require.True(t, appearanceMarkerSet(t, database, appearanceAllviewMarker))
+}
+
+// 幂等：marker 已落下后再跑迁移，即使用户后来隐藏了 allview 也不会被重新补回。
+func TestMigrate_AppearanceAddAllview_Idempotent(t *testing.T) {
+	database, err := sql.Open("sqlite", "file:appearance_allview_idempotent?mode=memory&cache=shared&_pragma=foreign_keys(1)")
+	require.NoError(t, err)
+	defer database.Close()
+	require.NoError(t, db.Migrate(database))
+
+	resetAppearanceSetting(t, database, appearanceAllviewMarker, `["article","social"]`)
+
+	require.NoError(t, db.Migrate(database))
+	require.Equal(t, []string{"article", "social", "allview"}, readAppearanceTypes(t, database))
+
+	// 用户在设置里隐藏全部视图后，再次升级跑迁移，列表保持原样。
+	_, err = database.Exec(`UPDATE settings SET value = '["article","social"]' WHERE key = ?`, appearanceContentTypesKey)
+	require.NoError(t, err)
+	require.NoError(t, db.Migrate(database))
+	require.Equal(t, []string{"article", "social"}, readAppearanceTypes(t, database))
+	require.True(t, appearanceMarkerSet(t, database, appearanceAllviewMarker))
+}
+
+// 从未保存过外观设置：allview 迁移不新建空列表，只落 marker。
+func TestMigrate_AppearanceAddAllview_NoSettingDoesNotCreate(t *testing.T) {
+	database, err := sql.Open("sqlite", "file:appearance_allview_missing_setting?mode=memory&cache=shared&_pragma=foreign_keys(1)")
+	require.NoError(t, err)
+	defer database.Close()
+	require.NoError(t, db.Migrate(database))
+
+	resetAppearanceSetting(t, database, appearanceAllviewMarker, "")
+
+	require.NoError(t, db.Migrate(database))
+	require.Zero(t, appearanceTypesCount(t, database))
+	require.True(t, appearanceMarkerSet(t, database, appearanceAllviewMarker))
+}
+
+// 老库 favorites 与 allview 两项都缺：63 先把 favorites 追加到末尾，93 再把 allview 插到 favorites 之前，
+// 其余项相对顺序保留且各只跑一次。
+func TestMigrate_AppearanceFavoritesAndAllview_OldDatabase(t *testing.T) {
+	database, err := sql.Open("sqlite", "file:appearance_favorites_allview_old?mode=memory&cache=shared&_pragma=foreign_keys(1)")
+	require.NoError(t, err)
+	defer database.Close()
+	require.NoError(t, db.Migrate(database))
+
+	_, err = database.Exec(
+		`DELETE FROM settings WHERE key IN (?, ?, ?)`,
+		"migration.appearance_add_favorites", appearanceAllviewMarker, appearanceContentTypesKey,
+	)
+	require.NoError(t, err)
+	_, err = database.Exec(
+		`INSERT INTO settings (key, value, updated_at) VALUES (?, '["article","social"]', '2026-01-01T00:00:00Z')`,
+		appearanceContentTypesKey,
+	)
+	require.NoError(t, err)
+
+	require.NoError(t, db.Migrate(database))
+	require.Equal(t, []string{"article", "social", "allview", "favorites"}, readAppearanceTypes(t, database))
+	require.True(t, appearanceMarkerSet(t, database, "migration.appearance_add_favorites"))
+	require.True(t, appearanceMarkerSet(t, database, appearanceAllviewMarker))
 }

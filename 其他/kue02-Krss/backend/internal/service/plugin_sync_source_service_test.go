@@ -968,3 +968,68 @@ func TestSyncSource_ResolveBranches(t *testing.T) {
 		require.ErrorIs(t, err, service.ErrSyncSourceNotConfigured)
 	})
 }
+
+// TestSyncSource_Pull_EmitsBulkChangedEvent 同步源一轮拉取入库完成后只发一次
+// entries.bulk_changed 汇总事件（Count=新增+更新条目数），不逐条 entry.created/updated；
+// 本轮未触及条目时不发汇总事件。
+func TestSyncSource_Pull_EmitsBulkChangedEvent(t *testing.T) {
+	env := newSyncTestEnv(t, nil)
+	ctx := context.Background()
+
+	// 首轮只建订阅。
+	env.plugin.setHandler(func(_ context.Context, req plugin.SyncRequest) (plugin.SyncResponse, error) {
+		return syncResp(plugin.SyncPullResult{NextCursor: "c1", Done: true, ReplaceFeeds: true, Feeds: []plugin.SyncFeed{
+			{Key: "f1", URL: "https://example.com/feed.xml", Title: "Feed"},
+		}}), nil
+	})
+	_, err := env.svc.SyncIfConfigured(ctx)
+	require.NoError(t, err)
+	feed, err := env.feeds.FindByURL(ctx, "https://example.com/feed.xml")
+	require.NoError(t, err)
+
+	// 预置 e1：本轮远端内容变了（走更新分支）；e2 为全新条目。
+	oneTitle, oneBody := "One", "old body"
+	testutil.SeedEntry(t, env.db, model.Entry{
+		FeedID:  feed.ID,
+		Hash:    shaHex("https://example.com/1"),
+		Title:   &oneTitle,
+		URL:     syncStrPtr("https://example.com/1"),
+		Content: &oneBody,
+	})
+
+	pub := &bulkEventCapture{}
+	service.SetPluginEventBus(pub)
+	t.Cleanup(func() { service.SetPluginEventBus(nil) })
+
+	env.plugin.setHandler(func(_ context.Context, req plugin.SyncRequest) (plugin.SyncResponse, error) {
+		return syncResp(plugin.SyncPullResult{NextCursor: "c2", Done: true, Entries: []plugin.SyncEntry{
+			{Key: "e1", FeedKey: "f1", URL: "https://example.com/1", Title: "One", Content: "body1"},
+			{Key: "e2", FeedKey: "f1", URL: "https://example.com/2", Title: "Two", Content: "body2"},
+		}}), nil
+	})
+	summary, err := env.svc.SyncIfConfigured(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, summary.New[feed.ID], "e2 为新增")
+	require.Equal(t, 1, summary.Updated[feed.ID], "e1 内容变化走更新")
+
+	events := pub.take()
+	bulk := bulkEvents(events, plugin.EventEntriesBulkChanged)
+	require.Len(t, bulk, 1, "一轮同步只发一次汇总事件，不在循环内逐条发")
+	var payload plugin.EventEntriesBulkChangedPayload
+	require.NoError(t, json.Unmarshal(bulk[0].Payload, &payload))
+	require.Equal(t, "sync_source_pull", payload.Op)
+	require.Equal(t, 2, payload.Count)
+	require.Equal(t, "sync_source", payload.Source)
+
+	// 本路径不逐条发 entry.created / entry.updated（沿用既有语义）。
+	require.Empty(t, bulkEvents(events, plugin.EventEntryCreated))
+	require.Empty(t, bulkEvents(events, plugin.EventEntryUpdated))
+
+	// 空拉：本轮未触及条目，不发汇总事件。
+	env.plugin.setHandler(func(_ context.Context, req plugin.SyncRequest) (plugin.SyncResponse, error) {
+		return syncResp(plugin.SyncPullResult{NextCursor: "c3", Done: true, Entries: nil}), nil
+	})
+	_, err = env.svc.SyncIfConfigured(ctx)
+	require.NoError(t, err)
+	require.Empty(t, bulkEvents(pub.take(), plugin.EventEntriesBulkChanged))
+}

@@ -45,8 +45,10 @@ const (
 	// pluginNetRatePerMinute / pluginNetBurst 普通插件单插件限速（令牌桶）：每分钟 60 次、突发 20 次。
 	pluginNetRatePerMinute = 60
 	pluginNetBurst         = 20
-	// pluginNetRelaxedRatePerMinute / pluginNetRelaxedBurst 已授予 sync.source（订阅源）权限的插件
-	// 放宽到每分钟 600 次、突发 120：它要轮询多个订阅源，普通评论插件那档会误伤正常刷新（§2.5 限速分支）。
+	// pluginNetRelaxedRatePerMinute / pluginNetRelaxedBurst 已授予 sync.source（订阅源）或
+	// sync.source（订阅源）、translate.text（翻译通道）与 favorites.sync（收藏来源）权限的插件
+	// 放宽到每分钟 600 次、突发 120：订阅源要轮询多个源、翻译插件一次正文翻译要发多段请求、
+	// 收藏来源要批量拉取（例如一页 100 个 GitHub 仓库逐个补最新 release），普通评论插件那档会误伤正常刷新（§2.5 限速分支）。
 	pluginNetRelaxedRatePerMinute = 600
 	pluginNetRelaxedBurst         = 120
 	// pluginNetCooldown 撞到限速后的冷却窗口：窗口内该插件的代抓一律拒。
@@ -94,6 +96,9 @@ type PluginNetAuditEntry struct {
 
 // permSyncSource 订阅源能力词（引用 SDK 常量，合并后与 A 树统一）。
 const permSyncSource = plugin.PermissionSyncSource
+
+// permTranslateText 翻译通道能力词（引用 SDK 常量）。
+const permTranslateText = plugin.PermissionTranslateText
 
 // pluginNetAllowedMethods 代抓允许的 HTTP 方法（§2.5：GET/POST/PUT/PATCH/DELETE/HEAD 全放开）。
 var pluginNetAllowedMethods = map[string]bool{
@@ -174,7 +179,7 @@ type PluginNetService struct {
 	// userHosts 读取某插件「用户显式放行主机」（迁移 82 表，归一化后的完整 origin 列表）。
 	// nil = 不读用户主机（测试路径）。受控私网目标仅当 origin 精确命中这里才放行。
 	userHosts func(ctx context.Context, pluginID string) []string
-	// permissionProbe 判断某插件是否已授予某能力词；用于限速放宽分支（sync.source）。
+	// permissionProbe 判断某插件是否已授予某能力词；用于限速放宽分支（sync.source / translate.text）。
 	// nil = 不探测，一律走普通档。
 	permissionProbe func(ctx context.Context, pluginID, perm string) bool
 	// 限速与冷却（K0 · F2）。
@@ -440,9 +445,11 @@ func (s *PluginNetService) Fetch(ctx context.Context, pluginID string, req Plugi
 	if err := s.checkTarget(ctx, parsed, allowedHosts, userHosts); err != nil {
 		return out, err
 	}
-	// 限速与冷却（K0 · F2）：sync.source 已授权的插件放宽额度，其余走普通档。
+	// 限速与冷却（K0 · F2）：sync.source / translate.text 已授权的插件放宽额度，其余走普通档。
 	ratePerMinute, burst := s.ratePerMinute, s.burst
-	if s.permissionProbe != nil && s.permissionProbe(ctx, pluginID, permSyncSource) {
+	if s.permissionProbe != nil && (s.permissionProbe(ctx, pluginID, permSyncSource) ||
+		s.permissionProbe(ctx, pluginID, permTranslateText) ||
+		s.permissionProbe(ctx, pluginID, plugin.PermissionFavoritesSync)) {
 		ratePerMinute, burst = pluginNetRelaxedRatePerMinute, pluginNetRelaxedBurst
 	}
 	if retryAfter, allowed := s.limiterFor(pluginID).allow(start, ratePerMinute, burst, s.cooldown); !allowed {

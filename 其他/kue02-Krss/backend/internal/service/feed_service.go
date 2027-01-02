@@ -34,7 +34,7 @@ const feedTimeout = 30 * time.Second
 const maxFeedSummaryPromptReminderLength = 2000
 
 type FeedService interface {
-	Add(ctx context.Context, feedURL string, folderID *int64, titleOverride string, feedType string, isR18 bool) (model.Feed, error)
+	Add(ctx context.Context, feedURL string, folderID *int64, titleOverride string, feedType string) (model.Feed, error)
 	// AddMCP 新建一条 MCP 订阅（16 批）：落一条普通 feed 行（source_type='mcp'），
 	// 并**立刻拉一次首批条目** —— 这是本项目两条入库路径里的第二条，不能被绕过。
 	AddMCP(ctx context.Context, input MCPFeedAddInput) (model.Feed, error)
@@ -63,9 +63,9 @@ type FeedService interface {
 	// GetStats 订阅条目统计（编辑订阅弹窗顶部统计条）：最新条目时间、近 28 天日均、过去 4 周曲线。
 	// feed 不存在返回 ErrNotFound。
 	GetStats(ctx context.Context, id int64) (FeedStats, error)
-	// UpdateAIOverrides 单独设置某个订阅的自动翻译/自动摘要/正文打开方式/质量打分/R18。
+	// UpdateAIOverrides 单独设置某个订阅的自动翻译/自动摘要/正文打开方式/质量打分。
 	// 布尔字段是 TriStateBool，正文打开方式是 TriStateString：不修改 / 清空覆盖（跟随全局）/ 写入具体值。
-	UpdateAIOverrides(ctx context.Context, id int64, autoTranslate, autoSummary TriStateBool, articleMode TriStateString, isR18, qualityAutoScore TriStateBool) (model.Feed, error)
+	UpdateAIOverrides(ctx context.Context, id int64, autoTranslate, autoSummary TriStateBool, articleMode TriStateString, qualityAutoScore TriStateBool) (model.Feed, error)
 	// UpdateProxyOverride 单独设置某个订阅的代理覆盖（迁移 26）：跟随上级 / 走代理 / 直连
 	UpdateProxyOverride(ctx context.Context, id int64, update ProxyOverrideUpdate) (model.Feed, error)
 	// UpdateIconBadgeOverrides 单独设置某个订阅的订阅图标角标覆盖（迁移 91）：nil = 清除覆盖、全部跟随全局。
@@ -187,6 +187,8 @@ type feedService struct {
 	dataCleaner PluginDataEntryCleaner
 	// syncFeeds 同步源托管订阅写网关（可选）；nil = 不启用托管订阅路由，本地 RSS/MCP 行为不变。
 	syncFeeds SyncSourceFeedGateway
+	// embeddingEnqueuer 语义检索（issue #23）：Add / AddMCP 新条目入库后投递向量化队列；nil = 不投递。
+	embeddingEnqueuer EntryEmbeddingEnqueuer
 }
 
 // NewFeedService 建订阅服务。mcpService 是可选依赖（变参，16 批加进来）——
@@ -201,6 +203,11 @@ func NewFeedService(feeds repository.FeedRepository, folders repository.FolderRe
 
 // WithQualityAutoScorer 装上「入库后自动质量打分」器（issue #12 阶段二）。
 // builder 形状：既有调用点零改动，nil = 不自动打分。
+func (s *feedService) WithEmbeddingEnqueuer(enqueuer EntryEmbeddingEnqueuer) FeedService {
+	s.embeddingEnqueuer = enqueuer
+	return s
+}
+
 func (s *feedService) WithQualityAutoScorer(scorer QualityAutoScorer) FeedService {
 	s.qualityScorer = scorer
 	return s
@@ -242,7 +249,7 @@ func (s *feedService) WithSyncSourceFeedGateway(gateway SyncSourceFeedGateway) F
 	return s
 }
 
-func (s *feedService) Add(ctx context.Context, feedURL string, folderID *int64, titleOverride string, feedType string, isR18 bool) (model.Feed, error) {
+func (s *feedService) Add(ctx context.Context, feedURL string, folderID *int64, titleOverride string, feedType string) (model.Feed, error) {
 	trimmedURL := strings.TrimSpace(feedURL)
 	if !isValidURL(trimmedURL) {
 		return model.Feed{}, ErrInvalid
@@ -254,7 +261,7 @@ func (s *feedService) Add(ctx context.Context, feedURL string, folderID *int64, 
 			return model.Feed{}, err
 		}
 		if policy.Active {
-			return s.addManagedFeed(ctx, trimmedURL, folderID, titleOverride, feedType, isR18, policy)
+			return s.addManagedFeed(ctx, trimmedURL, folderID, titleOverride, feedType, policy)
 		}
 	}
 	if existing, err := s.feeds.FindByURL(ctx, trimmedURL); err != nil {
@@ -292,7 +299,6 @@ func (s *feedService) Add(ctx context.Context, feedURL string, folderID *int64, 
 			URL:          trimmedURL,
 			Type:         feedType,
 			ErrorMessage: &errMsg,
-			IsR18:        isR18,
 		}
 		created, err := s.feeds.Create(ctx, feed)
 		if err != nil {
@@ -320,7 +326,6 @@ func (s *feedService) Add(ctx context.Context, feedURL string, folderID *int64, 
 		Type:         feedType,
 		ETag:         optionalString(fetched.etag),
 		LastModified: optionalString(fetched.lastModified),
-		IsR18:        isR18,
 	}
 
 	created, err := s.feeds.Create(ctx, feed)
@@ -385,6 +390,11 @@ func (s *feedService) Add(ctx context.Context, feedURL string, folderID *int64, 
 	// 入库后阅读判定（阅读判定层 v1 §1.3）：异步、不阻塞建源主流程，两条入库路径都要接。
 	if len(newEntries) > 0 && s.decisionScorer != nil {
 		s.decisionScorer.ScoreNewEntriesAsync(ctx, created, newEntries)
+	}
+
+	// 语义检索（issue #23）：新条目入库后投递向量化队列（异步、失败不影响建源）。
+	if len(newEntries) > 0 && s.embeddingEnqueuer != nil {
+		s.embeddingEnqueuer.EnqueueEntries(ctx, created.ID, entryHashes(newEntries))
 	}
 
 	return created, nil
@@ -511,6 +521,11 @@ func (s *feedService) AddMCP(ctx context.Context, input MCPFeedAddInput) (model.
 		s.decisionScorer.ScoreNewEntriesAsync(ctx, created, newEntries)
 	}
 
+	// 语义检索（issue #23）：新条目入库后投递向量化队列（异步、失败不影响建源）。
+	if len(newEntries) > 0 && s.embeddingEnqueuer != nil {
+		s.embeddingEnqueuer.EnqueueEntries(ctx, created.ID, entryHashes(newEntries))
+	}
+
 	return created, nil
 }
 
@@ -549,7 +564,7 @@ func (s *feedService) AddWithoutFetch(ctx context.Context, feedURL string, folde
 			return model.Feed{}, false, err
 		}
 		if policy.Active {
-			created, err := s.addManagedFeed(ctx, trimmedURL, folderID, titleOverride, feedType, false, policy)
+			created, err := s.addManagedFeed(ctx, trimmedURL, folderID, titleOverride, feedType, policy)
 			return created, true, err
 		}
 	}
@@ -593,7 +608,7 @@ func (s *feedService) AddWithoutFetch(ctx context.Context, feedURL string, folde
 
 // addManagedFeed 同步源托管订阅新建：先调插件在远端创建，成功后本地落 plugin 源订阅并建立映射。
 // 远端失败不残留本地行；映射建立失败 best-effort 删掉刚建的本地订阅。本地不抓取、不拉图标、不入库条目。
-func (s *feedService) addManagedFeed(ctx context.Context, trimmedURL string, folderID *int64, titleOverride, feedType string, isR18 bool, policy SyncSourceAddPolicy) (model.Feed, error) {
+func (s *feedService) addManagedFeed(ctx context.Context, trimmedURL string, folderID *int64, titleOverride, feedType string, policy SyncSourceAddPolicy) (model.Feed, error) {
 	if policy.UnavailableReason != "" {
 		return model.Feed{}, &SyncSourceError{Code: plugin.SyncErrorCodeDisabled, Message: policy.UnavailableReason}
 	}
@@ -660,7 +675,6 @@ func (s *feedService) addManagedFeed(ctx context.Context, trimmedURL string, fol
 		Type:        finalType,
 		SourceType:  model.FeedSourcePlugin,
 		SyncFields:  cloneStringMap(remote.Feed.Fields),
-		IsR18:       isR18,
 	})
 	if err != nil {
 		logger.Error("managed feed local create failed after remote create", "module", "service", "action", "create", "resource", "feed", "result", "failed", "plugin_id", remote.PluginID, "remote_key", remote.Feed.Key, "remote_url", remoteURL, "error", err)
@@ -1299,10 +1313,10 @@ func (s *feedService) UpdateMCPConfig(ctx context.Context, id int64, input MCPFe
 	return updated, nil
 }
 
-// UpdateAIOverrides 覆盖单个订阅的自动翻译/自动摘要/正文打开方式/质量打分/R18 标记。
+// UpdateAIOverrides 覆盖单个订阅的自动翻译/自动摘要/正文打开方式/质量打分三态覆盖。
 // 每个字段都是三态：不修改（保持原值）/ 清空覆盖（跟随全局）/ 写入具体值。
 // articleMode: reader=阅读模式，rss=显示原文，site=原文网站；同时同步旧 reader_mode 列。
-func (s *feedService) UpdateAIOverrides(ctx context.Context, id int64, autoTranslate, autoSummary TriStateBool, articleMode TriStateString, isR18, qualityAutoScore TriStateBool) (model.Feed, error) {
+func (s *feedService) UpdateAIOverrides(ctx context.Context, id int64, autoTranslate, autoSummary TriStateBool, articleMode TriStateString, qualityAutoScore TriStateBool) (model.Feed, error) {
 	feed, err := s.feeds.GetByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1330,9 +1344,6 @@ func (s *feedService) UpdateAIOverrides(ctx context.Context, id int64, autoTrans
 			legacy := mode == model.ArticleModeReader
 			feed.ReaderMode = &legacy
 		}
-	}
-	if isR18.Set && isR18.Value != nil {
-		feed.IsR18 = *isR18.Value
 	}
 	if qualityAutoScore.Set {
 		feed.QualityAutoScore = qualityAutoScore.Value

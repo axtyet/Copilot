@@ -4,6 +4,7 @@ struct AboutScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @Environment(AppRouter.self) private var router
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
 
     @State private var updateState: UpdateState = .idle
 
@@ -65,16 +66,25 @@ struct AboutScreen: View {
                     symbol: "list.bullet.rectangle",
                     detail: "看每个版本改了什么"
                 ) {
-                    router.push(.changelog)
+                    openChangelog()
                 }
 
                 VStack(spacing: 8) {
-                    NavigationLink {
-                        DeepLinksScreen()
-                    } label: {
-                        licensesRow("深链")
+                    if let settingsDetailPush {
+                        Button {
+                            settingsDetailPush.push(SettingsDetailPage.deepLinks)
+                        } label: {
+                            licensesRow("深链")
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        NavigationLink {
+                            DeepLinksScreen()
+                        } label: {
+                            licensesRow("深链")
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                     linkRow(String(localized: "源码仓库"), url: KazumiAppInfo.sourceURL)
                     linkRow(String(localized: "问题反馈"), url: KazumiAppInfo.issuesURL)
                     linkRow(String(localized: "贡献指南"), url: KazumiAppInfo.contributingURL)
@@ -103,12 +113,21 @@ struct AboutScreen: View {
                     linkRow(String(localized: "Anime4K（超分辨率着色器）"), url: KazumiAppInfo.anime4KURL)
                     linkRow(String(localized: "Fuzi（XPath 解析）"), url: KazumiAppInfo.fuziURL)
                     linkRow(String(localized: "GPL-3.0 许可证"), url: KazumiAppInfo.licenseURL)
-                    NavigationLink {
-                        ThirdPartyLicensesScreen()
-                    } label: {
-                        licensesRow("第三方许可证")
+                    if let settingsDetailPush {
+                        Button {
+                            settingsDetailPush.push(SettingsDetailPage.thirdPartyLicenses)
+                        } label: {
+                            licensesRow("第三方许可证")
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        NavigationLink {
+                            ThirdPartyLicensesScreen()
+                        } label: {
+                            licensesRow("第三方许可证")
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
 
                 Text("本应用与上述数据提供方无隶属关系，番剧信息与评论版权归原作者所有。")
@@ -126,8 +145,15 @@ struct AboutScreen: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle("关于")
-        .navigationBarTitleDisplayMode(.inline)
+        .settingsDetailNavigationTitle("关于", .inline)
+    }
+
+    private func openChangelog() {
+        if let settingsDetailPush {
+            settingsDetailPush.push(.changelog)
+        } else {
+            router.push(.changelog)
+        }
     }
 
     private func actionRow(

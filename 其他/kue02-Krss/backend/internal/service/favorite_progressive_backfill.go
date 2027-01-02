@@ -176,12 +176,6 @@ func (s *favoriteService) nextAutoBackfillScope(ctx context.Context, skipped map
 	return 0, wait, false, nil
 }
 
-func (s *favoriteService) setPriorityScope(scopeID int64) {
-	s.priorityMu.Lock()
-	s.priorityScopeID = scopeID
-	s.priorityMu.Unlock()
-}
-
 func (s *favoriteService) getPriorityScope() int64 {
 	s.priorityMu.Lock()
 	defer s.priorityMu.Unlock()

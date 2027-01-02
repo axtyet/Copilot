@@ -35,6 +35,7 @@ func TestHelperLog(t *testing.T) {
 		Dir:   "/Library/Application Support/dev.linker.helper",
 		Crash: "fatal error: concurrent map writes\n", CrashSize: 19 << 10, CrashModified: &mod,
 		Log: "linker helper: starting pid 7\nlinker helper: stopped with error: x\n", LogSize: 67,
+		OpenFiles: 215, OpenFilesLimit: 61440,
 	}})
 	v, err := helperLog(context.Background(), "dev.linker.helper.test")
 	if err != nil {
@@ -48,6 +49,7 @@ func TestHelperLog(t *testing.T) {
 	humanHelperLog(&b, o)
 	out := b.String()
 	for _, want := range []string{
+		"Open files: 215 of at most 61440\n",
 		"crash.log (19.0 KB, its last 35 bytes, last written ",
 		"fatal error: concurrent map writes",
 		"helper.log, last 2 lines (67 bytes):",

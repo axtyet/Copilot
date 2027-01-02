@@ -59,6 +59,11 @@ type Diagnostics struct {
 	// HelperLogsError says why they are missing although a Helper
 	// answered: one older than this Linker does not hand them over.
 	HelperLogsError string `json:"helper_logs_error,omitempty"`
+	// HelperOpenFiles is how many file descriptors the Helper's process
+	// had open, HelperOpenFilesLimit the most it may have. Absent without
+	// a Helper, with an older one, and on Windows.
+	HelperOpenFiles      int `json:"helper_open_files,omitempty"`
+	HelperOpenFilesLimit int `json:"helper_open_files_limit,omitempty"`
 	// Unlock summarises the service checks; absent where there are none
 	// (the phone apps).
 	Unlock *DiagUnlock `json:"unlock,omitempty"`

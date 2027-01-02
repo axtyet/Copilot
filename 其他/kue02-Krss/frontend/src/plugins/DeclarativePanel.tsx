@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Button, Chip, EmptyState, Skeleton, Tabs } from "@heroui/react";
 import { Check, Copy, RefreshCw } from "lucide-react";
@@ -30,8 +40,10 @@ import {
   HostLinkRow,
   type ResolveText,
 } from "./DeclarativeUI";
-import { PluginIcon } from "./icons";
+import { PluginIcon, PluginIconProvider } from "./icons";
 import { usePluginText } from "./useAreas";
+import { applyPluginRefresh } from "./useInvokePluginAction";
+import { dispatchPluginResultNavigate } from "./plugin-navigate-host";
 import type { PluginInvokeResult, PluginSelection } from "./types";
 
 /**
@@ -44,6 +56,17 @@ import type { PluginInvokeResult, PluginSelection } from "./types";
  */
 
 const EMPTY_SELECTION: PluginSelection = {};
+
+type PanelActionResultHandler = (result: PluginInvokeResult) => void;
+
+/** 声明式面板内动作成功后把完整结果（refresh 等）交还外层宿主；无 Provider 时为空操作。 */
+const PanelActionResultContext = createContext<PanelActionResultHandler | undefined>(undefined);
+
+function usePanelActionResult(): PanelActionResultHandler {
+  return useContext(PanelActionResultContext) ?? noopPanelActionResult;
+}
+
+function noopPanelActionResult(): void {}
 
 function panelErrorMessage(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
@@ -119,6 +142,7 @@ function PanelFormSection({
   onSubmitted: () => void;
 }) {
   const { t } = useTranslation();
+  const notifyActionResult = usePanelActionResult();
   const state = useDeclarativeForm(form);
   const [busy, setBusy] = useState(false);
   const [submitError, setSubmitError] = useState<string | undefined>(undefined);
@@ -137,6 +161,7 @@ function PanelFormSection({
         params: state.params(),
         lang,
       });
+      notifyActionResult(result);
       if (result.message) showToast(result.message);
       setBusy(false);
       onSubmitted();
@@ -145,7 +170,7 @@ function PanelFormSection({
       setSubmitError(panelErrorMessage(error, t("plugin_area.error.generic")));
       setBusy(false);
     }
-  }, [busy, form.submit, lang, onReload, onSubmitted, plugin, resolve, selection, state, surface, t]);
+  }, [busy, form.submit, lang, notifyActionResult, onReload, onSubmitted, plugin, resolve, selection, state, surface, t]);
 
   const title = form.title !== undefined ? resolve(form.title) : "";
   const description = form.description !== undefined ? resolve(form.description) : "";
@@ -204,6 +229,7 @@ function PanelRowCard({
   onReload: () => void;
 }) {
   const { t } = useTranslation();
+  const notifyActionResult = usePanelActionResult();
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{ key: string; message: string } | null>(null);
@@ -222,6 +248,7 @@ function PanelRowCard({
           params: action.params,
           lang,
         });
+        notifyActionResult(result);
         if (result.message) showToast(result.message);
         setConfirmKey(null);
         setPendingKey(null);
@@ -231,7 +258,7 @@ function PanelRowCard({
         setRowError({ key, message: panelErrorMessage(error, t("plugin_area.error.generic")) });
       }
     },
-    [lang, onReload, pendingKey, plugin, row.key, selection, surface, t],
+    [lang, notifyActionResult, onReload, pendingKey, plugin, row.key, selection, surface, t],
   );
 
   return (
@@ -283,9 +310,10 @@ function PanelRowCard({
                   size="sm"
                   variant={actionButtonVariant(action.style)}
                   className="h-9 shrink-0 gap-1.5 px-3 text-xs"
-                  isDisabled={pendingKey !== null}
+                  isDisabled={pendingKey !== null || action.disabled === true}
                   isPending={busy}
                   onPress={() => {
+                    if (action.disabled === true) return;
                     setRowError(null);
                     if (action.confirm !== undefined) setConfirmKey(key);
                     else void runAction(action);
@@ -428,6 +456,7 @@ function PanelInfoGroupFields({
   footer?: (controls: { submitButton: ReactNode; busy: boolean }) => ReactNode;
 }) {
   const { t } = useTranslation();
+  const notifyActionResult = usePanelActionResult();
   const form = useMemo<FormSpec>(() => ({ fields, submit }), [fields, submit]);
   const state = useDeclarativeForm(form);
   const [busy, setBusy] = useState(false);
@@ -446,6 +475,7 @@ function PanelInfoGroupFields({
         params: state.params(),
         lang,
       });
+      notifyActionResult(result);
       if (result.message) showToast(result.message);
       setBusy(false);
       onReload();
@@ -453,7 +483,7 @@ function PanelInfoGroupFields({
       setSubmitError(panelErrorMessage(error, t("plugin_area.error.generic")));
       setBusy(false);
     }
-  }, [busy, lang, onReload, plugin, resolve, selection, state, submit, surface, t]);
+  }, [busy, lang, notifyActionResult, onReload, plugin, resolve, selection, state, submit, surface, t]);
 
   const submitLabel = submit.label !== undefined ? resolve(submit.label) : t("plugin_area.form.submit");
   const submitButton = (
@@ -507,6 +537,7 @@ function PanelInfoGroupView({
   onReload: () => void;
 }) {
   const { t } = useTranslation();
+  const notifyActionResult = usePanelActionResult();
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -531,6 +562,7 @@ function PanelInfoGroupView({
           params,
           lang,
         });
+        notifyActionResult(result);
         if (result.message) showToast(result.message);
         setConfirmKey(null);
         setPendingKey(null);
@@ -541,7 +573,7 @@ function PanelInfoGroupView({
         setError(panelErrorMessage(err, t("plugin_area.error.generic")));
       }
     },
-    [lang, onReload, pendingKey, plugin, selection, surface, t],
+    [lang, notifyActionResult, onReload, pendingKey, plugin, selection, surface, t],
   );
 
   const toggle = group.toggle;
@@ -713,6 +745,7 @@ function PanelInfoSectionView({
   onReload: () => void;
 }) {
   const { t } = useTranslation();
+  const notifyActionResult = usePanelActionResult();
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -730,6 +763,7 @@ function PanelInfoSectionView({
           params: action.params,
           lang,
         });
+        notifyActionResult(result);
         if (result.message) showToast(result.message);
         setConfirmKey(null);
         setPendingKey(null);
@@ -739,7 +773,7 @@ function PanelInfoSectionView({
         setError(panelErrorMessage(err, t("plugin_area.error.generic")));
       }
     },
-    [lang, onReload, pendingKey, plugin, selection, surface, t],
+    [lang, notifyActionResult, onReload, pendingKey, plugin, selection, surface, t],
   );
 
   const title = info.title !== undefined ? resolve(info.title) : "";
@@ -1094,6 +1128,7 @@ export function DeclarativePanel({
   reloadError,
   onReload,
   onSubmitted,
+  onActionResult,
 }: {
   spec: PanelSpec;
   plugin: string;
@@ -1106,10 +1141,13 @@ export function DeclarativePanel({
   reloadError?: string;
   onReload: () => void;
   onSubmitted: () => void;
+  onActionResult?: PanelActionResultHandler;
 }) {
   const { t } = useTranslation();
   return (
-    <div className="space-y-5" data-slot="plugin-declarative-panel">
+    <PanelActionResultContext.Provider value={onActionResult}>
+      <PluginIconProvider pluginId={plugin}>
+      <div className="space-y-5" data-slot="plugin-declarative-panel">
       {reloadError && (
         <HostInlineError
           message={reloadError}
@@ -1133,7 +1171,9 @@ export function DeclarativePanel({
           onSubmitted={onSubmitted}
         />
       ))}
-    </div>
+      </div>
+      </PluginIconProvider>
+    </PanelActionResultContext.Provider>
   );
 }
 
@@ -1165,6 +1205,15 @@ export function PluginDeclarativePanel({
   const [error, setError] = useState<string | null>(null);
   const [reloadError, setReloadError] = useState<string | undefined>(undefined);
   const [formVersion, setFormVersion] = useState(0);
+  const queryClient = useContext(QueryClientContext);
+  const handleActionResult = useCallback(
+    (result: PluginInvokeResult) => {
+      // 面板内表单 / 列表 / 信息组动作的回执 navigate 同样要消费，不能只在 setBusy 的路径里丢掉。
+      dispatchPluginResultNavigate(result, plugin);
+      applyPluginRefresh(result.refresh, queryClient ?? undefined);
+    },
+    [plugin, queryClient],
+  );
   // 表单提交后要等刷新拿到**新** PanelSpec 再 remount 表单；若提交瞬间就递增 formVersion，
   // 表单会用旧默认值初始化，随后新 spec 到达也不会重算 state（开关/输入回弹成保存前的值）。
   const pendingFormReset = useRef(false);
@@ -1189,6 +1238,7 @@ export function PluginDeclarativePanel({
           params,
           lang,
         });
+        dispatchPluginResultNavigate(result, plugin);
         const parsed =
           result.kind === "panel" ? parsePanelSpec(result.payload) : null;
         if (!parsed) {
@@ -1252,9 +1302,10 @@ export function PluginDeclarativePanel({
         reloadError={reloadError}
         onReload={refresh}
         onSubmitted={submitted}
+        onActionResult={handleActionResult}
       />
     );
-  }, [error, formVersion, label, lang, load, loading, plugin, refresh, reloadError, reloading, selection, spec, submitted, surface, t, text]);
+  }, [error, formVersion, handleActionResult, label, lang, load, loading, plugin, refresh, reloadError, reloading, selection, spec, submitted, surface, t, text]);
 
   return (
     <div className="space-y-3" data-slot="plugin-declarative-panel-host">

@@ -6,6 +6,7 @@ import { useRecommendedCount, useUnreadCounts } from "@/hooks/useEntries";
 import { BookmarkIcon } from "@/components/ui/icons";
 import {
   CONTENT_TYPE_ORDER,
+  allViewMeta,
   contentTypeMeta,
   recommendedMeta,
 } from "@/lib/content-type-meta";
@@ -196,6 +197,7 @@ export function MobileTabBar({
   const visibleTabs = visibleViewTypes.filter((type) => {
     if (type === "favorites") return Boolean(onSelectFavorites);
     if (type === "recommended") return true;
+    if (type === "allview") return true;
     return CONTENT_TYPE_ORDER.includes(type);
   });
   // 顺序与显隐完全跟随分类视图配置；推荐不再固定置顶。
@@ -360,6 +362,57 @@ export function MobileTabBar({
           </span>
           <span className="max-w-full truncate px-1 text-[10px] font-semibold leading-3">
             {t("content_type.favorites")}
+          </span>
+        </button>
+      );
+    }
+    if (type === "allview") {
+      const active = !favoritesActive && contentType === "allview";
+      const Icon = allViewMeta.icon;
+      const allViewCount = CONTENT_TYPE_ORDER.reduce(
+        (sum, contentTypeKey) => sum + (counts[contentTypeKey] ?? 0),
+        0,
+      );
+      return (
+        <button
+          key="allview"
+          ref={(el) => {
+            tabRefs.current.allview = el;
+          }}
+          type="button"
+          role="tab"
+          data-testid="mobile-tab-allview"
+          aria-selected={active}
+          aria-current={active ? "page" : undefined}
+          onClick={() => onSelect("allview")}
+          className={cn(
+            "relative flex h-full flex-col items-center justify-center gap-0.5 outline-none transition-colors duration-200 active:scale-[0.96]",
+            widthClass,
+            active ? "text-accent" : "text-muted-foreground",
+          )}
+        >
+          <span
+            className={cn(
+              "relative flex h-8 w-12 items-center justify-center rounded-full transition-colors duration-200",
+              active && "bg-accent/12",
+            )}
+          >
+            <Icon className="size-[21px]" />
+            {allViewCount > 0 ? (
+              <span
+                className={cn(
+                  "absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-semibold leading-none tabular-nums",
+                  active
+                    ? "bg-accent text-accent-foreground"
+                    : "bg-default text-muted-foreground",
+                )}
+              >
+                {allViewCount}
+              </span>
+            ) : null}
+          </span>
+          <span className="max-w-full truncate px-1 text-[10px] font-semibold leading-3">
+            {t(allViewMeta.labelKey)}
           </span>
         </button>
       );

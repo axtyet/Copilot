@@ -89,6 +89,15 @@ inline bool ShouldRunPendingOnSnapshotFailure(HWND completedWindow, HWND pending
 
 bool IsGenieMinimizableWindow(HWND hwnd);
 
+// Only speculative captures use this schedule. A click still requests a fresh picture immediately.
+struct GenieSnapshotRetry {
+    unsigned failures = 0;
+
+    void Record(bool captured) { failures = captured ? 0 : std::min(failures + 1, 2u); }
+    ULONGLONG IntervalMs(bool fits, bool atButtons) const { return fits || failures >= 2 ? (atButtons ? 1000 : 8000) : 350; }
+    bool SkipWhileIdle(bool fits, bool atButtons) const { return failures >= 2 || (fits && !atButtons); }
+};
+
 class GenieMinimize {
 public:
     // target: the icon of the window's app on a bar (screen px), else none; skip: a window another
@@ -120,6 +129,7 @@ private:
     friend struct GenieMinimizeTestAccess;
     struct PictureMeta {
         WindowSnapshotKey key;
+        GenieSnapshotRetry retry;
         ULONGLONG taken = 0; // asked for or taken
         RECT frame{};        // where the window was, screen px
         uint64_t pictureId = 0;

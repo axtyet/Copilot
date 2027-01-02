@@ -393,6 +393,7 @@ func (s *refreshService) refreshMCPFeed(ctx context.Context, feed model.Feed) er
 // 写还是照写（CreateOrUpdate 原样调，保证 legacy hash 升级与 updated_at 语义不变），变的只是计数口径。
 func (s *refreshService) saveEntries(ctx context.Context, feedID int64, items []*gofeed.Item) (newCount, updatedCount int, newEntries []model.Entry) {
 	dynamicTime := hasDynamicTime(items)
+	embedHashes := make([]string, 0, len(items))
 	for _, item := range items {
 		entry := itemToEntry(feedID, item, dynamicTime)
 		if entry.URL == nil || *entry.URL == "" {
@@ -417,12 +418,21 @@ func (s *refreshService) saveEntries(ctx context.Context, feedID int64, items []
 		if old == nil {
 			newCount++
 			newEntries = append(newEntries, entry)
+			if entry.Hash != "" {
+				embedHashes = append(embedHashes, entry.Hash)
+			}
 			s.publishEntryCreated(ctx, feedID, entry)
 		} else if !entryContentEqual(*old, entry) {
 			updatedCount++
+			if entry.Hash != "" {
+				embedHashes = append(embedHashes, entry.Hash)
+			}
 			// 内容真变化：投递 entry.updated（与 entry.created 同构载荷）。
 			s.publishEntryEvent(ctx, plugin.EventEntryUpdated, feedID, entry)
 		}
+	}
+	if s.embeddingEnqueuer != nil && len(embedHashes) > 0 {
+		s.embeddingEnqueuer.EnqueueEntries(ctx, feedID, embedHashes)
 	}
 	return
 }
@@ -617,12 +627,14 @@ type refreshService struct {
 	// qualityScorer 阶段二：入库后对新条目异步质量打分。可选依赖 —— nil = 不自动打分。
 	qualityScorer QualityAutoScorer
 	// decisionScorer 阅读判定层 v1：入库后对新条目异步阅读判定。可选依赖 —— nil = 不判定。
-	decisionScorer  ReadingDecisionScorer
-	mu              sync.Mutex
-	isRefreshing    bool
-	lastRefreshedAt *time.Time
-	progressTotal   int
-	progressDone    int
+	decisionScorer ReadingDecisionScorer
+	// embeddingEnqueuer 语义检索（issue #23）：入库后把新条目 / 内容变化条目投递给向量化队列。可选依赖 —— nil = 不投递。
+	embeddingEnqueuer EntryEmbeddingEnqueuer
+	mu                sync.Mutex
+	isRefreshing      bool
+	lastRefreshedAt   *time.Time
+	progressTotal     int
+	progressDone      int
 	// refreshStartedAt 本轮刷新开始时间（仅刷新中有效）—— 前端悬浮浮层算「已跑时长」用。
 	refreshStartedAt *time.Time
 	// lastResults：最近一次刷新（全量或按范围）里每个订阅的结果。前端刷新完拿它渲染结果弹框。
@@ -676,6 +688,12 @@ func (s *refreshService) WithQualityAutoScorer(scorer QualityAutoScorer) Refresh
 
 // WithReadingDecisionScorer 装上「入库后阅读判定」器（阅读判定层 v1 §1.3）。
 // builder 形状同 WithQualityAutoScorer：既有调用点零改动，nil = 不判定。
+// WithEmbeddingEnqueuer 装上语义索引入队器（issue #23）：新条目 / 内容变化条目入库后异步向量化。
+func (s *refreshService) WithEmbeddingEnqueuer(enqueuer EntryEmbeddingEnqueuer) RefreshService {
+	s.embeddingEnqueuer = enqueuer
+	return s
+}
+
 func (s *refreshService) WithReadingDecisionScorer(scorer ReadingDecisionScorer) RefreshService {
 	s.decisionScorer = scorer
 	return s

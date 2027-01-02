@@ -1,0 +1,13 @@
+{
+  "id": "cli-sync-demo",
+  "name": "CLI 同步源示例（cli-json）",
+  "version": "0.1.0",
+  "transport": "cli-json",
+  "permissions": ["sync.source"],
+  "cli": {
+    "contract": "sync",
+    "command": "./sync.sh",
+    "timeoutMs": 5000,
+    "maxOutputBytes": 262144
+  }
+}

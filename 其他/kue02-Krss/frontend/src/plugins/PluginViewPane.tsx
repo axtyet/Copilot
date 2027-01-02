@@ -56,8 +56,12 @@ export type PluginViewPaneProps = {
   onExit: () => void;
   /** 点条目：交回宿主（打开阅读器 = 离开插件视图），不传则行不可点开 */
   onSelectEntry?: (entryId: string) => void;
-  /** 插件请求切视图 / 打开条目（沙箱 bridge 的 `plugin:navigate`） */
-  onNavigate?: (target: { viewId?: string; entryId?: string }) => void;
+  /** 插件请求切视图 / 打开条目 / 打开宿主设置（沙箱 bridge 的 `plugin:navigate`） */
+  onNavigate?: (target: {
+    viewId?: string;
+    entryId?: string;
+    settings?: boolean;
+  }) => void;
   /** 详情返回列表时清除地址栏 `?entry=`（有外部选中条目时用；缺省只清本地选中） */
   onCloseEntry?: () => void;
 };
@@ -378,7 +382,11 @@ export type PluginViewOutletProps = {
   permissions?: readonly string[];
   onExit: () => void;
   onSelectEntry?: (entryId: string) => void;
-  onNavigate?: (target: { viewId?: string; entryId?: string }) => void;
+  onNavigate?: (target: {
+    viewId?: string;
+    entryId?: string;
+    settings?: boolean;
+  }) => void;
   onCloseEntry?: () => void;
 };
 

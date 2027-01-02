@@ -22,9 +22,20 @@
 
 - 开启后，点按「收藏」将视频加入服务端标记的默认收藏夹。成功后可在 4 秒内点提示中的「修改」，将视频移到其他夹或同时保存在多个夹。手动选择只影响当前视频，下次快速收藏仍使用默认夹。
 - 长按「收藏」、点按「已收藏」或使用收藏快捷键都会打开「收藏到」弹窗。关闭快速收藏或无法识别默认夹时，点按「收藏」也打开弹窗。
+- 「收藏到」弹窗有多个收藏夹且列表可用宽度达到 560 个逻辑像素时显示两列，其余情况显示单列。两列按原顺序先左后右、从上到下排列，奇数时左列多一项。两列一起滚动，调整窗口大小时保留勾选（[#306](https://github.com/CKopoer/BiliSail/issues/306)）。
 - 弹窗勾选视频实际所在的收藏夹。首次收藏时预选服务端标记的默认夹，缺少标记时留给用户手动选择。点击「保存」只提交有变化的收藏夹，点击「取消」保留之前已保存的结果。
 
 [普通视频](../../test/features/video/video_actions_bar_test.dart)和[精选](../../test/features/video/featured_video_overlay_test.dart)的离线测试覆盖点按、长按、修改、重复提交保护和旧提示隔离。未使用真实账号写入，移动端实机手感待验证。
+
+## 新建收藏夹
+
+视频的「收藏到」弹窗和「我的 → 我的收藏 → 我创建的收藏夹」共用[收藏夹表单](../../lib/shared/ui/favorite_folder_edit_dialog.dart)。名称去除首尾空白后不能为空，简介可选，默认公开，可切换为私密。创建列表在末页最后一张卡片后提供「新建收藏夹」，没有自建夹时也可创建。成功后从第一页刷新。夹内视频、订阅和 UP 主主页不显示这张卡片。
+
+在「收藏到」里点「创建」即提交新夹。返回后新夹显示在列表顶部并勾选，其他勾选不变。点「保存」才提交视频收藏差集，取消不会删除已创建的夹。
+
+协议对照 PiliPlus 的[创建请求](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/217fb54f51f6764176319bbdedab2a7522d75401/lib/http/fav.dart#L512-L538)和[收藏面板](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/217fb54f51f6764176319bbdedab2a7522d75401/lib/pages/fav_panel/view.dart#L148-L163)。`POST https://api.bilibili.com/x/v3/fav/folder/add` 使用 Web Cookie 和 `application/x-www-form-urlencoded`，提交 `title`、`intro`、`privacy`（0 公开，1 私密）、空 `cover` 和 Cookie 中的 `csrf`。无 `media_id`、WBI、App 签名或分页。JSON 成功响应从 `data` 读取收藏夹 ID、标题、简介和 `attr`，校验拥有者与当前账号一致。兼容[响应示例](https://github.com/Goooler/bilibili-API-collect/blob/c8bb8c9df0992e0db9e2ba2f26b3ec45e96795db/docs/fav/action.md#新建收藏夹)中 `upper.mid=0` 且顶层 `mid` 有效的情况。
+
+请求绑定账号和会话代次，遵守 25 秒总期限，不自动重放。结果不明时提示先刷新创建列表核对，避免按同名误认新夹。离线测试覆盖表单、归属校验、并发、分页、空列表和视频勾选。未使用真实账号创建收藏夹。
 
 ## 端点登记
 

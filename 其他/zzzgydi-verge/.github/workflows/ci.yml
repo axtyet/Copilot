@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Select platforms and check scripts
+    runs-on: ubuntu-24.04
+    outputs:
+      scope: ${{ steps.platforms.outputs.scope }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select platforms
+        id: platforms
+        run: python3 scripts/ci_scope.py
+
+      - uses: actions/setup-python@v7
+        if: steps.platforms.outputs.scope != 'docs'
+        with:
+          python-version: '3.13'
+
+      - name: Check packaging scripts and run Python tests
+        if: steps.platforms.outputs.scope != 'docs'
+        run: |
+          for script in scripts/*.sh apps/verge/scripts/build-macos-app.sh; do
+            bash -n "$script"
+          done
+          python3 -m pip install --only-binary=:all: cryptography==51.0.1
+          python3 -m unittest scripts/test_*.py
+
+  macos:
+    name: macOS (arm64)
+    needs: preflight
+    if: needs.preflight.outputs.scope == 'full'
+    runs-on: macos-15
+    env:
+      CARGO_TERM_COLOR: always
+      VERGE_UPDATE_MLDSA65_PUBLIC_KEY: ${{ vars.VERGE_UPDATE_MLDSA65_PUBLIC_KEY }}
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Install Rust stable with rustfmt and clippy
+        run: |
+          rustup toolchain install stable --component rustfmt --component clippy
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'apps/**/Cargo.toml', 'crates/**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Verify headless DMG layout
+        run: |
+          export VERGE_DIST_DIR="$RUNNER_TEMP/dmg-test"
+          app="$VERGE_DIST_DIR/Verge.app"
+          mkdir -p "$app/Contents/MacOS"
+          cp apps/verge/macos/Info.plist "$app/Contents/"
+          echo 'fn main() {}' | rustc - -o "$app/Contents/MacOS/verge-gpui"
+          codesign --force --sign - "$app"
+          ./scripts/build-dmg.sh
+          (cd "$VERGE_DIST_DIR" && shasum -a 256 -c Verge-macos-arm64.dmg.sha256)
+
+      - name: Run Rust workspace tests and clippy
+        run: ./scripts/check-rust-workspaces.sh
+
+      - name: Verify Python release signatures with the Rust updater
+        run: |
+          python3 -m pip install --only-binary=:all: cryptography==51.0.1
+          cargo test --locked -p verge --lib -- --ignored --exact application::signed_update::tests::verifies_python_release_signatures
+
+  desktop:
+    needs: preflight
+    if: needs.preflight.outputs.scope != 'docs'
+    uses: ./.github/workflows/desktop.yml
+    with:
+      test: true

@@ -55,44 +55,6 @@ struct PlayerBoxModifier: ViewModifier {
     }
 }
 
-struct DanmakuSettingsGlyph: View {
-    var color: Color = .white
-
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .strokeBorder(lineWidth: 1.6)
-                .frame(width: 18.5, height: 15.5)
-                .overlay {
-                    VStack(spacing: 2.5) {
-                        Capsule()
-                            .frame(width: 9, height: 1.6)
-                            .offset(x: -1.5)
-                        Capsule()
-                            .frame(width: 7, height: 1.6)
-                            .offset(x: 2)
-                    }
-                }
-                .offset(x: -1, y: -1)
-                .overlay(alignment: .bottomTrailing) {
-                    Circle()
-                        .frame(width: 9.5, height: 9.5)
-                        .offset(x: 1, y: 1)
-                        .blendMode(.destinationOut)
-                }
-                .compositingGroup()
-
-            Image(systemName: "gearshape.fill")
-                .font(.system(size: 8, weight: .bold))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .offset(x: 0.5, y: 0.5)
-        }
-        .foregroundStyle(color)
-        .frame(width: 20, height: 18)
-        .contentShape(Rectangle())
-    }
-}
-
 struct PlayerPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

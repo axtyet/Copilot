@@ -45,11 +45,11 @@ func TestMigrate_FavoriteScopeItemsAndLegacySeasonNormalization(t *testing.T) {
 	require.Equal(t, "ck|bilibili_season|season:66:301", canonicalKey)
 
 	var favoriteCount int
-	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM favorites WHERE source = 'bilibili'`).Scan(&favoriteCount))
+	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM favorites WHERE source = 'bilibilifavorites.bilibili'`).Scan(&favoriteCount))
 	require.Equal(t, 1, favoriteCount, "旧合集条目 ID 合并到规范条目，不产生重复收藏")
 
 	var itemID, itemScope string
-	require.NoError(t, database.QueryRow(`SELECT source_item_id, scope_key FROM favorites WHERE source = 'bilibili'`).Scan(&itemID, &itemScope))
+	require.NoError(t, database.QueryRow(`SELECT source_item_id, scope_key FROM favorites WHERE source = 'bilibilifavorites.bilibili'`).Scan(&itemID, &itemScope))
 	require.Equal(t, "season:301:701", itemID)
 	require.Equal(t, canonicalKey, itemScope)
 

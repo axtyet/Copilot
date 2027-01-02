@@ -62,6 +62,8 @@ type PluginService interface {
 	// Decorations 聚合所有启用插件的正文装饰（56-21）：单个插件 300ms 超时，出错/超时只跳过并 warn，
 	// 绝不阻塞阅读；条目查不到或没挂条目读端回空数组（不是错误）。
 	Decorations(ctx context.Context, entryID int64) ([]plugin.Decoration, error)
+	// EntryCardDecorations 批量聚合各卡片装饰插件返回的条目装饰决定（entry.card.decorate）。
+	EntryCardDecorations(ctx context.Context, entryIDs []int64) (map[int64]plugin.EntryCardDecoration, error)
 	// UIAssets 一个插件自带界面资源的入口（56-24）：内置插件给 embed.FS、外部插件给 socket 代理。
 	// 插件不存在 / 停用 / 没声明 ui:custom 分别回 ErrPluginNotFound / ErrPluginDisabled / ErrPluginUIUndeclared。
 	UIAssets(ctx context.Context, pluginID string) (PluginUIAssets, error)
@@ -112,6 +114,8 @@ type pluginService struct {
 	data repository.PluginDataRepository
 	// net 插件网络代抓（评论插件的地基，规格 §3）：handler 只取插件 + 转调，SSRF / 白名单 / 超时在这里。
 	net *PluginNetService
+	// interopAudit 插件间互调审计（每跳一条，内存环形 + 结构化日志，不落库）。
+	interopAudit *interopAuditRecorder
 	// netClientFactory 代抓的出网客户端工厂（与 RSS 抓取同一套代理配置，含智能档）。
 	netClientFactory *network.ClientFactory
 	// sizeCache 已安装插件目录静态占用缓存（key=插件目录，value=pluginSizeCacheEntry，按目录 mtime 失效）。
@@ -123,6 +127,10 @@ type pluginService struct {
 	// reviewed 审核清单实例级缓存（按实例隔离；互斥锁保证并发安全，见 plugin_review.go）。
 	reviewedMu    sync.Mutex
 	reviewedCache *reviewedList
+	// reviewedRefreshing 表示过期后的后台刷新正在进行（避免每个请求都起一个刷新）。
+	reviewedRefreshing bool
+	// reviewedInflight 非 nil 表示冷启动拉取正在进行：并发请求等它，不重复出网。
+	reviewedInflight chan struct{}
 	// topicURL GitHub topic 发现（社区插件仓）。空=默认接口；"off"=关闭。
 	topicURL string
 	// marketRawBase 社区 topic 仓原始文件根地址（显式配置；缺省再回退环境变量 KRSS_PLUGIN_RAW_BASE，
@@ -140,6 +148,8 @@ type pluginService struct {
 	// memberRegistryMu 保护 memberRegistryCache：成员链接指向的来源 registry 解析缓存。
 	memberRegistryMu    sync.Mutex
 	memberRegistryCache map[string]memberRegistryCacheEntry
+	// memberRegistryGen 成员来源缓存成功写入的代次（受 memberRegistryMu 保护）。
+	memberRegistryGen uint64
 	// sites 站点共享凭证：显式 credentialSites 优先，否则从 network.hosts / credentialSiteFrom 推导。
 	// nil = 没装（该部署不返回站点凭证）。
 	sites SiteCredentialService
@@ -292,7 +302,17 @@ func NewPluginService(registry *plugin.Registry, plugins repository.PluginReposi
 		opt(svc)
 	}
 	svc.net = svc.newPluginNetService()
+	svc.interopAudit = newInteropAuditRecorder()
 	return svc
+}
+
+// InteropAudit 最近的插件间互调审计记录（新的在前；caller / target 为空 = 不过滤）。
+// 与 PluginNetAudit 同口径：类型断言取，不往 PluginService 接口上加方法。
+func (s *pluginService) InteropAudit(callerID, targetID string, limit int) []InteropAuditEntry {
+	if s.interopAudit == nil {
+		return nil
+	}
+	return s.interopAudit.audit(callerID, targetID, limit)
 }
 
 // PluginNetAudit 某个插件最近的代抓审计记录（K0 · F2）。handler 用类型断言取（同 PluginNet）。
@@ -665,6 +685,10 @@ func (s *pluginService) installPackageAs(ctx context.Context, wantID, filename s
 		}
 		s.restorePluginRow(ctx, before, installedID)
 		return nil, fmt.Errorf("%w：包内插件 id 是 %s，与索引声明的 %s 不一致", ErrPluginPackageInvalid, installedID, wantID)
+	}
+	// 新 manifest 落位后对账授权行：裁剪掉新版已删除声明项的残留授权行与同意快照项，不补授新项。
+	if err := s.ReconcileDeclaredGrants(ctx, installedID); err != nil {
+		slog.Warn("plugin install: 对账授权行失败", "plugin", installedID, "err", err)
 	}
 	return s.Catalog(ctx)
 }
@@ -1378,6 +1402,8 @@ func (s *pluginService) Invoke(ctx context.Context, pluginID, actionID string, r
 	req = s.enrichInvoke(ctx, meta, req)
 	result, err := invoker.Invoke(ctx, req)
 	if err == nil {
+		// 导航回执：形状 / 长度边界 + 视图归属校验，越权 / 未知目标丢掉。
+		result.Navigate = s.sanitizeNavigate(pluginID, result.Navigate)
 		// hostOps（v2 §4.2/§4.3.1）：写操作不能在插件进程里做，宿主按白名单执行并回执。
 		if result.Kind == invokeKindHostOps {
 			return s.executeHostOps(ctx, contribution, result)
@@ -1419,6 +1445,7 @@ func (s *pluginService) InvokeHostAction(ctx context.Context, pluginID, actionID
 	req = s.enrichInvoke(ctx, meta, req)
 	result, err := invoker.Invoke(ctx, req)
 	if err == nil {
+		result.Navigate = s.sanitizeNavigate(pluginID, result.Navigate)
 		return result, nil
 	}
 	if errors.Is(err, plugin.ErrTransport) {
@@ -1429,6 +1456,36 @@ func (s *pluginService) InvokeHostAction(ctx context.Context, pluginID, actionID
 		reason = err.Error()
 	}
 	return result, PluginActionError{Reason: reason}
+}
+
+// sanitizeNavigate 清洗动作回执里的导航目标：形状 / 空白 / 长度边界走 SDK 归一化；
+// viewId 必须是本插件在注册表里声明过的视图（owner 归属校验），越权 / 未知视图丢掉这一项；
+// 清洗后三类目标都空 ⇒ nil（视同没带导航）。entryId 不做归属校验：宿主选条目时按存在性回落。
+func (s *pluginService) sanitizeNavigate(pluginID string, nav *plugin.NavigateTarget) *plugin.NavigateTarget {
+	if nav == nil {
+		return nil
+	}
+	normalized := plugin.NormalizeNavigateTarget(*nav)
+	if normalized == nil {
+		return nil
+	}
+	if normalized.ViewID != "" && !s.registryOwnsView(pluginID, normalized.ViewID) {
+		normalized.ViewID = ""
+		if normalized.EntryID == "" && !normalized.Settings {
+			return nil
+		}
+	}
+	return normalized
+}
+
+// registryOwnsView 判断某视图 id 是否归属指定插件（只认已启用清单里的条目）。
+func (s *pluginService) registryOwnsView(pluginID, viewID string) bool {
+	for _, view := range s.registry.AllViews() {
+		if view.Plugin == pluginID && view.ID == viewID {
+			return true
+		}
+	}
+	return false
 }
 
 // enrichInvoke 按插件声明的权限补上下文（内置插件不裁剪，仍然补 —— 方便插件出文案）。

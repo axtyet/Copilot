@@ -31,6 +31,12 @@ type fakeHostDataAPI struct {
 	gotQuery                                                       plugin.HostEntriesQuery
 	gotIDsQuery                                                    plugin.HostEntryIDsQuery
 	entriesCalled                                                  bool
+	tags                                                           []plugin.HostTag
+	entryTags                                                      []plugin.HostEntryTag
+	prefs                                                          plugin.HostRecommendPreferences
+	gotIncludeCandidates                                           bool
+	gotEntryID                                                     string
+	tagsErr, prefsErr                                              error
 }
 
 func (f *fakeHostDataAPI) PluginHostFeeds(_ context.Context, pluginID string) ([]plugin.HostFeed, error) {
@@ -59,6 +65,34 @@ func (f *fakeHostDataAPI) PluginHostEntryIDs(_ context.Context, pluginID string,
 	f.gotPluginID = pluginID
 	f.gotIDsQuery = q
 	return f.ids, f.idsErr
+}
+
+func (f *fakeHostDataAPI) PluginHostTags(_ context.Context, pluginID string, include bool) ([]plugin.HostTag, error) {
+	f.gotPluginID = pluginID
+	f.gotIncludeCandidates = include
+	return f.tags, f.tagsErr
+}
+func (f *fakeHostDataAPI) PluginHostEntryTags(_ context.Context, pluginID, entryID string) ([]plugin.HostEntryTag, error) {
+	f.gotPluginID = pluginID
+	f.gotEntryID = entryID
+	return f.entryTags, f.tagsErr
+}
+func (f *fakeHostDataAPI) PluginHostRecommendPreferences(_ context.Context, pluginID string) (plugin.HostRecommendPreferences, error) {
+	f.gotPluginID = pluginID
+	return f.prefs, f.prefsErr
+}
+
+func (f *fakeHostDataAPI) PluginHostSemanticSearch(_ context.Context, pluginID string, _ plugin.HostSemanticSearchQuery) (plugin.HostSemanticSearchResponse, error) {
+	f.gotPluginID = pluginID
+	return plugin.HostSemanticSearchResponse{}, nil
+}
+func (f *fakeHostDataAPI) PluginHostSimilar(_ context.Context, pluginID string, _ plugin.HostSimilarQuery) (plugin.HostSimilarResponse, error) {
+	f.gotPluginID = pluginID
+	return plugin.HostSimilarResponse{}, nil
+}
+func (f *fakeHostDataAPI) PluginHostEmbeddingStatus(_ context.Context, pluginID string) (plugin.HostEmbeddingStatus, error) {
+	f.gotPluginID = pluginID
+	return plugin.HostEmbeddingStatus{}, nil
 }
 
 func newHostDataHTTP(fake *fakeHostDataAPI) *echo.Echo {
@@ -104,7 +138,7 @@ func TestPluginHostDataHandler_ListEndpoints(t *testing.T) {
 }
 
 func TestPluginHostDataHandler_EntriesQueryParsing(t *testing.T) {
-	fake := &fakeHostDataAPI{entries: []plugin.HostEntry{{ID: "9", FeedID: "1", Title: "E"}}}
+	fake := &fakeHostDataAPI{entries: []plugin.HostEntry{{ID: "9", FeedID: "1", Title: "E", Read: true, Starred: true}}}
 	e := newHostDataHTTP(fake)
 
 	rec := httptest.NewRecorder()
@@ -115,7 +149,7 @@ func TestPluginHostDataHandler_EntriesQueryParsing(t *testing.T) {
 	require.Equal(t, []string{"1", "2", "3"}, fake.gotQuery.FeedIDs)
 	require.Equal(t, 25, fake.gotQuery.Limit)
 	require.Equal(t, "", fake.gotQuery.View)
-	require.JSONEq(t, `{"entries":[{"id":"9","feedId":"1","title":"E","read":false,"starred":false}],"total":0}`, rec.Body.String())
+	require.JSONEq(t, `{"entries":[{"id":"9","feedId":"1","title":"E","read":true,"starred":true}],"total":0}`, rec.Body.String())
 
 	fake.gotQuery = plugin.HostEntriesQuery{}
 	rec = httptest.NewRecorder()
@@ -260,4 +294,53 @@ func TestPluginHostDataHandler_ErrorMapping(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPluginHostDataHandler_EmbeddingStatusRoute(t *testing.T) {
+	fake := &fakeHostDataAPI{}
+	e := newHostDataHTTP(fake)
+	req := httptest.NewRequest(http.MethodGet, "/api/plugins/p1/host/embedding-status", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "p1", fake.gotPluginID)
+	require.Contains(t, rec.Body.String(), `"configured":false`)
+}
+
+func TestPluginHostDataHandler_RecommendationTagsEndpoints(t *testing.T) {
+	fake := &fakeHostDataAPI{
+		tags:      []plugin.HostTag{{ID: "7", Name: "科技", Slug: "tech", Type: "topic", RefCount: 3, Status: "active", Preference: "focus"}},
+		entryTags: []plugin.HostEntryTag{{Tag: plugin.HostTag{ID: "7", Name: "科技"}, Source: "jev", Confidence: 0.8}},
+		prefs: plugin.HostRecommendPreferences{
+			TopicLevels: map[string]string{"科技": "more"}, FeedLevels: map[string]string{},
+			DailySourceCap: 5, ExplorationEnabled: true, NewSourceEnabled: true, RevisitEnabled: true, SessionStableMinute: 30,
+		},
+	}
+	e := newHostDataHTTP(fake)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/plugins/demo/host/tags?includeCandidates=true", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "demo", fake.gotPluginID)
+	require.True(t, fake.gotIncludeCandidates)
+	require.Contains(t, rec.Body.String(), `"name":"科技"`)
+
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/plugins/demo/host/entries/42/tags", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "42", fake.gotEntryID)
+	require.JSONEq(t, `{"tags":[{"tag":{"id":"7","name":"科技","slug":"","type":"","aliases":null,"refCount":0,"status":""},"source":"jev","confidence":0.8}]}`, rec.Body.String())
+
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/plugins/demo/host/recommend-preferences", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"sessionStableMinutes":30`)
+	require.Contains(t, rec.Body.String(), `"科技":"more"`)
+
+	// 空列表输出 [] 而不是 null，插件可直接遍历。
+	empty := &fakeHostDataAPI{}
+	rec = httptest.NewRecorder()
+	newHostDataHTTP(empty).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/plugins/demo/host/tags", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.JSONEq(t, `{"tags":[]}`, rec.Body.String())
 }

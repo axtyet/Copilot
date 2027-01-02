@@ -351,7 +351,7 @@ func TestFeedService_AddEmitsFeedCreatedBeforeEntryCreatedAndSanitizes(t *testin
 		}).Times(1)
 
 	svc := service.NewFeedService(mockFeeds, mockFolders, mockEntries, nil, nil, network.NewClientFactoryForTest(client), nil, nil)
-	_, err := svc.Add(context.Background(), feedURL, nil, "", "article", false)
+	_, err := svc.Add(context.Background(), feedURL, nil, "", "article")
 	require.NoError(t, err)
 
 	evs, raws := pub.take()
@@ -390,7 +390,7 @@ func TestFeedService_AddFetchFailureStillEmitsFeedCreated(t *testing.T) {
 	)
 
 	svc := service.NewFeedService(mockFeeds, mockFolders, mockEntries, nil, nil, network.NewClientFactoryForTest(client), nil, nil)
-	created, err := svc.Add(context.Background(), feedURL, nil, "", "article", false)
+	created, err := svc.Add(context.Background(), feedURL, nil, "", "article")
 	require.NoError(t, err)
 	require.Equal(t, int64(88), created.ID)
 

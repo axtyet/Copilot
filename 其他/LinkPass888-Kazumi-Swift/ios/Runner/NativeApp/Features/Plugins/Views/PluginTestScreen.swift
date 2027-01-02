@@ -64,8 +64,7 @@ struct PluginTestScreen: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle("规则测试")
-        .navigationBarTitleDisplayMode(.inline)
+        .settingsDetailNavigationTitle("规则测试", .inline)
         .overlay(alignment: .bottom) {
             if let copyToast {
                 Text(copyToast)

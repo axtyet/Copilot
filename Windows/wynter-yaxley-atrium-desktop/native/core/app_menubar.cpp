@@ -525,6 +525,7 @@ void SyncMenuBars(const Settings& settings, bool refresh)
     auto items = settings.menuBarItems;
     if (!settings.spotlight)
         std::erase(items, L"spotlight");
+    g_app.menuBar->SetClockSeconds(settings.showClockSeconds);
     g_app.menuBar->Apply(on, style, items, settings.menuBarApps, settings.menuBarMonochrome, visibility, settings.menuBarAppsRunningOnly);
     if (g_app.widgets)
         g_app.widgets->SetMenuGpu(g_app.menuBar->Engines() != nullptr);
@@ -554,6 +555,7 @@ void SyncMenuBars(const Settings& settings, bool refresh)
     }
     for (const auto& bar : g_app.secondaryMenuBars) {
         bar->SetWeatherLocation(weatherLoc);
+        bar->SetClockSeconds(settings.showClockSeconds);
         if (refresh)
             bar->RefreshDisplays();
         bar->Apply(on, style, items, settings.menuBarApps, settings.menuBarMonochrome, visibility, settings.menuBarAppsRunningOnly);

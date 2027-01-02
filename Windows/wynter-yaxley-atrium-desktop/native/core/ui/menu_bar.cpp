@@ -27,7 +27,7 @@ namespace atrium {
 
 namespace {
 
-constexpr UINT_PTR kClockTimer = 0x4D31, kPointerTimer = 0x4D32, kTipTimer = 0x4D33, kRemoveRetryTimer = 0x4D34, kStackTimer = 0x4D35;
+constexpr UINT_PTR kPointerTimer = 0x4D32, kTipTimer = 0x4D33, kRemoveRetryTimer = 0x4D34, kStackTimer = 0x4D35;
 constexpr UINT kPointerMs = 50, kRemoveRetryMs = 1000, kStackMs = 1000;
 constexpr DWORD kSysMonMs = 1000, kSysMonWarmupMs = 250;
 constexpr ULONGLONG kLeaveMs = 450;
@@ -168,11 +168,19 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
             cache = {};
     }
     const bool visibilityChanged = visibility_ != visibility;
+    if (on_ && visibility_.DesktopOnly() != visibility.DesktopOnly()) {
+        // The next update must re-evaluate timer ownership even if the cover did not change.
+        KillTimer(surface_.Hwnd(), kPointerTimer);
+        steppedAside_ = revealed_ = false;
+        edgeDwell_.Reset();
+        leftAt_ = 0;
+    }
     visibility_ = visibility;
     const bool appsChanged = apps != apps_;
     const bool slotsModeChanged = appsRunningOnly != appsRunningOnly_;
     const bool settleDrop = SettleAppDropForApply(appsChanged, slotsModeChanged);
-    const bool changed = style != style_ || items != shownItems_ || appsChanged || slotsModeChanged;
+    const bool itemsChanged = items != shownItems_;
+    const bool changed = style != style_ || itemsChanged || appsChanged || slotsModeChanged;
     style_ = style;
     if (style_ == MenuBarStyle::System)
         systemLight_ = MenuBarSystemUsesLight();
@@ -180,6 +188,8 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
     appsRunningOnly_ = appsRunningOnly;
     ApplyKeptApps(apps, appsChanged, slotsModeChanged);
     if (on == on_) {
+        if (on && itemsChanged)
+            RefreshClock();
         if (on && appsChanged)
             LoadAppIcons();
         ApplyBarWhileOn(on, visibilityChanged, changed, iconsChanged, settleDrop);
@@ -191,6 +201,14 @@ void MenuBar::Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>
         return;
     }
     StopBar();
+}
+
+void MenuBar::SetClockSeconds(bool show)
+{
+    if (showClockSeconds_ == show)
+        return;
+    showClockSeconds_ = show;
+    RefreshClock();
 }
 
 bool MenuBar::SettleAppDropForApply(bool appsChanged, bool slotsModeChanged)
@@ -224,7 +242,7 @@ void MenuBar::ApplyBarWhileOn(bool on, bool visibilityChanged, bool changed, boo
     if (!on_ && appBar_.Active())
         UpdateAppBar(false);
     if (on && visibilityChanged) {
-        UpdateAppBar(true, false); // never keeps its strip; fullscreen and always release it
+        UpdateAppBar(true, false); // only never reserves a strip
         UpdateShown();             // step aside or come back under the new rule at once
     }
     if (on && (changed || settleDrop)) {
@@ -242,10 +260,8 @@ void MenuBar::StartBar()
     surface_.SetRegion({});
     // A full-screen app coming to the front: the bar steps aside (UpdateShown).
     SyncForegroundHooks();
-    clock_ = Clock();
     UpdateSources();
     Place();
-    ScheduleClockTimer();
     SetTimer(surface_.Hwnd(), kStackTimer, kStackMs, nullptr);
     Log(L"menubar: on (%s%s)", style_ == MenuBarStyle::System ? L"system, " : L"",
         Look() == MenuBarStyle::Dark        ? L"dark" :
@@ -504,8 +520,7 @@ void MenuBar::ReloadLanguage()
         weatherSource_->Refresh();
     if (!on_)
         return;
-    clock_ = Clock();
-    ScheduleClockTimer();
+    RefreshClock();
     Layout();
     surface_.Invalidate();
 }
@@ -551,6 +566,7 @@ void MenuBar::Place(bool reRegister)
         monitor_ = nullptr;
         hasMonitorAbove_ = false;
         shown_ = false;
+        RefreshClock();
         FinishHide(true);
         UpdateAppBar(false);
         return;
@@ -604,6 +620,15 @@ bool IsShellFullscreenCandidate(HWND root, HMONITOR monitor)
 
 } // namespace
 
+bool MenuBar::OtherAppInFront() const
+{
+    HWND fg = GetForegroundWindow();
+    HWND root = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+    if (!root)
+        return steppedAside_; // avoid a flash during focus changes
+    return MonitorFromWindow(root, MONITOR_DEFAULTTONULL) == monitor_ && !ShouldSkipCoverWindow(root, GetCurrentProcessId());
+}
+
 void MenuBar::UpdateFullscreenStepping()
 {
     if (!on_ || !monitor_) {
@@ -620,16 +645,18 @@ void MenuBar::UpdateFullscreenStepping()
         if (root != shellFullscreenHwnd_ || !IsShellFullscreenCandidate(shellFullscreenHwnd_, monitor_))
             shellFullscreenHwnd_ = nullptr;
     }
-    // As the taskbar's autoHide: "always" never shows without the edge, "fullscreen" steps aside
+    // "desktop" also hides for ordinary foreground apps and overlapping windows, with no edge reveal.
+    // "always" never shows without the edge, "fullscreen" steps aside
     // for a maximized, tiled or full-screen window on this display, "never" keeps its strip and
     // only a full-screen app (or, with menuBarFullscreenHide off, a game or exclusive app) takes it.
     const std::wstring& mode = visibility_.autoHide;
-    const bool dodge = visibility_.dodge && mode != L"always";
+    const bool desktopOnly = visibility_.DesktopOnly();
+    const bool dodge = desktopOnly || (visibility_.dodge && mode != L"always");
     bool fs = false;
     if (mode == L"always") {
         fs = true;
-    } else if (mode == L"fullscreen") {
-        fs = GameInFront(monitor_) || shellFullscreenHwnd_ != nullptr || ScanMonitorCover(true, dodge);
+    } else if (mode == L"fullscreen" || desktopOnly) {
+        fs = (desktopOnly && OtherAppInFront()) || GameInFront(monitor_) || shellFullscreenHwnd_ != nullptr || ScanMonitorCover(true, dodge);
     } else if (visibility_.fullscreenHide) {
         fs = FullScreenInFront(monitor_) || shellFullscreenHwnd_ != nullptr || (dodge && ScanMonitorCover(false, true));
     } else {
@@ -637,7 +664,7 @@ void MenuBar::UpdateFullscreenStepping()
     }
     if (fs != steppedAside_) {
         steppedAside_ = fs;
-        if (steppedAside_) {
+        if (steppedAside_ && !desktopOnly) {
             SetTimer(surface_.Hwnd(), kPointerTimer, kPointerMs, nullptr);
         } else {
             KillTimer(surface_.Hwnd(), kPointerTimer);
@@ -702,9 +729,11 @@ void MenuBar::UpdateShown()
     const bool want = on_ && monitor_ && (!steppedAside_ || revealed_);
     const HWND hwnd = surface_.Hwnd();
     const bool osVisible = hwnd && IsWindowVisible(hwnd) && !IsIconic(hwnd);
-    if (want == shown_ && (!want ? (!surface_.Visible() || slide_.retracting) : (surface_.Visible() && osVisible && !slide_.retracting)))
+    const bool hiding = slide_.retracting && !visibility_.DesktopOnly();
+    if (want == shown_ && (!want ? (!surface_.Visible() || hiding) : (surface_.Visible() && osVisible && !slide_.retracting)))
         return;
     shown_ = want;
+    RefreshClock();
     if (!want) {
         if (hwnd && GetCapture() == hwnd)
             ReleaseCapture();
@@ -713,7 +742,8 @@ void MenuBar::UpdateShown()
             onTrayHover(nullptr, {});
         hover_ = pressed_ = -1;
         tracking_ = false;
-        if (!surface_.Visible()) {
+        // Leave the top edge and window buttons clear as soon as another app comes to the front.
+        if (visibility_.DesktopOnly() || !surface_.Visible()) {
             FinishHide(true);
             return;
         }
@@ -749,7 +779,8 @@ void MenuBar::UpdateShown()
 
 void MenuBar::WatchPointer()
 {
-    if (!on_ || !monitor_ || !steppedAside_) {
+    // KillTimer cannot remove an already queued WM_TIMER.
+    if (!on_ || !monitor_ || !steppedAside_ || visibility_.DesktopOnly()) {
         edgeDwell_.Reset();
         KillTimer(surface_.Hwnd(), kPointerTimer);
         return;
@@ -934,6 +965,7 @@ void MenuBar::ReleaseAppBar()
     on_ = false;
     shown_ = false;
     if (HWND hwnd = surface_.Hwnd()) {
+        KillTimer(hwnd, kClockTimer);
         KillTimer(hwnd, kStackTimer);
         KillTimer(hwnd, kFinishHideTimer);
     }
@@ -965,15 +997,30 @@ void MenuBar::UpdateAppBar(bool on, bool reRegister)
     }
 }
 
-void MenuBar::ScheduleClockTimer()
+void MenuBar::RefreshClock()
 {
-    if (!on_ || !surface_.Hwnd())
+    const HWND hwnd = surface_.Hwnd();
+    if (!hwnd)
         return;
+    // Also ignore a WM_TIMER queued just before the item or bar disappeared.
+    if (!on_ || !shown_ || !Shows(L"clock")) {
+        KillTimer(hwnd, kClockTimer);
+        return;
+    }
     SYSTEMTIME st{};
     GetLocalTime(&st);
     const UINT elapsedMs = UINT(st.wSecond) * 1000U + UINT(st.wMilliseconds);
-    const UINT delayMs = std::clamp<UINT>(elapsedMs < 60000U ? (60000U - elapsedMs + 50U) : 60050U, 250U, 60100U);
-    SetTimer(surface_.Hwnd(), kClockTimer, delayMs, nullptr);
+    const UINT minuteDelay = std::clamp<UINT>(elapsedMs < 60000U ? (60000U - elapsedMs + 50U) : 60050U, 250U, 60100U);
+    SetTimer(hwnd, kClockTimer, showClockSeconds_ ? NextSecondDelayMs(st.wMilliseconds) : minuteDelay, nullptr);
+    std::wstring now = Clock(st);
+    if (now == clock_)
+        return;
+    // LayoutStatusEntries measures with zeroes, so a digit change only needs paint.
+    const bool resize = !std::ranges::equal(clock_, now, {}, ClockSample, ClockSample);
+    clock_ = std::move(now);
+    if (resize)
+        Layout();
+    surface_.Invalidate();
 }
 
 bool MenuBar::HandleAppBarNotice(WPARAM w, LPARAM l)
@@ -1070,12 +1117,7 @@ bool MenuBar::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
         return false;
     }
     if (m == WM_TIMECHANGE) {
-        if (on_) {
-            clock_ = Clock();
-            ScheduleClockTimer();
-            Layout();
-            surface_.Invalidate();
-        }
+        RefreshClock();
         return false;
     }
     if (m == kMsgWeather || m == kMsgIcons || m == kMsgRadio || m == kMsgSysMon)
@@ -1111,14 +1153,7 @@ bool MenuBar::Message(UINT m, WPARAM w, LPARAM l, LRESULT& result)
 bool MenuBar::TimerMessage(WPARAM w)
 {
     if (w == kClockTimer) {
-        if (!on_)
-            return true;
-        if (std::wstring now = Clock(); now != clock_) {
-            clock_ = std::move(now);
-            Layout();
-            surface_.Invalidate();
-        }
-        ScheduleClockTimer();
+        RefreshClock();
         return true;
     }
     if (w == kStackTimer) {

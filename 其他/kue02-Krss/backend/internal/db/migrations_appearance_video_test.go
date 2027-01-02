@@ -40,8 +40,8 @@ func TestMigrate_AppearanceAddVideo(t *testing.T) {
 		return list
 	}
 
-	// 42 补 video、63 补 favorites、68 末尾补 podcast、69 最前补 recommended（各自只跑一次）。
-	require.Equal(t, []string{"recommended", "article", "picture", "social", "video", "notification", "favorites", "podcast"}, readTypes())
+	// 42 补 video、63 补 favorites、68 末尾补 podcast、69 最前补 recommended、93 在 favorites 前补 allview（各自只跑一次）。
+	require.Equal(t, []string{"recommended", "article", "picture", "social", "video", "notification", "allview", "favorites", "podcast"}, readTypes())
 
 	// 用户把视频关掉，再次启动（迁移已记录）不能被重新加回来。
 	_, err = database.Exec(

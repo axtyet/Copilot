@@ -58,7 +58,7 @@ type AISettings struct {
 	RateLimit         int  `json:"rateLimit"`
 	// TranslateChannel：旧的单值通道（兼容用，始终等于轮询列表的第一个）。空 = 用上面配置的模型。
 	TranslateChannel string `json:"translateChannel"`
-	// TranslateChannels：翻译通道轮询列表（内置免 key 通道 + 插件翻译通道，顺序即轮询顺序）。为空 = 不走通道，翻译直接用模型。
+	// TranslateChannels：翻译通道轮询列表（插件翻译通道，顺序即轮询顺序）。为空 = 不走通道，翻译直接用模型。
 	TranslateChannels []string `json:"translateChannels"`
 	// TranslationDisplayMode：译文展示方式 translated（仅译文，默认）| bilingual（双语对照：一段原文一段译文）。
 	TranslationDisplayMode string `json:"translationDisplayMode"`
@@ -80,6 +80,24 @@ type AISettings struct {
 	SceneRecommendProfile string `json:"sceneRecommendProfile"`
 	// SceneRecommendJudge 推荐 · 阅读判定场景。只能选 TypeSafe（jev）；空 = 不判定（不跟随当前使用）。
 	SceneRecommendJudge string `json:"sceneRecommendJudge"`
+	// SceneEmbedding 语义检索 · 向量化场景（issue #23）。只接受 openai / compatible 提供商；
+	// 空 = 不启用语义检索（不跟随当前使用）。
+	SceneEmbedding string `json:"sceneEmbedding"`
+	// 语义检索（embedding）参数：范围天数（0=不限）/ 总量上限 / 批量 / 文本截断（rune）/ 前缀 / 相似度阈值（0=不过滤）。
+	EmbeddingScopeDays     int     `json:"embeddingScopeDays"`
+	EmbeddingMaxEntries    int     `json:"embeddingMaxEntries"`
+	EmbeddingBatchSize     int     `json:"embeddingBatchSize"`
+	EmbeddingTextChars     int     `json:"embeddingTextChars"`
+	EmbeddingQueryPrefix   string  `json:"embeddingQueryPrefix"`
+	EmbeddingDocPrefix     string  `json:"embeddingDocPrefix"`
+	EmbeddingMinSimilarity float64 `json:"embeddingMinSimilarity"`
+	// 以下 *Set 仅由 HTTP handler 根据请求体是否带该字段填充（json:"-"），用于区分「显式传 0」与「未传」；
+	// 直接调用 SetAISettings 的旧代码仍按非零值判断（值 != 0 即视为已传）。
+	EmbeddingScopeDaysSet     bool `json:"-"`
+	EmbeddingMaxEntriesSet    bool `json:"-"`
+	EmbeddingBatchSizeSet     bool `json:"-"`
+	EmbeddingTextCharsSet     bool `json:"-"`
+	EmbeddingMinSimilaritySet bool `json:"-"`
 	// QualityRescoreOnFullText 获取全文后是否重新打质量分（issue #12 阶段三）：默认 true。
 	QualityRescoreOnFullText bool `json:"qualityRescoreOnFullText"`
 }
@@ -215,6 +233,15 @@ const (
 	// 推荐视图两个独立场景：画像生成走普通聊天补全（禁 typesafe），阅读判定只接受 TypeSafe（空 = 不判定）。
 	keyAISceneRecommendProfile = "ai.scene_recommend_profile"
 	keyAISceneRecommendJudge   = "ai.scene_recommend_judge"
+	// 语义检索（issue #23）：embedding 场景 + 向量化参数；ai.embedding_model / ai.embedding_dim 为派生的索引元数据。
+	keyAISceneEmbedding         = "ai.scene_embedding"
+	keyAIEmbeddingScopeDays     = "ai.embedding_scope_days"
+	keyAIEmbeddingMaxEntries    = "ai.embedding_max_entries"
+	keyAIEmbeddingBatchSize     = "ai.embedding_batch_size"
+	keyAIEmbeddingTextChars     = "ai.embedding_text_chars"
+	keyAIEmbeddingQueryPrefix   = "ai.embedding_query_prefix"
+	keyAIEmbeddingDocPrefix     = "ai.embedding_doc_prefix"
+	keyAIEmbeddingMinSimilarity = "ai.embedding_min_similarity"
 	// 获取全文后是否重打分（issue #12 阶段三）：默认 true。
 	keyAIQualityRescoreOnFullText = "ai.quality_rescore_on_full_text"
 	// 旧手写画像键（阅读判定层 v1）：已废弃、不再读取/写入；仅保留在导入导出白名单里兼容旧备份。
@@ -222,8 +249,12 @@ const (
 	// 条目页「一句话摘要」开关（默认开）。
 	keyAIEntryBriefEnabled = "ai.entry_brief_enabled"
 	// 自动生成的阅读画像（推荐视图 v1 · P）：从阅读记录归纳的「想看 / 不想看」文本与时间，唯一画像来源。
-	readingProfileLearnedKey   = "ai.reading_profile_learned"
-	readingProfileLearnedAtKey = "ai.reading_profile_learned_at"
+	readingProfileLearnedKey       = "ai.reading_profile_learned"
+	readingProfileLearnedAtKey     = "ai.reading_profile_learned_at"
+	readingProfileShortTermKey     = "ai.reading_profile_short_term"
+	readingProfileShortTermAtKey   = "ai.reading_profile_short_term_at"
+	readingProfileCustomPromptKey  = "ai.reading_profile_custom_prompt"
+	readingProfileReportKey        = "ai.reading_profile_report"
 
 	keyFallbackUserAgent = "general.fallback_user_agent"
 	keyExportDir         = "general.export_dir"
@@ -353,6 +384,10 @@ type SettingsService interface {
 	SetReadingProfileLearned(ctx context.Context, learned, learnedAt string) error
 	// ClearReadingProfileLearned 清空行为学到的偏好与时间戳。
 	ClearReadingProfileLearned(ctx context.Context) error
+	// GetRecommendPreferences 读推荐档位 / 探索槽 / 新源 / 回访 / 会话稳定设置；未配置返回默认值。
+	GetRecommendPreferences(ctx context.Context) (*RecommendPreferences, error)
+	// SetRecommendPreferences 校验并保存推荐设置（主题最多 8 项，订阅 id 必须为正整数）。
+	SetRecommendPreferences(ctx context.Context, prefs *RecommendPreferences) error
 }
 
 type settingsService struct {
@@ -416,7 +451,8 @@ func (s *settingsService) GetAISettings(ctx context.Context) (*AISettings, error
 	hasLegacyKey := false
 	if setting, err := s.repo.Get(ctx, keyAITranslateChannel); err == nil && setting != nil {
 		hasLegacyKey = true
-		settings.TranslateChannel = setting.Value
+		// 旧内置名在读取时也映射成插件通道引用（DB 迁移 94 已落库；这里兜住未走迁移的存量/测试数据）。
+		settings.TranslateChannel = ai.LegacyTranslateChannelMigration(setting.Value)
 	}
 	hasChannelsKey := false
 	if setting, err := s.repo.Get(ctx, keyAITranslateChannels); err == nil && setting != nil {
@@ -428,16 +464,16 @@ func (s *settingsService) GetAISettings(ctx context.Context) (*AISettings, error
 			}
 		}
 	}
-	// B 方案：老用户只有旧单值时只保留它，不再自动补其它通道。
+	// 老用户只有旧单值时只保留它，不再自动补其它通道。
 	if len(settings.TranslateChannels) == 0 {
 		settings.TranslateChannels = ai.EffectiveTranslateChannels(nil, settings.TranslateChannel)
 	}
 	if settings.TranslateChannels == nil {
 		if !hasChannelsKey && !hasLegacyKey {
-			// 全新安装：默认勾选全部免费通道
-			settings.TranslateChannels = ai.DefaultFreeTranslateChannels()
+			// 全新安装：默认勾选目录里全部可用插件翻译通道；目录未装配时为空。
+			settings.TranslateChannels = catalogDefaultTranslateChannels(ctx)
 		} else {
-			settings.TranslateChannels = []string{} // 显式为空 = 关闭免费通道，走模型
+			settings.TranslateChannels = []string{} // 显式为空 = 关闭插件通道，走模型
 		}
 	}
 	settings.FallbackToModel = s.getBoolDefault(ctx, keyAIFallbackToModel, true)
@@ -477,6 +513,45 @@ func (s *settingsService) GetAISettings(ctx context.Context) (*AISettings, error
 	}
 	if val, err := s.getString(ctx, keyAISceneRecommendJudge); err == nil {
 		settings.SceneRecommendJudge = val
+	}
+	if val, err := s.getString(ctx, keyAISceneEmbedding); err == nil {
+		settings.SceneEmbedding = val
+	}
+	settings.EmbeddingScopeDays = DefaultEmbeddingScopeDays
+	if val, err := s.getString(ctx, keyAIEmbeddingScopeDays); err == nil && strings.TrimSpace(val) != "" {
+		if parsed, parseErr := strconv.Atoi(strings.TrimSpace(val)); parseErr == nil && parsed >= 0 {
+			settings.EmbeddingScopeDays = parsed
+		}
+	}
+	settings.EmbeddingMaxEntries = DefaultEmbeddingMaxEntries
+	if val, err := s.getString(ctx, keyAIEmbeddingMaxEntries); err == nil && strings.TrimSpace(val) != "" {
+		if parsed, parseErr := strconv.Atoi(strings.TrimSpace(val)); parseErr == nil && parsed > 0 {
+			settings.EmbeddingMaxEntries = parsed
+		}
+	}
+	settings.EmbeddingBatchSize = DefaultEmbeddingBatchSize
+	if val, err := s.getString(ctx, keyAIEmbeddingBatchSize); err == nil && strings.TrimSpace(val) != "" {
+		if parsed, parseErr := strconv.Atoi(strings.TrimSpace(val)); parseErr == nil && parsed > 0 {
+			settings.EmbeddingBatchSize = parsed
+		}
+	}
+	settings.EmbeddingTextChars = DefaultEmbeddingTextChars
+	if val, err := s.getString(ctx, keyAIEmbeddingTextChars); err == nil && strings.TrimSpace(val) != "" {
+		if parsed, parseErr := strconv.Atoi(strings.TrimSpace(val)); parseErr == nil && parsed > 0 {
+			settings.EmbeddingTextChars = parsed
+		}
+	}
+	if val, err := s.getString(ctx, keyAIEmbeddingQueryPrefix); err == nil {
+		settings.EmbeddingQueryPrefix = val
+	}
+	if val, err := s.getString(ctx, keyAIEmbeddingDocPrefix); err == nil {
+		settings.EmbeddingDocPrefix = val
+	}
+	settings.EmbeddingMinSimilarity = DefaultEmbeddingMinSimilarity
+	if val, err := s.getString(ctx, keyAIEmbeddingMinSimilarity); err == nil && strings.TrimSpace(val) != "" {
+		if parsed, parseErr := strconv.ParseFloat(strings.TrimSpace(val), 64); parseErr == nil {
+			settings.EmbeddingMinSimilarity = parsed
+		}
 	}
 
 	return settings, nil
@@ -545,6 +620,19 @@ func (s *settingsService) usableActiveProviderID(providers []AIProviderConfig, a
 	return ""
 }
 
+// catalogDefaultTranslateChannels 返回目录里全部当前可用插件翻译通道引用；目录未装配时返回空切片。
+func catalogDefaultTranslateChannels(ctx context.Context) []string {
+	providers := pluginTranslateProviders(ctx)
+	if len(providers) == 0 {
+		return []string{}
+	}
+	out := make([]string, 0, len(providers))
+	for _, p := range providers {
+		out = append(out, p.Channel)
+	}
+	return out
+}
+
 // SetAISettings updates the AI configuration.
 // 所有字段（含提供商列表与分场景覆盖）先完整校验、构造待写入键值，最后用 SetMany 一次性事务落库：
 // 任一校验或写入失败时不会留下前面字段已经部分保存的状态。
@@ -589,9 +677,10 @@ func (s *settingsService) SetAISettings(ctx context.Context, settings *AISetting
 	values[keyAIUseProxy] = strconv.FormatBool(settings.UseProxy)
 
 	channels := ai.NormalizeTranslateChannels(settings.TranslateChannels)
-	if len(channels) == 0 && ai.IsTranslateChannel(settings.TranslateChannel) {
-		// 老调用方只给了单值：按旧值推导（仅保留该单值）
-		channels = ai.EffectiveTranslateChannels(nil, settings.TranslateChannel)
+	// 老调用方只给了单值：旧内置名经固定映射转成插件通道引用（不写回内置常量）。
+	legacyChannel := ai.LegacyTranslateChannelMigration(settings.TranslateChannel)
+	if len(channels) == 0 && legacyChannel != "" {
+		channels = []string{legacyChannel}
 	}
 	if channels == nil {
 		channels = []string{}
@@ -602,7 +691,6 @@ func (s *settingsService) SetAISettings(ctx context.Context, settings *AISetting
 	}
 	values[keyAITranslateChannels] = string(channelsJSON)
 	// 旧键保持为第一个通道，供仍读旧键的路径兼容；空列表写空串（= 走模型）
-	legacyChannel := ""
 	if len(channels) > 0 {
 		legacyChannel = channels[0]
 	}
@@ -647,14 +735,102 @@ func (s *settingsService) SetAISettings(ctx context.Context, settings *AISetting
 		{keyAISceneRecommendProfile, settings.SceneRecommendProfile, false, false, false, false},
 		// 推荐 · 阅读判定：只接受 TypeSafe（jev）；空 = 不判定。
 		{keyAISceneRecommendJudge, settings.SceneRecommendJudge, false, false, true, true},
+		// 语义检索 · 向量化：只接受 openai / compatible（下面单独校验，空 = 不启用）。
+		{keyAISceneEmbedding, settings.SceneEmbedding, false, false, false, false},
 	}
 	for _, scene := range sceneValues {
 		stored, err := s.resolveSceneSetting(sceneProviders, scene.val, scene.freeAllowed, scene.localAllowed, scene.allowTypeSafe, scene.requireTypeSafe)
 		if err != nil {
 			return fmt.Errorf("set %s: %w", scene.key, err)
 		}
+		if scene.key == keyAISceneEmbedding && stored != "" {
+			// embedding 场景只接受 openai / compatible：anthropic 没有 OpenAI 兼容 /embeddings，typesafe 只做判定。
+			id, _ := splitSceneProvider(strings.TrimPrefix(stored, "provider:"))
+			for _, item := range sceneProviders {
+				if item.ID == id && !ai.SupportsEmbeddingProvider(item.Provider) {
+					return fmt.Errorf("set %s: %w: 语义检索只接受 OpenAI 或兼容接口（OpenAI-compatible）提供商，不支持 %s", scene.key, ErrInvalid, item.Provider)
+				}
+			}
+		}
 		values[scene.key] = stored
 	}
+
+	// 语义检索参数：逐字段区分「未传」（使用默认值）与「显式传 0」——
+	// scopeDays=0 表示不限时间，minSimilarity=0 表示不过滤；handler 通过 *Set 标记显式 0。
+	// 直接调用 SetAISettings 的旧调用方没有 *Set，仍按非零值视为已传（兼容既有行为）。
+	// 兼容直接调用 SetAISettings 的旧代码：没有任何 *Set 标记且整组存在非零值时，按旧语义视为整组已传
+	// （其中显式 0 的 scopeDays / minSimilarity 仍保留为 0）；HTTP handler 总会为请求里的字段置 *Set。
+	anySetFlag := settings.EmbeddingScopeDaysSet || settings.EmbeddingMaxEntriesSet || settings.EmbeddingBatchSizeSet || settings.EmbeddingTextCharsSet || settings.EmbeddingMinSimilaritySet
+	legacyGroupPresent := !anySetFlag && (settings.EmbeddingScopeDays != 0 || settings.EmbeddingMaxEntries != 0 || settings.EmbeddingBatchSize != 0 || settings.EmbeddingTextChars != 0 || settings.EmbeddingMinSimilarity != 0)
+	scopeDaysPresent := settings.EmbeddingScopeDaysSet || legacyGroupPresent || settings.EmbeddingScopeDays != 0
+	maxEntriesPresent := settings.EmbeddingMaxEntriesSet || legacyGroupPresent || settings.EmbeddingMaxEntries != 0
+	batchSizePresent := settings.EmbeddingBatchSizeSet || legacyGroupPresent || settings.EmbeddingBatchSize != 0
+	textCharsPresent := settings.EmbeddingTextCharsSet || legacyGroupPresent || settings.EmbeddingTextChars != 0
+	minSimilarityPresent := settings.EmbeddingMinSimilaritySet || legacyGroupPresent || settings.EmbeddingMinSimilarity != 0
+
+	scopeDays := DefaultEmbeddingScopeDays
+	if scopeDaysPresent {
+		scopeDays = settings.EmbeddingScopeDays
+		if scopeDays < 0 {
+			scopeDays = DefaultEmbeddingScopeDays
+		}
+		if scopeDays > 36500 {
+			scopeDays = 36500
+		}
+	}
+	maxEntries := DefaultEmbeddingMaxEntries
+	if maxEntriesPresent {
+		maxEntries = settings.EmbeddingMaxEntries
+		if maxEntries <= 0 {
+			maxEntries = DefaultEmbeddingMaxEntries
+		}
+		if maxEntries < 100 {
+			maxEntries = 100
+		}
+		if maxEntries > 200000 {
+			maxEntries = 200000
+		}
+	}
+	batchSize := DefaultEmbeddingBatchSize
+	if batchSizePresent {
+		batchSize = settings.EmbeddingBatchSize
+		if batchSize <= 0 {
+			batchSize = DefaultEmbeddingBatchSize
+		}
+		if batchSize > MaxEmbeddingBatchSize {
+			batchSize = MaxEmbeddingBatchSize
+		}
+	}
+	textChars := DefaultEmbeddingTextChars
+	if textCharsPresent {
+		textChars = settings.EmbeddingTextChars
+		if textChars <= 0 {
+			textChars = DefaultEmbeddingTextChars
+		}
+		if textChars < 200 {
+			textChars = 200
+		}
+		if textChars > 8000 {
+			textChars = 8000
+		}
+	}
+	minSimilarity := DefaultEmbeddingMinSimilarity
+	if minSimilarityPresent {
+		minSimilarity = settings.EmbeddingMinSimilarity
+		if minSimilarity < 0 {
+			minSimilarity = 0
+		}
+		if minSimilarity > 1 {
+			minSimilarity = 1
+		}
+	}
+	values[keyAIEmbeddingScopeDays] = strconv.Itoa(scopeDays)
+	values[keyAIEmbeddingMaxEntries] = strconv.Itoa(maxEntries)
+	values[keyAIEmbeddingBatchSize] = strconv.Itoa(batchSize)
+	values[keyAIEmbeddingTextChars] = strconv.Itoa(textChars)
+	values[keyAIEmbeddingMinSimilarity] = strconv.FormatFloat(minSimilarity, 'f', -1, 64)
+	values[keyAIEmbeddingQueryPrefix] = truncateEmbeddingSettingText(settings.EmbeddingQueryPrefix)
+	values[keyAIEmbeddingDocPrefix] = truncateEmbeddingSettingText(settings.EmbeddingDocPrefix)
 
 	if err := s.repo.SetMany(ctx, values); err != nil {
 		logger.Warn("ai settings save failed", "module", "service", "action", "update", "resource", "settings", "result", "failed", "error", err)
@@ -665,6 +841,16 @@ func (s *settingsService) SetAISettings(ctx context.Context, settings *AISetting
 	}
 	logger.Info("ai settings updated", "module", "service", "action", "update", "resource", "settings", "result", "ok", "provider", settings.Provider, "model", settings.Model, "rate_limit", rateLimit)
 	return nil
+}
+
+// truncateEmbeddingSettingText 前缀设置最多保留 200 个字符（防呆）。
+func truncateEmbeddingSettingText(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	runes := []rune(trimmed)
+	if len(runes) > 200 {
+		return string(runes[:200])
+	}
+	return trimmed
 }
 
 // splitSceneProvider 把 "provider:" 之后的部分拆成提供商 id 与可选模型（"id#model"）。
@@ -1491,11 +1677,11 @@ func normalizeContentTypes(values []string) []string {
 	return ordered
 }
 
-var defaultAppearanceContentTypes = []string{"recommended", "article", "social", "picture", "video", "podcast", "notification", "favorites"}
+var defaultAppearanceContentTypes = []string{"recommended", "article", "social", "picture", "video", "podcast", "notification", "allview", "favorites"}
 
 func isValidAppearanceContentType(value string) bool {
 	switch value {
-	case "recommended", "article", "picture", "notification", "social", "video", "podcast", "favorites":
+	case "recommended", "article", "picture", "notification", "social", "video", "podcast", "allview", "favorites":
 		return true
 	default:
 		return false
@@ -1688,19 +1874,44 @@ func (s *settingsService) ImportSettings(ctx context.Context, payload *SettingsE
 	return nil
 }
 
-// GetReadingProfile 读自动生成的阅读画像：唯一来源是 ai.reading_profile_learned 与时间戳；
-// 旧手写键 ai.reading_profile 已废弃、不再读取；未配置时 learned / learnedAt 返回空串，不报错。
+// GetReadingProfile 读自动生成的阅读画像：稳定画像来源是 ai.reading_profile_learned 与时间戳；
+// 短期变化 / 自定义提示 / 学习报告分别读独立键，旧数据缺键时为空，不报错。
 func (s *settingsService) GetReadingProfile(ctx context.Context) (*ReadingProfile, error) {
 	profile := &ReadingProfile{}
-	if st, err := s.repo.Get(ctx, readingProfileLearnedKey); err != nil {
-		return nil, err
-	} else if st != nil {
-		profile.Learned = strings.TrimSpace(st.Value)
+	readString := func(key string, dst *string) error {
+		st, err := s.repo.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		if st != nil {
+			*dst = strings.TrimSpace(st.Value)
+		}
+		return nil
 	}
-	if st, err := s.repo.Get(ctx, readingProfileLearnedAtKey); err != nil {
+	if err := readString(readingProfileLearnedKey, &profile.Learned); err != nil {
 		return nil, err
-	} else if st != nil {
-		profile.LearnedAt = strings.TrimSpace(st.Value)
+	}
+	if err := readString(readingProfileLearnedAtKey, &profile.LearnedAt); err != nil {
+		return nil, err
+	}
+	if err := readString(readingProfileShortTermKey, &profile.ShortTerm); err != nil {
+		return nil, err
+	}
+	if err := readString(readingProfileShortTermAtKey, &profile.ShortTermAt); err != nil {
+		return nil, err
+	}
+	if err := readString(readingProfileCustomPromptKey, &profile.CustomPrompt); err != nil {
+		return nil, err
+	}
+	var reportRaw string
+	if err := readString(readingProfileReportKey, &reportRaw); err != nil {
+		return nil, err
+	}
+	if reportRaw != "" {
+		var report ReadingProfileReport
+		if err := json.Unmarshal([]byte(reportRaw), &report); err == nil {
+			profile.Report = &report
+		}
 	}
 	return profile, nil
 }
@@ -1714,12 +1925,41 @@ func (s *settingsService) SetReadingProfileLearned(ctx context.Context, learned,
 	})
 }
 
+// SetReadingProfileDetails 一次原子写入稳定画像、短期变化与学习报告（画像 v2）。
+func (s *settingsService) SetReadingProfileDetails(ctx context.Context, learned, learnedAt, shortTerm, shortTermAt, reportJSON string) error {
+	return s.repo.SetMany(ctx, map[string]string{
+		readingProfileLearnedKey:     strings.TrimSpace(learned),
+		readingProfileLearnedAtKey:   strings.TrimSpace(learnedAt),
+		readingProfileShortTermKey:   strings.TrimSpace(shortTerm),
+		readingProfileShortTermAtKey: strings.TrimSpace(shortTermAt),
+		readingProfileReportKey:      strings.TrimSpace(reportJSON),
+	})
+}
+
+// SetReadingProfileCustomPrompt 保存/清空用户自定义关注避开提示（≤500 字）。
+func (s *settingsService) SetReadingProfileCustomPrompt(ctx context.Context, prompt string) error {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return s.repo.Delete(ctx, readingProfileCustomPromptKey)
+	}
+	if len([]rune(prompt)) > 500 {
+		return fmt.Errorf("%w: profile custom prompt too long", ErrInvalid)
+	}
+	return s.repo.Set(ctx, readingProfileCustomPromptKey, prompt)
+}
+
 // ClearReadingProfileLearned 清空行为学到的偏好与时间戳。
 func (s *settingsService) ClearReadingProfileLearned(ctx context.Context) error {
-	if err := s.repo.Delete(ctx, readingProfileLearnedKey); err != nil {
-		return err
+	for _, key := range []string{
+		readingProfileLearnedKey, readingProfileLearnedAtKey,
+		readingProfileShortTermKey, readingProfileShortTermAtKey,
+		readingProfileReportKey,
+	} {
+		if err := s.repo.Delete(ctx, key); err != nil {
+			return err
+		}
 	}
-	return s.repo.Delete(ctx, readingProfileLearnedAtKey)
+	return nil
 }
 
 // importableSettingKeys 可导出/可导入的键白名单。
@@ -1748,10 +1988,22 @@ func importableSettingKeys() []string {
 		keyAISceneQuality,
 		keyAISceneRecommendProfile,
 		keyAISceneRecommendJudge,
+		keyAISceneEmbedding,
+		keyAIEmbeddingScopeDays,
+		keyAIEmbeddingMaxEntries,
+		keyAIEmbeddingBatchSize,
+		keyAIEmbeddingTextChars,
+		keyAIEmbeddingQueryPrefix,
+		keyAIEmbeddingDocPrefix,
+		keyAIEmbeddingMinSimilarity,
 		keyAIQualityRescoreOnFullText,
 		readingProfileSettingKey,
 		readingProfileLearnedKey,
 		readingProfileLearnedAtKey,
+		readingProfileShortTermKey,
+		readingProfileShortTermAtKey,
+		readingProfileCustomPromptKey,
+		readingProfileReportKey,
 		// 通用与拉取
 		keyFallbackUserAgent,
 		keyAutoReadability,

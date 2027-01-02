@@ -29,10 +29,10 @@ struct ReadAloudSessionRecoveryTests {
         let cache: TTSRefactorFixtures.TemporaryAudioCache
         let controller = RecordingPlaybackController()
         let roleStore: SpeechRoleStore
+        let store: TTSProfileStore
         let provider: ControlledTTSProvider
         let source: ControlledChapterSource
         let session: ReadAloudSessionStore
-        private let previousPrefetch: Bool
         init(profile: TTSProviderProfile, provider: ControlledTTSProvider,
              gate: PremiumGate? = nil, officialConfigured: Bool = false) throws {
             guard let temp = TTSRefactorFixtures.TemporaryUserDefaults(prefix: "tts-pr18-recovery") else {
@@ -45,13 +45,25 @@ struct ReadAloudSessionRecoveryTests {
             let quota = TTSRefactorFixtures.makeQuotaStore(defaults: temp.defaults, secureStore: credentials)
             let resolvedGate = gate ?? TTSRefactorFixtures.makePremiumGate(unlocked: true, defaults: temp.defaults)
             consent.grant(for: profile)
+            let seeded: [TTSProviderProfile] = [profile, .defaultSystem]
+            temp.defaults.set(try JSONEncoder().encode(seeded), forKey: "com.mtsk.tts.profiles.v2")
+            temp.defaults.set(profile.id.uuidString, forKey: "com.mtsk.tts.active_profile_id.v2")
+            temp.defaults.set(true, forKey: "com.mtsk.tts.system_voice_migrated.v1")
+            temp.defaults.set(true, forKey: "com.mtsk.tts.legacy_speech_migrated.v1")
+            let store = TTSProfileStore(
+                defaults: temp.defaults,
+                premiumGateProvider: { resolvedGate },
+                secureStore: credentials,
+                consentStore: consent,
+                officialServiceConfiguredProvider: { officialConfigured }
+            )
+            store.enablePrefetch = false
             self.temp = temp
             self.cache = cache
             self.roleStore = roleStore
+            self.store = store
             self.provider = provider
             self.source = ControlledChapterSource(chapters: TTSRefactorFixtures.BookA.chapters)
-            previousPrefetch = TTSProfileStore.shared.enablePrefetch
-            TTSProfileStore.shared.enablePrefetch = false
             session = ReadAloudSessionStore(
                 playbackController: controller,
                 playbackOwnership: PlaybackOwnership(notificationCenter: NotificationCenter()),
@@ -66,12 +78,15 @@ struct ReadAloudSessionRecoveryTests {
                 directorFeatureFlagProvider: { .disabled },
                 providerFactory: { _ in provider },
                 officialServiceConfiguredProvider: { officialConfigured },
-                profilesProvider: { [profile, .defaultSystem] },
-                secureStore: credentials, consentStore: consent
+                profilesProvider: { [weak store] in store?.profiles ?? seeded },
+                secureStore: credentials, consentStore: consent,
+                activeProfileProvider: { [weak store] in store?.activeProfile ?? profile },
+                enablePrefetchProvider: { [weak store] in store?.enablePrefetch ?? false },
+                selectGlobalProfileHandler: { [weak store] in store?.selectProfile($0, publishSessionSync: false) },
+                userDefaults: temp.defaults
             )
         }
         func cleanup() {
-            TTSProfileStore.shared.enablePrefetch = previousPrefetch
             cache.cleanup()
             temp.cleanup()
         }
@@ -217,19 +232,17 @@ struct ReadAloudSessionRecoveryTests {
         defer { harness.cleanup() }
         startSession(harness, chapterIndex: 2, profile: profile)
         await waitUntil("合成失败进入 failed") { harness.session.phase.isFailed }
-        let shared = TTSProfileStore.shared
-        let originalID = shared.activeProfileID
-        defer { shared.activeProfileID = originalID }
-        let expectedFallback = SpeechAccessPolicy.systemFallbackProfile(in: shared.profiles)
+        let expectedFallback = SpeechAccessPolicy.systemFallbackProfile(in: harness.store.profiles)
         #expect(expectedFallback.kind == .system)
-        shared.activeProfileID = shared.profiles.first(where: { $0.kind != .system })?.id ?? expectedFallback.id
-        #expect(shared.activeProfileID != expectedFallback.id)
+        #expect(harness.store.activeProfileID == profile.id)
+        let sharedBeforeID = TTSProfileStore.shared.activeProfileID
         harness.session.switchToSystemVoiceAndContinue()
         await waitUntil("写回后系统语音继续播放") {
             harness.session.phase == .playing && harness.controller.isSystemSpeech
         }
-        #expect(shared.activeProfileID == expectedFallback.id)
-        #expect(UserDefaults.standard.string(forKey: "com.mtsk.tts.active_profile_id.v2") == expectedFallback.id.uuidString)
+        #expect(harness.store.activeProfileID == expectedFallback.id)
+        #expect(harness.temp.defaults.string(forKey: "com.mtsk.tts.active_profile_id.v2") == expectedFallback.id.uuidString)
+        #expect(TTSProfileStore.shared.activeProfileID == sharedBeforeID)
         #expect(harness.session.activeProfile.id == expectedFallback.id)
         let book = harness.roleStore.configuration(for: TTSRefactorFixtures.BookA.bookID)
         #expect(book.listeningMode == .single)

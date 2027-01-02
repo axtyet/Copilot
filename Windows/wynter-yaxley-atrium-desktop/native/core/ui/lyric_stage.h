@@ -47,6 +47,7 @@ public:
     void Reset() { initialized_ = false; }
     bool Playing() const { return timeline_.playing; }
     double PositionMs(double nowMs);
+    UINT WakeDelayMs(double mediaMs) const;
 
 private:
     MediaTimeline timeline_;
@@ -70,7 +71,7 @@ public:
     void ReleaseDevice();
     const std::shared_ptr<const Lyrics>& Current() const { return lyrics_; }
     // Draws the lyrics at `posMs`, the line's middle on `mid`, between `left` and `right` (DIP). The result: ms
-    // until there is something new to draw, 0 for the next frame, below 0 for not before the player says so.
+    // of media time until the next change, 0 for the next frame, below 0 for not before the player says so.
     double Paint(Canvas& c, float left, float right, float mid, double posMs, bool playing, const LyricInk& cover);
     size_t LineAt(double posMs) const { return IndexAt(posMs); }
     // The line shown at `posMs`, its width (DIP).

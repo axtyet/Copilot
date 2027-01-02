@@ -67,7 +67,7 @@ std::unordered_map<const WindowPreview*, PreviewIconCache>& PreviewCaches()
 
 } // namespace
 
-WindowPreview::WindowPreview(HINSTANCE instance) : surface_(instance, L"Atrium Window Previews", false), peek_(instance)
+WindowPreview::WindowPreview(HINSTANCE instance, const TaskModel& tasks) : tasks_(tasks), surface_(instance, L"Atrium Window Previews", false), peek_(instance)
 {
     surface_.paint = [this](Canvas& c) { Paint(c); };
     surface_.message = [this](UINT m, WPARAM w, LPARAM l, LRESULT& r) { return Message(m, w, l, r); };
@@ -103,8 +103,9 @@ void WindowPreview::SetWindows(const std::vector<HWND>& windows)
 {
     const HWND hovered = hover_ >= 0 && size_t(hover_) < cards_.size() ? cards_[size_t(hover_)].window : nullptr;
     const HWND pressed = pressed_ >= 0 && size_t(pressed_) < cards_.size() ? cards_[size_t(pressed_)].window : nullptr;
-    // Keep the cards (and their thumbnails) of windows still there, in the group's order.
+    // Keep the cards (and their thumbnails) of windows still there.
     std::vector<Card> next;
+    next.reserve(windows.size());
     for (HWND h : windows) {
         if (!IsWindow(h) || !IsWindowVisible(h))
             continue;
@@ -118,6 +119,7 @@ void WindowPreview::SetWindows(const std::vector<HWND>& windows)
         c.title = TitleOf(h);
         next.push_back(std::move(c));
     }
+    std::ranges::sort(next, {}, [this](const Card& card) { return tasks_.WindowOrder(card.window); });
     DropThumbs();
     cards_ = std::move(next);
     auto indexOf = [&](HWND window) {

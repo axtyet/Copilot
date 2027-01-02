@@ -88,11 +88,13 @@ func lastLines(b []byte, n int, cut bool) []byte {
 }
 
 // helperLogsHandler serves POST /helper-logs: the ends of the Helper's own
-// logs, which are root's on the disk. Only the owner reaches it, as every
+// logs, which are root's on the disk, and its open file count. Only the owner reaches it, as every
 // other request: the endpoint checks each connection's peer.
 func helperLogsHandler(dir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(readHelperLogs(dir))
+		l := readHelperLogs(dir)
+		l.OpenFiles, l.OpenFilesLimit = openFiles()
+		_ = json.NewEncoder(w).Encode(l)
 	}
 }

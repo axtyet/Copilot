@@ -15,6 +15,19 @@
 
 #include <stdint.h>
 
+/* Stringize helper so patcher-provided numeric defines can be embedded in asm. */
+#define K_STR2(x) #x
+#define K_STR(x) K_STR2(x)
+#ifndef GET_MC_LOCK_OFF
+#define GET_MC_LOCK_OFF 0xbd0
+#endif
+#ifndef PROC_TASK_OFF
+#define PROC_TASK_OFF 0x768
+#endif
+#ifndef P_LFLAG_OFF
+#define P_LFLAG_OFF 0x448
+#endif
+
 extern int copyin(uint64_t uaddr, void *kaddr, uint64_t len);
 extern int copyout(const void *kaddr, uint64_t uaddr, uint64_t len);
 extern void kauth_cred_proc_update(void *proc, uint32_t flags, void *block);
@@ -73,6 +86,13 @@ extern void pspa_validate_err(void);
 extern void pspa_apply_3(void);
 extern void pspa_apply_next(void);
 extern void pspa_apply_err(void);
+#ifndef PSPA_A12_INLINE
+#define PSPA_A12_INLINE 0
+#endif
+#if PSPA_A12_INLINE
+extern void pspa_a12_next(void);
+extern void pspa_a12_replay(void);
+#endif
 
 #define EPERM  1
 #define ENOENT 2
@@ -219,9 +239,12 @@ static inline uint32_t proc_read_ppid(void *p) {
 
 static inline void *proc_get_ipc_space(void *p) {
     void *space = (void *)0;
+    /* proc->task / p_lflag offsets differ between kernels: A12 23H250 uses
+     * 0x750 / 0x458, A12Z 24C101 uses 0x768 / 0x448. The patcher passes the
+     * matching values via -D; defaults keep the upstream A12Z layout. */
     __asm__ volatile(
-        "add   x8, %1, #0x768\n"
-        "ldrb  w9, [%1, #0x448]\n"
+        "add   x8, %1, #" K_STR(PROC_TASK_OFF) "\n"
+        "ldrb  w9, [%1, #" K_STR(P_LFLAG_OFF) "]\n"
         "tst   w9, #2\n"
         "csel  x8, xzr, x8, eq\n"
         "cbz   x8, 1f\n"
@@ -751,8 +774,8 @@ void cave_pspa_apply_au_session(void *child_task, void *kport) {
         /* Populate child_proc's real ucred->cr_audit.as_aia_p (flags=0: do NOT call
          * _set_security_token mid-posix_spawn; exec commits tokens right afterward
          * reading ucred->cr_audit.as_aia_p natively). */
-        char *child_proc = (char *)child_task - 0x768;
-        if ((*(const uint8_t *)(child_proc + 0x448)) & 2u) {
+        char *child_proc = (char *)child_task - PROC_TASK_OFF;
+        if ((*(const uint8_t *)(child_proc + P_LFLAG_OFF)) & 2u) {
             audit_sync_proc_cred(child_proc, target_asid, 0u);
         }
     }
@@ -790,6 +813,28 @@ __attribute__((naked)) void pspa_apply_2_trampoline(void) {
         "b    pspa_apply_next\n"
     );
 }
+
+/* A12 23H250: exec_handle_port_actions is inlined inside posix_spawn. The default-error
+ * entry at posix_spawn+0x1d9c (ldur x24,[x29,#-0xd0]) is redirected here by the patcher.
+ * On entry: w8 = act->port_type, x24 = action ptr, x23 = &act->new_port, x19 = index,
+ * [sp,#0x60] = spawned task, [x29,#-0xd0] = copyin'ed kport. Type 2 (PSPA_AU_SESSION)
+ * joins the audit session; all other illegal types replay the overwritten ldur and rejoin
+ * the original error path at the next instruction (release port + EINVAL). */
+#if PSPA_A12_INLINE
+__attribute__((naked)) void pspa_a12_apply_trampoline(void) {
+    __asm__ volatile(
+        "cmp  w8, #2\n"
+        "b.ne 1f\n"
+        "ldr  x0, [sp, #0x60]\n"
+        "ldur x1, [x29, #-0xd0]\n"
+        "bl   cave_pspa_apply_au_session\n"
+        "b    pspa_a12_next\n"
+        "1:\n"
+        "ldur x24, [x29, #-0xd0]\n"
+        "b    pspa_a12_replay\n"
+    );
+}
+#endif
 
 uint64_t proc_get_auid_asid_for_token(void *p) {
     uint32_t auid = DEFAULT_AUID;
@@ -1110,7 +1155,7 @@ __attribute__((naked)) void get_metaclass_alias_trampoline(void) {
         "mov  x0, x20\n"
         "bl   iokit_metacast_alias_lookup\n"
         "1:\n"
-        "ldr  x8, [x21, #0xbd0]\n"
+        "ldr  x8, [x21, #" K_STR(GET_MC_LOCK_OFF) "]\n"
         "b    get_metaclass_resume\n"
     );
 }

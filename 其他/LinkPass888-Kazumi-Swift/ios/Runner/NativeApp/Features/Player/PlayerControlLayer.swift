@@ -101,7 +101,6 @@ struct PlayerControlLayer: View {
                                 && (width >= 600 || !usesInlineFullscreen)),
                             toolbarHitSize: toolbarHitSize,
                             l2SymbolSize: l2SymbolSize,
-                            colorScheme: colorScheme,
                             onPinControlsWhileMenuOpen: onPinControlsWhileMenuOpen,
                             onCloseMenu: onCloseMenu,
                             onOpenSheet: onOpenSheet,

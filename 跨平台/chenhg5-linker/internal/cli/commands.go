@@ -425,7 +425,7 @@ func init() {
 		},
 		{
 			Noun: "helper", Verb: "log", Local: true,
-			Summary: "the end of the Linker Helper's crash.log (64 KB at most) and the last 200 lines of its helper.log; both are root's on the disk, and the Helper hands them to its owner without sudo",
+			Summary: "the end of the Linker Helper's crash.log (64 KB at most) and the last 200 lines of its helper.log; both are root's on the disk, and the Helper hands them to its owner without sudo; also how many files it has open and its limit",
 			Flags:   []FlagSpec{{Name: "label", Kind: KindString, Default: defaultHelperLabel(), Usage: "service label"}},
 			Example: "linker helper log",
 			Run: func(ctx context.Context, e *Env) (any, error) {

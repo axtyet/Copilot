@@ -79,79 +79,79 @@ struct KazumiThemeColor: Identifiable, Hashable, Sendable {
         KazumiThemeColor(
             id: "iosBlue",
             title: String(localized: "系统蓝"),
-            seed: 0xFF007AFF,
-            lightPrimary: 0xFF007AFF,
-            darkPrimary: 0xFF0A84FF
+            seed: 0xFF1C68BB,
+            lightPrimary: 0xFF1E5FA7,
+            darkPrimary: 0xFF5488BF
         ),
         KazumiThemeColor(
             id: "iosGreen",
             title: String(localized: "系统绿"),
-            seed: 0xFF34C759,
-            lightPrimary: 0xFF34C759,
-            darkPrimary: 0xFF30D158
+            seed: 0xFF297C3D,
+            lightPrimary: 0xFF276B38,
+            darkPrimary: 0xFF559966
         ),
         KazumiThemeColor(
             id: "iosIndigo",
             title: String(localized: "系统靛蓝"),
-            seed: 0xFF5856D6,
-            lightPrimary: 0xFF5856D6,
-            darkPrimary: 0xFF5E5CE6
+            seed: 0xFF403EC1,
+            lightPrimary: 0xFF514FC1,
+            darkPrimary: 0xFF7C7AC0
         ),
         KazumiThemeColor(
             id: "iosOrange",
             title: String(localized: "系统橙"),
-            seed: 0xFFFF9500,
-            lightPrimary: 0xFFFF9500,
-            darkPrimary: 0xFFFF9F0A
+            seed: 0xFF946016,
+            lightPrimary: 0xFF815517,
+            darkPrimary: 0xFFBC8A48
         ),
         KazumiThemeColor(
             id: "iosPink",
             title: String(localized: "系统粉"),
-            seed: 0xFFFF2D55,
-            lightPrimary: 0xFFFF2D55,
-            darkPrimary: 0xFFFF375F
+            seed: 0xFFC91E3F,
+            lightPrimary: 0xFFB5203D,
+            darkPrimary: 0xFFC06576
         ),
         KazumiThemeColor(
             id: "iosPurple",
             title: String(localized: "系统紫"),
-            seed: 0xFFAF52DE,
-            lightPrimary: 0xFFAF52DE,
-            darkPrimary: 0xFFBF5AF2
+            seed: 0xFF9732CA,
+            lightPrimary: 0xFF8A34B6,
+            darkPrimary: 0xFF9E6EB8
         ),
         KazumiThemeColor(
             id: "iosRed",
             title: String(localized: "系统红"),
-            seed: 0xFFFF3B30,
-            lightPrimary: 0xFFFF3B30,
-            darkPrimary: 0xFFFF453A
+            seed: 0xFFC7271E,
+            lightPrimary: 0xFFB32820,
+            darkPrimary: 0xFFC06964
         ),
         KazumiThemeColor(
             id: "iosTeal",
             title: String(localized: "系统青"),
-            seed: 0xFF30B0C7,
-            lightPrimary: 0xFF30B0C7,
-            darkPrimary: 0xFF40C8E0
+            seed: 0xFF287583,
+            lightPrimary: 0xFF276672,
+            darkPrimary: 0xFF5698A4
         ),
         KazumiThemeColor(
             id: "iosCyan",
             title: String(localized: "系统天蓝"),
-            seed: 0xFF32ADE6,
-            lightPrimary: 0xFF32ADE6,
-            darkPrimary: 0xFF64D2FF
+            seed: 0xFF1D7198,
+            lightPrimary: 0xFF1F6485,
+            darkPrimary: 0xFF5191AF
         ),
         KazumiThemeColor(
             id: "iosMint",
             title: String(localized: "系统薄荷"),
-            seed: 0xFF00C7BE,
-            lightPrimary: 0xFF00C7BE,
-            darkPrimary: 0xFF63E6BE
+            seed: 0xFF127C77,
+            lightPrimary: 0xFF136966,
+            darkPrimary: 0xFF4CA69E
         ),
         KazumiThemeColor(
             id: "iosYellow",
             title: String(localized: "系统黄"),
-            seed: 0xFFFFCC00,
-            lightPrimary: 0xFFFFCC00,
-            darkPrimary: 0xFFFFD60A
+            seed: 0xFF826C13,
+            lightPrimary: 0xFF6F5D14,
+            darkPrimary: 0xFFA8933B
         ),
     ]
 
@@ -173,17 +173,17 @@ struct KazumiThemeColor: Identifiable, Hashable, Sendable {
         "yellow": (light: 0xFFFFFFFF, dark: 0xFF363100),
         "orange": (light: 0xFFFFFFFF, dark: 0xFF4A2800),
         "deepOrange": (light: 0xFFFFFFFF, dark: 0xFF561F0F),
-        "iosBlue": (light: 0xFFFFFFFF, dark: 0xFFFFFFFF),
-        "iosGreen": (light: 0xFF000000, dark: 0xFF000000),
-        "iosIndigo": (light: 0xFFFFFFFF, dark: 0xFFFFFFFF),
-        "iosOrange": (light: 0xFF000000, dark: 0xFF000000),
-        "iosPink": (light: 0xFFFFFFFF, dark: 0xFFFFFFFF),
-        "iosPurple": (light: 0xFFFFFFFF, dark: 0xFFFFFFFF),
-        "iosRed": (light: 0xFFFFFFFF, dark: 0xFFFFFFFF),
-        "iosTeal": (light: 0xFF000000, dark: 0xFF000000),
-        "iosCyan": (light: 0xFF000000, dark: 0xFF000000),
-        "iosMint": (light: 0xFF000000, dark: 0xFF000000),
-        "iosYellow": (light: 0xFF000000, dark: 0xFF000000),
+        "iosBlue": (light: 0xFFFFFFFF, dark: 0xFF0B141E),
+        "iosGreen": (light: 0xFFFFFFFF, dark: 0xFF0F1A11),
+        "iosIndigo": (light: 0xFFFFFFFF, dark: 0xFF0E0D1C),
+        "iosOrange": (light: 0xFFFFFFFF, dark: 0xFF1E160B),
+        "iosPink": (light: 0xFFFFFFFF, dark: 0xFF1D0C0F),
+        "iosPurple": (light: 0xFFFFFFFF, dark: 0xFF160D1B),
+        "iosRed": (light: 0xFFFFFFFF, dark: 0xFF1D0D0C),
+        "iosTeal": (light: 0xFFFFFFFF, dark: 0xFF0E191B),
+        "iosCyan": (light: 0xFFFFFFFF, dark: 0xFF0D171C),
+        "iosMint": (light: 0xFFFFFFFF, dark: 0xFF0D1C1B),
+        "iosYellow": (light: 0xFFFFFFFF, dark: 0xFF1E1A0B),
     ]
 
     // MARK: - ARGB 工具

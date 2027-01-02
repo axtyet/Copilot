@@ -105,22 +105,21 @@ func (s *favoriteService) UpdateSiteCredentialAccountFields(ctx context.Context,
 	return s.creds.UpdateAccountFields(ctx, site, strings.TrimSpace(accountID), values)
 }
 
-// listCookieAccounts 列出某站点的登录账号（主账号在最前）。
-func (s *favoriteService) listCookieAccounts(ctx context.Context, site string) []FavoriteCookieAccount {
+// SaveCredentialFields 按通用凭证字段表保存/更新一个站点账号（新保存的账号设为默认）。
+// 过滤掉空白字段后若没有任何非空字段，等价退出该站点账号（清空账号与共享 cookie）。
+// source 可空，用于标注账号来源插件。
+func (s *favoriteService) SaveCredentialFields(ctx context.Context, site, label, source string, fields map[string]string) (FavoriteCookieAccount, error) {
 	if s.creds == nil {
-		return nil
+		return FavoriteCookieAccount{}, fmt.Errorf("设置存储不可用")
 	}
-	return s.creds.ListAccounts(ctx, site)
-}
-
-// cookieAccountCookies 返回某站点全部账号的 Cookie（取消收藏回原平台时逐个尝试）。
-func (s *favoriteService) cookieAccountCookies(ctx context.Context, site string) []string {
-	accounts := s.listCookieAccounts(ctx, site)
-	out := make([]string, 0, len(accounts))
-	for _, account := range accounts {
-		out = append(out, account.Cookie)
+	clean := normalizeCredentialFields(fields)
+	if len(clean) == 0 {
+		if err := s.creds.ClearAccounts(ctx, site); err != nil {
+			return FavoriteCookieAccount{}, err
+		}
+		return FavoriteCookieAccount{}, nil
 	}
-	return out
+	return s.creds.SaveAccountFields(ctx, site, strings.TrimSpace(label), source, clean, true)
 }
 
 // WithSiteProfileResolver 接上昵称/头像补全（收藏侧测试/启动装配入口，实际补全在凭证层）。

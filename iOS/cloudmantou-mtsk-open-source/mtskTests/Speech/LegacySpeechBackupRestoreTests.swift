@@ -168,4 +168,97 @@ struct LegacySpeechBackupRestoreTests {
         #expect(secondLaunch.profiles.count == countAfterFirst)
         #expect(secondLaunch.activeProfileID == legacyID)
     }
+
+    @Test func backupRestorePrefersExplicitV2PlaybackRateAndRefreshesLiveTTSPreferences() throws {
+        let suite = "v2-tts-backup-restore-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = TTSProfileStore(defaults: defaults, premiumGateProvider: { nil })
+        #expect(store.enablePrefetch == true)
+        #expect(store.maxCacheSizeBytes == 1024 * 1024 * 1024)
+
+        let backup: [BackupSettingRecord] = [
+            .init(key: "tr_speechRate", kind: .double, value: "0.60"),
+            .init(key: "tr_speechPitch", kind: .double, value: "1.5"),
+            .init(key: "com.mtsk.readaloud.playback_rate", kind: .double, value: "1.0"),
+            .init(key: "com.mtsk.tts.enable_prefetch.v1", kind: .bool, value: "false"),
+            .init(key: "com.mtsk.tts.max_cache_size.v1", kind: .int, value: String(256 * 1024 * 1024))
+        ]
+        try MeViewModel.applyBackupSettings(backup, userDefaults: defaults, speechProfileStore: store)
+        // 新旧倍速并存时，即使显式新版为 1.0× 也不被旧 tr_speechRate 覆盖，且其他旧键（如 tr_speechPitch）仍正常恢复。
+        #expect(defaults.float(forKey: "com.mtsk.readaloud.playback_rate") == 1.0)
+        #expect(store.profiles.first(where: { $0.kind == .system })?.synthesisOptions.pitch == 1.5)
+        #expect(store.enablePrefetch == false)
+        #expect(store.maxCacheSizeBytes == 256 * 1024 * 1024)
+    }
+
+    @Test func configTransferApplyRevertAndResetKeepLiveTTSStoresInSyncWithoutRepersistingDefaults() throws {
+        let temp = try #require(TTSRefactorFixtures.TemporaryUserDefaults(prefix: "v2-tts-config-transfer"))
+        defer { temp.cleanup() }
+        let cache = TTSRefactorFixtures.makeTemporaryAudioCache()
+        defer { cache.cleanup() }
+        let credentials = TTSRefactorFixtures.InMemoryCredentialStore()
+        let consent = CloudTTSConsentStore(defaults: temp.defaults)
+        let quota = TTSRefactorFixtures.makeQuotaStore(defaults: temp.defaults, secureStore: credentials)
+
+        let store = TTSProfileStore(
+            defaults: temp.defaults,
+            premiumGateProvider: { nil },
+            secureStore: credentials,
+            consentStore: consent,
+            officialServiceConfiguredProvider: { false }
+        )
+        let session = ReadAloudSessionStore(
+            playbackController: RecordingPlaybackController(),
+            playbackOwnership: PlaybackOwnership(notificationCenter: NotificationCenter()),
+            audioCache: cache.cache,
+            quotaStore: quota,
+            premiumGateProvider: { nil },
+            directorFeatureFlagProvider: { .disabled },
+            providerFactory: { _ in ControlledTTSProvider() },
+            officialServiceConfiguredProvider: { false },
+            profilesProvider: { [weak store] in store?.profiles ?? [.defaultSystem] },
+            secureStore: credentials,
+            consentStore: consent,
+            activeProfileProvider: { [weak store] in store?.activeProfile ?? .defaultSystem },
+            enablePrefetchProvider: { [weak store] in store?.enablePrefetch ?? true },
+            selectGlobalProfileHandler: { [weak store] in store?.selectProfile($0, publishSessionSync: false) },
+            userDefaults: temp.defaults
+        )
+        defer { session.stop() }
+        #expect(session.playbackRate == 1.0)
+        #expect(store.enablePrefetch == true)
+
+        let package = ConfigTransferPackage(entries: [
+            ConfigTransferEntry(switchKey: "com.mtsk.readaloud.playback_rate", value: .double(1.75)),
+            ConfigTransferEntry(switchKey: "com.mtsk.tts.enable_prefetch.v1", value: .bool(false)),
+            ConfigTransferEntry(switchKey: "com.mtsk.tts.max_cache_size.v1", value: .int(256 * 1024 * 1024))
+        ])
+        let applied = try ConfigTransferService.apply(package, to: temp.defaults)
+        #expect(applied.writtenCount == 3)
+        #expect(session.playbackRate == 1.75)
+        #expect(store.enablePrefetch == false)
+        #expect(store.maxCacheSizeBytes == 256 * 1024 * 1024)
+
+        // 撤销导入：存活实例回到导入前默认值，且不向磁盘反写已移除的键。
+        ConfigTransferService.revert(undoSnapshot: applied.undoSnapshot, in: temp.defaults)
+        #expect(session.playbackRate == 1.0)
+        #expect(store.enablePrefetch == true)
+        #expect(store.maxCacheSizeBytes == 1024 * 1024 * 1024)
+        #expect(temp.defaults.object(forKey: "com.mtsk.readaloud.playback_rate") == nil)
+        #expect(temp.defaults.object(forKey: "com.mtsk.tts.enable_prefetch.v1") == nil)
+        #expect(temp.defaults.object(forKey: "com.mtsk.tts.max_cache_size.v1") == nil)
+
+        // 再次写入自定义值后执行「恢复默认」：存活实例即时回退且磁盘保持缺键。
+        _ = try ConfigTransferService.apply(package, to: temp.defaults)
+        #expect(session.playbackRate == 1.75)
+        _ = ConfigTransferService.resetToDefaults(in: temp.defaults)
+        #expect(session.playbackRate == 1.0)
+        #expect(store.enablePrefetch == true)
+        #expect(store.maxCacheSizeBytes == 1024 * 1024 * 1024)
+        #expect(temp.defaults.object(forKey: "com.mtsk.readaloud.playback_rate") == nil)
+        #expect(temp.defaults.object(forKey: "com.mtsk.tts.enable_prefetch.v1") == nil)
+        #expect(temp.defaults.object(forKey: "com.mtsk.tts.max_cache_size.v1") == nil)
+    }
 }

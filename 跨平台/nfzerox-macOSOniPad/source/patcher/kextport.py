@@ -30,6 +30,7 @@ Opt-in via MACOSONIPAD_KEXTPORT (comma-separated kext names or "1" for default s
 from __future__ import annotations
 
 import json
+import os
 import plistlib
 import struct
 import subprocess
@@ -112,6 +113,25 @@ CAVE_HOST_BIDS: tuple[str, ...] = (
     "com.apple.driver.AppleConvergedIPCBBControl",
     "com.apple.driver.AppleBasebandI19",
 )
+
+# Extra pools only reclaimed on A12 iPad11 boards (23H250 base kernel). Kept separate so
+# A12X/A12Z builds keep the upstream reclaim set unchanged; in particular the cellular
+# baseband stack must not be reclaimed on cellular-capable boards.
+A12_EXTRA_RECLAIM_BIDS: tuple[str, ...] = (
+    "com.apple.driver.AppleConvergedIPCOLYBTControl",
+    "com.apple.driver.AppleConvergedPCI",
+    "com.apple.driver.AppleBasebandPCI",
+    "com.apple.driver.AppleBasebandPCIICEControl",
+    "com.apple.driver.AppleBasebandPCIICEPDP",
+    "com.apple.plugin.IOgPTPPlugin",
+)
+
+_A12_BOARDS = frozenset({"j210", "j211", "j217", "j218", "j171a", "j172a"})
+
+
+def _is_a12_board() -> bool:
+    """True only for A12 (non-X) iPad11 boards; A12X/A12Z must keep upstream behavior."""
+    return os.environ.get("MACOSONIPAD_BOARD", "") in _A12_BOARDS
 
 # Non-IOKit / filesystem / security kexts that lack OSBundleRequired=Local-Root and
 # IOKitPersonalities in their macOS Info.plist (normally loaded on-demand by kernelmanagerd).
@@ -1769,7 +1789,10 @@ def port_kexts(
     base_va = fk.base_va
 
     if s_pi.vmaddr != s_exec.vmaddr + s_exec.vmsize or s_data.vmaddr != s_pi.vmaddr + s_pi.vmsize:
-        raise ValueError("Unexpected stock segment layout (expected __TEXT_EXEC | __PRELINK_INFO | __DATA)")
+        raise ValueError(
+            "Unexpected stock segment layout (expected __TEXT_EXEC | __PRELINK_INFO | __DATA): "
+            f"exec={s_exec.vmaddr:#x}+{s_exec.vmsize:#x} pi={s_pi.vmaddr:#x}+{s_pi.vmsize:#x} data={s_data.vmaddr:#x}"
+        )
 
     # Reserve 4 KB at the start of vacated __PRELINK_INFO for stub cave + 16 KB in __DATA for stub slots
     stub_exec_va = s_pi.vmaddr
@@ -1842,10 +1865,17 @@ def port_kexts(
                 return None, ro_p, rox_p
         return {pk.name: (placed_t[pk.name], placed_e[pk.name]) for pk in prepared}, ro_p, rox_p
 
-    reclaim_bids: list[str] = sorted({KEXT_REPLACEMENTS[pk.name] for pk in prepared if pk.name in KEXT_REPLACEMENTS and KEXT_REPLACEMENTS[pk.name] in fk.entries})
+    a12_board = _is_a12_board()
+    reclaim_map = dict(KEXT_REPLACEMENTS)
+    if a12_board:
+        # A12 (iPadOS 26.7.5) still ships a stock HFS kext; replace it so the ported
+        # macOS KDK HFS doesn't collide in __PRELINK_INFO (and reclaim its pools).
+        reclaim_map["HFS"] = "com.apple.filesystems.hfs.kext"
+    extra_reclaim_bids = EXTRA_RECLAIM_BIDS + (A12_EXTRA_RECLAIM_BIDS if a12_board else ())
+    reclaim_bids: list[str] = sorted({reclaim_map[pk.name] for pk in prepared if pk.name in reclaim_map and reclaim_map[pk.name] in fk.entries})
     packed, ro_pools, rox_pools = _try_pack(reclaim_bids)
     if packed is None:
-        for extra_bid in EXTRA_RECLAIM_BIDS:
+        for extra_bid in extra_reclaim_bids:
             if extra_bid in fk.entries and extra_bid not in reclaim_bids:
                 reclaim_bids.append(extra_bid)
                 packed, ro_pools, rox_pools = _try_pack(reclaim_bids)
@@ -1922,6 +1952,49 @@ def port_kexts(
                 symbols[nm] = pk.new_exec_va + (orig_va - e_orig)
             else:
                 symbols[nm] = pk.new_data_va + (orig_va - d_orig)
+
+    # ---- A12 (T8020 / iPadOS 26.7.5) compatibility stubs & aliases ----
+    # The KDK is macOS 27.3.1, whose kernel/kexts export a few symbols absent from the
+    # older iPadOS 26.7.5 kernel. Emit tiny position-independent stubs in the reserved
+    # 4 KB stub cave (and alias where an exact A12 equivalent exists) so KDK kexts that
+    # depend on them can still link.
+    if a12_board and os.environ.get("MACOSONIPAD_A12_STUBS", "1") == "1":
+        a12_sb = bytearray(stub_code)
+
+        def _a12_stub(words: list[int]) -> int:
+            nonlocal a12_sb
+            while len(a12_sb) % 16:
+                a12_sb.append(0)
+            va = stub_exec_va + len(a12_sb)
+            for _w in words:
+                a12_sb.extend(struct.pack("<I", _w))
+            return va
+
+        if "_amfi_is_cdhash_in_trust_cache" not in symbols and "_amfi_is_cdhash_in_trust_cache_with_length" in symbols:
+            symbols["_amfi_is_cdhash_in_trust_cache"] = symbols["_amfi_is_cdhash_in_trust_cache_with_length"]
+            if verbose:
+                print("[kextport] A12: aliased _amfi_is_cdhash_in_trust_cache -> _amfi_is_cdhash_in_trust_cache_with_length")
+        if "_task_get_sanitizer_config" not in symbols:
+            symbols["_task_get_sanitizer_config"] = _a12_stub([0x52800000, 0xD65F03C0])  # mov w0,#0; ret
+            if verbose:
+                print("[kextport] A12: stubbed _task_get_sanitizer_config -> 0")
+        if "_vnodeop_desc_name" not in symbols:
+            # cbz x0, +8; ldr x0, [x0, #8]; ret  (same shape as macOS 27 kernel helper)
+            symbols["_vnodeop_desc_name"] = _a12_stub([0xB4000040, 0xF9400400, 0xD65F03C0])
+            if verbose:
+                print("[kextport] A12: stubbed _vnodeop_desc_name")
+        if "_proc_getcdhash" not in symbols:
+            symbols["_proc_getcdhash"] = _a12_stub([0x52800020, 0xD65F03C0])  # mov w0,#1; ret (error: no cdhash)
+            if verbose:
+                print("[kextport] A12: stubbed _proc_getcdhash -> error")
+        if "__ZN21IOGUIDPartitionScheme9metaClassE" not in symbols:
+            # Zero qword inside the reserved stub data slots: never matches a real OSMetaClass.
+            symbols["__ZN21IOGUIDPartitionScheme9metaClassE"] = stub_data_va + 0x3FF0
+            if verbose:
+                print("[kextport] A12: stubbed IOGUIDPartitionScheme::metaClass -> zero slot")
+        if len(a12_sb) > stub_exec_sz:
+            raise ValueError(f"A12 stubs overflow reserved stub cave: {len(a12_sb):#x} > {stub_exec_sz:#x}")
+        stub_code = bytes(a12_sb)
 
     # Check 100% symbol resolution BEFORE mutating fk.buf!
     all_missing: dict[str, list[str]] = {}

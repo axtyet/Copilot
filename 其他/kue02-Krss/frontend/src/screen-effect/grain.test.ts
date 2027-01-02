@@ -5,11 +5,14 @@ describe("grainPixels：xorshift64 噪点", () => {
   it("生成 256×256 = 65536 个像素，alpha 落在 0..255", () => {
     const pixels = grainPixels();
     expect(pixels).toHaveLength(256 * 256);
-    for (const pixel of pixels) {
-      expect(pixel.alpha).toBeGreaterThanOrEqual(0);
-      expect(pixel.alpha).toBeLessThanOrEqual(255);
-      expect(typeof pixel.white).toBe("boolean");
-    }
+    expect(
+      pixels.every(
+        (pixel) =>
+          pixel.alpha >= 0 &&
+          pixel.alpha <= 255 &&
+          typeof pixel.white === "boolean",
+      ),
+    ).toBe(true);
   });
 
   it("同一伪随机序列两次生成完全一致（确定性）", () => {

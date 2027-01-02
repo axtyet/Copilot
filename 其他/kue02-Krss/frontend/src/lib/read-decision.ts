@@ -26,6 +26,8 @@ export const READ_DECISION_OPTIONS: Record<
   // 独有「跟随所属视图」——每条按所属内容类型视图自己的已读判定解析；
   // 不提供「播完自动标已读」（视频 / 播客在跟随所属视图后会按各自的设置处理）。
   recommended: ["manual", "clickOnly", "scrollPast", "onVisible", "followEntryView"],
+  // 全部视图同样是混排流，已读判定与推荐视图同口径（含「跟随所属视图」）。
+  allview: ["manual", "clickOnly", "scrollPast", "onVisible", "followEntryView"],
   article: ["manual", "clickOnly", "scrollPast", "onVisible"],
   picture: ["manual", "clickOnly", "scrollPast", "onVisible"],
   notification: ["manual", "clickOnly", "scrollPast", "onVisible"],
@@ -37,6 +39,7 @@ export const READ_DECISION_OPTIONS: Record<
 /** 各视图默认的已读判定：滚动类（含推荐）默认「点开才标已读」，视频 / 播客默认「播完自动标已读」 */
 export const DEFAULT_READ_DECISIONS: Record<ListViewType, ReadDecision> = {
   recommended: "clickOnly",
+  allview: "clickOnly",
   article: "clickOnly",
   picture: "clickOnly",
   notification: "clickOnly",
@@ -83,8 +86,10 @@ export function resolveReadDecision(
   const explicit = settings.readDecisionByView?.[view];
   if (isValidReadDecision(view, explicit)) return explicit;
 
-  // 推荐视图没有旧键（2026-12-25 新设置）：未显式设置时走默认档
-  if (view === "recommended") return DEFAULT_READ_DECISIONS.recommended;
+  // 推荐 / 全部视图没有旧键（新设置）：未显式设置时走默认档
+  if (view === "recommended" || view === "allview") {
+    return DEFAULT_READ_DECISIONS[view];
+  }
 
   if (view === "video") {
     return settings.videoMarkReadOnFinish === false ? "clickOnly" : "onFinish";

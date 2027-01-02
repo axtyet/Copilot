@@ -197,7 +197,7 @@ describe("SettingsModal 打开时落在哪个 tab", () => {
 
     const expectedHeadings = [
       { id: "preferences", label: "settings.nav_group_preferences", buttons: ["settings.appearance", "settings.general", "settings.ai"] },
-      { id: "content", label: "settings.nav_group_content", buttons: ["settings.subscriptions_and_folders", "automation.title", "plugins.title", "settings.credentials"] },
+      { id: "content", label: "settings.nav_group_content", buttons: ["settings.subscriptions_and_folders", "settings.recommend_tags", "automation.title", "plugins.title", "settings.credentials"] },
       { id: "system", label: "settings.nav_group_system", buttons: ["settings.network", "settings.advanced", "settings.about_data"] },
     ];
 
@@ -260,12 +260,13 @@ describe("SettingsModal 打开时落在哪个 tab", () => {
 });
 
 describe("设置标签分组与顺序", () => {
-  it("SETTINGS_TAB_ORDER 由三组 flatten 得到，共 10 个标签", () => {
+  it("SETTINGS_TAB_ORDER 由三组 flatten 得到，共 11 个标签", () => {
     expect(SETTINGS_TAB_ORDER).toEqual([
       "appearance",
       "general",
       "ai",
       "feeds-folders",
+      "recommend-tags",
       "automation",
       "plugins",
       "credentials",

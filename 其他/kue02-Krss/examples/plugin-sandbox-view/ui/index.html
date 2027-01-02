@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>自绘页示例</title>
+    <!-- 宿主自带的低特异性基础样式（可选，引不引都不影响 bridge） -->
+    <link rel="stylesheet" href="./plugin-ui.css" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="page__header">
+        <h1 class="page__title">自绘页示例</h1>
+        <p class="page__meta" id="meta-line"></p>
+      </header>
+
+      <section class="toolbar" aria-label="操作栏">
+        <button type="button" class="kc-button kc-button--primary" id="btn-refresh">刷新</button>
+        <button type="button" class="kc-button" id="btn-settings">打开宿主设置</button>
+      </section>
+
+      <p class="kc-error" id="error" hidden></p>
+      <p class="kc-empty" id="empty" hidden>暂无条目</p>
+
+      <ul class="kc-list" id="entry-list"></ul>
+    </main>
+
+    <script src="./bridge.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>

@@ -234,6 +234,9 @@ impl Extension {
             if general.fell_back == Some(true) {
                 return Err(RunError::new("config", "The Core did not take the config"));
             }
+            if self.system == System::Ios && general.ipv6 == Some(false) {
+                self.asks.tell(Ask::CoreIpv6 { on: false });
+            }
 
             // iOS has rules of its own, which start and stop the extension.
             let mut on_demand = (self.system == System::Ohos).then(|| {
@@ -303,7 +306,7 @@ impl Extension {
                 spawn_local(on_demand.follow(ruled));
             }
             if self.system == System::Ios {
-                spawn_local(fork::follow_notices(session.clone(), self.asks.clone()));
+                spawn_local(fork::follow_events(session.clone(), self.asks.clone()));
             }
             let is_proxied = self.system == System::Ios && device.http_proxy.is_some();
             let port = is_proxied.then(|| {

@@ -5,6 +5,12 @@ import { DEFAULT_UNREAD_BADGE, useUISettingKey } from "@/hooks/useUISettings";
 import { cn } from "@/lib/utils";
 
 /**
+ * 未读标记层叠层级：必须高于订阅图标悬浮/聚焦/钉住时的 z-index（`.krss-fb-avatar:hover` = 30），
+ * 否则鼠标悬浮到条目栏订阅图标上时，图标会抬起盖住左上角未读圆点的内侧。
+ */
+export const UNREAD_MARKER_Z_INDEX = 31;
+
+/**
  * 已读/未读标记（用户 11-14 统一，12-2 改成挂到**条目图标的左上角**）。
  *
  * 用户 12-2 原话：「未读 Badge，在左上角设置『点状徽标』」+「去看 heroui 的这个组件，
@@ -60,6 +66,7 @@ export function UnreadIndicator({
           style={{
             backgroundColor: "var(--accent-ink)",
             boxShadow: "0 0 0 1.5px var(--background)",
+            zIndex: UNREAD_MARKER_Z_INDEX,
           }}
         />
       </Badge.Anchor>
@@ -111,6 +118,7 @@ export function UnreadIndicator({
           minWidth: boxSize,
           paddingInline: isCount ? 4 : 0,
           transform: `translate(${translateX}, ${translateY})`,
+          zIndex: UNREAD_MARKER_Z_INDEX,
           ...(customColor ? { backgroundColor: customColor } : null),
           // 21-1：小圆点压在彩色 favicon 上难看见，加一圈底色描边托出来（只作用于 dot 内容）
           ...(isCount ? null : { boxShadow: "0 0 0 1.5px var(--background)" }),

@@ -12,6 +12,7 @@ import {
   EntryFeedbackButtons,
   entryFeedbackHoverClass,
 } from "@/components/entry-list/EntryFeedbackButtons";
+import { EntryListPluginActions } from "@/components/entry-list/EntryListPluginActions";
 import type { Entry, Feed } from "@/types/api";
 
 /**
@@ -45,6 +46,10 @@ interface RecommendSourceRowProps {
   showContentTypeBadge?: boolean;
   /** 是否显示画像 / 推荐理由 chips（随条目 `reasons` 下发；没有理由时不渲染） */
   showReasonChips?: boolean;
+  /** 是否显示「感兴趣 / 不感兴趣」反馈按钮；默认显示（推荐流卡片可整体关闭） */
+  showFeedback?: boolean;
+  /** 顶行右端是否挂插件行内动作（entry.list.actions）；默认关闭，避免与文章 / 社媒卡自带动作组重复 */
+  showPluginActions?: boolean;
   /** 顶行最左侧的引导元素（仅「顶行放进图片右侧」预览模式用来放 20px 订阅头像） */
   leading?: ReactNode;
   onSelectFeedFromEntry?: (feedId: string) => void;
@@ -58,6 +63,8 @@ export function RecommendSourceRow({
   timeDataAttr = "data-entry-time",
   showContentTypeBadge = true,
   showReasonChips = true,
+  showFeedback = true,
+  showPluginActions = false,
   leading,
   onSelectFeedFromEntry,
 }: RecommendSourceRowProps) {
@@ -127,11 +134,14 @@ export function RecommendSourceRow({
         data-entry-source-meta=""
         className="ml-auto flex min-h-5 shrink-0 items-center gap-x-1.5"
       >
-        <EntryFeedbackButtons
-          entry={entry}
-          size="sm"
-          className={entryFeedbackHoverClass}
-        />
+        {showFeedback && (
+          <EntryFeedbackButtons
+            entry={entry}
+            size="sm"
+            className={entryFeedbackHoverClass}
+          />
+        )}
+        {showPluginActions && <EntryListPluginActions entry={entry} />}
         {timeLabel && (
           <span
             {...(timeDataAttr === "data-timeline-time"

@@ -15,6 +15,11 @@ const LazyEntryContent = lazy(async () => {
 interface RecommendedDetailProps {
   entryId: string;
   onBack: () => void;
+  /**
+   * 当前混排视图：推荐 / 全部。决定详情按哪个视图的「已读判定」解析；
+   * 缺省 recommended（推荐视图）。全部视图没有推荐专属逻辑，仅复用同一套混排详情。
+   */
+  view?: "recommended" | "allview";
   isMobile?: boolean;
   /** 是否当前激活页（pager 邻页为 false），透传给对应详情组件 */
   pageActive?: boolean;
@@ -57,6 +62,7 @@ function RecommendedDetailFallback() {
 export function RecommendedDetail({
   entryId,
   onBack,
+  view = "recommended",
   isMobile = false,
   pageActive = true,
   arrivedBySwitch = false,
@@ -82,7 +88,7 @@ export function RecommendedDetail({
           <LazyEntryContent
             entryId={entryId}
             contentType="article"
-            readDecisionView="recommended"
+            readDecisionView={view}
             isMobile={isMobile}
             pageActive={pageActive}
             arrivedBySwitch={arrivedBySwitch}
@@ -100,10 +106,10 @@ export function RecommendedDetail({
   }
 
   const kind = recommendEntryKind(feed);
-  // 推荐视图选「跟随所属视图」→ 详情按条目所属内容类型视图自己的已读判定解析；
-  // 其它档位仍按推荐视图自己的已读判定解析。
+  // 混排视图选「跟随所属视图」→ 详情按条目所属内容类型视图自己的已读判定解析；
+  // 其它档位仍按当前混排视图自己的已读判定解析。
   const detailReadDecisionView: ListViewType =
-    getDecision("recommended") === "followEntryView" ? kind : "recommended";
+    getDecision(view) === "followEntryView" ? kind : view;
   if (kind === "video") {
     return (
       <VideoDetail

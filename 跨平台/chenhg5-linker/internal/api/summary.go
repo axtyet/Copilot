@@ -250,6 +250,7 @@ const (
 	ReasonBackupEncrypted       = "backup.encrypted"        // the backup is encrypted: give its passphrase
 	ReasonBackupPassphrase      = "backup.passphrase"       // the passphrase does not open it
 	ReasonBackupDamaged         = "backup.damaged"          // not an intact encrypted backup
+	ReasonBackupNotApplied      = "backup.not_applied"      // detail (English): the restore changed nothing
 	ReasonBackupPassphraseShort = "backup.passphrase_short" // min: fewer characters than that
 	ReasonBackupNoPassphrase    = "backup.no_passphrase"    // no saved passphrase to encrypt with
 	// WebDAV refusals: a 401 is the user name or password; a 403 is the
@@ -272,7 +273,7 @@ var Reasons = map[string][]string{
 	ReasonListenInvalid: {"setting", "addr"}, ReasonListenConflict: {"setting", "other", "port"}, ReasonListenNotLocal: {"setting", "addr"}, ReasonLANAuth: nil,
 	ReasonTUNStack: {"value"}, ReasonTUNMTU: {"value", "min", "max"},
 	ReasonFakeIPFilterTooMany: {"count", "max"}, ReasonFakeIPFilterEntry: {"entry"}, ReasonFakeIPFilterRuleSet: {"entry", "name"},
-	ReasonImportBackup: nil, ReasonBackupEncrypted: nil, ReasonBackupPassphrase: nil, ReasonBackupDamaged: nil, ReasonBackupPassphraseShort: {"min"}, ReasonBackupNoPassphrase: nil,
+	ReasonImportBackup: nil, ReasonBackupEncrypted: nil, ReasonBackupPassphrase: nil, ReasonBackupDamaged: nil, ReasonBackupNotApplied: {"detail"}, ReasonBackupPassphraseShort: {"min"}, ReasonBackupNoPassphrase: nil,
 	ReasonWebDAVUnauthorized: nil, ReasonWebDAVForbidden: nil,
 	ReasonAssistantNotSetup: nil, ReasonAssistantDisabled: nil, ReasonAssistantLANOff: nil, ReasonAssistantKeyInvalid: {"status"},
 	ReasonAssistantProvider: {"status"}, ReasonAssistantNetwork: nil, ReasonAssistantBudget: {"budget"}, ReasonAssistantLimit: {"limit"},

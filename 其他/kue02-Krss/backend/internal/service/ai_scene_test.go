@@ -397,7 +397,7 @@ func TestSetAISettings_SceneValidationIsAtomic(t *testing.T) {
 	repo.data["ai.api_key"] = "sk-old"
 	repo.data["ai.base_url"] = "https://old.example/v1"
 	repo.data["ai.model"] = "old-model"
-	repo.data["ai.translate_channels"] = `["youdao"]`
+	repo.data["ai.translate_channels"] = `["plugin:youdao-translate.youdao"]`
 	repo.data["ai.rate_limit"] = "11"
 	repo.data["ai.providers"] = `[{"id":"p1","name":"P1","provider":"compatible","model":"m1"}]`
 	repo.data["ai.active_provider_id"] = "p1"
@@ -415,7 +415,7 @@ func TestSetAISettings_SceneValidationIsAtomic(t *testing.T) {
 		SummaryLanguage:   "en-US",
 		AutoTranslate:     true,
 		RateLimit:         99,
-		TranslateChannels: []string{"google"},
+		TranslateChannels: []string{"plugin:google-translate.google"},
 		Providers:         []AIProviderConfig{{ID: "p2", Name: "P2", Provider: "compatible", Model: "m2", APIKey: "sk-p2"}},
 		ActiveProviderID:  "p2",
 		SceneTranslate:    "free",
@@ -429,7 +429,7 @@ func TestSetAISettings_SceneValidationIsAtomic(t *testing.T) {
 	require.Equal(t, "sk-old", repo.data["ai.api_key"], "api key must not be partially saved")
 	require.Equal(t, "https://old.example/v1", repo.data["ai.base_url"], "base url must not be partially saved")
 	require.Equal(t, "old-model", repo.data["ai.model"], "model must not be partially saved")
-	require.Equal(t, `["youdao"]`, repo.data["ai.translate_channels"], "translate channels must not be partially saved")
+	require.Equal(t, `["plugin:youdao-translate.youdao"]`, repo.data["ai.translate_channels"], "translate channels must not be partially saved")
 	require.Equal(t, "11", repo.data["ai.rate_limit"], "rate limit must not be partially saved")
 	require.Empty(t, repo.data["ai.auto_translate"], "boolean flags must not be partially saved")
 	require.Equal(t, `[{"id":"p1","name":"P1","provider":"compatible","model":"m1"}]`, repo.data["ai.providers"], "providers must not be partially saved")
@@ -469,7 +469,7 @@ func TestSetAISettings_SetManyErrorIsAtomic(t *testing.T) {
 func TestTranslatePodcastSubtitles_FreeOnlyErrorsAreSpecific(t *testing.T) {
 	repo := newSceneSettingsStub()
 	repo.data["ai.scene_translate"] = "free"
-	repo.data["ai.translate_channels"] = `["google"]`
+	repo.data["ai.translate_channels"] = `["plugin:google-translate.google"]`
 	repo.data["ai.provider"] = "openai"
 	repo.data["ai.api_key"] = "sk-model"
 	repo.data["ai.model"] = "gpt-test"
@@ -515,7 +515,7 @@ func TestTranslatePodcastSubtitles_FreeOnlyFastFailureNeverFallsBackToModel(t *t
 
 	repo := newSceneSettingsStub()
 	repo.data["ai.scene_translate"] = "free"
-	repo.data["ai.translate_channels"] = `["google"]`
+	repo.data["ai.translate_channels"] = `["plugin:google-translate.google"]`
 	repo.data["ai.fallback_to_model"] = "true"
 	repo.data["ai.provider"] = "openai"
 	repo.data["ai.api_key"] = "sk-model"

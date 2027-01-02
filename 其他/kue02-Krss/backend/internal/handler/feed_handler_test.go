@@ -39,7 +39,7 @@ func TestFeedHandler_Create_Success(t *testing.T) {
 	}
 
 	mockService.EXPECT().
-		Add(gomock.Any(), "https://example.com/feed.xml", gomock.Any(), "", "article", false).
+		Add(gomock.Any(), "https://example.com/feed.xml", gomock.Any(), "", "article").
 		Return(expectedFeed, nil)
 
 	err := h.Create(c)
@@ -71,7 +71,7 @@ func TestFeedHandler_Create_Conflict(t *testing.T) {
 	}
 
 	mockService.EXPECT().
-		Add(gomock.Any(), "https://example.com/feed.xml", gomock.Any(), "", "article", false).
+		Add(gomock.Any(), "https://example.com/feed.xml", gomock.Any(), "", "article").
 		Return(model.Feed{}, conflictErr)
 
 	err := h.Create(c)
@@ -94,7 +94,7 @@ func TestFeedHandler_Create_InvalidRequest(t *testing.T) {
 
 	// Empty URL will be passed to service, which should return an error
 	mockService.EXPECT().
-		Add(gomock.Any(), "", gomock.Any(), "", "article", false).
+		Add(gomock.Any(), "", gomock.Any(), "", "article").
 		Return(model.Feed{}, service.ErrInvalid)
 
 	err := h.Create(c)
@@ -568,8 +568,8 @@ func TestFeedHandler_UpdateAIOverrides_ArticleMode(t *testing.T) {
 	setPathParams(c, map[string]string{"id": "1"})
 
 	mockService.EXPECT().
-		UpdateAIOverrides(gomock.Any(), int64(1), service.KeepTriState(), service.KeepTriState(), gomock.Any(), service.KeepTriState(), service.KeepTriState()).
-		DoAndReturn(func(_ context.Context, _ int64, _, _ service.TriStateBool, articleMode service.TriStateString, _, _ service.TriStateBool) (model.Feed, error) {
+		UpdateAIOverrides(gomock.Any(), int64(1), service.KeepTriState(), service.KeepTriState(), gomock.Any(), service.KeepTriState()).
+		DoAndReturn(func(_ context.Context, _ int64, _, _ service.TriStateBool, articleMode service.TriStateString, _ service.TriStateBool) (model.Feed, error) {
 			require.True(t, articleMode.Set)
 			require.NotNil(t, articleMode.Value)
 			require.Equal(t, model.ArticleModeSite, *articleMode.Value)
@@ -601,8 +601,8 @@ func TestFeedHandler_UpdateAIOverrides_LegacyReaderMode(t *testing.T) {
 	setPathParams(c, map[string]string{"id": "1"})
 
 	mockService.EXPECT().
-		UpdateAIOverrides(gomock.Any(), int64(1), service.KeepTriState(), service.KeepTriState(), gomock.Any(), service.KeepTriState(), service.KeepTriState()).
-		DoAndReturn(func(_ context.Context, _ int64, _, _ service.TriStateBool, articleMode service.TriStateString, _, _ service.TriStateBool) (model.Feed, error) {
+		UpdateAIOverrides(gomock.Any(), int64(1), service.KeepTriState(), service.KeepTriState(), gomock.Any(), service.KeepTriState()).
+		DoAndReturn(func(_ context.Context, _ int64, _, _ service.TriStateBool, articleMode service.TriStateString, _ service.TriStateBool) (model.Feed, error) {
 			require.True(t, articleMode.Set)
 			require.NotNil(t, articleMode.Value)
 			require.Equal(t, model.ArticleModeReader, *articleMode.Value)
@@ -654,8 +654,8 @@ func TestFeedHandler_UpdateAIOverrides_ArticleModeLegacyFalseNullAndExplicitClea
 			setPathParams(c, map[string]string{"id": "1"})
 
 			mockService.EXPECT().
-				UpdateAIOverrides(gomock.Any(), int64(1), service.KeepTriState(), service.KeepTriState(), gomock.Any(), service.KeepTriState(), service.KeepTriState()).
-				DoAndReturn(func(_ context.Context, _ int64, _, _ service.TriStateBool, articleMode service.TriStateString, _, _ service.TriStateBool) (model.Feed, error) {
+				UpdateAIOverrides(gomock.Any(), int64(1), service.KeepTriState(), service.KeepTriState(), gomock.Any(), service.KeepTriState()).
+				DoAndReturn(func(_ context.Context, _ int64, _, _ service.TriStateBool, articleMode service.TriStateString, _ service.TriStateBool) (model.Feed, error) {
 					require.Equal(t, tc.wantSet, articleMode.Set)
 					if tc.wantValue == nil {
 						require.Nil(t, articleMode.Value)

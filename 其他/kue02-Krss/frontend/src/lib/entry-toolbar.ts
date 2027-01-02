@@ -19,6 +19,7 @@ export type EntryToolbarItemId =
   | "read"
   | "summary"
   | "quality"
+  | "similar"
   | "translate"
   | "speak"
   | "originalsite"
@@ -49,6 +50,7 @@ export const ENTRY_TOOLBAR_ITEM_IDS: readonly EntryToolbarItemId[] = [
   "read",
   "summary",
   "quality",
+  "similar",
   "translate",
   "speak",
   "originalsite",
@@ -67,6 +69,7 @@ const DEFAULT_PLACEMENTS: Record<EntryToolbarItemId, EntryToolbarPlacement> = {
   read: "toolbar",
   summary: "toolbar",
   quality: "toolbar",
+  similar: "toolbar",
   translate: "toolbar",
   speak: "more",
   originalsite: "toolbar",
@@ -121,7 +124,8 @@ function normalizePlacement(item: unknown): EntryToolbarPlacement {
  * 把存储值归一成「完整、去重、按已知项补齐」的配置：
  *   - 未知 id（升级回退等残留）直接丢弃（配置里无法渲染）；
  *   - 重复 id 只保留第一次出现；
- *   - 存储里缺失的默认项**回落到默认值并追加到末尾**（新增项不会因为老数据而消失）；
+ *   - 存储里缺失的默认项**按默认顺序插回相邻同类项之间**（新增项不会因为老数据而消失；
+ *     例如老用户升级后 `similar` 插到 `quality` 与 `translate` 之间，而不是落到末尾）；
  *   - placement 只认三档合法值，非法一律回落到 toolbar。
  */
 export function normalizeEntryToolbar(value: unknown): EntryToolbarItem[] {
@@ -137,12 +141,33 @@ export function normalizeEntryToolbar(value: unknown): EntryToolbarItem[] {
     result.push({ id, placement: normalizePlacement(item) });
   }
 
-  // 存储里没出现过的默认项 → 按默认顺序补到末尾，去向取该项默认去向
-  // （正文外观与朗读默认进「更多」，其余默认在工具栏）。
-  for (const id of ENTRY_TOOLBAR_ITEM_IDS) {
-    if (!seen.has(id)) {
-      result.push({ id, placement: DEFAULT_PLACEMENTS[id] });
+  // 存储里没出现过的默认项 → 按 ENTRY_TOOLBAR_ITEM_IDS 顺序插到最近的已知前序项之后
+  // （没有前序项时插到最近的已知后序项之前；都没有才追加到末尾）。
+  // 这样老配置里没有 `similar` 时会补在 `quality` 与 `translate` 之间，不改变用户已有顺序。
+  const canonical = ENTRY_TOOLBAR_ITEM_IDS;
+  for (let ci = 0; ci < canonical.length; ci += 1) {
+    const id = canonical[ci]!;
+    if (seen.has(id)) continue;
+    let insertAt = -1;
+    for (let prev = ci - 1; prev >= 0; prev -= 1) {
+      const anchorIndex = result.findIndex((item) => item.id === canonical[prev]!);
+      if (anchorIndex >= 0) {
+        insertAt = anchorIndex + 1;
+        break;
+      }
     }
+    if (insertAt < 0) {
+      for (let next = ci + 1; next < canonical.length; next += 1) {
+        const anchorIndex = result.findIndex((item) => item.id === canonical[next]!);
+        if (anchorIndex >= 0) {
+          insertAt = anchorIndex;
+          break;
+        }
+      }
+    }
+    if (insertAt < 0) insertAt = result.length;
+    result.splice(insertAt, 0, { id, placement: DEFAULT_PLACEMENTS[id] });
+    seen.add(id);
   }
 
   return result;

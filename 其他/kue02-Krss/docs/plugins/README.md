@@ -228,7 +228,7 @@ replace github.com/kue02/krss/sdk v0.1.7 => ../krss/sdk
 
 ### 兼容声明
 
-`plugin.json`（与代码里的 `Meta`）可选 `sdkVersion`（构建所用 SDK 版本）与 `minHostVersion`（要求的最低宿主版本）。缺省 = 声明字段之前的旧插件，宿主不据此拦截；显式声明后，安装/更新时宿主校验：SDK major 必须一致（0.x 阶段 minor 也视为破坏性变更），宿主版本低于 `minHostVersion` 会被拒绝并提示升级宿主。细节见 [manifest.md](manifest.md#兼容声明)。
+`plugin.json`（与代码里的 `Meta`）可选 `sdkVersion`（构建所用 SDK 版本）与 `minHostVersion`（要求的最低宿主版本）。缺省 = 声明字段之前的旧插件，宿主不据此拦截；显式声明后，安装/更新时宿主校验：SDK major 必须一致、要求版本不高于宿主；0.x 阶段允许 `[SDKMinCompatibleVersion, 宿主 SDK]` 向后兼容窗口，低于基线才拒绝；宿主版本低于 `minHostVersion` 会被拒绝并提示升级宿主。细节见 [manifest.md](manifest.md#兼容声明)。
 
 ## 插件能扩展什么
 
@@ -252,17 +252,20 @@ replace github.com/kue02/krss/sdk v0.1.7 => ../krss/sdk
 | 收藏来源 | `plugin.FavoriteSourceProvider`（`favorites.sync`、`favorites.write`） | 把外部收藏夹接进「收藏」视图 |
 | 同步源 | `plugin.CapabilityProvider` 注册 `sync.source` | 与外部阅读服务双向同步订阅、条目与已读 / 星标（Miniflux 适配） |
 | 后台任务 | `plugin.TaskProvider`、`TaskHandler`、`ScheduledTaskHandler` | 耗时工作交给宿主后台队列执行与周期调度（见 [runtime-extensions.md](runtime-extensions.md)） |
-| Provider 注册表 | `plugin.ProviderProvider` | 注册翻译、摘要、质量打分、分类、ASR、通知、主题等 Provider，由宿主在设置里选一个生效 |
+| Provider 注册表 | `plugin.ProviderProvider` | 注册翻译、摘要、质量打分、分类、ASR、通知、主题、外部记忆等 Provider，由宿主在设置里选一个生效 |
 | 处理流水线 | `plugin.PipelineProvider` | 往「抓取 → 入库 → 阅读」链路的阶段挂处理器 |
-| 宿主事件 | `plugin.EventProvider` / `plugin.EventHandler` + manifest `events` | 订阅条目、订阅、文件夹、规则、刷新完成、规则命中等 17 类事件 |
+| 宿主事件 | `plugin.EventProvider` / `plugin.EventHandler` + manifest `events` | 订阅条目、订阅、文件夹、规则、刷新完成、规则命中及批量入库汇总（`entries.bulk_changed`）等 18 类事件 |
 | 生命周期钩子 | `plugin.LifecycleHandler` | install / upgrade / enable / disable / uninstall 时收到一次回调 |
 | MCP 工具 | `plugin.MCPToolProvider`（`mcp.tool`） | 把插件工具并入宿主 `/mcp` 的 tools/list |
 | 搜索扩展 | `plugin.SearchProvider`（`search.provider`） | 在本地全文搜索之外补充结果 / 建议 |
 | 整页显示效果 | 沙箱 bridge `hostEffects`（`screen.write`） | 染色 / 纸纹 / 压暗 / 灰度（纸感屏幕） |
 | 远程访问 | `plugin.RemoteAccessProvider`（`remote.access`） | 隧道 / 组网把 Krss 开放出去（Cloudflare 隧道、Tailscale） |
 | 扫码登录动作 | settings.schema 动作 `result:"qr"` + `loginSite` | 收藏页/来源管理按站点发现并挂通用扫码登录入口（协议见 [通用化-契约-v2.md](通用化-契约-v2.md) §7） |
+| cli-json 外部 CLI 运行时 | manifest `transport: "cli-json"` + `cli` 段 | 不起常驻进程，每次调用短生命周期拉起外部命令，stdin/stdout JSON 映射既有契约（`translate` / `favorite` / `sync` 三契约；示例 `examples/cli-translate-demo/`、`examples/cli-sync-demo/`） |
+| 插件间互调 | SDK `Host.InvokePluginCapability` + manifest `provides` + `plugin.invoke` 权限 | 插件 A 经宿主通道调用已启用插件 B 的内置能力词或自定义命名空间 key；链状态随请求体 `chain` 跨跳传递（depth / seen，非法链 400），链 ≤5 跳、成环 / 深度超限 409、不可达 502 |
+| 作者工具链 | `sdk/cmd/krss-plugin`（`init` / `validate` / `test`）+ `conformance` 断言 helper | 脚手架（本地 SDK replace / go.sum，离线可跑）、静态契约校验（含 `provides` 归属校验）、go test 包装；详见 [go-api.md](go-api.md#作者工具链sdkkrss-plugin) |
 
-接口签名与示例见 [go-api.md](go-api.md)；外部进程协议见 [protocol.md](protocol.md)；沙箱页面与 bridge 见 [ui.md](ui.md)；任务 / Provider / 流水线细节见 [runtime-extensions.md](runtime-extensions.md)；同步源协议见 [sync-source.md](sync-source.md)。
+接口签名与示例见 [go-api.md](go-api.md)；外部进程协议见 [protocol.md](protocol.md)；沙箱页面与 bridge 见 [ui.md](ui.md)；任务 / Provider / 流水线细节见 [runtime-extensions.md](runtime-extensions.md)；同步源协议见 [sync-source.md](sync-source.md)。仓内示例：`examples/hello-menu/`（基础动作）、`examples/plugin-sandbox-view/`（沙箱页面，`entries.query` 回执带 `read` / `starred` 已读 / 星标展示）、`examples/cli-translate-demo/` 与 `examples/cli-sync-demo/`（cli-json 翻译 / 同步源）。
 
 ## 生命周期与排障
 
@@ -275,9 +278,9 @@ replace github.com/kue02/krss/sdk v0.1.7 => ../krss/sdk
 - **读路径超时**：`EntryProcessor` 由宿主按单个插件 2 秒超时注入 `ctx`；插件必须尊重 `ctx.Done()`，否则宿主仍可能被同步调用拖住。
 - **依赖**：manifest `dependencies` 的必选依赖必须已安装、已启用且版本 ≥ `minVersion` 才能启用本插件；被其他已启用插件必选依赖时禁止停用 / 卸载（409）；启动按必选依赖拓扑序拉起，依赖未启用 / 成环时按 id 兜底启动。
 - **生命周期钩子**：实现 `plugin.LifecycleHandler` 后，宿主在 install / upgrade / enable / disable / uninstall 时各回调一次（带超时与错误隔离，钩子出错只记日志、不阻断启停）。
-- **事件**：manifest `events` 声明订阅哪些事件后，宿主经 `EventHandler` 异步投递条目、订阅、文件夹、规则、刷新完成、规则命中等 17 类事件（含超时与 panic 隔离）。
+- **事件**：manifest `events` 声明订阅哪些事件后，宿主经 `EventHandler` 异步投递条目、订阅、文件夹、规则、刷新完成、规则命中及批量入库汇总（`entries.bulk_changed`，覆盖 OPML 导入、备份恢复与同步源拉取）等 18 类事件（含超时与 panic 隔离）。
 - **数据目录**：外部插件的持久数据在 `<数据目录>/plugin-data/<id>/`（`0700`，经环境变量 `KRSS_PLUGIN_DATA_DIR` 注入，SDK 提供 `plugin.DataDir()`）；市场更新保留，卸载时清理。
-- **诊断**：`GET /api/plugins/:id/diagnostics`（插件卡片的「诊断」）汇总宿主 / SDK 版本、兼容性、权限与依赖状态、存储占用与日志尾部。
+- **诊断**：`GET /api/plugins/:id/diagnostics`（插件卡片的「诊断」）汇总宿主 / SDK 版本、兼容性、权限与依赖状态、存储占用与日志尾部；另带 `issues` 数组列出「为什么没显示 / 没生效」的判定线索（未知 / 丢弃贡献、缺授权、版本不兼容、依赖缺失、capabilities 不一致、icon 缺失等），不含设置值 / 凭证。`capability.mismatch` 区分 `missing`（声明了进程没自报）与 `extra`（进程自报了 manifest 没声明），两侧都空不记；插件未运行 / 无自报列表（cli-json 轨）跳过比对。cli-json 插件另在 `runtime.cliJson` 记录最近一次命令调用的契约 / 成败 / 原因（同源脱敏）与时间。
 - **卸载**：外部插件目录改名为 `<id>.removed-<UTC>` 归档，同时清 `plugin_data`、`plugin.<id>.*` 设置和 `plugins` 行；编译进二进制的插件只能停用。
 
 ## 安全边界
@@ -287,6 +290,7 @@ replace github.com/kue02/krss/sdk v0.1.7 => ../krss/sdk
 - `network.proxy` 控制代抓请求怎么出网（`inherit` / `direct` / `proxy` / `smart`），缺省 `inherit` 跟随域名规则与全局设置；插件不能指定具体节点。见 [manifest.md](manifest.md#network)。
 - 插件界面跑在 `sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"` 的 iframe 里：拿不到宿主 DOM、cookie、localStorage，`connect-src 'none'` 禁止 fetch/XHR/WebSocket；与宿主只通过 `postMessage` bridge 通信，bridge 按 `permissions` 放行。
 - 插件设置里 `type: "secret"` 的字段会从设置导出中排除，界面回显时掩码。
+- `cli-json` 插件拉起的外部命令不经 shell、限插件目录内命令、最小环境变量、超时回收进程组；错误文本经兜底脱敏（首行、去控制字符、常见凭证形态替换、512 rune 截断，非完整扫描）；但 CLI 自己出网宿主拦不住，需声明 `network` + `network.hosts` 并授权（详见 [security.md](security.md)）。
 - 进程 / 权限 / 资源隔离的具体措施、平台差异与残留边界见 [security.md](security.md)。
 
 ## 相关文档
@@ -300,5 +304,6 @@ replace github.com/kue02/krss/sdk v0.1.7 => ../krss/sdk
 - [security.md](security.md) —— 进程 / 权限 / 资源隔离与残留边界
 - [通用化-契约-v2.md](通用化-契约-v2.md) —— manifest v2 增量、area 贡献、扫码登录动作
 - [凭证-e2e-烟测.md](凭证-e2e-烟测.md) —— 站点凭证层只读冒烟脚本、环境变量与本轮实测边界
+- [../design/plugin-system-upgrade/DESIGN.md](../design/plugin-system-upgrade/DESIGN.md) —— 插件系统升级第一批范围、契约变化与后续路线（未实现项标注）
 - 官方插件仓 <https://github.com/kue02/krss-plugins> —— 官方插件列表、插件包与参考实现
 - 运行时 HTTP API 见 `GET /swagger/index.html` 的 `plugins` 分组

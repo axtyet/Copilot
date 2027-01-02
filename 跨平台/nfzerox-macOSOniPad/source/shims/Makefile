@@ -168,6 +168,7 @@ $(OUTDIR)/AURotationShading.component: au_rotation_shading.c au_rotation_shading
 	$(CC) -arch arm64 -arch arm64e $(MINVER) -O2 -Wall -Wextra -bundle \
 		-framework AudioToolbox -framework CoreFoundation \
 		-o $@/Contents/MacOS/AURotationShading au_rotation_shading.c
+	xattr -cr $@
 	codesign -f -s - --timestamp=none -i com.apple.audio.units.AURotationShading $@
 
 $(OUTDIR)/TouchRotateServiceFilter.plugin: touch_rotate_filter.m touch_rotate_filter.plist | $(OUTDIR)
@@ -177,6 +178,7 @@ $(OUTDIR)/TouchRotateServiceFilter.plugin: touch_rotate_filter.m touch_rotate_fi
 	$(CC) -arch arm64 -arch arm64e $(MINVER) -O2 -Wall -Wextra -fobjc-arc -bundle \
 		-framework Foundation \
 		-o $@/Contents/MacOS/TouchRotateServiceFilter touch_rotate_filter.m
+	xattr -cr $@
 	codesign -f -s - --timestamp=none -i com.apple.hid.TouchRotateServiceFilter $@
 
 $(OUTDIR)/WindowServerTransportAllow.feature: acc_ws_allow.m acc_ws_allow.plist | $(OUTDIR)
@@ -186,6 +188,7 @@ $(OUTDIR)/WindowServerTransportAllow.feature: acc_ws_allow.m acc_ws_allow.plist 
 	$(CC) $(CFLAGS) -fobjc-arc -bundle \
 		-framework Foundation \
 		-o $@/Contents/MacOS/WindowServerTransportAllow acc_ws_allow.m
+	xattr -cr $@
 	codesign -f -s - --timestamp=none -i com.macosonipad.accessories.features.wsallow $@
 
 $(TOOLSDIR)/da_block_mount: ../tools/da_block_mount.c | $(TOOLSDIR)

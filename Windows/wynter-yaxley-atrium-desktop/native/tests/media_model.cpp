@@ -67,10 +67,14 @@ TEST(MediaModelTest, Estimate)
     e.Update(L"b", true, 200'000'000, 50'000, resumed);
     EXPECT_EQ(resumed.PositionUs(55'000), 25'000'000) << "playing again goes on from there";
     MediaTimeline again;
-    e.Update(L"b", true, 200'000'000, 300'000, again);
-    EXPECT_EQ(again.PositionUs(300'000), 0) << "past the end on the same track: played again from 0";
+    e.Update(L"b", true, 200'000'000, 232'000, again);
+    EXPECT_EQ(again.PositionUs(232'000), 200'000'000) << "still waiting for a track change";
+    e.Update(L"b", true, 200'000'000, 233'500, again);
+    EXPECT_EQ(again.PositionUs(233'500), 3'500'000) << "repeat preserves elapsed playback during confirmation";
+    e.Update(L"b", true, 200'000'000, 433'500, again);
+    EXPECT_EQ(again.PositionUs(433'500), 3'500'000) << "no cumulative delay across repeats";
     MediaTimeline unknown;
-    e.Update(L"c", true, 0, 400'000, unknown);
+    e.Update(L"c", true, 0, 450'000, unknown);
     EXPECT_FALSE(unknown.Seekable()) << "no length: no timeline";
 
     TimelineEstimate emptyFirst;

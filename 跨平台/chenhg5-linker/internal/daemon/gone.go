@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/chenhg5/linker/internal/api"
@@ -70,6 +72,51 @@ func droppedBy(before []string, gone []profile.GoneRef) []string {
 		}
 	}
 	return goneWarnings(hit)
+}
+
+// goneNote is one warning of a restore preview: a place in the backup
+// that names a line that does not exist here, in English and as a code.
+type goneNote struct {
+	text    string
+	message api.BackupMessage
+}
+
+func noteGone(g profile.GoneRef) goneNote {
+	n := goneNote{text: g.Text()}
+	switch {
+	case g.Line != "":
+		n.message = api.BackupMessage{Code: "gone_rule", Params: map[string]string{"name": g.Line, "line": g.Policy, "using": g.Using}}
+	case g.Where == "group":
+		n.message = api.BackupMessage{Code: "gone_member", Params: map[string]string{"name": g.Name, "line": g.Policy}}
+	case g.Where == "cycle":
+		n.message = api.BackupMessage{Code: "gone_loop", Params: map[string]string{"name": g.Name}}
+	default: // a listener, a node's via, a chain, a network policy, or the global policy (no name)
+		n.message = api.BackupMessage{Code: "gone_place", Params: map[string]string{"name": g.Name, "line": g.Policy}}
+	}
+	return n
+}
+
+// noteGoneChoice: the line chosen in group is not one of its lines here.
+func noteGoneChoice(group, line string) goneNote {
+	return goneNote{
+		text:    fmt.Sprintf("group %q: the chosen line %q is not available here; the choice is not restored", group, line),
+		message: api.BackupMessage{Code: "gone_choice", Params: map[string]string{"name": group, "line": line}},
+	}
+}
+
+// maxGoneNotes is how many gone places a restore preview names.
+const maxGoneNotes = 20
+
+// fewGone is notes, cut to maxGoneNotes with a count of the rest.
+func fewGone(notes []goneNote) []goneNote {
+	n := len(notes) - maxGoneNotes
+	if n <= 0 {
+		return notes
+	}
+	return append(slices.Clone(notes[:maxGoneNotes]), goneNote{
+		text:    fmt.Sprintf("more places that name a missing line: %d", n),
+		message: api.BackupMessage{Code: "gone_more", Params: map[string]string{"n": strconv.Itoa(n)}},
+	})
 }
 
 // newlyGone refuses a write that brings in a name that does not exist

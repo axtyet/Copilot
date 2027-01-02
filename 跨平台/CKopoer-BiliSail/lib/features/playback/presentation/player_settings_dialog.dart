@@ -251,6 +251,18 @@ class _PlayerSettingsDialogState extends ConsumerState<_PlayerSettingsDialog> {
                           s.featuredAutoPlay,
                           (c, v) => c.copyWith(featuredAutoPlay: v),
                         ),
+                        if (!TelevisionScope.active(context))
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: FeaturedOverlayModeSetting(
+                              value: s.featuredOverlayMode,
+                              onChanged: (mode) => unawaited(
+                                _update(
+                                  (c) => c.copyWith(featuredOverlayMode: mode),
+                                ),
+                              ),
+                            ),
+                          ),
                         SwitchListTile(
                           title: const Text('自动跳过官方片头／片尾'),
                           subtitle: const Text(
@@ -569,10 +581,17 @@ class _PlayerSettingsDialogState extends ConsumerState<_PlayerSettingsDialog> {
                     ),
                     ListView(
                       children: [
-                        _switch(
-                          '默认开启字幕',
-                          s.subtitlesEnabled,
-                          (c, v) => c.copyWith(subtitlesEnabled: v),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: SettingChoice<SubtitlePreference>(
+                            title: '自动开启字幕',
+                            value: s.subtitlePreference,
+                            choices: SubtitlePreference.choices,
+                            menu: true,
+                            onChanged: (v) => unawaited(
+                              _update((c) => c.copyWith(subtitlePreference: v)),
+                            ),
+                          ),
                         ),
                         ListTile(
                           title: const Text('字幕字体'),
@@ -583,8 +602,6 @@ class _PlayerSettingsDialogState extends ConsumerState<_PlayerSettingsDialog> {
                               for (final entry in {
                                 SubtitleFontPreference.interface: '跟随界面字体',
                                 SubtitleFontPreference.system: '系统默认',
-                                SubtitleFontPreference.harmonyOsSans:
-                                    'HarmonyOS Sans',
                                 SubtitleFontPreference.douyinSans: '抖音美好体',
                                 if (s.subtitleFont ==
                                     SubtitleFontPreference.installed)

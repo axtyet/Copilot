@@ -81,7 +81,8 @@ export function selectionToParams(
     Boolean(contentType) &&
     (selection.type === "all" ||
       selection.type === "folder" ||
-      (selection.type === "feed" && contentType === "recommended"));
+      (selection.type === "feed" &&
+        (contentType === "recommended" || contentType === "allview")));
   if (contentTypeApplies) params.contentType = contentType;
 
   if (starred) {

@@ -17,7 +17,7 @@ interface UseMasonryScrollMarkReadOptions {
   unreadOnly: boolean;
   hasNextPage: boolean;
   resetKey: string;
-  /** R18 保护等场景：命中的条目跳过滚动自动已读，必须主动点开才标。 */
+  /** 内容保护等场景：命中的条目跳过滚动自动已读，必须主动点开才标。 */
   shouldSkipEntry?: (entry: Entry) => boolean;
 }
 

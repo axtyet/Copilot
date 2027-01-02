@@ -777,9 +777,11 @@ describe("AboutSettings", () => {
     render(<AboutSettings />);
     await new Promise((r) => setTimeout(r, 20));
 
+    expect(screen.queryByLabelText("update.version_info")).toBeNull();
     expect(screen.queryByText("update.commit")).toBeNull();
     expect(screen.queryByText("update.release_date")).toBeNull();
-    expect(screen.queryByText("v1.5.0")).toBeNull();
+    // 仅保留当前版本兜底徽标，不出现箭头后的最新版本徽标。
+    expect(screen.getAllByText(/^v\d+\.\d+\.\d+/)).toHaveLength(1);
   });
 
   it("触屏设备：版本徽标走 Popover 触发器，点开看到同样的提交号与日期", async () => {

@@ -274,7 +274,7 @@ void Bar::ClickEntry(const std::wstring& key)
     for (auto [k, f] : {std::pair{kStartKey, &onStartClick}, {kNotifyKey, &onNotifyClick}, {kTrayKey, &onTrayClick}, {kStatusKey, &onStatusClick}})
         if (key == k && *f)
             (*f)(anchor);
-    for (auto [k, f] : {std::pair{kClockKey, &onClockClick}, {kDesktopKey, &onDesktopClick}, {kImeKey, &onImeClick}})
+    for (auto [k, f] : {std::pair{kClockKey, &onClockClick}, {kTaskViewKey, &onTaskViewClick}, {kDesktopKey, &onDesktopClick}, {kImeKey, &onImeClick}})
         if (key == k && *f)
             (*f)();
     if ((key == kLaunchpadKey || key == kSpotlightKey || key == kMusicKey || key == kStacksKey) && onExtraClick)
@@ -763,6 +763,8 @@ std::wstring Bar::TooltipText(const std::wstring& key) const
         return Tr(L"Launchpad");
     if (key == kSpotlightKey)
         return Tr(L"Spotlight");
+    if (key == kTaskViewKey)
+        return Tr(L"Task View");
     if (key == kMusicKey)
         return musicTip_.empty() ? std::wstring(Tr(L"Now Playing")) : musicTip_;
     if (key == kStacksKey)

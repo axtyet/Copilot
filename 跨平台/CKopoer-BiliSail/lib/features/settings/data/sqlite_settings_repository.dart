@@ -37,7 +37,7 @@ VideoContinuation? _readVideoContinuation(Object? value) {
 }
 
 class SqliteSettingsRepository
-    implements SettingsRepository, QuickSetupRepository {
+    implements SettingsRepository, QuickSetupRepository, FontMigrationStore {
   static const _quickSetupKey = 'onboarding.quickSetup.v1';
 
   @override
@@ -63,10 +63,24 @@ class SqliteSettingsRepository
   });
 
   static const _snapshotKey = 'preferences.v1';
-  static const _snapshotVersion = 104;
+  static const _snapshotVersion = 108;
   static const _firstNeutralThemeVersion = 97;
   static const _firstMobileQualityVersion = 87;
-  static const _firstDouyinSnapshotVersion = 62;
+  static const _fontMigrationKey = 'onboarding.removedHarmonyOsSans.v1';
+
+  @override
+  Future<Set<MigratedFont>> pendingFontMigration() async {
+    final names = await database.readSetting(_fontMigrationKey);
+    if (names == null || names.isEmpty) return const {};
+    final pending = names.split(',');
+    return MigratedFont.values
+        .where((font) => pending.contains(font.name))
+        .toSet();
+  }
+
+  @override
+  Future<void> markFontMigrationShown() =>
+      database.writeSetting(_fontMigrationKey, '');
 
   SqliteSettingsRepository(
     this.database, {
@@ -166,13 +180,24 @@ class SqliteSettingsRepository
             : live;
       }
     }
-    // Version 62 was the first snapshot version exclusive to builds with
-    // Douyin Sans. Keep HarmonyOS Sans choices saved by those builds.
-    if (version < _firstDouyinSnapshotVersion &&
-        decoded['font'] == AppFontPreference.harmonyOsSans.name) {
-      decoded['font'] = AppFontPreference.douyinSans.name;
-      decoded['schemaVersion'] = _snapshotVersion;
+    // Match only the removed bundled option, never an installed family name.
+    const fontFields = {
+      'font': MigratedFont.interface,
+      'danmakuFont': MigratedFont.danmaku,
+      'subtitleFont': MigratedFont.subtitle,
+    };
+    final migrated = <String>[];
+    for (final field in fontFields.entries) {
+      if (decoded[field.key] != 'harmonyOsSans') continue;
+      decoded[field.key] = AppFontPreference.douyinSans.name;
+      migrated.add(field.value.name);
+    }
+    if (migrated.isNotEmpty) {
+      if (version < _snapshotVersion) {
+        decoded['schemaVersion'] = _snapshotVersion;
+      }
       await database.writeSetting(_snapshotKey, jsonEncode(decoded));
+      await database.writeSetting(_fontMigrationKey, migrated.join(','));
     }
 
     final danmakuArea = number('danmakuArea', defaultDanmakuArea);
@@ -242,6 +267,7 @@ class SqliteSettingsRepository
       fullTextTooltips: boolean('fullTextTooltips', defaultFullTextTooltips),
       sidebarCollapsed: boolean('sidebarCollapsed', false),
       predictiveBackEnabled: boolean('predictiveBackEnabled', true),
+      recognizeClipboardLinks: boolean('recognizeClipboardLinks', true),
       transitionAnimations: boolean('transitionAnimations', true),
       responsiveLayout: _responsiveLayout(decoded['responsiveLayout']),
       defaultDynamicTab:
@@ -387,6 +413,11 @@ class SqliteSettingsRepository
               .where((item) => item.name == decoded['playerDoubleTapAction'])
               .firstOrNull ??
           defaultPlayerDoubleTapAction,
+      featuredOverlayMode:
+          FeaturedOverlayMode.values
+              .where((mode) => mode.name == decoded['featuredOverlayMode'])
+              .firstOrNull ??
+          defaults.featuredOverlayMode,
       featuredOverlayBackgroundOpacity: number(
         'featuredOverlayBackgroundOpacity',
         defaults.featuredOverlayBackgroundOpacity,
@@ -526,7 +557,14 @@ class SqliteSettingsRepository
             : 0,
       ),
       danmakuBlockedWords: strings('danmakuBlockedWords', const []),
-      subtitlesEnabled: boolean('subtitlesEnabled', false),
+      subtitlePreference:
+          !decoded.containsKey('subtitlePreference') &&
+              boolean('subtitlesEnabled', false)
+          ? SubtitlePreference.preferNonAi
+          : SubtitlePreference.values
+                    .where((p) => p.name == decoded['subtitlePreference'])
+                    .firstOrNull ??
+                defaults.subtitlePreference,
       subtitleFont:
           SubtitleFontPreference.values
               .where((font) => font.name == decoded['subtitleFont'])
@@ -612,6 +650,7 @@ class SqliteSettingsRepository
         'tvResourceMode': value.tvResourceMode.name,
         'tvSafeInsetPercent': value.tvSafeInsetPercent,
         'predictiveBackEnabled': value.predictiveBackEnabled,
+        'recognizeClipboardLinks': value.recognizeClipboardLinks,
         'transitionAnimations': value.transitionAnimations,
         'closeTabOnMiddleClick': value.closeTabOnMiddleClick,
         'closeTabOnRightClick': value.closeTabOnRightClick,
@@ -675,6 +714,7 @@ class SqliteSettingsRepository
         'highEnergyProgressEnabled': value.highEnergyProgressEnabled,
         'playerControlsMode': value.playerControlsMode.name,
         'playerDoubleTapAction': value.playerDoubleTapAction.name,
+        'featuredOverlayMode': value.featuredOverlayMode.name,
         'featuredOverlayBackgroundOpacity':
             value.featuredOverlayBackgroundOpacity,
         'preferredQuality': value.preferredQuality,
@@ -723,7 +763,7 @@ class SqliteSettingsRepository
         'danmakuMinimumWeight': value.danmakuMinimumWeight,
         'danmakuOffsetMs': value.danmakuOffset.inMilliseconds,
         'danmakuBlockedWords': value.danmakuBlockedWords,
-        'subtitlesEnabled': value.subtitlesEnabled,
+        'subtitlePreference': value.subtitlePreference.name,
         'subtitleFont': value.subtitleFont.name,
         'subtitleSystemFontFamily': value.subtitleSystemFontFamily,
         'subtitleFontScale': value.subtitleFontScale,

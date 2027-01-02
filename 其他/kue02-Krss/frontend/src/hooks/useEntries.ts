@@ -7,7 +7,6 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import {
-  listEntries,
   countEntries,
   getEntry,
   updateEntryReadStatus,
@@ -17,9 +16,13 @@ import {
   getUnreadCounts,
   setEntryNotInterested,
   setEntryInterested,
+  setEntryMoreLike,
 } from "@/api";
-import { countLoadedEntriesMatchingFilter } from "@/lib/entry-pagination";
-import { entriesInfiniteQueryKey } from "@/lib/entries-query-key";
+import { ENTRIES_LIST_STALE_MS } from "@/lib/entries-query-key";
+import {
+  entriesInfiniteQueryOptions,
+  type EntriesInfiniteQueryOptions,
+} from "@/lib/entries-query";
 import {
   deferUnreadRemovals,
   deferStarredRemovals,
@@ -312,22 +315,22 @@ function uniqueStrings(values: string[]): string[] {
 export function useEntriesInfinite(
   params: Omit<EntryListParams, "offset">,
   enabled = true,
+  options: EntriesInfiniteQueryOptions = {},
 ) {
-  const pageSize = params.limit ?? 50;
-
   return useInfiniteQuery({
-    queryKey: entriesInfiniteQueryKey(params),
+    ...entriesInfiniteQueryOptions(params, options),
     enabled,
-    queryFn: ({ pageParam = 0, signal }) =>
-      listEntries({ ...params, limit: pageSize, offset: pageParam }, signal),
-    getNextPageParam: (lastPage, allPages) => {
-      if (!lastPage.hasMore) return undefined;
-      return countLoadedEntriesMatchingFilter(allPages, {
-        unreadOnly: params.unreadOnly,
-        starredOnly: params.starredOnly,
-      });
+    // 视图切换优先复用缓存：5 分钟内切回不重拉；新鲜度靠刷新后的头部同步 /
+    // 激活同步与显式 invalidate，不靠 30s 一次的整窗重取（见 ENTRIES_LIST_STALE_MS）。
+    staleTime: ENTRIES_LIST_STALE_MS,
+    // 多页已加载的列表 stale 后挂载不再整窗重拉（已加载的每一页都会串行重取）。
+    // 只放开「单页（重拉成本低）」与「被显式失效（编辑订阅 / 插件动作等）」的查询。
+    refetchOnMount: (query) => {
+      if (query.state.isInvalidated) return true;
+      const data = query.state.data as { pages?: unknown[] } | undefined;
+      const pageCount = Array.isArray(data?.pages) ? data.pages.length : 0;
+      return pageCount <= 1;
     },
-    initialPageParam: 0,
   });
 }
 
@@ -870,4 +873,26 @@ export function useSetInterested() {
 /** 不感兴趣（可撤销）：置真同时标已读（负信号）；推荐视图即时摘掉，其它列表保留为已读。 */
 export function useSetNotInterested() {
   return useEntryFeedbackMutation("notInterested");
+}
+
+/** 多看这类：显式正向信号（不写约束、不移出列表）；置假只清自身。 */
+export function useMoreLikeEntry() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, value }: { id: string; value: boolean }) =>
+      setEntryMoreLike(id, value),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        predicate: (query) => {
+          if (query.queryKey[0] !== "entries") return false;
+          const params = query.queryKey[1];
+          return (
+            typeof params === "object" &&
+            params !== null &&
+            (params as EntryListParams).contentType === "recommended"
+          );
+        },
+      });
+    },
+  });
 }

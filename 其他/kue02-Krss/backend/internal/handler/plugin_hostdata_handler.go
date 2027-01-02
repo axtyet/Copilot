@@ -30,6 +30,12 @@ type pluginHostDataService interface {
 	PluginHostEntries(ctx context.Context, pluginID string, q plugin.HostEntriesQuery) (plugin.HostEntriesResponse, error)
 	PluginHostStats(ctx context.Context, pluginID string) (plugin.HostStats, error)
 	PluginHostEntryIDs(ctx context.Context, pluginID string, q plugin.HostEntryIDsQuery) ([]string, error)
+	PluginHostSemanticSearch(ctx context.Context, pluginID string, q plugin.HostSemanticSearchQuery) (plugin.HostSemanticSearchResponse, error)
+	PluginHostSimilar(ctx context.Context, pluginID string, q plugin.HostSimilarQuery) (plugin.HostSimilarResponse, error)
+	PluginHostEmbeddingStatus(ctx context.Context, pluginID string) (plugin.HostEmbeddingStatus, error)
+	PluginHostTags(ctx context.Context, pluginID string, includeCandidates bool) ([]plugin.HostTag, error)
+	PluginHostEntryTags(ctx context.Context, pluginID, entryID string) ([]plugin.HostEntryTag, error)
+	PluginHostRecommendPreferences(ctx context.Context, pluginID string) (plugin.HostRecommendPreferences, error)
 }
 
 func (h *PluginHandler) hostDataService(c echo.Context) (pluginHostDataService, bool) {
@@ -55,6 +61,8 @@ func (h *PluginHandler) writeHostDataError(c echo.Context, err error) error {
 		return c.JSON(http.StatusBadRequest, errorResponse{Error: err.Error()})
 	case errors.Is(err, service.ErrPluginHostDataRecommendUnavailable):
 		return c.JSON(http.StatusServiceUnavailable, errorResponse{Error: "推荐服务暂不可用"})
+	case errors.Is(err, service.ErrPluginHostDataSemanticUnavailable):
+		return c.JSON(http.StatusServiceUnavailable, errorResponse{Error: err.Error()})
 	case errors.Is(err, service.ErrPluginHostDataUnavailable):
 		return c.JSON(http.StatusServiceUnavailable, errorResponse{Error: "宿主只读数据 API 不可用"})
 	default:
@@ -237,4 +245,138 @@ func parseHostFeedIDsQuery(raw []string) []string {
 		}
 	}
 	return out
+}
+
+// PluginHostSemanticSearch 语义搜索宿主条目（entries:read）；不可用时回退关键词并在响应里标 fallback。
+//
+//	GET /api/plugins/:id/host/semantic-search?q=...&limit=20&offset=0&feedId=...&unreadOnly=true&starredOnly=true
+func (h *PluginHandler) PluginHostSemanticSearch(c echo.Context) error {
+	svc, ok := h.hostDataService(c)
+	if !ok {
+		return nil
+	}
+	query := c.QueryParams()
+	q := plugin.HostSemanticSearchQuery{
+		Query:       strings.TrimSpace(query.Get("q")),
+		FeedID:      strings.TrimSpace(query.Get("feedId")),
+		UnreadOnly:  strings.EqualFold(query.Get("unreadOnly"), "true") || query.Get("unreadOnly") == "1",
+		StarredOnly: strings.EqualFold(query.Get("starredOnly"), "true") || query.Get("starredOnly") == "1",
+	}
+	if raw := strings.TrimSpace(query.Get("offset")); raw != "" {
+		offset, err := strconv.Atoi(raw)
+		if err != nil || offset < 0 {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "offset 非法"})
+		}
+		q.Offset = offset
+	}
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit <= 0 {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "limit 非法"})
+		}
+		q.Limit = limit
+	}
+	resp, err := svc.PluginHostSemanticSearch(c.Request().Context(), strings.TrimSpace(c.Param("id")), q)
+	if err != nil {
+		return h.writeHostDataError(c, err)
+	}
+	if resp.Hits == nil {
+		resp.Hits = []plugin.HostSemanticHit{}
+	}
+	return c.JSON(http.StatusOK, resp)
+}
+
+// PluginHostEmbeddingStatus 语义检索索引状态（entries:read；只读）。
+//
+//	GET /api/plugins/:id/host/embedding-status
+func (h *PluginHandler) PluginHostEmbeddingStatus(c echo.Context) error {
+	svc, ok := h.hostDataService(c)
+	if !ok {
+		return nil
+	}
+	resp, err := svc.PluginHostEmbeddingStatus(c.Request().Context(), strings.TrimSpace(c.Param("id")))
+	if err != nil {
+		return h.writeHostDataError(c, err)
+	}
+	return c.JSON(http.StatusOK, resp)
+}
+
+// PluginHostSimilar 找与某条相似的条目（entries:read）。
+//
+//	GET /api/plugins/:id/host/entries/:entryId/similar?limit=10
+func (h *PluginHandler) PluginHostSimilar(c echo.Context) error {
+	svc, ok := h.hostDataService(c)
+	if !ok {
+		return nil
+	}
+	q := plugin.HostSimilarQuery{
+		EntryID: strings.TrimSpace(c.Param("entryId")),
+	}
+	if raw := strings.TrimSpace(c.QueryParam("limit")); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit <= 0 {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "limit 非法"})
+		}
+		q.Limit = limit
+	}
+	resp, err := svc.PluginHostSimilar(c.Request().Context(), strings.TrimSpace(c.Param("id")), q)
+	if err != nil {
+		return h.writeHostDataError(c, err)
+	}
+	if resp.Hits == nil {
+		resp.Hits = []plugin.HostSemanticHit{}
+	}
+	return c.JSON(http.StatusOK, resp)
+}
+
+// PluginHostTags 列出 Jev 受控标签库（entries:read）。
+//
+//	GET /api/plugins/:id/host/tags?includeCandidates=true
+func (h *PluginHandler) PluginHostTags(c echo.Context) error {
+	svc, ok := h.hostDataService(c)
+	if !ok {
+		return nil
+	}
+	include := strings.EqualFold(c.QueryParam("includeCandidates"), "true") || c.QueryParam("includeCandidates") == "1"
+	tags, err := svc.PluginHostTags(c.Request().Context(), strings.TrimSpace(c.Param("id")), include)
+	if err != nil {
+		return h.writeHostDataError(c, err)
+	}
+	if tags == nil {
+		tags = []plugin.HostTag{}
+	}
+	return c.JSON(http.StatusOK, map[string]any{"tags": tags})
+}
+
+// PluginHostEntryTags 读取条目标签（entries:read）。
+//
+//	GET /api/plugins/:id/host/entries/:entryId/tags
+func (h *PluginHandler) PluginHostEntryTags(c echo.Context) error {
+	svc, ok := h.hostDataService(c)
+	if !ok {
+		return nil
+	}
+	tags, err := svc.PluginHostEntryTags(c.Request().Context(), strings.TrimSpace(c.Param("id")), strings.TrimSpace(c.Param("entryId")))
+	if err != nil {
+		return h.writeHostDataError(c, err)
+	}
+	if tags == nil {
+		tags = []plugin.HostEntryTag{}
+	}
+	return c.JSON(http.StatusOK, map[string]any{"tags": tags})
+}
+
+// PluginHostRecommendPreferences 读取推荐设置快照（entries:read；只读）。
+//
+//	GET /api/plugins/:id/host/recommend-preferences
+func (h *PluginHandler) PluginHostRecommendPreferences(c echo.Context) error {
+	svc, ok := h.hostDataService(c)
+	if !ok {
+		return nil
+	}
+	prefs, err := svc.PluginHostRecommendPreferences(c.Request().Context(), strings.TrimSpace(c.Param("id")))
+	if err != nil {
+		return h.writeHostDataError(c, err)
+	}
+	return c.JSON(http.StatusOK, prefs)
 }

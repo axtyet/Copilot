@@ -11,8 +11,13 @@ const setDimension = vi.hoisted(() =>
 const markFailed = vi.hoisted(() => vi.fn());
 const openLightboxMock = vi.hoisted(() => vi.fn());
 
-const r18State = vi.hoisted(() => ({ value: false }));
-vi.mock("@/hooks/useIsR18", () => ({ useIsR18: () => r18State.value }));
+const decorState = vi.hoisted(() => ({ value: "clear" as "clear" | "blur" }));
+vi.mock("@/plugins/entry-card-decorations", () => ({
+  useEntryCardDecoration: () => decorState.value,
+  getEntryCardDecorationState: () => decorState.value,
+  invalidateEntryCardDecorations: vi.fn(),
+  resetEntryCardDecorations: vi.fn(),
+}));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
@@ -105,7 +110,7 @@ describe("PictureItem 图片尺寸记录", () => {
     setDimension.mockClear();
     dims.clear();
     openLightboxMock.mockClear();
-    r18State.value = false;
+    decorState.value = "clear";
     // 每个用例前清空译文缓存，避免相互污染
     useTranslationStore.setState({ data: {}, statuses: {} });
   });
@@ -172,11 +177,10 @@ describe("PictureItem 图片尺寸记录", () => {
     expect(setDimension).not.toHaveBeenCalled();
   });
 
-  it("R18 订阅命中时整卡模糊且不显示文字标识", () => {
-    r18State.value = true;
+  it("命中卡片装饰时整卡模糊且不显示文字标识", () => {
+    decorState.value = "blur";
     const { container } = render(<PictureItem entry={entry} feed={feed} />);
-    expect(container.querySelector('[style*="blur(20px)"]')).not.toBeNull();
-    expect(screen.queryByText("entry.r18_badge")).toBeNull();
+    expect(container.querySelector("[data-entry-card-blur]")).not.toBeNull();
   });
 
   it("图下说明：未读圆点 + 标题 + 源名 · 时间；已读后圆点消失", () => {
@@ -304,8 +308,8 @@ describe("PictureItem 图片尺寸记录", () => {
       expect(call[3]).toBe(1);
     });
 
-    it("R18 命中时叠层不渲染真实图片（只留纯色卡边）", () => {
-      r18State.value = true;
+    it("多图叠层：背层只留纯色卡边（不放真实图片）", () => {
+      decorState.value = "blur";
       render(<PictureItem entry={multiEntry} feed={feed} stackCount={3} />);
       const layers = screen.getAllByTestId("picture-stack-layer");
       expect(layers).toHaveLength(2);
@@ -424,7 +428,7 @@ describe("PictureItem 页脚元信息顺序（反馈按钮布局回归）", () =
   beforeEach(() => {
     setDimension.mockClear();
     dims.clear();
-    r18State.value = false;
+    decorState.value = "clear";
     useTranslationStore.setState({ data: {}, statuses: {} });
     pretendCached(600, 600);
     dims.set("https://example.com/a.jpg", { ratio: 1 });

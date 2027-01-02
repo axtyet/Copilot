@@ -64,8 +64,7 @@ struct RulesRepositoryScreen: View {
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .frame(maxWidth: contentMaxWidth)
         .frame(maxWidth: .infinity)
-        .navigationTitle("自定义规则仓库")
-        .navigationBarTitleDisplayMode(.large)
+        .settingsDetailNavigationTitle("自定义规则仓库", .large)
         .scrollDismissesKeyboard(.interactively)
         .overlay(alignment: .top) {
             if let banner {

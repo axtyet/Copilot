@@ -36,6 +36,10 @@ type fakeHostWriteAPI struct {
 	gotState                                        plugin.HostEntryStateUpdate
 	gotMarkAll                                      plugin.HostMarkAllReadRequest
 	stateResult                                     plugin.HostEntryStateResult
+	gotImpressionIDs                                []string
+	gotDwellEntryID                                 string
+	gotDwellMs                                      int64
+	impressionsRecorded                             int
 }
 
 func (f *fakeHostWriteAPI) PluginHostEntrySetRead(_ context.Context, _, entryID string, read bool) error {
@@ -52,6 +56,14 @@ func (f *fakeHostWriteAPI) PluginHostUpdateEntriesState(_ context.Context, _ str
 }
 func (f *fakeHostWriteAPI) PluginHostMarkAllRead(_ context.Context, _ string, in plugin.HostMarkAllReadRequest) error {
 	f.gotMarkAll = in
+	return f.err
+}
+func (f *fakeHostWriteAPI) PluginHostRecordImpressions(_ context.Context, _ string, ids []string) (int, error) {
+	f.gotImpressionIDs = ids
+	return f.impressionsRecorded, f.err
+}
+func (f *fakeHostWriteAPI) PluginHostRecordDwell(_ context.Context, _, entryID string, dwellMs int64) error {
+	f.gotDwellEntryID, f.gotDwellMs = entryID, dwellMs
 	return f.err
 }
 func (f *fakeHostWriteAPI) PluginHostCreateFeed(_ context.Context, _ string, in plugin.HostFeedInput) (plugin.HostFeed, error) {
@@ -109,6 +121,15 @@ func (f *fakeHostWriteAPI) PluginHostCredentials(_ context.Context, _, site stri
 func (f *fakeHostWriteAPI) PluginHostSaveCredentials(_ context.Context, _, site string, values map[string]string) error {
 	f.gotCredentialsSite, f.gotCredentialsValues = site, values
 	return f.err
+}
+func (f *fakeHostWriteAPI) PluginHostCredentialsForAccount(_ context.Context, _, _, accountID string) (map[string]string, error) {
+	return f.credentials, f.err
+}
+func (f *fakeHostWriteAPI) PluginHostCredentialAccounts(_ context.Context, _, _ string) ([]plugin.HostCredentialAccount, error) {
+	return []plugin.HostCredentialAccount{}, f.err
+}
+func (f *fakeHostWriteAPI) PluginHostRSSHub(_ context.Context, _ string) (plugin.RSSHubConfig, error) {
+	return plugin.RSSHubConfig{BaseURL: "https://rsshub.app"}, f.err
 }
 
 func newHostWriteHTTP(fake *fakeHostWriteAPI) *echo.Echo {
@@ -269,4 +290,43 @@ func TestPluginHostWriteHandler_ErrorMapping(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPluginHostWriteHandler_RecommendationSignals(t *testing.T) {
+	fake := &fakeHostWriteAPI{impressionsRecorded: 2}
+	e := newHostWriteHTTP(fake)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/plugins/demo/host/entries/impressions",
+		strings.NewReader(`{"entryIds":["42","43"]}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, []string{"42", "43"}, fake.gotImpressionIDs)
+	require.JSONEq(t, `{"recorded":2}`, rec.Body.String())
+
+	req = httptest.NewRequest(http.MethodPost, "/api/plugins/demo/host/entries/42/dwell",
+		strings.NewReader(`{"dwellMs":5000}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "42", fake.gotDwellEntryID)
+	require.Equal(t, int64(5000), fake.gotDwellMs)
+	require.JSONEq(t, `{"recorded":true}`, rec.Body.String())
+
+	// 非法 JSON 直接 400，不触达服务。
+	req = httptest.NewRequest(http.MethodPost, "/api/plugins/demo/host/entries/42/dwell", strings.NewReader(`{"dwellMs":`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// 服务返回参数错误时映射成 400。
+	fake.err = service.ErrInvalid
+	req = httptest.NewRequest(http.MethodPost, "/api/plugins/demo/host/entries/42/dwell", strings.NewReader(`{"dwellMs":-1}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
 }

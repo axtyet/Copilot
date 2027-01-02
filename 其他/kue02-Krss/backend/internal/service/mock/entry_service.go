@@ -308,6 +308,21 @@ func (mr *MockEntryServiceMockRecorder) MarkManyAsStarred(ctx, ids, starred any)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkManyAsStarred", reflect.TypeOf((*MockEntryService)(nil).MarkManyAsStarred), ctx, ids, starred)
 }
 
+// MarkMoreLike mocks base method.
+func (m *MockEntryService) MarkMoreLike(ctx context.Context, id int64, value bool) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkMoreLike", ctx, id, value)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// MarkMoreLike indicates an expected call of MarkMoreLike.
+func (mr *MockEntryServiceMockRecorder) MarkMoreLike(ctx, id, value any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkMoreLike", reflect.TypeOf((*MockEntryService)(nil).MarkMoreLike), ctx, id, value)
+}
+
 // MarkNotInterested mocks base method.
 func (m *MockEntryService) MarkNotInterested(ctx context.Context, id int64, value bool) error {
 	m.ctrl.T.Helper()

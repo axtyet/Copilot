@@ -66,7 +66,12 @@ export function computeFolderSubtreeUnread(
   let sum = 0;
   for (const feed of feeds) {
     if (!feed.folderId || !folderIds.has(feed.folderId)) continue;
-    if (contentType && contentType !== "recommended" && feed.type !== contentType)
+    if (
+      contentType &&
+      contentType !== "recommended" &&
+      contentType !== "allview" &&
+      feed.type !== contentType
+    )
       continue;
     sum += unreadCounts[feed.id] ?? 0;
   }

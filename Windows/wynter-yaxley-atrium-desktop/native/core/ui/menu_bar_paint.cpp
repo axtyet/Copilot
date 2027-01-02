@@ -233,10 +233,8 @@ float MenuBar::TextWidth(const std::wstring& s, bool bold) const
     return MeasureUiText(dwrite_.get(), s, kTextPx * scale_, bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_MEDIUM) / scale_;
 }
 
-std::wstring MenuBar::Clock() const
+std::wstring MenuBar::Clock(const SYSTEMTIME& st) const
 {
-    SYSTEMTIME st{};
-    GetLocalTime(&st);
     wchar_t date[64]{}, time[32]{};
     if (LanguageIsEnglish()) {
         GetDateFormatEx(L"en-US", 0, &st, L"ddd MMM d", date, int(std::size(date)), nullptr);
@@ -244,10 +242,11 @@ std::wstring MenuBar::Clock() const
         wchar_t pattern[80]{};
         const bool hours24 =
             GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SSHORTTIME, pattern, int(std::size(pattern))) > 0 && wcschr(pattern, L'H') != nullptr;
-        GetTimeFormatEx(L"en-US", TIME_NOSECONDS, &st, hours24 ? L"HH:mm" : nullptr, time, int(std::size(time)));
+        const wchar_t* format = hours24 ? (showClockSeconds_ ? L"HH:mm:ss" : L"HH:mm") : (showClockSeconds_ ? L"h:mm:ss tt" : L"h:mm tt");
+        GetTimeFormatEx(L"en-US", 0, &st, format, time, int(std::size(time)));
     } else {
         GetDateFormatEx(L"zh-CN", 0, &st, L"M月d日 ddd", date, int(std::size(date)), nullptr);
-        GetTimeFormatEx(L"zh-CN", 0, &st, L"HH:mm", time, int(std::size(time)));
+        GetTimeFormatEx(L"zh-CN", 0, &st, showClockSeconds_ ? L"HH:mm:ss" : L"HH:mm", time, int(std::size(time)));
     }
     return std::wstring(date) + L"  " + time;
 }
@@ -416,7 +415,7 @@ void MenuBar::LayoutStatusEntries(float& r)
 {
     if (Shows(L"clock")) { // measured with zeros: the minutes' digits never move the row
         std::wstring sample = clock_;
-        std::ranges::replace_if(sample, [](wchar_t ch) { return ch >= L'1' && ch <= L'9'; }, L'0');
+        std::ranges::transform(sample, sample.begin(), ClockSample);
         const float tw = TextWidth(sample, false);
         PlaceEntry(r, L"#clock", tw, tw);
     }
@@ -970,7 +969,7 @@ void MenuBar::PaintLyrics(Canvas& c, const Item& it, D2D1_COLOR_F ink)
     if (next == 0)
         c.Continue();
     else if (next > 0)
-        SetTimer(surface_.Hwnd(), kLyricTimer, UINT(std::min(next, 60000.0)), nullptr);
+        SetTimer(surface_.Hwnd(), kLyricTimer, lyricClock_.WakeDelayMs(next), nullptr);
 }
 
 // The pointer at rest on the lyrics brings the keys, once it has left the words come back.
@@ -1205,11 +1204,13 @@ void MenuBar::SetIme(const std::wstring& glyph)
 {
     if (glyph == ime_)
         return;
+    const bool relayout = glyph.empty() != ime_.empty();
     ime_ = glyph;
-    if (on_) {
+    if (!on_ || !Shows(L"ime"))
+        return;
+    if (relayout)
         Layout();
-        surface_.Invalidate();
-    }
+    surface_.Invalidate();
 }
 
 void MenuBar::SetMusic(std::shared_ptr<MusicFeed> feed, bool shown, std::wstring tip)

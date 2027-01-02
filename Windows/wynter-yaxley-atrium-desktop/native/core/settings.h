@@ -104,6 +104,7 @@ struct Settings {
     bool showTray = true;
     bool showStatus = true;
     bool showNotifications = true;
+    bool showTaskView = false;       // open Windows Task View (Win+Tab)
     bool showDesktop = false;        // the Show Desktop slot at the bar's right end
     bool showRunning = true;
     bool barCombine = true;          // an app's windows share its icon; off: each window has one (#503)
@@ -171,7 +172,7 @@ struct Settings {
     std::wstring statusStyle = L"ring"; // the status entry: ring (a ring round the Wi-Fi fan) | icons (network, volume, battery)
     // The menu bar at the top of the main display (ui/menu_bar.h), as macOS's: light | dark (acrylic) | transparent.
     bool menuBar = false;
-    std::wstring menuBarAutoHide = L"never"; // never | fullscreen | always: when it steps aside (as the taskbar's autoHide)
+    std::wstring menuBarAutoHide = L"never"; // never | fullscreen | always | desktop
     bool menuBarDodge = false;            // also step aside whenever a window overlaps the bar (never / fullscreen)
     bool menuBarFullscreenHide = true;    // never mode: a full-screen app in front (a video, F11) steps it aside; games always do
     bool menuBarMonochrome = true; // single-colour app icons on the top bar only

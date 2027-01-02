@@ -55,6 +55,9 @@ func ScoreEntryToRepo(ctx context.Context, ai qualityJudgeAI, repo repository.En
 		title = *entry.Title
 	}
 	content := scoringContent(entry)
+	if IsErrorOrEmptyContent(title, content) {
+		return nil, ErrEntryContentUnavailable
+	}
 	score, err := ai.JudgeQuality(ctx, title, content)
 	if err != nil {
 		return nil, err
@@ -180,6 +183,13 @@ func (s *qualityAutoScorer) scoreEntries(ctx context.Context, feed model.Feed, e
 	// 与「视图是否开了自动抓全文」无关：摘要就那么多字，任何视图下都不该拿它打分。
 	kept := entries[:0]
 	for _, e := range entries {
+		title := ""
+		if e.Title != nil {
+			title = *e.Title
+		}
+		if IsErrorOrEmptyContent(title, scoringContent(e)) {
+			continue
+		}
 		if !needsFullTextBeforeScore(e) {
 			kept = append(kept, e)
 		}
@@ -352,6 +362,13 @@ func (s *qualityAutoScorer) runRescore(ctx context.Context, entryID int64, respe
 	entry, entryErr := s.entries.GetByID(ctx, entryID)
 	if entryErr != nil {
 		logger.Warn("quality rescore load entry failed", "module", "service", "action", "load", "resource", "entry", "result", "failed", "entry_id", entryID, "error", entryErr)
+		return
+	}
+	rescoreTitle := ""
+	if entry.Title != nil {
+		rescoreTitle = *entry.Title
+	}
+	if IsErrorOrEmptyContent(rescoreTitle, scoringContent(entry)) {
 		return
 	}
 	feedEnabled := false

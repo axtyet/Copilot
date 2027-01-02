@@ -183,6 +183,84 @@ describe("runEntryPrefetch", () => {
     });
   });
 
+  it("翻译已结束（status=done）但没有译文 → 回退当前正文", async () => {
+    mockFetchCachedTranslations.mockResolvedValue({
+      translations: {},
+      statuses: { "1": { status: "done" } },
+      language: "zh-CN",
+    });
+    mockStreamSummary.mockImplementation(() => summaryStream(["s"]));
+
+    await run(entry(), plan({ autoTranslate: true, autoSummary: true }));
+
+    expect(mockStreamSummary).toHaveBeenCalledTimes(1);
+    expect(mockStreamSummary.mock.calls[0]![0]).toMatchObject({
+      content: "<p>body</p>",
+    });
+  });
+
+  it("翻译超时仍 pending（translating）→ 本轮跳过摘要预取，不调 streamSummary", async () => {
+    mockFetchCachedTranslations.mockResolvedValue({
+      translations: {},
+      statuses: { "1": { status: "translating" } },
+      language: "zh-CN",
+    });
+    mockStreamSummary.mockImplementation(() => summaryStream(["s"]));
+
+    const startedAt = Date.now();
+    await runEntryPrefetch({
+      entry: entry(),
+      plan: plan({ autoTranslate: true, autoSummary: true }),
+      context,
+      signal: new AbortController().signal,
+      onReadable: vi.fn(),
+      translationWaitMs: 30,
+    });
+
+    expect(mockWarmTranslate).toHaveBeenCalledTimes(1);
+    expect(mockFetchCachedTranslations).toHaveBeenCalled();
+    expect(mockStreamSummary).not.toHaveBeenCalled();
+    // 等待上限按注入值生效，不会真的卡到 45s
+    expect(Date.now() - startedAt).toBeLessThan(2000);
+  });
+
+  it("翻译无状态结论（status 缺失）超时 → 同样跳过摘要预取", async () => {
+    mockFetchCachedTranslations.mockResolvedValue({
+      translations: {},
+      statuses: {},
+      language: "zh-CN",
+    });
+    mockStreamSummary.mockImplementation(() => summaryStream(["s"]));
+
+    await runEntryPrefetch({
+      entry: entry(),
+      plan: plan({ autoTranslate: true, autoSummary: true }),
+      context,
+      signal: new AbortController().signal,
+      onReadable: vi.fn(),
+      translationWaitMs: 20,
+    });
+
+    expect(mockFetchCachedTranslations).toHaveBeenCalled();
+    expect(mockStreamSummary).not.toHaveBeenCalled();
+  });
+
+  it("预载被取消（aborted）→ 跳过摘要预取", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    mockStreamSummary.mockImplementation(() => summaryStream(["s"]));
+
+    await runEntryPrefetch({
+      entry: entry(),
+      plan: plan({ autoTranslate: true, autoSummary: true }),
+      context,
+      signal: controller.signal,
+      onReadable: vi.fn(),
+    });
+
+    expect(mockStreamSummary).not.toHaveBeenCalled();
+  });
+
   it("已经有 readableContent 就不重复抓（打开路径也是这个逻辑）", async () => {
     const onReadable = vi.fn();
     await run(entry({ readableContent: "<p>cached</p>" }), plan({ readerMode: true }), onReadable);

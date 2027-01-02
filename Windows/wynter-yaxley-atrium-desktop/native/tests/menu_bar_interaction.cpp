@@ -26,10 +26,28 @@ struct MenuBarTestAccess {
     }
 
     static HWND Hwnd(const MenuBar& bar) { return bar.surface_.Hwnd(); }
+    static std::wstring Clock(const MenuBar& bar) { return bar.Clock(SYSTEMTIME{2026, 10, 6, 31, 18, 33, 7, 0}); }
     static int Pressed(const MenuBar& bar) { return bar.pressed_; }
     static void CallApplyBackdrop(MenuBar& bar) { bar.ApplyBackdrop(); }
     static size_t AppSlotCount(const MenuBar& bar) { return bar.appSlots_.size(); }
     static size_t AppIconCount(const MenuBar& bar) { return bar.appIcons_.size(); }
+
+    static void CheckDesktopOnlyHide(MenuBar& bar)
+    {
+        // A disconnected display keeps the bar hidden regardless of the test machine's foreground window.
+        ConfigureHiddenLayout(bar, {});
+        bar.shown_ = true;
+        bar.surface_.Show(bar.rect_, false, {}, false, false);
+        ASSERT_TRUE(bar.surface_.Visible());
+        ASSERT_TRUE(IsWindowVisible(bar.surface_.Hwnd()));
+        bar.visibility_ = {L"fullscreen", true, true};
+        bar.UpdateShown();
+        ASSERT_TRUE(bar.slide_.retracting);
+        bar.Apply(true, MenuBarStyle::Light, {}, {}, false, MenuBarVisibility{L"desktop"});
+        EXPECT_FALSE(bar.slide_.retracting);
+        EXPECT_FALSE(bar.surface_.Visible());
+        EXPECT_FALSE(IsWindowVisible(bar.surface_.Hwnd()));
+    }
 
     static void ConfigureApps(MenuBar& bar, const std::vector<PinnedApp>& apps, bool runningOnly = true)
     {
@@ -184,6 +202,26 @@ struct MenuBarTestAccess {
     }
 
     static bool HasWeatherSource(const MenuBar& bar) { return bar.weatherSource_ != nullptr; }
+    static void CheckClockTimer(MenuBar& bar)
+    {
+        ConfigureHiddenLayout(bar, {});
+        const HWND hwnd = bar.surface_.Hwnd();
+        ASSERT_NE(hwnd, nullptr);
+        bar.shown_ = true;
+        bar.SetClockSeconds(true);
+        EXPECT_FALSE(KillTimer(hwnd, MenuBar::kClockTimer)) << "no clock item";
+        bar.Apply(true, MenuBarStyle::Light, {L"clock"}, {}, false);
+        EXPECT_EQ(std::count(bar.clock_.begin(), bar.clock_.end(), L':'), 2);
+        EXPECT_TRUE(KillTimer(hwnd, MenuBar::kClockTimer)) << "adding the clock starts it on a secondary bar too";
+        bar.TimerMessage(MenuBar::kClockTimer);
+        bar.Apply(true, MenuBarStyle::Light, {}, {}, false);
+        EXPECT_FALSE(KillTimer(hwnd, MenuBar::kClockTimer)) << "removing the clock stops the timer";
+        bar.Apply(true, MenuBarStyle::Light, {L"clock"}, {}, false);
+        bar.UpdateShown(); // no monitor attached
+        EXPECT_FALSE(bar.shown_);
+        bar.TimerMessage(MenuBar::kClockTimer);
+        EXPECT_FALSE(KillTimer(hwnd, MenuBar::kClockTimer)) << "a queued tick cannot restart a hidden clock";
+    }
     static bool HasRadioThread(const MenuBar& bar) { return bar.radioThread_.joinable(); }
     static void CallUpdateSources(MenuBar& bar) { bar.UpdateSources(); }
 };
@@ -258,6 +296,24 @@ TEST(MenuBarInteractionTest, StatusSpacingFollowsVisibleBoundsAcrossScales)
     }
 }
 
+TEST(MenuBarInteractionTest, ClockShowsSecondsOnlyWhenEnabled)
+{
+    MenuBar bar(GetModuleHandleW(nullptr), {}, false);
+    const auto colons = [](const std::wstring& text) { return std::count(text.begin(), text.end(), L':'); };
+    EXPECT_EQ(colons(MenuBarTestAccess::Clock(bar)), 1);
+    bar.SetClockSeconds(true);
+    EXPECT_EQ(colons(MenuBarTestAccess::Clock(bar)), 2);
+    EXPECT_NE(MenuBarTestAccess::Clock(bar).find(L":33:07"), std::wstring::npos);
+    bar.SetClockSeconds(false);
+    EXPECT_EQ(colons(MenuBarTestAccess::Clock(bar)), 1);
+}
+
+TEST(MenuBarInteractionTest, ClockTimerRunsOnlyForVisibleClockItems)
+{
+    MenuBar bar(GetModuleHandleW(nullptr), {}, false);
+    MenuBarTestAccess::CheckClockTimer(bar);
+}
+
 TEST(MenuBarInteractionTest, TemplateRemovesTileKeepsInteriorAndSource)
 {
     // White ring on a green tile. Its middle must still show the glass.
@@ -291,6 +347,17 @@ TEST(MenuBarInteractionTest, TemplatePreservesSilhouettesAndTrimsPadding)
     ASSERT_EQ(diagonal.height, 8);
     EXPECT_EQ(diagonal.Bytes()[3], 255);
     EXPECT_EQ(diagonal.Bytes()[7], 0);
+}
+
+TEST(MenuBarInteractionTest, DesktopOnlyIsExplicitAndFinishesAnInProgressHideImmediately)
+{
+    for (bool dodge : {false, true}) {
+        EXPECT_TRUE((MenuBarVisibility{L"desktop", true, dodge}.DesktopOnly()));
+        for (const auto* mode : {L"never", L"fullscreen", L"always"})
+            EXPECT_FALSE((MenuBarVisibility{mode, true, dodge}.DesktopOnly()));
+    }
+    MenuBar bar(GetModuleHandleW(nullptr), L"disconnected-test-display", false);
+    MenuBarTestAccess::CheckDesktopOnlyHide(bar);
 }
 
 TEST(MenuBarInteractionTest, DisabledAppBarCannotInterceptClicksAfterShellReshow)

@@ -1,0 +1,21 @@
+[package]
+name = "verge-helper-protocol"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+semver = "1.0.28"
+serde = { version = "1.0.229", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.190"
+
+[dev-dependencies]
+serde_json = "1.0.151"

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -213,6 +214,16 @@ func writeServiceError(c echo.Context, err error) error {
 		return c.JSON(http.StatusForbidden, errorResponse{Error: "plugin network host not granted"})
 	case errors.Is(err, service.ErrPluginCapabilityUnknown):
 		return c.JSON(http.StatusNotFound, errorResponse{Error: "plugin capability not registered"})
+	case errors.Is(err, service.ErrPluginCapabilityUndeclared):
+		return c.JSON(http.StatusNotFound, errorResponse{Error: "plugin capability not declared"})
+	case errors.Is(err, service.ErrPluginInteropForbidden):
+		return c.JSON(http.StatusForbidden, errorResponse{Error: err.Error()})
+	case errors.Is(err, service.ErrPluginInteropCycle),
+		errors.Is(err, service.ErrPluginInteropDepthExceeded):
+		return c.JSON(http.StatusConflict, errorResponse{Error: err.Error()})
+	case errors.Is(err, service.ErrPluginUnreachable),
+		errors.Is(err, context.DeadlineExceeded):
+		return c.JSON(http.StatusBadGateway, errorResponse{Error: "plugin is unreachable"})
 	// K0 · F2 代抓：被限速 / 冷却 → 429；二进制响应超上限 → 413。
 	case errors.Is(err, service.ErrPluginNetRateLimited):
 		var limited service.PluginNetRateLimitError

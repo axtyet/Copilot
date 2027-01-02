@@ -1,6 +1,8 @@
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { SandboxFrame } from "./SandboxFrame";
 import type { PluginBridgeFeed } from "./bridge";
+import { createPluginNavigate } from "./plugin-navigate";
 import { useContributions } from "./useContributions";
 import { matchesPanel, normalizeMatch, toPanelSpec } from "./panelSpec";
 import type { PluginPanelEntry } from "./panelSpec";
@@ -43,6 +45,8 @@ export type PluginPanelProps = {
 
 export function PluginPanel({ surface, entry, feed }: PluginPanelProps) {
   const { i18n } = useTranslation();
+  // 面板挂点在条目详情 / 设置里：没有列表选择上下文，只接 settings 分支。
+  const navigate = useMemo(() => createPluginNavigate({}), []);
   const panels = useContributions(surface)
     .map((contribution) => ({ contribution, spec: toPanelSpec(contribution) }))
     .filter(({ spec }) => Boolean(spec.page) && matchesPanel(normalizeMatch(spec.match), entry))
@@ -74,6 +78,7 @@ export function PluginPanel({ surface, entry, feed }: PluginPanelProps) {
               entry={entry}
               feed={feed}
               locale={i18n.language}
+              onNavigate={navigate}
               className="h-full w-full min-h-[360px] border-0 sm:min-h-[420px]"
             />
           </div>

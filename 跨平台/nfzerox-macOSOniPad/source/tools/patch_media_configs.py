@@ -393,13 +393,27 @@ def stage_audio(
             shutil.copy(ir_src, ir_dst)
 
     spk_src = spk_matches[0].read_text(encoding="utf-8")
+    try:
+        spk_mac = _generate_speaker_dspg(spk_src)
+    except Exception as _e:
+        if bd_up.upper() not in ("J217", "J218"):
+            raise
+        print(f"[audio] WARN: {bd_up} speaker DSPG anchor mismatch ({_e}); staging original speaker DSPG unmodified")
+        spk_mac = spk_src
     (dst_vad / f"{spk_pfx}_speaker_general_mac.dspg").write_text(
-        _generate_speaker_dspg(spk_src), encoding="utf-8"
+        spk_mac, encoding="utf-8"
     )
 
     mic_src = mic_matches[0].read_text(encoding="utf-8")
+    try:
+        mic_mac = _generate_mic_dspg(mic_src)
+    except Exception as _e:
+        if bd_up.upper() not in ("J217", "J218"):
+            raise
+        print(f"[audio] WARN: {bd_up} mic DSPG anchor mismatch ({_e}); staging original mic DSPG unmodified")
+        mic_mac = mic_src
     (dst_vad / f"{mic_pfx}_beam_mic_general_mac.dspg").write_text(
-        _generate_mic_dspg(mic_src), encoding="utf-8"
+        mic_mac, encoding="utf-8"
     )
 
     gdb_path = target / "System/Library/Audio/Tunings/GenericDSPDatabase.plist"

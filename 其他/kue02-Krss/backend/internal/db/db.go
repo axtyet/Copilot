@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 
 	_ "modernc.org/sqlite"
+	// sqlite-vec（vec0）纯 Go 转译版随 modernc.org/sqlite 内置发布：空白导入即自动注册，
+	// 无 CGO、无新依赖、无外部进程。所有 vec0 SQL 集中在 repository/embedding_repository.go。
+	_ "modernc.org/sqlite/vec"
 )
 
 // SchemaVersion 是当前二进制能读写的数据库结构版本（取 migrations.go 里最后一个迁移号）。
@@ -16,7 +19,7 @@ import (
 // 启动时与 SQLite 的 PRAGMA user_version 对比：user_version > SchemaVersion 说明
 // 数据库已经被更新的版本（例如开发版）迁移过，当前二进制读不懂，直接拒绝启动，
 // 避免旧代码把新结构写坏。回滚由容器引导器负责（恢复更新前的 DB 备份）。
-const SchemaVersion = 92
+const SchemaVersion = 101
 
 // SchemaTooNewError 数据库结构版本高于当前二进制支持的版本。
 type SchemaTooNewError struct {

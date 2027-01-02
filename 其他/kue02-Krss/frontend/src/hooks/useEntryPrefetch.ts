@@ -58,7 +58,11 @@ interface UseEntryPrefetchOptions {
   concurrency?: number;
 }
 
-/** 预载等译文落缓存的上限；翻译失败/超时就回退源内容做摘要，不占死队列。 */
+/**
+ * 预载等译文落缓存的上限：翻译明确失败时立刻回退源内容做摘要，不占死队列；
+ * 超时仍 pending（translating / 无结论）或本轮被取消时跳过摘要预取，留给正文页在
+ * translationSettled 后生成（useAISummary 的 gateReady 会等翻译收敛）。
+ */
 const PREFETCH_TRANSLATION_WAIT_MS = 45_000;
 const PREFETCH_TRANSLATION_POLL_MS = 500;
 
@@ -80,16 +84,24 @@ function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** 等译文的结果：拿到译文 / 明确失败（含 done 无译文）/ 超时仍 pending 或被取消 */
+type PrefetchedTranslation =
+  | { status: "translated"; content: string }
+  | { status: "failed" }
+  | { status: "pending" };
+
 /**
  * 等一条后台翻译落缓存并返回译文 HTML。
  * 没起翻译任务时不会调用；调用后轮询短连接（不开 SSE），直到拿到译文、判定失败或超时。
+ * 注意区分「失败」与「超时仍 pending」：前者回退源正文做摘要，后者本轮不做摘要预取。
  */
 async function waitForPrefetchedTranslation(
   entryId: string,
   isReadability: boolean,
   signal: AbortSignal,
-): Promise<string | null> {
-  const deadline = Date.now() + PREFETCH_TRANSLATION_WAIT_MS;
+  waitMs: number = PREFETCH_TRANSLATION_WAIT_MS,
+): Promise<PrefetchedTranslation> {
+  const deadline = Date.now() + waitMs;
   while (Date.now() < deadline && !signal.aborted) {
     try {
       const response = await fetchCachedTranslations(
@@ -98,16 +110,21 @@ async function waitForPrefetchedTranslation(
         signal,
       );
       const content = response.translations?.[entryId]?.content;
-      if (content) return content;
+      if (content) return { status: "translated", content };
       const status = response.statuses?.[entryId]?.status;
-      if (status === "failed") return null;
-      if (status === "done") return null;
+      // 明确失败 / 已结束却没有译文：维持既有回退（源内容摘要），不空等到超时
+      if (status === "failed" || status === "done") return { status: "failed" };
     } catch {
-      if (signal.aborted) return null;
+      if (signal.aborted) return { status: "pending" };
     }
-    await sleepWithSignal(PREFETCH_TRANSLATION_POLL_MS, signal);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await sleepWithSignal(
+      Math.min(PREFETCH_TRANSLATION_POLL_MS, remaining),
+      signal,
+    );
   }
-  return null;
+  return { status: "pending" };
 }
 
 function translationTitleForEntry(
@@ -129,8 +146,10 @@ export async function runEntryPrefetch(args: {
   context: PrefetchContext;
   signal: AbortSignal;
   onReadable: (entryId: string, html: string) => void;
+  /** 等译文落缓存的上限（毫秒）；不传用默认值。抽成参数只为单测能覆盖超时分支 */
+  translationWaitMs?: number;
 }): Promise<void> {
-  const { entry, plan, context, signal, onReadable } = args;
+  const { entry, plan, context, signal, onReadable, translationWaitMs } = args;
 
   // 1) 阅读模式：先把正文抓回来（后端落库），并写进缓存 ⇒ 打开时零等待
   let readableContent = entry.readableContent;
@@ -171,20 +190,27 @@ export async function runEntryPrefetch(args: {
     warmEntryImages(content, entry.url, undefined, signal);
   }
 
-  // 3) 摘要：等翻译完成后基于译文生成；翻译失败/超时回退当前正文。
+  // 3) 摘要：等翻译完成后基于译文生成；翻译明确失败时回退当前正文；
+  //    超时仍 pending（或本轮被取消）则跳过摘要预取，不把未翻译的源正文摘要写进缓存，
+  //    留给正文页在 translationSettled 后生成（useAISummary 的 gateReady 会等翻译收敛）。
   //    结果只落进后端缓存（打开时 streamSummary 会回 {cached:true}）。
   if (plan.autoSummary && summaryWorthPrefetching(entry)) {
     let summaryContent = content;
     let summaryTitle = entry.title ?? undefined;
     if (startedTranslate) {
-      const translated = await waitForPrefetchedTranslation(
+      const translation = await waitForPrefetchedTranslation(
         entry.id,
         useReadable,
         signal,
+        translationWaitMs,
       );
-      if (translated) {
-        summaryContent = translated;
+      if (translation.status === "pending") {
+        return;
       }
+      if (translation.status === "translated") {
+        summaryContent = translation.content;
+      }
+      // failed（含 done 但无译文）：维持现有回退，用源正文生成摘要
       const cachedTitle = translationTitleForEntry(
         entry.id,
         context.targetLanguage,

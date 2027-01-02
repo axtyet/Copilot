@@ -158,7 +158,7 @@ func (s *Service) Diagnostics() api.Diagnostics {
 const helperLogsTooOld = "the Linker Helper is older than this Linker and cannot hand over its logs: update Linker (Home's Update now, or `linker helper update`)"
 
 // diagHelperLogs adds the ends of the Linker Helper's crash.log and
-// helper.log, masked like the rest. Nothing when there is no Helper or
+// helper.log, masked like the rest, and its open file count. Nothing when there is no Helper or
 // it does not answer: enhanced mode then says so elsewhere.
 func (s *Service) diagHelperLogs(d *api.Diagnostics, clean func(string) string) {
 	r, ok := s.core.(core.HelperLogReader)
@@ -171,6 +171,7 @@ func (s *Service) diagHelperLogs(d *api.Diagnostics, clean func(string) string) 
 	switch {
 	case err == nil:
 		d.HelperCrash, d.HelperCrashModified, d.HelperLog = clean(l.Crash), l.CrashModified, clean(l.Log)
+		d.HelperOpenFiles, d.HelperOpenFilesLimit = l.OpenFiles, l.OpenFilesLimit
 		if d.HelperCrash == "" {
 			d.HelperCrashModified = nil
 		}

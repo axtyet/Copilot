@@ -61,17 +61,19 @@ from patcher.trustcache import merge_trustcaches
 
 repo, scratch_dir, mac_fw, out = map(Path, sys.argv[1:5])
 board, bootargs, system_spec, ibss_fb, ibec_fb, g9g12_dir, filler_im4m, system_uuid = sys.argv[5:13]
+os.environ.setdefault("MACOSONIPAD_BOARD", board)
 
 spec = get_board(board)
 paths = resolve_paths(spec, scratch_dir)
 print(f"  Target: {spec.board} ({spec.product} — {spec.name}, {spec.soc}/{spec.chip_id}, {spec.connector})")
 
+sep_preload = os.environ.get("MACOSONIPAD_SEP_PRELOAD", "0") == "1"
 ibss_src = Path(ibss_fb) if ibss_fb and Path(ibss_fb).is_file() else paths["ibss"]
 ibec_src = Path(ibec_fb) if ibec_fb and Path(ibec_fb).is_file() else paths["ibec"]
 r_ibss = patch_iboot(ibss_src, out / "iBSS.patched.raw")
-r_ibec = patch_iboot(ibec_src, out / "iBEC.patched.raw", bootargs=bootargs)
+r_ibec = patch_iboot(ibec_src, out / "iBEC.patched.raw", bootargs=bootargs, rsep_preload=sep_preload)
 single_bootargs = f"-s {bootargs}" if "-s " not in f"{bootargs} " else bootargs
-patch_iboot(ibec_src, out / "iBEC-single.patched.raw", bootargs=single_bootargs)
+patch_iboot(ibec_src, out / "iBEC-single.patched.raw", bootargs=single_bootargs, rsep_preload=sep_preload)
 r_stick = None
 try:
     r_stick = patch_iboot(ibss_src, out / "iBSS-stick.patched.raw", bootargs=bootargs, stick_fsboot=True)
@@ -79,7 +81,8 @@ except LookupError as exc:
     print(f"  [!] Skipping iBSS-stick.patched.raw ({ibss_src.name} is not 22G100 iBoot-11881: {exc})")
 print(
     f"  iBSS ({ibss_src.name}) img4_cb={r_ibss.img4_cb_off:#x}; "
-    f"iBEC ({ibec_src.name}) boot-args={r_ibec.bootargs_site_off:#x} -> {r_ibec.bootargs_cave_off:#x} (+ single-user -s); "
+    f"iBEC ({ibec_src.name}) boot-args={r_ibec.bootargs_site_off:#x} -> {r_ibec.bootargs_cave_off:#x} (+ single-user -s), "
+    f"rsep_preload={bool(r_ibec.rsep_preload_patches)}; "
     f"iBSS-stick fsboot patches={len(r_stick.stick_fsboot_patches) if r_stick and r_stick.stick_fsboot_patches else 0}"
 )
 
@@ -100,6 +103,7 @@ dt_changes = patch_devicetree_for_macos(
     rw_system=(os.environ.get("MACOSONIPAD_RW_SYSTEM", "1") == "1"),
     boot_uuid=system_uuid or None,
     boot_manifest_hash=bmh,
+    sep_mode=os.environ.get("MACOSONIPAD_SEP_MODE", "off"),
 )
 for c in dt_changes:
     print(f"  DT: {c}")
@@ -267,6 +271,19 @@ print(f"  KernelCache ({paths['kernel'].name}): {len(fk.patches)} patches applie
     f"{paths['ave_fw'] if spec.ave_fw else ''}\n"
     f"{paths['ane_fw'] if spec.ane_fw else ''}\n"
 )
+sep_mode = os.environ.get("MACOSONIPAD_SEP_MODE", "off")
+if sep_mode != "off":
+    sep_im4p = paths["kernel_manifest_dir"] / "Firmware" / "all_flash" / f"sep-firmware.{spec.board}.RELEASE.im4p"
+    extra = ""
+    if os.environ.get("MACOSONIPAD_SEP_PRELOAD", "0") == "1":
+        extra += "preload=1\n"
+    if os.environ.get("MACOSONIPAD_NATIVE_SEP_KEYSTORE", "0") == "1":
+        extra += "native_sep_keystore=1\n"
+        if os.environ.get("MACOSONIPAD_SEP_AKS_RSEP_SHIM", "1") != "0":
+            extra += "aks_rsep_shim=1\n"
+    if os.environ.get("MACOSONIPAD_NATIVE_SEP_ACM", "0") == "1":
+        extra += "native_sep_acm=1\n"
+    (out / "SEP_MODE.txt").write_text(f"{sep_mode}\n{sep_im4p}\n{extra}")
 PY
 
 echo "[3/5] Wrapping IMG4 components..."

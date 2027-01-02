@@ -186,6 +186,58 @@ describe("PluginGrantsPanel", () => {
     );
   });
 
+  it("撤销已授权的能力词：PUT 只带剩余开着的词", async () => {
+    setup();
+    await openPanel();
+    await waitFor(() => expect(screen.getAllByText("feeds:read").length).toBeGreaterThan(0));
+
+    fireEvent.click(switchAt(0));
+
+    await waitFor(() =>
+      expect(mocks.savePluginGrants).toHaveBeenCalledWith("feed-health", {
+        capabilities: [],
+        hosts: ["example.com"],
+        replaces: [],
+      }),
+    );
+  });
+
+  it("撤销已授权的域名：PUT 不带该主机", async () => {
+    setup();
+    await openPanel();
+    await waitFor(() => expect(screen.getAllByText("example.com").length).toBeGreaterThan(0));
+
+    fireEvent.click(switchAt(3));
+
+    await waitFor(() =>
+      expect(mocks.savePluginGrants).toHaveBeenCalledWith("feed-health", {
+        capabilities: ["feeds:read"],
+        hosts: [],
+        replaces: [],
+      }),
+    );
+  });
+
+  it("撤销已授权的替换设施：PUT 不带 replaces", async () => {
+    mocks.fetchPluginGrants.mockResolvedValue({
+      ...GRANTS,
+      replaceEntries: [{ value: "core.readability", granted: true, source: "user" }],
+    });
+    setup();
+    await openPanel();
+    await waitFor(() => expect(screen.getByText("plugin_grants.replaces")).toBeTruthy());
+
+    fireEvent.click(switchAt(4));
+
+    await waitFor(() =>
+      expect(mocks.savePluginGrants).toHaveBeenCalledWith("feed-health", {
+        capabilities: ["feeds:read"],
+        hosts: ["example.com"],
+        replaces: [],
+      }),
+    );
+  });
+
   it("通配主机 * 带一句人话说明", async () => {
     mocks.fetchPluginGrants.mockResolvedValue({
       ...GRANTS,

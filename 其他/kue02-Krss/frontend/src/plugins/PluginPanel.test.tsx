@@ -1,13 +1,19 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { PluginContribution } from "./types";
 import { PluginPanel, hostMatches } from "./PluginPanel";
+import { useSettingsModalStore } from "@/stores/settings-modal-store";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ i18n: { language: "zh" }, t: (key: string) => key }),
 }));
 
 const contributions = vi.hoisted(() => [] as PluginContribution[]);
+const frameProps = vi.hoisted(() => ({
+  onNavigate: undefined as
+    | ((target: { settings?: boolean; entryId?: string; viewId?: string }) => void)
+    | undefined,
+}));
 vi.mock("./useContributions", () => ({
   useContributions: () => contributions,
 }));
@@ -17,15 +23,19 @@ vi.mock("./SandboxFrame", () => ({
     pluginId: string;
     page: string;
     feed?: { id: string; title?: string; url?: string; type?: string };
-  }) => (
-    <iframe
-      data-testid="sandbox"
-      data-plugin={props.pluginId}
-      data-page={props.page}
-      data-feed-id={props.feed?.id ?? ""}
-      data-feed-title={props.feed?.title ?? ""}
-    />
-  ),
+    onNavigate?: (target: { settings?: boolean; entryId?: string; viewId?: string }) => void;
+  }) => {
+    frameProps.onNavigate = props.onNavigate;
+    return (
+      <iframe
+        data-testid="sandbox"
+        data-plugin={props.pluginId}
+        data-page={props.page}
+        data-feed-id={props.feed?.id ?? ""}
+        data-feed-title={props.feed?.title ?? ""}
+      />
+    );
+  },
 }));
 
 /** 造一条富面板贡献（默认命中所有条目；用 overrides 覆盖 page/match/matchSpec/order 等）。 */
@@ -82,6 +92,21 @@ describe("hostMatches", () => {
 });
 
 describe("PluginPanel 基础渲染", () => {
+  beforeEach(() => {
+    frameProps.onNavigate = undefined;
+    useSettingsModalStore.setState({ open: false, initialTab: null, focusPluginId: null });
+  });
+
+  it("面板沙箱收到 navigate 回调；settings 跳转打开设置弹窗的插件标签页", () => {
+    setContributions([panel({ match: "bilibili.com" })]);
+    render(<PluginPanel surface="entry.detail.footer" entry={{ id: "1", url: BILI }} />);
+    expect(frameProps.onNavigate).toBeTypeOf("function");
+
+    frameProps.onNavigate?.({ settings: true });
+    expect(useSettingsModalStore.getState().open).toBe(true);
+    expect(useSettingsModalStore.getState().initialTab).toBe("plugins");
+  });
+
   it("无匹配贡献时整块不渲染（连容器与占位都不出）", () => {
     setContributions([panel({ match: "bilibili.com" })]);
     const { container } = render(

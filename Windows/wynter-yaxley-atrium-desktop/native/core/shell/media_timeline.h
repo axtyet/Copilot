@@ -82,9 +82,10 @@ public:
             anchorMs_ = nowMs;
             playing_ = playing;
         }
-        // Past its end on the same track: played again (repeat one), from the start.
-        if (lengthUs > 0 && Position(nowMs) > lengthUs + 3'000'000) {
-            posUs_ = 0;
+        // Wait for a possible track change. On repeat, the confirmation interval
+        // has already played and must not become a permanent lag on every loop.
+        if (const int64_t pos = Position(nowMs); lengthUs > 0 && pos - lengthUs > 3'000'000) {
+            posUs_ = pos % lengthUs;
             anchorMs_ = nowMs;
         }
         if (!fromStart_ || lengthUs <= 0)

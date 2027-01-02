@@ -55,32 +55,7 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
         }
     }
 
-    private var committedDrawableSize: CGSize = .zero
-    private var pendingSizeCommit: Task<Void, Never>?
-
-    private func scheduleSizeCommit() {
-        pendingSizeCommit?.cancel()
-        let scheduledDrawableSize = metalView.metalLayer.drawableSize
-        pendingSizeCommit = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(32))
-            guard let self, !Task.isCancelled else { return }
-            self.pendingSizeCommit = nil
-            self.metalView.setNeedsLayout()
-            self.metalView.updateDrawableSize()
-            let targetDrawableSize = self.metalView.metalLayer.drawableSize
-            guard targetDrawableSize == scheduledDrawableSize else {
-                self.scheduleSizeCommit()
-                return
-            }
-            guard targetDrawableSize.width > 1, targetDrawableSize.height > 1 else { return }
-            guard targetDrawableSize != self.committedDrawableSize else { return }
-            guard self.videoSize.width > 0, self.videoSize.height > 0 else { return }
-            self.committedDrawableSize = targetDrawableSize
-            self.engine?.reconfigureVideoOutputForSurfaceResize()
-        }
-    }
-
-    // MARK: - 按钮进出全屏钉住单次重建
+    // MARK: - 按钮进出全屏钉住目标尺寸
 
     private var pinTargetBoundsSize: CGSize?
     private var pinSettleTask: Task<Void, Never>?
@@ -88,41 +63,37 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
     private var pinGraceRearmed = false
     private var pinMismatchRearms = 0
 
+    static func pinnedDrawableSize(for targetBoundsSize: CGSize, displayScale: CGFloat) -> CGSize {
+        let scale = displayScale > 0 ? displayScale : 1
+        return CGSize(
+            width: targetBoundsSize.width * scale,
+            height: targetBoundsSize.height * scale
+        )
+    }
+
+    /// 按钮进出全屏点下去那一刻调用：按目标尺寸钉住 drawable，
+    /// 翻态后 bounds 一步落到目标尺寸、位置一步对。
+    ///
+    /// 以前 MPVKit 的 MoltenVK 上下文只在建 VO 时读一次 drawableSize，
+    /// 尺寸变了不会跟上，只能切 options/vo 强制销毁重建视频输出（一次进出要建两次，
+    /// 大屏上还要靠手动触发重建才不突变）。现在 MoltenVK 上下文补上了
+    /// VOCTRL_CHECK_EVENTS / VO_EVENT_RESIZE：这里写入新 drawableSize 后，
+    /// MPVMetalLayer 发出尺寸变化通知，VO 线程原生重配 swapchain 与视口，
+    /// 不再销毁重建 VO，也不会重载片源。
     func beginTransition(to targetBoundsSize: CGSize) {
         guard targetBoundsSize.width > 1, targetBoundsSize.height > 1 else { return }
         let scale = metalView.traitCollection.displayScale
-        let scaleValue = scale > 0 ? scale : 1
-        let pinnedDrawableSize = CGSize(
-            width: targetBoundsSize.width * scaleValue,
-            height: targetBoundsSize.height * scaleValue
+        let pinnedDrawableSize = Self.pinnedDrawableSize(
+            for: targetBoundsSize,
+            displayScale: scale
         )
-        pendingSizeCommit?.cancel()
-        pendingSizeCommit = nil
         pinTargetBoundsSize = targetBoundsSize
         pinSawLayoutChange = false
         pinGraceRearmed = false
         pinMismatchRearms = 0
         metalView.pinnedDrawableSize = pinnedDrawableSize
         metalView.updateDrawableSize()
-        if Self.shouldRebuildForPinnedSize(
-            drawableSize: pinnedDrawableSize,
-            committedDrawableSize: committedDrawableSize,
-            hasVideo: videoSize.width > 0 && videoSize.height > 0
-        ) {
-            committedDrawableSize = pinnedDrawableSize
-            engine?.reconfigureVideoOutputForSurfaceResize()
-        }
         armPinSettleTimer(after: .milliseconds(100))
-    }
-
-    static func shouldRebuildForPinnedSize(
-        drawableSize: CGSize,
-        committedDrawableSize: CGSize,
-        hasVideo: Bool
-    ) -> Bool {
-        hasVideo
-            && drawableSize.width > 1 && drawableSize.height > 1
-            && drawableSize != committedDrawableSize
     }
 
     private func armPinSettleTimer(after delay: Duration) {
@@ -152,12 +123,10 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
         }
         pinTargetBoundsSize = nil
         metalView.pinnedDrawableSize = nil
+        // 解钉后 drawable 跟回实际 bounds：尺寸没变（matchesTarget）时
+        // 写入被去重、不会重复通知；对不上时这次写入触发原生重配，
+        // 把画面纠到实际尺寸。
         metalView.updateDrawableSize()
-        if matchesTarget {
-            committedDrawableSize = metalView.metalLayer.drawableSize
-        } else {
-            scheduleSizeCommit()
-        }
     }
 
     func cancelTransition() {
@@ -167,7 +136,6 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
         pinTargetBoundsSize = nil
         metalView.pinnedDrawableSize = nil
         metalView.updateDrawableSize()
-        scheduleSizeCommit()
     }
 
     func updateVideoLayout(
@@ -185,10 +153,6 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
         if geometryChanged {
             metalView.setNeedsLayout()
             metalView.updateDrawableSize()
-            if videoSize.width > 0, videoSize.height > 0,
-               metalView.metalLayer.drawableSize != committedDrawableSize {
-                scheduleSizeCommit()
-            }
         }
     }
 
@@ -214,8 +178,6 @@ final class MPVHostView: UIView, UIPointerInteractionDelegate {
             if pinTargetBoundsSize != nil {
                 pinSawLayoutChange = true
                 armPinSettleTimer(after: .milliseconds(100))
-            } else {
-                scheduleSizeCommit()
             }
         }
         let rect = fillMode.videoRect(in: bounds, videoSize: videoSize)

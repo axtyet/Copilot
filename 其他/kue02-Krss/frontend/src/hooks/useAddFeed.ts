@@ -41,8 +41,6 @@ export interface SubscribeOptions {
   folderName?: string;
   title?: string;
   targetFolderType?: ContentType;
-  /** R18 内容：订阅后该源条目在列表/预览里整卡模糊 */
-  isR18?: boolean;
   /** 同步源额外字段（contexts 含 create 的声明字段；后端暂未消费时忽略） */
   syncFields?: Record<string, string>;
 }
@@ -250,7 +248,6 @@ export function useAddFeed(
           folderId,
           title: options.title,
           type: feedType,
-          isR18: options.isR18,
           syncFields: options.syncFields,
         });
         await queryClient.invalidateQueries({ queryKey: ["feeds"] });

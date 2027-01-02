@@ -142,7 +142,7 @@ func TestFeedService_Add_AppliesFiltersToFirstBatch(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	created, err := feedService.Add(ctx, "https://example.com/rss", nil, "", "article", false)
+	created, err := feedService.Add(ctx, "https://example.com/rss", nil, "", "article")
 	require.NoError(t, err)
 
 	entries, err := fixture.entries.List(ctx, repository.EntryListFilter{FeedID: &created.ID, Limit: 10, IncludeMuted: true})

@@ -217,9 +217,9 @@ struct TrayRestore {
     }
 };
 
-inline bool ShouldQueryHostOwnerIdentity(bool exists, HWND iconHwnd, DWORD iconPid, const std::wstring& iconExe, HWND msgHwnd, DWORD livePid)
+inline bool ShouldQueryHostOwnerIdentity(const HostIcon* icon, HWND msgHwnd, DWORD livePid)
 {
-    return msgHwnd != nullptr && livePid != 0 && (!exists || iconHwnd != msgHwnd || iconPid != livePid || iconExe.empty());
+    return msgHwnd != nullptr && livePid != 0 && (!icon || icon->hwnd != msgHwnd || icon->pid != livePid || icon->exe.empty());
 }
 
 inline bool ApplyHostOwnerIdentity(HWND& iconHwnd, DWORD& iconPid, std::wstring& iconExe, std::wstring& iconFamily, HWND msgHwnd, DWORD livePid, bool didQuery,
@@ -270,7 +270,24 @@ struct RememberedCallback {
     HWND hwnd = nullptr;
     DWORD pid = 0;
     UINT callback = 0;
+    std::optional<UINT> pendingVersion;
 };
+
+// Explorer may have received the add before we started. Carry a subsequent
+// SETVERSION into the first MODIFY only, never into a fresh registration (#660).
+inline void RememberPendingVersion(RememberedCallback& entry, HWND hwnd, DWORD pid, UINT version)
+{
+    if (entry.hwnd != hwnd || entry.pid != pid)
+        entry = {hwnd, pid, 0};
+    entry.pendingVersion = version;
+}
+
+inline void ConsumePendingVersion(RememberedCallback& entry, DWORD message, HostIcon& icon)
+{
+    if (message == NIM_MODIFY && entry.pendingVersion && entry.hwnd == icon.hwnd && entry.pid == icon.pid)
+        UpdateHostIconVersion(icon.version, icon.versionExplicit, NIM_SETVERSION, 0, true, *entry.pendingVersion);
+    entry.pendingVersion.reset();
+}
 
 // Never overwrite a known non-zero callback with 0 when an app re-adds/modifies its icon (#592).
 inline void ApplyHostIconCallback(UINT& callback, UINT flags, UINT incoming)

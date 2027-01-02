@@ -823,6 +823,8 @@
 "reason.backup.encrypted.hint" = "請輸入加密時使用的密語。";
 "reason.backup.no_passphrase" = "尚未儲存備份密語";
 "reason.backup.no_passphrase.hint" = "請輸入一個密語，或在 WebDAV 中儲存密語。";
+"reason.backup.not_applied" = "備份沒有還原：{detail}";
+"reason.backup.not_applied.hint" = "目前的設定檔沒有變更，並已先儲存了一份副本。";
 "reason.backup.passphrase" = "密語不正確";
 "reason.backup.passphrase.hint" = "請使用製作這份備份時設定的密語。";
 "reason.backup.passphrase_short" = "密語至少需要 {min} 個字元";

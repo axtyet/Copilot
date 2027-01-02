@@ -14,7 +14,7 @@ namespace atrium {
 
 class BarExtrasPainter {
 public:
-    // The entry `key` if it is one of these (#start, #launchpad, #spotlight, #music, #stacks),
+    // The entry `key` if it is one of these (#start, #taskView, #launchpad, #spotlight, #music, #stacks),
     // faded to `opacity`; false for any other key (nothing drawn).
     bool Draw(const std::wstring& key, ID2D1DeviceContext2* d2d, D2D1_RECT_F r, ID2D1SolidColorBrush* brush, D2D1_COLOR_F ink, float opacity,
               const MusicBars& bars);

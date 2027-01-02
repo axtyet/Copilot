@@ -164,29 +164,37 @@ TEST(MusicBarsTest, MusicOnlyFrameCadence)
 
 TEST(MusicBarsTest, AsioSilenceFallback)
 {
-    std::optional<uint64_t> zeroSince;
-    // Active WASAPI app session never triggers ASIO silence fallback.
-    EXPECT_EQ(EvaluateAsioFallback(true, true, 0.0f, 1000, zeroSince), 0.0f) << "active WASAPI session stays at real zero without starting fallback timer";
-    EXPECT_FALSE(zeroSince.has_value()) << "active WASAPI session stays at real zero without starting fallback timer";
-    EXPECT_EQ(EvaluateAsioFallback(true, true, 0.0f, 5000, zeroSince), 0.0f) << "active WASAPI session never enables synthetic fallback after 1500 ms";
-    EXPECT_FALSE(zeroSince.has_value()) << "active WASAPI session never enables synthetic fallback after 1500 ms";
+    AudioMeterFallback fallback;
+    EXPECT_EQ(fallback.Evaluate(true, true, 0.0f, 1000), 0.0f);
+    EXPECT_EQ(fallback.Evaluate(true, true, 0.0f, 2499), 0.0f);
+    EXPECT_EQ(fallback.Evaluate(true, true, 0.0f, 2500), kAudioMeterAsioFallbackPeak) << "exclusive playback may have an active but unmetered session";
+    EXPECT_EQ(fallback.Evaluate(true, true, 0.7f, 2600), 0.7f);
+    EXPECT_EQ(fallback.Evaluate(true, true, 0.0f, 2700), 0.0f);
+    EXPECT_EQ(fallback.Evaluate(true, true, 0.0f, 9000), 0.0f) << "a real quiet passage stays quiet";
+    EXPECT_EQ(fallback.Evaluate(false, true, 0.0f, 9200), 0.0f);
+    EXPECT_EQ(fallback.Evaluate(true, true, 0.0f, 9500), 0.0f);
+    EXPECT_EQ(fallback.Evaluate(true, true, 0.0f, 11000), kAudioMeterAsioFallbackPeak);
+}
 
+TEST(MusicBarsTest, MissingAppMeterUsesMasterBeforeFallback)
+{
+    AudioMeterFallback fallback;
+    const auto& zeroSince = fallback.zeroSinceMs;
     // Inactive WASAPI session + continuous ~0 master peak switches to 0.35f after 1500 ms.
-    EXPECT_EQ(EvaluateAsioFallback(true, false, 0.0f, 1000, zeroSince), 0.0f) << "playing without active session arms silence timer at t=1000";
+    EXPECT_EQ(fallback.Evaluate(true, false, 0.0f, 1000), 0.0f) << "playing without active session arms silence timer at t=1000";
     EXPECT_EQ(zeroSince, std::optional<uint64_t>{1000}) << "playing without active session arms silence timer at t=1000";
-    EXPECT_EQ(EvaluateAsioFallback(true, false, kAudioMeterSilenceThreshold, 2499, zeroSince), kAudioMeterSilenceThreshold)
+    EXPECT_EQ(fallback.Evaluate(true, false, kAudioMeterSilenceThreshold, 2499), kAudioMeterSilenceThreshold)
         << "near-zero silence before 1500 ms stays at real peak";
-    EXPECT_EQ(EvaluateAsioFallback(true, false, 0.0f, 2500, zeroSince), kAudioMeterAsioFallbackPeak)
-        << "continuous silence >= 1500 ms enables 0.35f ASIO fallback";
+    EXPECT_EQ(fallback.Evaluate(true, false, 0.0f, 2500), kAudioMeterAsioFallbackPeak) << "continuous silence >= 1500 ms enables 0.35f ASIO fallback";
 
     // Real non-zero audio or stopping resets the silence timer.
-    EXPECT_EQ(EvaluateAsioFallback(true, false, 0.42f, 2600, zeroSince), 0.42f) << "non-zero peak returns real level and clears silence timer";
+    EXPECT_EQ(fallback.Evaluate(true, false, 0.42f, 2600), 0.42f) << "non-zero peak returns real level and clears silence timer";
     EXPECT_FALSE(zeroSince.has_value()) << "non-zero peak returns real level and clears silence timer";
-    EXPECT_EQ(EvaluateAsioFallback(true, false, 0.0f, 3000, zeroSince), 0.0f) << "silence timer restarts from scratch after real audio";
+    EXPECT_EQ(fallback.Evaluate(true, false, 0.0f, 3000), 0.0f) << "silence timer restarts from scratch after real audio";
     EXPECT_EQ(zeroSince, std::optional<uint64_t>{3000}) << "silence timer restarts from scratch after real audio";
-    EXPECT_EQ(EvaluateAsioFallback(false, false, 0.0f, 5000, zeroSince), 0.0f) << "stopped playback clears silence timer";
+    EXPECT_EQ(fallback.Evaluate(false, false, 0.0f, 5000), 0.0f) << "stopped playback clears silence timer";
     EXPECT_FALSE(zeroSince.has_value()) << "stopped playback clears silence timer";
-    EXPECT_EQ(EvaluateAsioFallback(true, false, std::numeric_limits<float>::quiet_NaN(), 6000, zeroSince), 0.0f) << "NaN peak is sanitized to zero";
+    EXPECT_EQ(fallback.Evaluate(true, false, std::numeric_limits<float>::quiet_NaN(), 6000), 0.0f) << "NaN peak is sanitized to zero";
     EXPECT_EQ(zeroSince, std::optional<uint64_t>{6000}) << "NaN peak is sanitized to zero";
 }
 

@@ -247,6 +247,68 @@ describe("ContentTypeSwitcher 经典样式（分段胶囊，2026-12-24）", () =
     expect(screen.queryByTestId("view-switcher-board")).toBeNull();
   });
 
+  it("经典样式改用 HeroUI ToggleButtonGroup：radiogroup + radio + data-selected，不再挂 m3-ripple", () => {
+    uiState.viewSwitcherStyle = "classic";
+    const onSelect = vi.fn();
+    renderSwitcher(ALL_TYPES.slice(0, 5), { active: "video", onSelect });
+    const classic = screen.getByTestId("view-switcher-classic");
+    // 组本身承担轨道 flex 容器（不再套 display: contents 的透明 div）
+    const group = screen.getByRole("radiogroup", {
+      name: "content_type.switch_view",
+    });
+    expect(group).toBe(classic);
+    const radios = within(group).getAllByRole("radio");
+    expect(radios).toHaveLength(5);
+    for (const radio of radios) {
+      expect(radio.className).toContain("toggle-button");
+      expect(radio.className).not.toContain("transition-all");
+      // 盖掉 HeroUI 默认 px-4：44px 瓦片的内容区不能被挤成 12px（三位计数会截断）
+      expect(radio.className).toContain("p-0");
+      // 盖掉 HeroUI .toggle-button svg 的 my-0.5/sm:my-1，避免计数被往下挤 4px
+      expect(radio.querySelector("svg")?.getAttribute("class")).toContain("m-0");
+      // 选中态 shadow-nf 会抢掉 HeroUI 的 ring box-shadow，焦点环改走 outline
+      expect(radio.className).toContain("focus-visible:outline-solid");
+      expect(radio.className).toContain("focus-visible:outline-2");
+      // 旧版原生悬停名称提示保留
+      expect(radio.getAttribute("title")).toBeTruthy();
+    }
+    const video = radios.find((el) => el.getAttribute("data-type") === "video")!;
+    expect(video.getAttribute("data-selected")).toBe("true");
+    expect(video.getAttribute("aria-checked")).toBe("true");
+    expect(video.className).toContain("data-[selected=true]:bg-card");
+    expect(video.className).toContain("data-[selected=true]:shadow-nf");
+    // 点当前已选中项仍回调（保留旧版「点当前收藏也回调」语义）
+    fireEvent.click(video);
+    expect(onSelect).toHaveBeenCalledWith("video");
+    // m3-ripple 的 DOM 节点彻底移除
+    expect(classic.querySelector(".salty-ripple-surface")).toBeNull();
+  });
+
+  it("经典样式当前项变化后 radio / data-selected / aria-checked 随之迁移", () => {
+    uiState.viewSwitcherStyle = "classic";
+    const props = {
+      counts,
+      recommendedCount: 77,
+      onSelect: vi.fn(),
+      visibleViewTypes: ALL_TYPES.slice(0, 5),
+      favoritesActive: false,
+      favoritesCount: 19,
+      onSelectFavorites: vi.fn(),
+    };
+    const { rerender } = render(
+      <ContentTypeSwitcher {...props} contentType="video" />,
+    );
+    rerender(<ContentTypeSwitcher {...props} contentType="article" />);
+    const classic = screen.getByTestId("view-switcher-classic");
+    const radios = within(classic).getAllByRole("radio");
+    const article = radios.find((el) => el.getAttribute("data-type") === "article")!;
+    const video = radios.find((el) => el.getAttribute("data-type") === "video")!;
+    expect(article.getAttribute("data-selected")).toBe("true");
+    expect(article.getAttribute("aria-checked")).toBe("true");
+    expect(video.getAttribute("data-selected")).toBeNull();
+    expect(video.getAttribute("aria-checked")).toBe("false");
+  });
+
   it("切回经典样式：滑动下 ≤6 项单行 fit 等分撑满，选中项只保留原样高亮", () => {
     uiState.viewSwitcherStyle = "classic";
     uiState.viewSwitcherOverflow = "scroll";
@@ -257,7 +319,7 @@ describe("ContentTypeSwitcher 经典样式（分段胶囊，2026-12-24）", () =
     expect(items).toHaveLength(5);
     expect(
       items.find((el) => el.getAttribute("data-type") === "video")!.getAttribute(
-        "aria-pressed",
+        "data-selected",
       ),
     ).toBe("true");
     expect(classic.getAttribute("data-layout")).toBe("fit");
@@ -279,7 +341,7 @@ describe("ContentTypeSwitcher 经典样式（分段胶囊，2026-12-24）", () =
     expect(classic.getAttribute("data-layout")).toBe("rail");
     expect(classic.className).toContain("overflow-x-auto");
     expect(classic.className).toContain("overscroll-x-contain");
-    const items = within(classic).getAllByRole("button");
+    const items = within(classic).getAllByRole("radio");
     expect(items).toHaveLength(8);
     for (const item of items) {
       expect(item.className).toContain("w-11");
@@ -381,7 +443,7 @@ describe("ContentTypeSwitcher 经典样式（分段胶囊，2026-12-24）", () =
     expect(classic.getAttribute("data-layout")).toBe("wrap");
     expect(classic.className).toContain("flex-wrap");
     expect(classic.className).not.toContain("overflow-x-auto");
-    const items = within(classic).getAllByRole("button");
+    const items = within(classic).getAllByRole("radio");
     expect(items).toHaveLength(8);
     for (const item of items) {
       expect(item.className).toContain("w-11");
@@ -400,7 +462,7 @@ describe("ContentTypeSwitcher 经典样式（分段胶囊，2026-12-24）", () =
     expect(classic.className).toContain("overflow-hidden");
     expect(classic.className).not.toContain("overflow-x-auto");
     expect(classic.className).not.toContain("flex-wrap");
-    const items = within(classic).getAllByRole("button");
+    const items = within(classic).getAllByRole("radio");
     expect(items).toHaveLength(8);
     for (const item of items) {
       expect(item.className).toContain("flex-1");
@@ -424,7 +486,10 @@ describe("ContentTypeSwitcher 经典样式（分段胶囊，2026-12-24）", () =
     });
     fireEvent.scroll(classic);
 
-    fireEvent.pointerDown(classic, {
+    // 从瓦片按钮上按下开始拖：HeroUI ToggleButton（React Aria usePress）
+    // 在 pointerdown 会 stopPropagation，轨道必须靠捕获阶段收到 pointerdown。
+    const firstItem = within(classic).getAllByTestId("view-switcher-classic-item")[0]!;
+    fireEvent.pointerDown(firstItem, {
       pointerId: 1,
       pointerType: "mouse",
       button: 0,
@@ -439,7 +504,6 @@ describe("ContentTypeSwitcher 经典样式（分段胶囊，2026-12-24）", () =
 
     // 拖完松手的那一下 click 被吞掉，不会误切视图
     fireEvent.pointerUp(classic, { pointerId: 1, pointerType: "mouse" });
-    const firstItem = within(classic).getAllByTestId("view-switcher-classic-item")[0]!;
     fireEvent.click(firstItem);
     expect(onSelect).not.toHaveBeenCalled();
 
@@ -447,6 +511,22 @@ describe("ContentTypeSwitcher 经典样式（分段胶囊，2026-12-24）", () =
     await new Promise((resolve) => setTimeout(resolve, 0));
     fireEvent.click(firstItem);
     expect(onSelect).toHaveBeenCalledTimes(1);
+
+    // 从轨道空白处按下同样可以拖动横滑（捕获监听在容器自身）
+    classic.scrollLeft = 100;
+    fireEvent.pointerDown(classic, {
+      pointerId: 2,
+      pointerType: "mouse",
+      button: 0,
+      clientX: 300,
+    });
+    fireEvent.pointerMove(classic, {
+      pointerId: 2,
+      pointerType: "mouse",
+      clientX: 260,
+    });
+    expect(classic.scrollLeft).toBe(140);
+    fireEvent.pointerUp(classic, { pointerId: 2, pointerType: "mouse" });
   });
 
   it("经典样式下插件视图激活时内置项不标当前，插件分组仍保留", () => {
@@ -473,9 +553,9 @@ describe("ContentTypeSwitcher 经典样式（分段胶囊，2026-12-24）", () =
       />,
     );
     const items = screen.getAllByTestId("view-switcher-classic-item");
-    expect(items.map((el) => el.getAttribute("aria-pressed"))).toEqual([
-      "false",
-      "false",
+    expect(items.map((el) => el.getAttribute("data-selected"))).toEqual([
+      null,
+      null,
     ]);
     expect(screen.getByTestId("view-switcher-plugin")).toBeTruthy();
   });
@@ -621,13 +701,13 @@ describe("ContentTypeSwitcher 收藏入口（合入主树）", () => {
       { favoritesActive: true },
     );
     const classic = screen.getByTestId("view-switcher-classic");
-    const buttons = within(classic).getAllByRole("button");
+    const buttons = within(classic).getAllByRole("radio");
     expect(buttons).toHaveLength(3);
     const favorite = within(classic).getByTestId("view-switcher-favorites");
     expect(favorite.getAttribute("data-active")).toBe("true");
-    expect(favorite.className).toContain("bg-card");
-    expect(buttons[0]!.className).not.toContain("bg-card");
-    expect(buttons[2]!.className).not.toContain("bg-card");
+    expect(favorite.getAttribute("data-selected")).toBe("true");
+    expect(buttons[0]!.getAttribute("data-selected")).toBeNull();
+    expect(buttons[2]!.getAttribute("data-selected")).toBeNull();
     fireEvent.click(favorite);
     expect(onSelectFavorites).toHaveBeenCalledTimes(1);
   });
@@ -658,8 +738,152 @@ describe("ContentTypeSwitcher 收藏入口（合入主树）", () => {
     const classic = screen.getByTestId("view-switcher-classic");
     expect(
       within(classic)
-        .getAllByRole("button")
-        .map((el) => el.getAttribute("aria-pressed")),
-    ).toEqual(["false", "false", "true"]);
+        .getAllByRole("radio")
+        .map((el) => el.getAttribute("data-selected") === "true"),
+    ).toEqual([false, false, true]);
+  });
+});
+
+describe("ContentTypeSwitcher · 全部视图（allview）", () => {
+  const TYPES: AppearanceViewType[] = [
+    "recommended",
+    "allview",
+    "article",
+    "favorites",
+  ];
+  // counts 合计 = 238+0+1123+502+40+0 = 1903
+  const ALL_UNREAD = "1903";
+
+  it("当前视图为 allview：触发条显示「全部视图」与全部未读总数", () => {
+    renderSwitcher(TYPES, { active: "allview" });
+    const trigger = screen.getByTestId("view-switcher-trigger");
+    expect(trigger.textContent).toContain("content_type.allview");
+    expect(trigger.textContent).toContain(ALL_UNREAD);
+  });
+
+  it("面板里 allview 带全部未读总数，点选回调 allview", async () => {
+    const onSelect = vi.fn();
+    renderSwitcher(TYPES, { active: "article", onSelect });
+    const { board } = await openBoard();
+    const item = within(board)
+      .getAllByTestId("view-switcher-board-item")
+      .find((el) => el.getAttribute("data-type") === "allview")!;
+    expect(item).toBeTruthy();
+    expect(item.textContent).toContain(ALL_UNREAD);
+    fireEvent.click(item);
+    expect(onSelect).toHaveBeenCalledWith("allview");
+  });
+
+  it("favoritesActive 时 allview 不高亮（同推荐逻辑）", async () => {
+    renderSwitcher(TYPES, { active: "allview", favoritesActive: true });
+    const trigger = screen.getByTestId("view-switcher-trigger");
+    expect(trigger.textContent).toContain("favorites.title");
+    fireEvent.click(trigger);
+    const board = await screen.findByTestId("view-switcher-board");
+    const allviewItem = within(board)
+      .getAllByTestId("view-switcher-board-item")
+      .find((el) => el.getAttribute("data-type") === "allview")!;
+    expect(allviewItem.getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+describe("ContentTypeSwitcher · 悬停/聚焦预载首屏", () => {
+  it("经典样式：指针扫过 / 聚焦视图项时按 data-type 回调 onPrefetchView，收藏不触发", () => {
+    uiState.viewSwitcherStyle = "classic";
+    const onPrefetchView = vi.fn();
+    render(
+      <ContentTypeSwitcher
+        contentType="article"
+        counts={counts}
+        recommendedCount={77}
+        onSelect={() => undefined}
+        onPrefetchView={onPrefetchView}
+        visibleViewTypes={["article", "video", "favorites"]}
+        favoritesActive={false}
+        favoritesCount={19}
+        onSelectFavorites={() => undefined}
+      />,
+    );
+    const classic = screen.getByTestId("view-switcher-classic");
+    const video = within(classic)
+      .getAllByRole("radio")
+      .find((el) => el.getAttribute("data-type") === "video")!;
+    fireEvent.pointerOver(video);
+    fireEvent.pointerOver(video);
+    expect(onPrefetchView).toHaveBeenCalledTimes(1);
+    expect(onPrefetchView).toHaveBeenCalledWith("video");
+
+    onPrefetchView.mockClear();
+    fireEvent.focus(video);
+    expect(onPrefetchView).toHaveBeenCalledWith("video");
+
+    // 指针离开该项后再次悬停应恢复触发（去重不能永久缓存）
+    onPrefetchView.mockClear();
+    fireEvent.pointerOut(video, { relatedTarget: document.body });
+    fireEvent.pointerOver(video);
+    expect(onPrefetchView).toHaveBeenCalledTimes(1);
+    expect(onPrefetchView).toHaveBeenCalledWith("video");
+
+    onPrefetchView.mockClear();
+    const favorite = within(classic).getByTestId("view-switcher-favorites");
+    fireEvent.pointerOver(favorite);
+    fireEvent.focus(favorite);
+    expect(onPrefetchView).not.toHaveBeenCalled();
+  });
+
+  it("视图面板样式：指针移到面板里的视图项上同样预载", async () => {
+    uiState.viewSwitcherStyle = "panel";
+    const onPrefetchView = vi.fn();
+    render(
+      <ContentTypeSwitcher
+        contentType="article"
+        counts={counts}
+        recommendedCount={77}
+        onSelect={() => undefined}
+        onPrefetchView={onPrefetchView}
+        visibleViewTypes={["article", "social", "favorites"]}
+        favoritesActive={false}
+        favoritesCount={19}
+        onSelectFavorites={() => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("view-switcher-trigger"));
+    const board = await screen.findByTestId("view-switcher-board");
+    const social = within(board)
+      .getAllByTestId("view-switcher-board-item")
+      .find((el) => el.getAttribute("data-type") === "social")!;
+    fireEvent.pointerOver(social);
+    expect(onPrefetchView).toHaveBeenCalledWith("social");
+  });
+});
+
+describe("ContentTypeSwitcher · 预载去重在上下文变化时复位", () => {
+  it("onPrefetchView 回调变化（如未读档位/作用域切换）后，同项再次悬停会重新预载", () => {
+    uiState.viewSwitcherStyle = "classic";
+    const first = vi.fn();
+    const second = vi.fn();
+    const props = {
+      contentType: "article" as const,
+      counts,
+      recommendedCount: 77,
+      onSelect: () => undefined,
+      visibleViewTypes: ["article", "video"] as ("article" | "video")[],
+      favoritesActive: false,
+      favoritesCount: 19,
+      onSelectFavorites: () => undefined,
+    };
+    const { rerender } = render(
+      <ContentTypeSwitcher {...props} onPrefetchView={first} />,
+    );
+    const classic = screen.getByTestId("view-switcher-classic");
+    const video = within(classic)
+      .getAllByRole("radio")
+      .find((el) => el.getAttribute("data-type") === "video")!;
+    fireEvent.pointerOver(video);
+    expect(first).toHaveBeenCalledTimes(1);
+
+    rerender(<ContentTypeSwitcher {...props} onPrefetchView={second} />);
+    fireEvent.pointerOver(video);
+    expect(second).toHaveBeenCalledWith("video");
   });
 });

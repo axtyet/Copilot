@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -292,7 +291,7 @@ func TestPluginHost_DisableKillsProcess(t *testing.T) {
 	st, ok := host.State("demo-ext")
 	require.True(t, ok)
 	require.NotZero(t, st.PID)
-	require.NoError(t, syscall.Kill(st.PID, 0), "停用前进程活着")
+	require.True(t, processAlivePID(st.PID), "停用前进程活着")
 
 	// 走 service 真链路（PATCH /api/plugins/demo-ext {enabled:false} 的落点）
 	_, err = svc.SetEnabled(ctx, "demo-ext", false)
@@ -357,33 +356,6 @@ func readGrandchildPID(t *testing.T, dir string) int {
 	return pid
 }
 
-// TestPluginHost_ProcessGroupIsolated 插件进独立进程组：pgid = 子进程 pid，且与宿主进程不同组。
-func TestPluginHost_ProcessGroupIsolated(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows 无 POSIX 进程组语义")
-	}
-	ctx := context.Background()
-	pluginsDir := shortTempDir(t)
-	reg := plugin.NewRegistry()
-	repo := newFakePluginRepo()
-	host := newTestHost(t, pluginsDir, reg, repo)
-	svc := service.NewPluginService(reg, repo, newSettingsStub(), service.WithPluginHost(host))
-
-	installExternalPlugin(t, pluginsDir, "demo-ext", pluginsrvBinary(t), true)
-	require.NoError(t, host.Ensure(ctx))
-	_, err := svc.SetEnabled(ctx, "demo-ext", true)
-	require.NoError(t, err)
-
-	st, ok := host.State("demo-ext")
-	require.True(t, ok)
-	require.NotZero(t, st.PID)
-
-	pgid, err := syscall.Getpgid(st.PID)
-	require.NoError(t, err)
-	require.Equal(t, st.PID, pgid, "Setpgid 且 Pgid=0 ⇒ 进程组 ID 等于子进程 pid")
-	require.NotEqual(t, os.Getpid(), pgid, "插件进程组与宿主进程组不同")
-}
-
 // TestPluginHost_StopKillsGrandchildren 停用插件时，插件派生的孙进程随整组一并被杀掉，不残留逃逸。
 func TestPluginHost_StopKillsGrandchildren(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -439,15 +411,6 @@ func TestPluginHost_SocketFileMode0600(t *testing.T) {
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "socket 必须 0600")
 }
 
-// processAlivePID 测试侧探测进程是否存在（与宿主 processAlive 同语义，避免暴露内部符号）。
-func processAlivePID(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err != syscall.ESRCH
-}
-
 // shortTempDir 短路径临时目录：Unix socket 路径有 104 字节上限（macOS），
 // t.TempDir() 会带上长长的测试名，加上 /demo-ext/plugin.sock 就超了，插件 listen 会直接失败。
 func shortTempDir(t *testing.T) string {
@@ -463,15 +426,6 @@ func shortTempDir(t *testing.T) string {
 func TestPluginHost_RelativeDirResolvedAbsolute(t *testing.T) {
 	host := service.NewPluginHost(plugin.NewRegistry(), newFakePluginRepo(), ".data/plugins-test")
 	require.True(t, filepath.IsAbs(host.Dir()), "Dir() 应是绝对路径：%s", host.Dir())
-}
-
-// processGone 进程是否已退出（ESRCH = 没有这个进程；EPERM 也算没了权限之外还活着，不算退出）。
-func processGone(pid int) bool {
-	if pid <= 0 {
-		return true
-	}
-	err := syscall.Kill(pid, 0)
-	return err == syscall.ESRCH
 }
 
 // TestPluginHost_ManifestDeclaresUI 外部插件的界面贡献 / 视图 / 权限只认 manifest（56-31）：

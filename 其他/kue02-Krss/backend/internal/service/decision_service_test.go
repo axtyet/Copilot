@@ -203,7 +203,7 @@ func TestDecisionScorer_TriggersOnFeedAdd(t *testing.T) {
 		nil, nil, network.NewClientFactoryForTest(client), nil, nil,
 	).WithReadingDecisionScorer(scorer)
 
-	feed, err := feedSvc.Add(ctx, "https://example.com/rss", nil, "", "article", false)
+	feed, err := feedSvc.Add(ctx, "https://example.com/rss", nil, "", "article")
 	require.NoError(t, err)
 
 	entries, err := fixture.entries.List(ctx, repository.EntryListFilter{FeedID: &feed.ID, Limit: 10, IncludeMuted: true})

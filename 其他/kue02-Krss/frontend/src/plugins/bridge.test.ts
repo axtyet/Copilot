@@ -35,6 +35,8 @@ const mocks = vi.hoisted(() => ({
   fetchPluginTask: vi.fn(),
   cancelPluginTask: vi.fn(),
   fetchPluginGrants: vi.fn(),
+  setPluginEntryRead: vi.fn(),
+  setPluginEntryStarred: vi.fn(),
 }));
 
 vi.mock("./api", () => ({
@@ -56,6 +58,8 @@ vi.mock("./api", () => ({
   fetchPluginTask: mocks.fetchPluginTask,
   cancelPluginTask: mocks.cancelPluginTask,
   fetchPluginGrants: mocks.fetchPluginGrants,
+  setPluginEntryRead: mocks.setPluginEntryRead,
+  setPluginEntryStarred: mocks.setPluginEntryStarred,
 }));
 
 vi.mock("@/api", () => ({
@@ -420,7 +424,7 @@ describe("createPluginBridge · bridge v2 新方法", () => {
     expect(theme?.theme).toMatchObject({ "--foreground": "#222222" });
   });
 
-  it("plugin:entries.query 成功：只回白名单字段（不含正文），filter 单值下推", async () => {
+  it("plugin:entries.query 成功：只回白名单字段（含已读/星标，不含正文/敏感字段），filter 单值下推", async () => {
     mocks.listEntries.mockResolvedValue({
       entries: [
         {
@@ -431,7 +435,11 @@ describe("createPluginBridge · bridge v2 新方法", () => {
           contentType: "video",
           publishedAt: "2026-01-01",
           author: "A",
+          read: true,
+          starred: false,
           content: "SECRET-BODY",
+          muted: true,
+          filterId: "rule-1",
         },
       ],
     });
@@ -447,7 +455,7 @@ describe("createPluginBridge · bridge v2 新方法", () => {
           payload: {
             id: "q1",
             entries: [
-              { id: "e1", title: "T", url: "https://b/1", feedId: 7, contentType: "video", date: "2026-01-01", author: "A" },
+              { id: "e1", title: "T", url: "https://b/1", read: true, starred: false, feedId: 7, contentType: "video", date: "2026-01-01", author: "A" },
             ],
           },
         },
@@ -456,6 +464,8 @@ describe("createPluginBridge · bridge v2 新方法", () => {
     );
     const entries = lastPayload(frame, "host:entries.query.result")?.entries as Record<string, unknown>[];
     expect(entries[0]).not.toHaveProperty("content");
+    expect(entries[0]).not.toHaveProperty("muted");
+    expect(entries[0]).not.toHaveProperty("filterId");
     expect(mocks.listEntries).toHaveBeenCalledWith({ limit: 5, offset: 0, feedId: "7", contentType: "video" });
   });
 
@@ -1234,5 +1244,153 @@ describe("plugin:hostEffects.apply/read：宿主效果通用通道", () => {
         "*",
       ),
     );
+  });
+});
+
+describe("createPluginBridge · 条目状态写入与设置跳转", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("plugin:entries.setRead 成功：按 entries:write 门禁写已读，回 value=true", async () => {
+    mocks.setPluginEntryRead.mockResolvedValue(undefined);
+    const { bridge, frame } = setup({ permissions: ["entries:write"] });
+    bridge.handleMessage(
+      pluginMessage("plugin:entries.setRead", { id: "r1", entryId: "e1", read: true }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:data.result", payload: { id: "r1", value: true } },
+        "*",
+      ),
+    );
+    expect(mocks.setPluginEntryRead).toHaveBeenCalledWith("annotate", "e1", true);
+    expect(mocks.setPluginEntryStarred).not.toHaveBeenCalled();
+  });
+
+  it("plugin:entries.setStarred 非 true 一律按 false 归一", async () => {
+    mocks.setPluginEntryStarred.mockResolvedValue(undefined);
+    const { bridge, frame } = setup({ permissions: ["entries:write"] });
+    bridge.handleMessage(
+      pluginMessage("plugin:entries.setStarred", { id: "s1", entryId: "e2", starred: "yes" }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:data.result", payload: { id: "s1", value: true } },
+        "*",
+      ),
+    );
+    expect(mocks.setPluginEntryStarred).toHaveBeenCalledWith("annotate", "e2", false);
+  });
+
+  it("没有 entries:write 权限 → permission denied，不打接口", async () => {
+    const { bridge, frame } = setup({ permissions: ["entries:read"] });
+    bridge.handleMessage(
+      pluginMessage("plugin:entries.setRead", { id: "r2", entryId: "e1", read: false }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:data.result", payload: { id: "r2", error: "permission denied: entries:write" } },
+        "*",
+      ),
+    );
+    expect(mocks.setPluginEntryRead).not.toHaveBeenCalled();
+  });
+
+  it("缺 entryId → error，不打接口", async () => {
+    const { bridge, frame } = setup({ permissions: ["entries:write"] });
+    bridge.handleMessage(
+      pluginMessage("plugin:entries.setStarred", { id: "s2", starred: true }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:data.result", payload: { id: "s2", error: "entryId is required" } },
+        "*",
+      ),
+    );
+    expect(mocks.setPluginEntryStarred).not.toHaveBeenCalled();
+  });
+
+  it("plugin:entries.setStarred 无 entries:write 权限 → 拒绝且不打星标接口", async () => {
+    const { bridge, frame } = setup({ permissions: ["entries:read"] });
+    bridge.handleMessage(
+      pluginMessage("plugin:entries.setStarred", { id: "s3", entryId: "e2", starred: true }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:data.result", payload: { id: "s3", error: "permission denied: entries:write" } },
+        "*",
+      ),
+    );
+    expect(mocks.setPluginEntryStarred).not.toHaveBeenCalled();
+    expect(mocks.setPluginEntryRead).not.toHaveBeenCalled();
+  });
+
+  it("plugin:entries.setRead 显式 false 原样透传给写接口", async () => {
+    mocks.setPluginEntryRead.mockResolvedValue(undefined);
+    const { bridge, frame } = setup({ permissions: ["entries:write"] });
+    bridge.handleMessage(
+      pluginMessage("plugin:entries.setRead", { id: "r3", entryId: "e1", read: false }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:data.result", payload: { id: "r3", value: true } },
+        "*",
+      ),
+    );
+    expect(mocks.setPluginEntryRead).toHaveBeenCalledWith("annotate", "e1", false);
+  });
+
+  it("plugin:entries.setStarred 真值路径：true 透传写接口并回 value=true", async () => {
+    mocks.setPluginEntryStarred.mockResolvedValue(undefined);
+    const { bridge, frame } = setup({ permissions: ["entries:write"] });
+    bridge.handleMessage(
+      pluginMessage("plugin:entries.setStarred", { id: "s4", entryId: "e2", starred: true }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        { type: "host:data.result", payload: { id: "s4", value: true } },
+        "*",
+      ),
+    );
+    expect(mocks.setPluginEntryStarred).toHaveBeenCalledWith("annotate", "e2", true);
+  });
+
+  it("写接口 reject → 错误回传到回执，不吞掉", async () => {
+    mocks.setPluginEntryRead.mockRejectedValue(new Error("network down"));
+    const { bridge, frame } = setup({ permissions: ["entries:write"] });
+    bridge.handleMessage(
+      pluginMessage("plugin:entries.setRead", { id: "r4", entryId: "e1", read: true }, frame.win),
+    );
+    await waitFor(() =>
+      expect(frame.postMessage).toHaveBeenCalledWith(
+        {
+          type: "host:data.result",
+          payload: { id: "r4", error: "network down" },
+        },
+        "*",
+      ),
+    );
+  });
+
+  it("plugin:navigate settings: true 打开宿主设置；viewId / entryId 优先", () => {
+    const navigate = vi.fn();
+    const { bridge, frame } = setup({ navigate });
+
+    bridge.handleMessage(pluginMessage("plugin:navigate", { settings: true }, frame.win));
+    expect(navigate).toHaveBeenLastCalledWith({ settings: true });
+
+    bridge.handleMessage(pluginMessage("plugin:navigate", { entryId: "e9", settings: true }, frame.win));
+    expect(navigate).toHaveBeenLastCalledWith({ entryId: "e9" });
+
+    bridge.handleMessage(pluginMessage("plugin:navigate", { viewId: "stats", entryId: "e9" }, frame.win));
+    expect(navigate).toHaveBeenLastCalledWith({ viewId: "stats" });
+  });
+
+  it("未接 navigate 回调时忽略，不抛错", () => {
+    const { bridge, frame } = setup();
+    expect(() =>
+      bridge.handleMessage(pluginMessage("plugin:navigate", { settings: true }, frame.win)),
+    ).not.toThrow();
   });
 });

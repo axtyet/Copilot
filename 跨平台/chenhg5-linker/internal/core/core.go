@@ -415,6 +415,12 @@ type HelperLogs struct {
 	LogModified *time.Time `json:"log_modified,omitempty"`
 	// Dir is the Helper's folder, where both files are (root's, 0600).
 	Dir string `json:"dir,omitempty"`
+	// OpenFiles is how many file descriptors the Helper's process has open
+	// now, OpenFilesLimit the most it may have: near it, the Helper can
+	// open no file and accept no connection. 0: not known (Windows, an
+	// older Helper), or no limit.
+	OpenFiles      int `json:"open_files,omitempty"`
+	OpenFilesLimit int `json:"open_files_limit,omitempty"`
 }
 
 // ErrHelperTooOld is HelperLogs' error from a Linker Helper that predates

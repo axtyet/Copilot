@@ -1,7 +1,7 @@
 # TTS HTTP 语音包构造入口清点（R2 / PR-11）
 
-> 基线：`a0a9e29`（#218）。本文件只做清点与基线记录，不改生产行为。
-> 对应实施方案 R2a / R2b 与验收项 H05；后续 PR-13（工厂参数）、PR-14（逐入口迁移）、PR-15（移除 `AppEnvironment` 直接读取）以此为准。
+> 历史清点基线：`a0a9e29`（#218）。
+> **当前落地状态（2027-01-01 核实）**：PR-13 ~ PR-15 已全部合入 `main`。`TTSProviderFactory.makeProvider` 与 `HTTPTTSProvider.init` 均已移除 `environment` 默认值并要求全入口显式传入 `AppEnvironment`，`HTTPTTSProvider` 不再持有或直接读取 `AppEnvironment.current`（仅保留下文所述 `loginCheckJs` / `java.webSocket` 大声朗读出声路径真机验证硬约束）。下文第 1–3 节保留为当时的改前基线清点记录。
 
 ## 1. 环境来源与明文许可现状
 
@@ -58,9 +58,9 @@
 - 脚本运行时 `java.ajax`：`.public` 下剥离敏感头、`.capability` 下保留，且请求默认超时取 `environment.requestTimeout`；
 - 脚本 `cookie.setCookie` / `cookie.getCookie`：明文源在 `.public` 下读写被拒绝，`.capability` 下可读写。
 
-## 4. 后续批次
+## 4. 后续批次（已全部合入 `main`）
 
-- PR-13：`TTSProviderFactory.makeProvider` 增加带默认值的参数（默认旧行为），装配处传入；
-- PR-14：按上表逐入口迁移到装配注入，一个入口一个提交；
-- PR-15：全部入口迁移且等价后，移除 `HTTPTTSProvider` 对 `AppEnvironment` 的直接读取（`makeURLRequest` 三处、`getJSRuntime()` 一处）；
-- 上述涉及 `HTTPTTSProvider.swift` 的改动均须保持 `loginCheckJs` / `java.webSocket` 路径原样，并在真机确认“大声朗读”仍能出声。
+- PR-13（已完成）：`TTSProviderFactory.makeProvider` 显式传入 `environment` 参数并移除默认值；
+- PR-14（已完成）：上表全部直连构造入口均已改为显式传入装配/容器提供的 `environment`；
+- PR-15（已完成）：`HTTPTTSProvider` 不再持有 `AppEnvironment` 字段，改为由构造期显式传入的 `environment` 派生明文许可与 `JSRuntime` 工厂；
+- 长期硬约束：任何涉及 `HTTPTTSProvider.swift` 或其 `JSRuntime` 桥接（如 `#275` 内存泄漏修复）的改动均须保持 `loginCheckJs` / `java.webSocket` 路径原样，并在真机确认“大声朗读”仍能出声。

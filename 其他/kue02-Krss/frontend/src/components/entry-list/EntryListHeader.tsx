@@ -91,6 +91,13 @@ interface EntryListHeaderProps {
   markReadAction?: "all" | "above";
   /** 刷新当前选中范围（文件夹 / 单个源 / 某个视图） */
   onRefresh?: () => void;
+  /**
+   * 右侧刷新按钮的语义（2027-01-01）：
+   * - `feeds`（默认）：刷新订阅，悬浮显示订阅刷新浮层，转圈显示剩余源数；
+   * - `ranking`：推荐页改走「立即重排推荐」（原题旁按钮的逻辑），不显示订阅刷新
+   *   进度浮层/源数，转圈只用旋转图标。
+   */
+  refreshKind?: "feeds" | "ranking";
   /** 强制拉取当前范围（用户 11-19：忽略缓存标记整轮重抓；右键刷新图标出这个菜单） */
   onForceRefresh?: () => void;
   /**
@@ -197,6 +204,7 @@ export function EntryListHeader({
   onMarkAboveVisibleRead,
   markReadAction,
   onRefresh,
+  refreshKind = "feeds",
   onForceRefresh,
   starredViewOnly,
   onToggleStarredViewOnly,
@@ -302,7 +310,12 @@ export function EntryListHeader({
                   }
                 : entryView === "video"
                   ? { current: videoLayout ?? "grid", order: videoOrder }
-                  : { current: "", order: [] as readonly string[] }),
+                  : entryView === "recommended" || entryView === "allview"
+                    ? {
+                        current: "mixed",
+                        order: ["mixed"] as readonly string[],
+                      }
+                    : { current: "", order: [] as readonly string[] }),
         }
       : null;
 
@@ -613,6 +626,51 @@ export function EntryListHeader({
     );
   }
 
+  const isRankingRefresh = refreshKind === "ranking";
+  const refreshTitle = isRankingRefresh
+    ? t("recommended.refresh_ranking")
+    : t("entry.refresh_view");
+  const refreshControl = onRefresh ? (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <button
+          type="button"
+          onClick={() => onRefresh()}
+          title={refreshTitle}
+          aria-label={refreshTitle}
+          aria-busy={isRefreshing}
+          className="flex size-8 items-center justify-center rounded-full transition-colors duration-200 hover:bg-item-hover active:scale-95"
+        >
+          {isRefreshing ? (
+            isRankingRefresh ? (
+              <RefreshIcon className="size-4 animate-spin" />
+            ) : (
+              <RefreshSpinner
+                remaining={Math.max(0, refreshTotal - refreshCompleted)}
+              />
+            )
+          ) : (
+            <RefreshIcon className="size-4" />
+          )}
+        </button>
+      </ContextMenuTrigger>
+      <ContextMenuContent>
+        <ContextMenuItem onClick={() => onRefresh()}>
+          <RefreshIcon className="size-4 shrink-0 text-muted-foreground" />
+          {isRankingRefresh
+            ? t("recommended.refresh_ranking")
+            : t("actions.refresh")}
+        </ContextMenuItem>
+        {onForceRefresh && (
+          <ContextMenuItem onClick={() => onForceRefresh()}>
+            <RefreshIcon className="size-4 shrink-0 text-muted-foreground" />
+            {t("entry.force_refresh")}
+          </ContextMenuItem>
+        )}
+      </ContextMenuContent>
+    </ContextMenu>
+  ) : null;
+
   return (
     <div
       data-testid="entry-list-topbar"
@@ -734,41 +792,15 @@ export function EntryListHeader({
               {markReadCount}
             </button>
           ))}
-        {onRefresh && (
-          <RefreshTooltip status={refreshStatus}>
-          <ContextMenu>
-            <ContextMenuTrigger asChild>
-              <button
-                type="button"
-                onClick={() => onRefresh()}
-                title={t("entry.refresh_view")}
-                aria-busy={isRefreshing}
-                className="flex size-8 items-center justify-center rounded-full transition-colors duration-200 hover:bg-item-hover active:scale-95"
-              >
-                {isRefreshing ? (
-                  <RefreshSpinner
-                    remaining={Math.max(0, refreshTotal - refreshCompleted)}
-                  />
-                ) : (
-                  <RefreshIcon className="size-4" />
-                )}
-              </button>
-            </ContextMenuTrigger>
-            <ContextMenuContent>
-              <ContextMenuItem onClick={() => onRefresh()}>
-                <RefreshIcon className="size-4 shrink-0 text-muted-foreground" />
-                {t("actions.refresh")}
-              </ContextMenuItem>
-              {onForceRefresh && (
-                <ContextMenuItem onClick={() => onForceRefresh()}>
-                  <RefreshIcon className="size-4 shrink-0 text-muted-foreground" />
-                  {t("entry.force_refresh")}
-                </ContextMenuItem>
-              )}
-            </ContextMenuContent>
-          </ContextMenu>
-          </RefreshTooltip>
-        )} {showUnreadToggle ? (
+        {onRefresh &&
+          (isRankingRefresh ? (
+            refreshControl
+          ) : (
+            <RefreshTooltip status={refreshStatus}>
+              {refreshControl}
+            </RefreshTooltip>
+          ))}{" "}
+        {showUnreadToggle ? (
           <button
             type="button"
             onClick={onToggleUnreadOnly}

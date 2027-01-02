@@ -177,7 +177,7 @@ export const STEP_RULES = [
   [/^crates\/argus-view-logic\/src\/(prefs|catalog|regional)\.rs$|^src-gpui\/src\/(catalog|regional)\.rs$/, ["localization"]],
   [/^crates\/argus-gpui\/src\//, ["localization", "table-rows"]],
   [/^locales\//, ["localization"]],
-  [/^vendor\/gpui_renderer_d3d11\/src\/(device_fallback|adapter_selection|directx_devices)\.rs$/, ["renderer-fallback", "hardware-acceleration"]],
+  [/^vendor\/gpui_renderer_d3d11\/src\/(device_fallback|adapter_selection|directx_devices)\.rs$|^vendor\/gpui_platform_windows\/src\/device_change\.rs$/, ["renderer-fallback", "hardware-acceleration"]],
   [/^vendor\/gpui_platform_windows\/src\/(frame_clock|vsync)\.rs$|^vendor\/gpui_renderer_d3d11\/src\/compositor_clock\.rs$/, ["compositor-clock-fallback"]],
   [/^vendor\/gpui\w*\/src\//, ["table-rows", "localization", "scale-scroll", "touch-input"]],
 ];
@@ -256,7 +256,7 @@ export function plan(files, { dependents = {}, ui = true, stepNames = null } = {
         /^scripts\/(i18n|lib\/(locale-validation|installer-locales|terminology|plugin-policy))\.mjs$/.test(f),
     ),
   );
-  const scripts = why((f) => /^(scripts|tools\/window-probe\/(fixtures|scenarios))\/.*\.(mjs|ts)$/.test(f) || ["scripts/module-cycles.json", "scripts/smu-upstream.json", "scripts/drivedb-upstream.json", "tools/window-probe/audit-allow.json"].includes(f) || DOCS_LINT.test(f) || /^\.github\/workflows\//.test(f) || /^tools\/window-probe\/(steps|fixtures|scenarios)\//.test(f));
+  const scripts = why((f) => /^(scripts|tools\/window-probe\/(fixtures|scenarios))\/.*\.(mjs|ts)$/.test(f) || ["deny.toml", "scripts/module-cycles.json", "scripts/smu-upstream.json", "scripts/drivedb-upstream.json", "tools/window-probe/audit-allow.json"].includes(f) || DOCS_LINT.test(f) || /^\.github\/workflows\//.test(f) || /^tools\/window-probe\/(steps|fixtures|scenarios)\//.test(f));
   for (const file of scripts.filter((f) => /\.mjs$/.test(f))) add(`syntax ${file}`, "node", ["--check", file], [file]);
   add("script tests", "pnpm", ["test"], [...scripts, ...why((f) => /^tools\/build-cache\/.*\.rs$/.test(f) || /^sponsors\//.test(f))]);
   add("website", "pnpm", ["site:check"], why((f) => /^(website|sponsors)\//.test(f)));

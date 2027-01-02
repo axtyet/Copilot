@@ -37,6 +37,7 @@ import Observation
     @ObservationIgnored let blockedCommentKeywordsSubject = CurrentValueSubject<[String], Never>([])
     @ObservationIgnored let blockedCommentAuthorMIDsSubject = CurrentValueSubject<Set<Int64>, Never>([])
     @ObservationIgnored let blockedHomeRecommendationUPMIDsSubject = CurrentValueSubject<Set<Int64>, Never>([])
+    @ObservationIgnored let homeNegativeFeedbackRevisionSubject = CurrentValueSubject<Int, Never>(0)
 }
 
 extension LibraryStore {
@@ -280,5 +281,297 @@ extension LibraryStore {
         userDefaults.set(blockedHomeRecommendationUPNames, forKey: Self.blockedHomeRecommendationUPNamesKey)
         userDefaults.set(
             blockedHomeRecommendationUPMIDs.sorted().map(String.init), forKey: Self.blockedHomeRecommendationUPMIDsKey)
+    }
+
+    static let hiddenHomeRecommendationTTL: TimeInterval = 30 * 24 * 60 * 60
+    static let hiddenHomeRecommendationMaxCountPerAccount = 500
+    static let hiddenHomeRecommendationMaxAccountBuckets = 8
+
+    nonisolated struct HomeHiddenRecommendationEntry: Codable, Equatable, Sendable {
+        let id: String
+        let hiddenAt: Date
+    }
+
+    static func normalizedHiddenHomeRecommendationBucketKey(for accountIdentity: String) -> String {
+        let base = accountIdentity.split(separator: "|", maxSplits: 1).first.map(String.init) ?? accountIdentity
+        return base.trimmedNil ?? "default"
+    }
+
+    func hiddenHomeRecommendationIDs(for accountIdentity: String, now: Date = Date()) -> Set<String> {
+        let bucketKey = Self.normalizedHiddenHomeRecommendationBucketKey(for: accountIdentity)
+        let (buckets, didPrune) = loadPrunedHiddenHomeRecommendationBuckets(now: now)
+        if didPrune { persistHiddenHomeRecommendationBuckets(buckets) }
+        return Set((buckets[bucketKey] ?? []).map(\.id))
+    }
+
+    func hideHomeRecommendation(id: String, for accountIdentity: String, now: Date = Date()) {
+        guard let normalizedID = id.trimmedNil else { return }
+        let bucketKey = Self.normalizedHiddenHomeRecommendationBucketKey(for: accountIdentity)
+        var (buckets, _) = loadPrunedHiddenHomeRecommendationBuckets(now: now)
+        var entries = (buckets[bucketKey] ?? []).filter { $0.id != normalizedID }
+        entries.append(HomeHiddenRecommendationEntry(id: normalizedID, hiddenAt: now))
+        if entries.count > Self.hiddenHomeRecommendationMaxCountPerAccount {
+            entries = Array(entries.suffix(Self.hiddenHomeRecommendationMaxCountPerAccount))
+        }
+        buckets[bucketKey] = entries
+        if buckets.count > Self.hiddenHomeRecommendationMaxAccountBuckets {
+            let keepKeys = Set(
+                buckets.sorted { ($0.value.last?.hiddenAt ?? .distantPast) > ($1.value.last?.hiddenAt ?? .distantPast) }
+                    .prefix(Self.hiddenHomeRecommendationMaxAccountBuckets)
+                    .map(\.key))
+            buckets = buckets.filter { keepKeys.contains($0.key) }
+        }
+        persistHiddenHomeRecommendationBuckets(buckets)
+    }
+
+    func unhideHomeRecommendation(id: String, for accountIdentity: String, now: Date = Date()) {
+        guard let normalizedID = id.trimmedNil else { return }
+        let bucketKey = Self.normalizedHiddenHomeRecommendationBucketKey(for: accountIdentity)
+        var (buckets, didPrune) = loadPrunedHiddenHomeRecommendationBuckets(now: now)
+        let beforeCount = buckets[bucketKey]?.count ?? 0
+        let filtered = (buckets[bucketKey] ?? []).filter { $0.id != normalizedID }
+        guard filtered.count != beforeCount || didPrune else { return }
+        if filtered.isEmpty {
+            buckets.removeValue(forKey: bucketKey)
+        } else {
+            buckets[bucketKey] = filtered
+        }
+        persistHiddenHomeRecommendationBuckets(buckets)
+    }
+
+    private func loadPrunedHiddenHomeRecommendationBuckets(now: Date)
+        -> ([String: [HomeHiddenRecommendationEntry]], Bool)
+    {
+        guard let data = userDefaults.data(forKey: Self.hiddenHomeRecommendationEntriesKey),
+            let decoded = try? JSONDecoder.bili.decode([String: [HomeHiddenRecommendationEntry]].self, from: data)
+        else { return ([:], false) }
+        var pruned: [String: [HomeHiddenRecommendationEntry]] = [:]
+        var changed = false
+        for (bucketKey, entries) in decoded {
+            let valid = entries.filter { entry in
+                !entry.id.isEmpty && now.timeIntervalSince(entry.hiddenAt) < Self.hiddenHomeRecommendationTTL
+            }
+            let capped =
+                valid.count > Self.hiddenHomeRecommendationMaxCountPerAccount
+                ? Array(valid.suffix(Self.hiddenHomeRecommendationMaxCountPerAccount))
+                : valid
+            if capped.count != entries.count { changed = true }
+            if !capped.isEmpty {
+                pruned[bucketKey] = capped
+            } else {
+                changed = true
+            }
+        }
+        return (pruned, changed)
+    }
+
+    private func persistHiddenHomeRecommendationBuckets(_ buckets: [String: [HomeHiddenRecommendationEntry]]) {
+        if buckets.isEmpty {
+            userDefaults.removeObject(forKey: Self.hiddenHomeRecommendationEntriesKey)
+        } else if let data = try? JSONEncoder.bili.encode(buckets) {
+            userDefaults.set(data, forKey: Self.hiddenHomeRecommendationEntriesKey)
+        }
+    }
+
+    static let softHiddenHomeRecommendationUploaderTTL: TimeInterval = 14 * 24 * 60 * 60
+    static let softHiddenHomeRecommendationRegionTTL: TimeInterval = 7 * 24 * 60 * 60
+    static let softHiddenHomeRecommendationMaxUploadersPerAccount = 200
+    static let softHiddenHomeRecommendationMaxRegionsPerAccount = 100
+
+    nonisolated struct HomeSoftHiddenUploaderEntry: Codable, Equatable, Sendable {
+        let mid: Int64
+        let name: String?
+        let hiddenAt: Date
+    }
+
+    nonisolated struct HomeSoftHiddenRegionEntry: Codable, Equatable, Sendable {
+        let rid: Int
+        let name: String?
+        let hiddenAt: Date
+    }
+
+    nonisolated struct HomeSoftHiddenFilterBucket: Codable, Equatable, Sendable {
+        var uploaders: [HomeSoftHiddenUploaderEntry]
+        var regions: [HomeSoftHiddenRegionEntry]
+        var latestDate: Date {
+            max(uploaders.last?.hiddenAt ?? .distantPast, regions.last?.hiddenAt ?? .distantPast)
+        }
+        var isEmpty: Bool { uploaders.isEmpty && regions.isEmpty }
+    }
+
+    var homeNegativeFeedbackRevisionPublisher: AnyPublisher<Int, Never> {
+        contentFilterState.homeNegativeFeedbackRevisionSubject.eraseToAnyPublisher()
+    }
+
+    func softHiddenHomeRecommendationFilters(for accountIdentity: String, now: Date = Date()) -> (
+        uploaderMIDs: Set<Int64>, regionIDs: Set<Int>
+    ) {
+        let bucketKey = Self.normalizedHiddenHomeRecommendationBucketKey(for: accountIdentity)
+        let (buckets, didPrune) = loadPrunedSoftHiddenFilterBuckets(now: now)
+        if didPrune { persistSoftHiddenFilterBuckets(buckets) }
+        guard let bucket = buckets[bucketKey] else { return ([], []) }
+        return (Set(bucket.uploaders.map(\.mid)), Set(bucket.regions.map(\.rid)))
+    }
+
+    @discardableResult
+    func softHideHomeRecommendationUploader(
+        mid: Int64, name: String?, for accountIdentity: String, now: Date = Date()
+    ) -> Bool {
+        guard mid > 0 else { return false }
+        let bucketKey = Self.normalizedHiddenHomeRecommendationBucketKey(for: accountIdentity)
+        var (buckets, _) = loadPrunedSoftHiddenFilterBuckets(now: now)
+        var bucket = buckets[bucketKey] ?? HomeSoftHiddenFilterBucket(uploaders: [], regions: [])
+        let alreadyPresent = bucket.uploaders.contains { $0.mid == mid }
+        bucket.uploaders.removeAll { $0.mid == mid }
+        bucket.uploaders.append(HomeSoftHiddenUploaderEntry(mid: mid, name: name?.trimmedNil, hiddenAt: now))
+        if bucket.uploaders.count > Self.softHiddenHomeRecommendationMaxUploadersPerAccount {
+            bucket.uploaders = Array(bucket.uploaders.suffix(Self.softHiddenHomeRecommendationMaxUploadersPerAccount))
+        }
+        buckets[bucketKey] = bucket
+        buckets = cappedSoftHiddenFilterBuckets(buckets)
+        persistSoftHiddenFilterBuckets(buckets)
+        bumpHomeNegativeFeedbackRevision()
+        return !alreadyPresent
+    }
+
+    func removeSoftHiddenHomeRecommendationUploader(mid: Int64, for accountIdentity: String, now: Date = Date()) {
+        guard mid > 0 else { return }
+        let bucketKey = Self.normalizedHiddenHomeRecommendationBucketKey(for: accountIdentity)
+        var (buckets, didPrune) = loadPrunedSoftHiddenFilterBuckets(now: now)
+        guard var bucket = buckets[bucketKey] else {
+            if didPrune { persistSoftHiddenFilterBuckets(buckets) }
+            return
+        }
+        let beforeCount = bucket.uploaders.count
+        bucket.uploaders.removeAll { $0.mid == mid }
+        guard bucket.uploaders.count != beforeCount || didPrune else { return }
+        if bucket.isEmpty {
+            buckets.removeValue(forKey: bucketKey)
+        } else {
+            buckets[bucketKey] = bucket
+        }
+        persistSoftHiddenFilterBuckets(buckets)
+        bumpHomeNegativeFeedbackRevision()
+    }
+
+    @discardableResult
+    func softHideHomeRecommendationRegion(
+        rid: Int, name: String?, for accountIdentity: String, now: Date = Date()
+    ) -> Bool {
+        guard rid > 0 else { return false }
+        let bucketKey = Self.normalizedHiddenHomeRecommendationBucketKey(for: accountIdentity)
+        var (buckets, _) = loadPrunedSoftHiddenFilterBuckets(now: now)
+        var bucket = buckets[bucketKey] ?? HomeSoftHiddenFilterBucket(uploaders: [], regions: [])
+        let alreadyPresent = bucket.regions.contains { $0.rid == rid }
+        bucket.regions.removeAll { $0.rid == rid }
+        bucket.regions.append(HomeSoftHiddenRegionEntry(rid: rid, name: name?.trimmedNil, hiddenAt: now))
+        if bucket.regions.count > Self.softHiddenHomeRecommendationMaxRegionsPerAccount {
+            bucket.regions = Array(bucket.regions.suffix(Self.softHiddenHomeRecommendationMaxRegionsPerAccount))
+        }
+        buckets[bucketKey] = bucket
+        buckets = cappedSoftHiddenFilterBuckets(buckets)
+        persistSoftHiddenFilterBuckets(buckets)
+        bumpHomeNegativeFeedbackRevision()
+        return !alreadyPresent
+    }
+
+    func removeSoftHiddenHomeRecommendationRegion(rid: Int, for accountIdentity: String, now: Date = Date()) {
+        guard rid > 0 else { return }
+        let bucketKey = Self.normalizedHiddenHomeRecommendationBucketKey(for: accountIdentity)
+        var (buckets, didPrune) = loadPrunedSoftHiddenFilterBuckets(now: now)
+        guard var bucket = buckets[bucketKey] else {
+            if didPrune { persistSoftHiddenFilterBuckets(buckets) }
+            return
+        }
+        let beforeCount = bucket.regions.count
+        bucket.regions.removeAll { $0.rid == rid }
+        guard bucket.regions.count != beforeCount || didPrune else { return }
+        if bucket.isEmpty {
+            buckets.removeValue(forKey: bucketKey)
+        } else {
+            buckets[bucketKey] = bucket
+        }
+        persistSoftHiddenFilterBuckets(buckets)
+        bumpHomeNegativeFeedbackRevision()
+    }
+
+    func homeNegativeFeedbackFilterSummary(for accountIdentity: String, now: Date = Date()) -> (
+        hiddenVideoCount: Int, softHiddenUploaderCount: Int, softHiddenRegionCount: Int
+    ) {
+        let hiddenCount = hiddenHomeRecommendationIDs(for: accountIdentity, now: now).count
+        let soft = softHiddenHomeRecommendationFilters(for: accountIdentity, now: now)
+        return (hiddenCount, soft.uploaderMIDs.count, soft.regionIDs.count)
+    }
+
+    func clearHomeNegativeFeedbackFilters(for accountIdentity: String, now: Date = Date()) {
+        let bucketKey = Self.normalizedHiddenHomeRecommendationBucketKey(for: accountIdentity)
+        var (hiddenBuckets, _) = loadPrunedHiddenHomeRecommendationBuckets(now: now)
+        hiddenBuckets.removeValue(forKey: bucketKey)
+        persistHiddenHomeRecommendationBuckets(hiddenBuckets)
+
+        var (softBuckets, _) = loadPrunedSoftHiddenFilterBuckets(now: now)
+        softBuckets.removeValue(forKey: bucketKey)
+        persistSoftHiddenFilterBuckets(softBuckets)
+        bumpHomeNegativeFeedbackRevision()
+    }
+
+    private func bumpHomeNegativeFeedbackRevision() {
+        let next = contentFilterState.homeNegativeFeedbackRevisionSubject.value &+ 1
+        contentFilterState.homeNegativeFeedbackRevisionSubject.send(next)
+    }
+
+    private func cappedSoftHiddenFilterBuckets(_ buckets: [String: HomeSoftHiddenFilterBucket])
+        -> [String: HomeSoftHiddenFilterBucket]
+    {
+        guard buckets.count > Self.hiddenHomeRecommendationMaxAccountBuckets else { return buckets }
+        let keepKeys = Set(
+            buckets.sorted { $0.value.latestDate > $1.value.latestDate }
+                .prefix(Self.hiddenHomeRecommendationMaxAccountBuckets)
+                .map(\.key))
+        return buckets.filter { keepKeys.contains($0.key) }
+    }
+
+    private func loadPrunedSoftHiddenFilterBuckets(now: Date)
+        -> ([String: HomeSoftHiddenFilterBucket], Bool)
+    {
+        guard let data = userDefaults.data(forKey: Self.softHiddenHomeRecommendationFiltersKey),
+            let decoded = try? JSONDecoder.bili.decode([String: HomeSoftHiddenFilterBucket].self, from: data)
+        else { return ([:], false) }
+        var pruned: [String: HomeSoftHiddenFilterBucket] = [:]
+        var changed = false
+        for (bucketKey, bucket) in decoded {
+            let validUploaders = bucket.uploaders.filter {
+                $0.mid > 0 && now.timeIntervalSince($0.hiddenAt) < Self.softHiddenHomeRecommendationUploaderTTL
+            }
+            let cappedUploaders =
+                validUploaders.count > Self.softHiddenHomeRecommendationMaxUploadersPerAccount
+                ? Array(validUploaders.suffix(Self.softHiddenHomeRecommendationMaxUploadersPerAccount))
+                : validUploaders
+            let validRegions = bucket.regions.filter {
+                $0.rid > 0 && now.timeIntervalSince($0.hiddenAt) < Self.softHiddenHomeRecommendationRegionTTL
+            }
+            let cappedRegions =
+                validRegions.count > Self.softHiddenHomeRecommendationMaxRegionsPerAccount
+                ? Array(validRegions.suffix(Self.softHiddenHomeRecommendationMaxRegionsPerAccount))
+                : validRegions
+            if cappedUploaders.count != bucket.uploaders.count || cappedRegions.count != bucket.regions.count {
+                changed = true
+            }
+            let next = HomeSoftHiddenFilterBucket(uploaders: cappedUploaders, regions: cappedRegions)
+            if !next.isEmpty {
+                pruned[bucketKey] = next
+            } else {
+                changed = true
+            }
+        }
+        return (pruned, changed)
+    }
+
+    private func persistSoftHiddenFilterBuckets(_ buckets: [String: HomeSoftHiddenFilterBucket]) {
+        if buckets.isEmpty {
+            userDefaults.removeObject(forKey: Self.softHiddenHomeRecommendationFiltersKey)
+        } else if let data = try? JSONEncoder.bili.encode(buckets) {
+            userDefaults.set(data, forKey: Self.softHiddenHomeRecommendationFiltersKey)
+        }
     }
 }

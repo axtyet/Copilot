@@ -48,6 +48,7 @@ internal sealed partial class BarSettings
     public bool AutoWidth { get; set; } = true;
     public bool ShowClock { get; set; } = true;
     public bool ShowClockSeconds { get; set; }        // seconds after the minutes (off unless chosen)
+    internal bool CanShowClockSeconds => ShowClock || (MenuBar && MenuBarItems.Contains("clock"));
     public bool ShowTray { get; set; } = true;
     public bool TrayHost { get; set; } = true;         // Atrium receives the apps' tray icons itself
     public bool ShowStart { get; set; } = true;        // the start button at the left of the taskbar
@@ -62,6 +63,7 @@ internal sealed partial class BarSettings
     public string StartIcon { get; set; } = "";
     public bool ShowStatus { get; set; } = true;
     public bool ShowNotifications { get; set; } = true;
+    public bool ShowTaskView { get; set; }
     public bool ShowDesktop { get; set; }              // the Show Desktop slot at the bar's right end
     public bool ShowRunning { get; set; } = true;
     public bool BarCombine { get; set; } = true;       // an app's windows share its icon; off: each window has one (#503)
@@ -120,7 +122,7 @@ internal sealed partial class BarSettings
     public string BarEdge { get; set; } = "bottom"; // bottom | top | left | right
     public string StatusStyle { get; set; } = "ring"; // ring | icons (network, volume, battery as on the Windows taskbar)
     public bool MenuBar { get; set; }                        // the menu bar at the top of the main display
-    public string MenuBarAutoHide { get; set; } = "never"; // never | fullscreen | always (as the taskbar's AutoHide)
+    public string MenuBarAutoHide { get; set; } = "never"; // never | fullscreen | always | desktop
     public bool MenuBarDodge { get; set; }                   // also hide whenever a window overlaps the bar (never / fullscreen)
     public bool MenuBarFullscreenHide { get; set; } = true;  // never mode: a full-screen app steps it aside; games always do
     public bool MenuBarMonochrome { get; set; } = true;
@@ -317,6 +319,7 @@ internal sealed partial class BarSettings
         ShowTray == o.ShowTray && TrayHost == o.TrayHost && ShowStart == o.ShowStart && StartTray == o.StartTray &&
         StartStatus == o.StartStatus && StartCentered == o.StartCentered && StartWithBar == o.StartWithBar &&
         StartHideLabels == o.StartHideLabels && StartSize == o.StartSize && StartIcon == o.StartIcon &&
+        ShowTaskView == o.ShowTaskView &&
         ShowStatus == o.ShowStatus && ShowNotifications == o.ShowNotifications && ShowDesktop == o.ShowDesktop &&
         ShowRunning == o.ShowRunning && BarCombine == o.BarCombine && Launchpad == o.Launchpad && ShowLaunchpad == o.ShowLaunchpad &&
         LaunchpadMaterial == o.LaunchpadMaterial && LaunchpadLayout == o.LaunchpadLayout &&

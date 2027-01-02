@@ -481,7 +481,7 @@ func TestRenderReadme(t *testing.T) {
 func TestFetchPluginMarket_DecoratesPlatformSizeAndCompatibility(t *testing.T) {
 	reg := fmt.Sprintf(`{"version":1,"plugins":[{
       "id":"future","name":"未来插件","version":"1.0.0",
-      "sdkVersion":"0.2.0","minHostVersion":"99.99.99",
+      "sdkVersion":"0.1.0","minHostVersion":"99.99.99",
       "platforms":{%q:{"url":"https://example.com/a.zip","sha256":"abc","size":34567}}
     }]}`, platformKey())
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

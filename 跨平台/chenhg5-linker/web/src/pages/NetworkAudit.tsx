@@ -16,7 +16,7 @@ const findingKeys = {
   dns_recovery: "audit.f.recovery",
   tailscale_coexistence: "audit.f.tailscale",
 } as const;
-const statusKeys = { pending: "audit.s.pending", applied: "audit.s.applied", restored: "audit.s.restored", external_change: "audit.s.external", failed: "audit.s.failed" } as const;
+const statusKeys = { pending: "audit.s.pending", applied: "audit.s.applied", restored: "audit.s.restored", external_change: "audit.s.external", failed: "audit.s.failed", removed: "audit.s.removed" } as const;
 const scopeKeys = { global: "audit.scope.global", supplemental: "audit.scope.supplemental", interface: "audit.scope.interface" } as const;
 
 type Route = NetworkSnapshot["routes"][number];

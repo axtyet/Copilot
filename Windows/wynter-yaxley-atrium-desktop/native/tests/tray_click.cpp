@@ -91,8 +91,15 @@ TEST(TrayClickTest, ArtworkAndDispatch)
     EXPECT_EQ(r.attempts[1].route, Route::Toolbar) << "classic left fallback order";
     EXPECT_EQ(r.attempts[2].route, Route::LegacyDefault) << "classic left fallback order";
     r = Dispatch(Action::Right, true, fail, unseen);
-    ASSERT_EQ(r.attempts.size(), 2u) << "classic right messages after failed context menu";
-    EXPECT_EQ(r.attempts.back().route, Route::Toolbar) << "classic right messages after failed context menu";
+    ASSERT_EQ(r.attempts.size(), 2u);
+    EXPECT_EQ(r.attempts.front().route, Route::Toolbar);
+    EXPECT_EQ(r.attempts.back().route, Route::ContextMenu);
+    for (int32_t status : {0, 1}) {
+        r = Dispatch(Action::Right, true, [status](Route) { return status; }, unseen);
+        ASSERT_EQ(r.attempts.size(), 1u) << "neither complete nor partial delivery may be repeated";
+        EXPECT_EQ(r.attempts.front().route, Route::Toolbar);
+        EXPECT_EQ(r.outcome, Outcome::AcceptedUnconfirmed);
+    }
     r = Dispatch(Action::Left, false, [](Route) { return int32_t(0); }, unseen);
     EXPECT_EQ(r.outcome, Outcome::AcceptedUnconfirmed) << "S_OK without evidence is not success or safe to repeat";
     EXPECT_EQ(r.attempts.size(), 1u) << "S_OK without evidence is not success or safe to repeat";

@@ -47,7 +47,6 @@ struct TTSConfigCommitObservationTests {
         let audioB: TTSProviderProfile
         let roleNotices: RoleNoticeLog
         private var roleSubscription: AnyCancellable?
-        private let previousPrefetch: Bool
         init() throws {
             guard let temp = TTSRefactorFixtures.TemporaryUserDefaults(prefix: "tts-pr23-config") else {
                 throw FixtureFailure()
@@ -99,7 +98,11 @@ struct TTSConfigCommitObservationTests {
                 officialServiceConfiguredProvider: { false },
                 profilesProvider: { storeBox.store?.profiles ?? seeded },
                 secureStore: credentials,
-                consentStore: consentStore
+                consentStore: consentStore,
+                activeProfileProvider: { storeBox.store?.activeProfile ?? audioA },
+                enablePrefetchProvider: { storeBox.store?.enablePrefetch ?? false },
+                selectGlobalProfileHandler: { storeBox.store?.selectProfile($0, publishSessionSync: false) },
+                userDefaults: temp.defaults
             )
             let store = TTSProfileStore(
                 defaults: temp.defaults,
@@ -108,10 +111,9 @@ struct TTSConfigCommitObservationTests {
                 consentStore: consentStore,
                 officialServiceConfiguredProvider: { false }
             )
+            store.enablePrefetch = false
             storeBox.store = store
             store.bindSessionSync { [weak session] snapshot in session?.applyProfileSnapshot(snapshot) }
-            let previousPrefetch = TTSProfileStore.shared.enablePrefetch
-            TTSProfileStore.shared.enablePrefetch = false
 
             self.temp = temp
             self.cache = cache
@@ -127,7 +129,6 @@ struct TTSConfigCommitObservationTests {
             self.audioA = audioA
             self.audioB = audioB
             self.roleNotices = roleNotices
-            self.previousPrefetch = previousPrefetch
             self.roleSubscription = roleStore.changes.sink { [roleNotices] bookID in roleNotices.record(bookID) }
         }
 
@@ -174,7 +175,7 @@ struct TTSConfigCommitObservationTests {
             }.count
         }
 
-        func cleanup() { TTSProfileStore.shared.enablePrefetch = previousPrefetch; cache.cleanup(); temp.cleanup() }
+        func cleanup() { cache.cleanup(); temp.cleanup() }
     }
 
     @MainActor
@@ -276,13 +277,11 @@ struct TTSConfigCommitObservationTests {
         await harness.startPlayingAudioA()
         harness.clearRecordings()
         let system = try #require(harness.store.profiles.first { $0.kind == .system })
-        // 生产 switchToSystemVoiceAndContinue() 硬编码 TTSProfileStore.shared，测试用注入实例按同顺序重放：
-        // ① 角色改单音色系统语音（通知 1 次）→ ② selectProfile 静默写回全局配置（不发布同步）
+        let sharedBeforeID = TTSProfileStore.shared.activeProfileID
+        // 直接调用生产 switchToSystemVoiceAndContinue()，验证隔离注入下完整链路：
+        // ① 角色改单音色系统语音（通知 1 次）→ ② selectGlobalProfileHandler 静默写回（不发布同步）
         // → ③ 目标会话自己显式强制 switchProfile 一次 → ④ resume()。
-        try harness.roleStore.selectSingleVoice(system, for: TTSRefactorFixtures.BookA.bookID)
-        harness.store.selectProfile(system, publishSessionSync: false)
-        harness.session.switchProfile(system, forceReconfigure: true)
-        if harness.session.phase != .playing { harness.session.resume() }
+        harness.session.switchToSystemVoiceAndContinue()
         // 同步返回时：角色通知 1 次；2 次重置（角色刷新 1 + 单次强制切换 1）；尚无真实起播。
         #expect(harness.roleNotices.all == [TTSRefactorFixtures.BookA.bookID])
         #expect(harness.resetCount == 2)
@@ -293,6 +292,7 @@ struct TTSConfigCommitObservationTests {
         #expect(harness.systemPlayCount == 1)
         #expect(harness.session.activeProfile.kind == .system)
         #expect(harness.store.activeProfileID == system.id)
+        #expect(TTSProfileStore.shared.activeProfileID == sharedBeforeID)
         let saved = harness.roleStore.configuration(for: TTSRefactorFixtures.BookA.bookID)
         #expect(saved.singleProfileID == system.id)
         #expect(saved.listeningMode == .single)
@@ -386,19 +386,9 @@ struct TTSConfigCommitObservationTests {
 
     @MainActor
     @Test func savingConfigAndRateTogetherWhileSystemVoicePlayingDoesNotReplayOldSystemVoice() async throws {
-        let defaults = UserDefaults.standard
-        let rateKey = TTSRefactorFixtures.playbackRateDefaultsKey
-        let previousRateObject = defaults.object(forKey: rateKey)
-        defaults.set(Float(1.0), forKey: rateKey)
-        defer {
-            if let previousRateObject {
-                defaults.set(previousRateObject, forKey: rateKey)
-            } else {
-                defaults.removeObject(forKey: rateKey)
-            }
-        }
         let harness = try Harness()
         defer { harness.cleanup() }
+        harness.session.setPlaybackRate(1.0)
         try await startSystemPlayback(harness)
         let rangeBefore = try #require(harness.session.currentCue?.sourceUTF16Range)
         harness.clearRecordings()
@@ -429,19 +419,9 @@ struct TTSConfigCommitObservationTests {
 
     @MainActor
     @Test func savingConfigAndRateTogetherWhileSystemVoicePausedStaysSilent() async throws {
-        let defaults = UserDefaults.standard
-        let rateKey = TTSRefactorFixtures.playbackRateDefaultsKey
-        let previousRateObject = defaults.object(forKey: rateKey)
-        defaults.set(Float(1.0), forKey: rateKey)
-        defer {
-            if let previousRateObject {
-                defaults.set(previousRateObject, forKey: rateKey)
-            } else {
-                defaults.removeObject(forKey: rateKey)
-            }
-        }
         let harness = try Harness()
         defer { harness.cleanup() }
+        harness.session.setPlaybackRate(1.0)
         try await startSystemPlayback(harness)
         harness.session.pause()
         let rangeBefore = try #require(harness.session.currentCue?.sourceUTF16Range)

@@ -3,12 +3,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { PanelSpec } from "./declarative";
 import { PluginDeclarativePanel } from "./DeclarativePanel";
 import { resetPluginAreas } from "./useAreas";
+import { registerPluginHostNavigate } from "./plugin-navigate-host";
 
 const mocks = vi.hoisted(() => ({
   invokePluginAction: vi.fn(),
   fetchPluginAreas: vi.fn(),
   showToast: vi.fn(),
   copyToClipboard: vi.fn(),
+  invalidateEntryCardDecorations: vi.fn(),
 }));
 
 vi.mock("react-i18next", () => ({
@@ -22,6 +24,10 @@ vi.mock("react-i18next", () => ({
 vi.mock("@/stores/toast-store", () => ({
   showToast: mocks.showToast,
   copyToClipboard: mocks.copyToClipboard,
+}));
+
+vi.mock("./entry-card-decorations", () => ({
+  invalidateEntryCardDecorations: mocks.invalidateEntryCardDecorations,
 }));
 
 vi.mock("./api", async (importOriginal) => ({
@@ -141,6 +147,7 @@ beforeEach(() => {
   mocks.fetchPluginAreas.mockReset().mockResolvedValue({ areas: [], dictionaries: {}, capabilities: [] });
   mocks.showToast.mockReset();
   mocks.copyToClipboard.mockReset().mockResolvedValue(true);
+  mocks.invalidateEntryCardDecorations.mockReset();
   resetPluginAreas();
 });
 
@@ -149,6 +156,47 @@ afterEach(() => {
 });
 
 describe("PluginDeclarativePanel · 设置卡片内嵌宿主面板", () => {
+  it("面板加载回执带 navigate：交给宿主处理器一次（与 AreaHost reload 口径一致）", async () => {
+    const host = vi.fn();
+    registerPluginHostNavigate(host);
+    try {
+      mocks.invokePluginAction.mockResolvedValueOnce({
+        kind: "panel",
+        payload: panelSpec([]),
+        navigate: { settings: true },
+      });
+
+      render(<PluginDeclarativePanel plugin="demo" loadAction="settingsPanel" surface="settings.section" />);
+      expect(await screen.findByText("新建分享")).toBeTruthy();
+      await waitFor(() => expect(host).toHaveBeenCalledTimes(1));
+      expect(host).toHaveBeenCalledWith({ settings: true }, "demo");
+    } finally {
+      registerPluginHostNavigate(null);
+    }
+  });
+
+  it("面板动作回执带 navigate：旧轨直接 invokePluginAction 也会交给宿主处理器一次", async () => {
+    const host = vi.fn();
+    registerPluginHostNavigate(host);
+    try {
+      mocks.invokePluginAction.mockImplementation(async (_plugin: string, action: string) => {
+        if (action === "createLink") {
+          return { kind: "toast", message: "已生成分享链接", navigate: { settings: true } };
+        }
+        return { kind: "panel", payload: panelSpec([]) };
+      });
+
+      render(<PluginDeclarativePanel plugin="demo" loadAction="settingsPanel" surface="settings.section" />);
+      expect(await screen.findByText("新建分享")).toBeTruthy();
+      press(screen.getByRole("button", { name: "生成链接" }));
+
+      await waitFor(() => expect(host).toHaveBeenCalledTimes(1));
+      expect(host).toHaveBeenCalledWith({ settings: true }, "demo");
+    } finally {
+      registerPluginHostNavigate(null);
+    }
+  });
+
   it("先骨架、拉 PanelSpec 后渲染表单+空态；无 iframe、无原生 select、无独立滚动容器", async () => {
     let resolveSpec: (value: unknown) => void = () => {};
     mocks.invokePluginAction.mockReturnValueOnce(
@@ -528,6 +576,64 @@ describe("PluginDeclarativePanel · info 分节", () => {
     expect(mocks.showToast).toHaveBeenCalledWith("设置已保存");
     const after = screen.getByRole("switch", { name: "启用 Google Reader API" }) as HTMLInputElement;
     expect(after.checked).toBe(false);
+  });
+
+  it("面板开关动作返回 refresh:decorations 时失效条目装饰仓，并按结果重拉面板", async () => {
+    let marked = false;
+    const specWith = (checked: boolean) => ({
+      sections: [
+        {
+          type: "info",
+          groups: [
+            {
+              key: "r18-feed",
+              title: "标为 R18",
+              toggle: {
+                key: "marked",
+                label: "R18 保护",
+                checked,
+                action: { action: "feedPanel" },
+              },
+            },
+          ],
+        },
+      ],
+    });
+    mocks.invokePluginAction.mockImplementation(
+      async (_plugin: string, _action: string, input: { params?: Record<string, unknown> }) => {
+        if (input.params && "marked" in input.params) {
+          marked = Boolean(input.params.marked);
+          return { kind: "toast", message: "已将该订阅标记为 R18", refresh: ["decorations"] };
+        }
+        return { kind: "panel", payload: specWith(marked) };
+      },
+    );
+    render(
+      <PluginDeclarativePanel
+        plugin="r18guard"
+        loadAction="feedPanel"
+        surface="feed.edit"
+        selection={{ feedIds: ["3"] }}
+      />,
+    );
+    const sw = (await screen.findByRole("switch", { name: "R18 保护" })) as HTMLInputElement;
+    expect(sw.checked).toBe(false);
+    fireEvent.click(sw);
+    await waitFor(() => expect(mocks.invalidateEntryCardDecorations).toHaveBeenCalledTimes(1));
+    expect(mocks.invokePluginAction).toHaveBeenCalledWith(
+      "r18guard",
+      "feedPanel",
+      expect.objectContaining({
+        surface: "feed.edit",
+        selection: { feedIds: ["3"] },
+        params: { marked: true },
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("switch", { name: "R18 保护" }) as HTMLInputElement).checked,
+      ).toBe(true),
+    );
   });
 
   it("分组动作失败后收起确认条并显示行内错误", async () => {
@@ -955,5 +1061,36 @@ describe("PluginDeclarativePanel · 切换式标签页与分组可编辑字段",
       ) as HTMLInputElement | null;
       expect(password?.value).toBe("rotated-pass");
     });
+  });
+});
+
+describe("PluginDeclarativePanel · 资产路径图标", () => {
+  it("行动作的包内资产图标渲染为 img，pluginId 取自面板声明", async () => {
+    const assetRow: Row = {
+      ...row("abc", "技术", "https://krss.example/share/abc"),
+      actions: [
+        {
+          id: "revoke",
+          action: "revokeLink",
+          label: "撤销",
+          style: "danger",
+          surface: "settings.section",
+          params: { id: "abc" },
+          icon: "icons/action.svg",
+        },
+      ],
+    };
+    mocks.invokePluginAction.mockResolvedValue({
+      kind: "panel",
+      payload: panelSpec([assetRow]),
+    });
+
+    render(<PluginDeclarativePanel plugin="demo" loadAction="settingsPanel" surface="settings.section" />);
+
+    await waitFor(() =>
+      expect(document.querySelector("img")?.getAttribute("src")).toBe(
+        "/api/plugin-icons/demo/assets/icons/action.svg",
+      ),
+    );
   });
 });

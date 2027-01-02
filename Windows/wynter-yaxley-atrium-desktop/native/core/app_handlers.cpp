@@ -80,7 +80,11 @@ void OnImeSample(ImeWatcher::Sample& sample)
     if (!g_app.imeOn || !g_app.imeWatcher)
         return;
     ImeStatus status = sample.status;
-    status.caps = status.upper = g_app.imeWatcher->CapsLock();
+    // Read the toggle after dequeuing the settled sample. A hook-only counter
+    // stays inverted after a missed press (e.g. on the lock screen).
+    status.SetModifiers((GetKeyState(VK_CAPITAL) & 1) != 0, (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
+    const auto& previous = g_app.imeWatch.State();
+    const bool shiftChanged = previous.upper != status.upper && previous.SameAs(status);
     const bool changed = g_app.imeWatch.Update(sample.foreground, status);
     const ImeStatus& shown = g_app.imeWatch.State();
     if (shown.Empty())
@@ -91,6 +95,8 @@ void OnImeSample(ImeWatcher::Sample& sample)
     if (changed) {
         Log(L"ime: %s (layout %08lX)", glyph.c_str(), shown.layout);
         ShowImeBubble(sample.foreground, shown);
+    } else if (shiftChanged && g_app.ime && g_app.ime->Visible()) {
+        g_app.ime->SetGlyph(glyph);
     }
 }
 

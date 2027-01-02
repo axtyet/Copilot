@@ -20,7 +20,13 @@ import { useCategoryState } from "@/hooks/useCategoryState";
 import { useUISettingKey } from "@/hooks/useUISettings";
 import { getViewMatchedFeeds } from "@/api";
 import type { FilterRule, ViewMatchedFeed } from "@/types/filters";
-import type { ContentType, Feed, FeedSyncSource, Folder } from "@/types/api";
+import type {
+  ContentType,
+  Feed,
+  FeedSyncSource,
+  Folder,
+  ListViewType,
+} from "@/types/api";
 import { FeedItem } from "./FeedItem";
 import { feedItemStyles, sidebarItemIconStyles } from "./styles";
 import { PluginSlot } from "@/plugins/PluginSlot";
@@ -80,7 +86,7 @@ interface SmartViewFolderProps {
   count: number;
   isActive: boolean;
   isMobile?: boolean;
-  contentType?: ContentType;
+  contentType?: ListViewType;
   /** 当前内容类型下侧栏已有的订阅（用于拿标题/图标等完整元数据） */
   feeds: Feed[];
   folders?: Folder[];
@@ -118,6 +124,11 @@ export function SmartViewFolder({
   // 否则会和侧栏普通订阅行的字号/内边距不一致（用户 2026-11-24）。
   const feedAppearance = useUISettingKey("sidebarFeedAppearance");
   const listBoxMode = feedAppearance === "name_and_site";
+  // 混排视图（推荐 / 全部）下没有单一的订阅类型：FeedItem 的类型徽标回落订阅自身类型。
+  const fallbackFeedType: ContentType | undefined =
+    contentType && contentType !== "recommended" && contentType !== "allview"
+      ? contentType
+      : undefined;
 
   // 只有展开时才请求（enabled: open）；staleTime=0 让每次重新展开都按当前条目重算，
   // 保证「匹配内容消失的源不再出现」是即时的，而不是 15s 内还留着旧结果。
@@ -264,7 +275,7 @@ export function SmartViewFolder({
                       className="pl-6"
                       folders={folders ?? []}
                       folderId={match.folderId}
-                      contentType={match.contentType ?? contentType}
+                      contentType={match.contentType ?? fallbackFeedType}
                       sourceType={match.sourceType}
                       syncSource={match.syncSource}
                     />
@@ -290,7 +301,7 @@ export function SmartViewFolder({
                     className="pl-6"
                     folders={folders ?? []}
                     folderId={match.folderId}
-                    contentType={match.contentType ?? contentType}
+                    contentType={match.contentType ?? fallbackFeedType}
                     sourceType={match.sourceType}
                     syncSource={match.syncSource}
                   />

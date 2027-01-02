@@ -1,0 +1,19 @@
+{
+  "id": "plugin-sandbox-view",
+  "name": "自绘页示例",
+  "version": "0.0.1",
+  "description": "最小沙箱自绘视图示例：查条目、标已读 / 星标、跳宿主设置",
+  "transport": "http",
+  "entrypoint": "./plugin-sandbox-view",
+  "sdkVersion": "0.2.0",
+  "permissions": ["ui:custom", "entries:read", "entries:write"],
+  "views": [
+    {
+      "id": "sandbox-demo",
+      "label": "自绘页示例",
+      "icon": "sparkles",
+      "kind": "custom",
+      "entry": "index.html"
+    }
+  ]
+}

@@ -27,8 +27,11 @@ vi.mock("@/components/ui/feed-icon", () => ({
   FeedIcon: () => <span data-testid="feed-icon" />,
 }));
 
-vi.mock("@/hooks/useIsR18", () => ({
-  useIsR18: () => false,
+vi.mock("@/plugins/entry-card-decorations", () => ({
+  useEntryCardDecoration: () => "clear",
+  getEntryCardDecorationState: () => "clear",
+  invalidateEntryCardDecorations: vi.fn(),
+  resetEntryCardDecorations: vi.fn(),
 }));
 
 vi.mock("@/hooks/useFeedMenuActions", () => ({

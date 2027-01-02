@@ -50,6 +50,34 @@ func TestPluginNet_DeclaredRequestHeaderPassed(t *testing.T) {
 	require.Equal(t, "https://example.com/", got["Referer"])
 }
 
+// TestPluginNet_DeclaredAuthorizationPassed 显式声明的 Authorization 透传给第三方 API
+// （插件自己的 PAT / Bearer 凭证）；代理认证等敏感头仍被剔除。
+func TestPluginNet_DeclaredAuthorizationPassed(t *testing.T) {
+	got := map[string]string{}
+	srv := headerCaptureServer(got)
+	defer srv.Close()
+
+	r := newNetRegistryWithNetwork(t, "probe", []string{plugin.PermissionNetwork}, true, &plugin.NetworkConfig{
+		Hosts:          []string{"127.0.0.1"},
+		RequestHeaders: []string{"authorization", "x-custom-abc"},
+	})
+	svc := service.NewPluginNetService(r, service.WithPluginNetAllowPrivate(true))
+
+	_, err := svc.Fetch(context.Background(), "probe", service.PluginNetRequest{
+		URL: srv.URL + "/x",
+		Headers: map[string]string{
+			"authorization":       "Bearer secret",
+			"proxy-authorization": "Basic x",
+			"x-custom-abc":        "ok",
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "Bearer secret", got["Authorization"])
+	require.Equal(t, "ok", got["X-Custom-Abc"])
+	_, hasProxy := got["Proxy-Authorization"]
+	require.False(t, hasProxy)
+}
+
 // TestPluginNet_SensitiveAndInvalidDeclaredHeadersDropped 敏感 / 逐跳 / 非法 token 名即使声明也被剔除。
 func TestPluginNet_SensitiveAndInvalidDeclaredHeadersDropped(t *testing.T) {
 	got := map[string]string{}
@@ -59,7 +87,7 @@ func TestPluginNet_SensitiveAndInvalidDeclaredHeadersDropped(t *testing.T) {
 	r := newNetRegistryWithNetwork(t, "probe", []string{plugin.PermissionNetwork}, true, &plugin.NetworkConfig{
 		Hosts: []string{"127.0.0.1"},
 		RequestHeaders: []string{
-			"x-custom-abc", "authorization", "proxy-authorization", "x bad!",
+			"x-custom-abc", "proxy-authorization", "x bad!",
 		},
 	})
 	svc := service.NewPluginNetService(r, service.WithPluginNetAllowPrivate(true))
@@ -76,7 +104,7 @@ func TestPluginNet_SensitiveAndInvalidDeclaredHeadersDropped(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "ok", got["X-Custom-Abc"])
 	_, hasAuth := got["Authorization"]
-	require.False(t, hasAuth)
+	require.False(t, hasAuth, "未声明的 authorization 仍丢弃")
 	_, hasProxy := got["Proxy-Authorization"]
 	require.False(t, hasProxy)
 	_, hasBad := got["X Bad!"]

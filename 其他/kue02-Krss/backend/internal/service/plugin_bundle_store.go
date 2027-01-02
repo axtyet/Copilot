@@ -26,14 +26,14 @@ const (
 
 // installedBundleRecord 一条本地插件包安装记录：展示快照 + 来源 + 成员清单快照。
 type installedBundleRecord struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Description string         `json:"description,omitempty"`
-	Author      string         `json:"author,omitempty"`
-	Icon        string         `json:"icon,omitempty"`
-	Homepage    string         `json:"homepage,omitempty"`
-	Tier        string         `json:"tier,omitempty"`
-	Source      string         `json:"source,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Author      string `json:"author,omitempty"`
+	Icon        string `json:"icon,omitempty"`
+	Homepage    string `json:"homepage,omitempty"`
+	Tier        string `json:"tier,omitempty"`
+	Source      string `json:"source,omitempty"`
 	// BundleID 清单自报的原始包 id（命名空间化前），审核匹配与记录回溯用。
 	BundleID    string         `json:"bundleId,omitempty"`
 	Members     []BundleMember `json:"members"`
@@ -200,21 +200,41 @@ func (s *pluginService) cleanupLegacyDefaultBundle(ctx context.Context) {
 	if s.settings == nil {
 		return
 	}
-	if err := s.updateInstalledBundleRecords(ctx, func(records *[]installedBundleRecord) error {
-		kept := (*records)[:0]
-		for _, rec := range *records {
-			if rec.ID == legacyDefaultBundleID {
-				continue
-			}
-			kept = append(kept, rec)
+	// 幂等快速路径：既没有旧默认包记录、也没有旧处理标记时直接返回，
+	// 避免每次打开插件页（Market）都无谓地写一遍设置表。
+	hasLegacy := false
+	for _, rec := range s.loadInstalledBundleRecords(ctx) {
+		if rec.ID == legacyDefaultBundleID {
+			hasLegacy = true
+			break
 		}
-		*records = kept
-		return nil
-	}); err != nil {
-		slog.Warn("plugin bundle: 清理旧默认包记录失败", "err", err)
 	}
-	if err := s.settings.Delete(ctx, legacyDefaultBundleHandledKey); err != nil {
-		slog.Debug("plugin bundle: 旧默认包处理标记不存在或删除失败", "err", err)
+	hasHandledKey := false
+	if st, err := s.settings.Get(ctx, legacyDefaultBundleHandledKey); err == nil && st != nil {
+		hasHandledKey = true
+	}
+	if !hasLegacy && !hasHandledKey {
+		return
+	}
+	if hasLegacy {
+		if err := s.updateInstalledBundleRecords(ctx, func(records *[]installedBundleRecord) error {
+			kept := (*records)[:0]
+			for _, rec := range *records {
+				if rec.ID == legacyDefaultBundleID {
+					continue
+				}
+				kept = append(kept, rec)
+			}
+			*records = kept
+			return nil
+		}); err != nil {
+			slog.Warn("plugin bundle: 清理旧默认包记录失败", "err", err)
+		}
+	}
+	if hasHandledKey {
+		if err := s.settings.Delete(ctx, legacyDefaultBundleHandledKey); err != nil {
+			slog.Debug("plugin bundle: 旧默认包处理标记不存在或删除失败", "err", err)
+		}
 	}
 }
 
@@ -352,8 +372,8 @@ func (s *pluginService) RemoveInstalledBundle(ctx context.Context, id string, un
 		installed := map[string]bool{}
 		if catalog, err := s.Catalog(ctx); err == nil {
 			for _, it := range catalog {
-				// 只处理已装的外部（http）插件；内置插件不可卸载，与弹窗计数口径一致。
-				if it.Transport != plugin.TransportHTTP {
+				// 只处理已装的外部（http / cli-json）插件；内置插件不可卸载，与弹窗计数口径一致。
+				if it.Transport != plugin.TransportHTTP && it.Transport != plugin.TransportCLIJSON {
 					continue
 				}
 				installed[it.ID] = true

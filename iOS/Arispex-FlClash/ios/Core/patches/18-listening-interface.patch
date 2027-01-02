@@ -1,0 +1,37 @@
+diff --git a/crates/inbound/src/bind.rs b/crates/inbound/src/bind.rs
+--- a/crates/inbound/src/bind.rs
++++ b/crates/inbound/src/bind.rs
+@@ -86,11 +86,24 @@ pub(crate) fn bind_tcp(
+         }
+         socket.bind(&SockAddr::from(addr))?;
+         socket.listen(concord_platform::LISTEN_BACKLOG)?;
++        #[cfg(target_os = "ios")]
++        release_interface(&socket, addr)?;
+         socket.set_nonblocking(true)?;
+         TcpListener::from_std(socket.into())
+     })
+ }
+ 
++/// While its tunnel is up, iOS ties a wildcard socket of the extension to the network's interface,
++/// where nothing from this device's own loopback arrives.
++#[cfg(target_os = "ios")]
++fn release_interface(socket: &Socket, addr: SocketAddr) -> io::Result<()> {
++    match addr {
++        _ if !addr.ip().is_unspecified() => Ok(()),
++        SocketAddr::V4(_) => socket.bind_device_by_index_v4(None),
++        SocketAddr::V6(_) => socket.bind_device_by_index_v6(None),
++    }
++}
++
+ pub(crate) fn bind_udp(
+     tcp_local: SocketAddr,
+     transparent: Option<&dyn Transparent>,
+@@ -111,6 +124,8 @@ fn finish_udp(
+         transparent.prepare_udp(&socket, tcp_local.is_ipv6())?;
+     }
+     socket.bind(&SockAddr::from(tcp_local))?;
++    #[cfg(target_os = "ios")]
++    release_interface(&socket, tcp_local)?;
+     socket.set_nonblocking(true)?;
+     UdpSocket::from_std(socket.into())
+ }

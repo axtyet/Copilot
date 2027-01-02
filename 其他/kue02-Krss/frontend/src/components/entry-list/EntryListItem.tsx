@@ -15,6 +15,7 @@ import {
   Globe,
   Link2,
   Star,
+  ThumbsUp,
 } from "lucide-react";
 import { BellOff, ShieldOff, Sparkles, Wand2 } from "lucide-react";
 import { Ripple } from "m3-ripple";
@@ -39,8 +40,8 @@ import {
 } from "@/components/ui/context-menu";
 import { useUISettingKey } from "@/hooks/useUISettings";
 import { useReadingFontFace } from "@/hooks/useReadingFontFace";
-import { useIsR18 } from "@/hooks/useIsR18";
-import { R18Blur } from "@/components/r18/R18Blur";
+
+import { EntryCardBlur } from "@/components/entry-card/EntryCardBlur";
 import {
   UnreadIndicator,
   unreadRowClass,
@@ -48,6 +49,7 @@ import {
 import {
   useMarkAsRead,
   useMarkAsStarred,
+  useMoreLikeEntry,
 } from "@/hooks/useEntries";
 import { readToggleAction } from "@/components/entry-list/read-toggle-action";
 import {
@@ -62,6 +64,7 @@ import { regenerateEntryBriefForEntry } from "@/services/entry-brief-client";
 import { EntryBriefLine } from "./EntryBriefLine";
 import { PluginSlot } from "@/plugins/PluginSlot";
 import { AreaMount } from "@/plugins/AreaHost";
+import { EntryListPluginActions } from "./EntryListPluginActions";
 import { useTargetOps } from "@/plugins/useTargetOps";
 import { openFilterEditorForEntry } from "@/stores/filter-editor-store";
 import { useAutoReadable } from "@/hooks/useAutoReadable";
@@ -159,6 +162,8 @@ interface EntryListItemProps {
    * 不传则来源行保持原样不可点。
    */
   onSelectFeedFromEntry?: (feedId: string) => void;
+  /** 推荐视图：是否显示「感兴趣 / 不感兴趣」反馈按钮；默认显示（推荐流外可整体关闭） */
+  showFeedback?: boolean;
   style?: React.CSSProperties;
   "data-index"?: number;
   "data-entry-id"?: string;
@@ -233,6 +238,7 @@ export function EntryContextMenuContent({
   const exception = useCreateFilterException();
   const { mutate: markAsRead } = useMarkAsRead();
   const { mutate: markAsStarred } = useMarkAsStarred();
+  const moreLike = useMoreLikeEntry();
   const readAction = readToggleAction(!entry.read);
   /**
    * 56-16：这个菜单上的可改控件。宿主登记了 `entry.mark_read` 允许**隐藏**
@@ -265,6 +271,26 @@ export function EntryContextMenuContent({
           )}
         />
         {t(entry.starred ? "entry.unstar" : "entry.star")}
+      </ContextMenuItem>
+      <ContextMenuItem
+        disabled={moreLike.isPending}
+        onClick={() =>
+          moreLike.mutate(
+            { id: entry.id, value: !entry.moreLike },
+            {
+              onSuccess: () => showToast(t("entry.more_like_success")),
+              onError: () => showToast(t("entry.more_like_failed")),
+            },
+          )
+        }
+      >
+        <ThumbsUp
+          className={cn(
+            "size-4 shrink-0 text-muted-foreground",
+            entry.moreLike ? "fill-amber-500 text-amber-500" : undefined,
+          )}
+        />
+        {t(entry.moreLike ? "entry.more_like_off" : "entry.more_like")}
       </ContextMenuItem>
       {onMarkAbove && (
         <ContextMenuItem onClick={onMarkAbove}>
@@ -381,6 +407,7 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
       onLongPress,
       onMarkAboveEntry,
       onSelectFeedFromEntry,
+      showFeedback = true,
       style,
       "data-index": dataIndex,
       "data-entry-id": dataEntryId,
@@ -741,7 +768,6 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
     const isLargeImage = cardImageSize === "large";
     const showThumbnail =
       cardImageSize !== "none" && Boolean(thumbnail) && !imageError;
-    const r18 = useIsR18(entry.feedId);
 
     /**
      * 推荐流统一左列用的 20px 订阅图标（文章卡 / 社媒推荐态共用；原生社媒视图仍是 32px 圆头像）。
@@ -866,11 +892,7 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
             </>
           )}
           {/* K0 · F1：行内动作挂点（图标按钮）；没有贡献时不渲染 */}
-          <AreaMount
-            area="entry.list.actions"
-            variant="row"
-            selection={{ entryIds: [entry.id] }}
-          />
+          <EntryListPluginActions entry={entry} />
         </>
       );
 
@@ -926,6 +948,10 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
                 />
               )}
 
+              <EntryCardBlur
+                entryId={entry.id}
+                className="flex min-w-0 flex-1 flex-row items-start p-3"
+              >
               {avatarAside ? (
                 /* 推荐流（avatarAside）：左列 20px 订阅图标，与其余五类卡同骨架 */
                 <div data-entry-avatar-col="" className="shrink-0">
@@ -977,7 +1003,6 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
                 data-entry-content-col={avatarAside ? "" : undefined}
                 className="ml-2 min-w-0 flex-1"
               >
-                <R18Blur active={r18}>
                 {avatarAside && (
                   <RecommendSourceRow
                     entry={entry}
@@ -986,6 +1011,7 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
                     timeLabel={publishedAt}
                     showContentTypeBadge={showContentTypeBadge}
                     showReasonChips
+                    showFeedback={showFeedback}
                     onSelectFeedFromEntry={onSelectFeedFromEntry}
                   />
                 )}
@@ -1315,8 +1341,8 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
                     )}
                   </span>
                 </div>
-                </R18Blur>
               </div>
+              </EntryCardBlur>
             </div>
           </ContextMenuTrigger>
           <EntryContextMenuContent
@@ -1342,6 +1368,7 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
         timeLabel={publishedAt}
         showContentTypeBadge={showContentTypeBadge}
         showReasonChips
+        showFeedback={showFeedback}
         onSelectFeedFromEntry={onSelectFeedFromEntry}
       />
     ) : (
@@ -1388,7 +1415,7 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
 
     // 第二块：标题摘要 + 缩略图（小图 76×76 居文字右侧；大图档整宽在文字下方）
     const articleBody = (
-      <R18Blur active={r18}>
+      <>
         <div
           className={cn(
             isLargeImage ? "mt-3 flex flex-col gap-3" : "mt-1.5 flex items-center gap-3",
@@ -1521,7 +1548,7 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
             </div>
           )}
         </div>
-      </R18Blur>
+      </>
     );
 
     return (
@@ -1571,6 +1598,17 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
 
             {/* 24-7：第一行来源栏（头像 20px + 源名 + 时间贴右缘；源名超长截断跑马灯）。
                 avatarAside（推荐视图文章卡）：头像独立成左列，全部内容排在右侧内容列里。 */}
+            <EntryCardBlur
+              entryId={entry.id}
+              className={cn(
+                "p-3",
+                avatarAside
+                  ? "flex min-w-0 flex-1 flex-row items-start"
+                  : isLargeImage
+                    ? "flex flex-col gap-3"
+                    : "block",
+              )}
+            >
             {avatarAside && (
               <div data-entry-avatar-col="" className="shrink-0 self-start">
                 {asideSourceIcon}
@@ -1590,6 +1628,7 @@ export const EntryListItemBase = forwardRef<HTMLDivElement, EntryListItemProps>(
                 {articleBody}
               </>
             )}
+            </EntryCardBlur>
 
           </div>
         </ContextMenuTrigger>

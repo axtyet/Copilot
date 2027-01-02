@@ -57,6 +57,7 @@ struct LicenseDocument: Identifiable, Hashable {
 
 struct ThirdPartyLicensesScreen: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
 
     private let documents: [LicenseDocument]
 
@@ -91,17 +92,22 @@ struct ThirdPartyLicensesScreen: View {
                 Section(group.title) {
                     Group {
                         ForEach(group.documents) { document in
-                            NavigationLink {
-                                LicenseTextScreen(document: document)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(document.title)
-                                        .font(.subheadline)
-                                    if document.text == nil {
-                                        Text("文件读不出来")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
+                            if let settingsDetailPush {
+                                Button {
+                                    settingsDetailPush.push(SettingsDetailPage.licenseText(document))
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        documentLabel(document)
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
                                     }
+                                }
+                            } else {
+                                NavigationLink {
+                                    LicenseTextScreen(document: document)
+                                } label: {
+                                    documentLabel(document)
                                 }
                             }
                         }
@@ -113,8 +119,21 @@ struct ThirdPartyLicensesScreen: View {
         .scrollContentBackground(.hidden)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle("第三方许可证")
-        .navigationBarTitleDisplayMode(.inline)
+        .settingsDetailNavigationTitle("第三方许可证", .inline)
+    }
+
+    @ViewBuilder
+    private func documentLabel(_ document: LicenseDocument) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(document.title)
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+            if document.text == nil {
+                Text("文件读不出来")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
@@ -133,7 +152,6 @@ struct LicenseTextScreen: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle(document.title)
-        .navigationBarTitleDisplayMode(.inline)
+        .settingsDetailNavigationTitle(LocalizedStringKey(document.title), .inline)
     }
 }

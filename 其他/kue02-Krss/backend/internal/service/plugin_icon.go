@@ -287,3 +287,23 @@ func (s *pluginService) PluginBadgeIconFile(id, badgeID string) (string, error) 
 	}
 	return s.host.BadgeIconFile(id, badgeID)
 }
+
+// AssetFile 取已安装插件包内任意一个图标资产文件（area / modal / 动作等贡献引用的包内相对路径）。
+// 复用 pluginIconAssetPath 同一套校验：插件 id 合法、相对路径、拒绝 `..` / 绝对路径 / 反斜杠逃逸、
+// 拒绝 symlink、只允许图片扩展名、1B..2MB；任何失败统一返回 errPluginIconNotFound，不泄漏路径。
+func (h *PluginHost) AssetFile(id, relPath string) (string, error) {
+	id = strings.TrimSpace(id)
+	relPath = strings.TrimSpace(relPath)
+	if h == nil || id == "" || relPath == "" || !pluginPackageIDPattern.MatchString(id) {
+		return "", errPluginIconNotFound
+	}
+	return pluginIconAssetPath(filepath.Join(h.dir, id), relPath)
+}
+
+// PluginIconAssetFile 插件服务侧取包内图标资产文件的入口（handler 走可选接口）。
+func (s *pluginService) PluginIconAssetFile(id, relPath string) (string, error) {
+	if s == nil || s.host == nil {
+		return "", errPluginIconNotFound
+	}
+	return s.host.AssetFile(id, relPath)
+}

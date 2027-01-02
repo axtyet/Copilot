@@ -1,0 +1,12 @@
+--- a/DyldExtractor/converter/stub_fixer.py
++++ b/DyldExtractor/converter/stub_fixer.py
+@@ -1680,7 +1680,8 @@
+ 					or sectType == S_GB_ZEROFILL
+ 					or sectType == S_INTERPOSING
+ 				):
+-					raise NotImplementedError
++					# A12 AGXMetalA12 carries these section types; skip (no indirect symbol fixups needed).
++					continue
+ 				pass
+ 			pass
+ 

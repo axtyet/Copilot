@@ -1,13 +1,31 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertDialog, Button } from "@heroui/react";
-import { ExternalLink, LoaderCircle, Sparkles, Trash2 } from "lucide-react";
+import {
+  ExternalLink,
+  Languages,
+  LoaderCircle,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useFavorite, useRemoveFavorite, useUpdateFavoriteKind } from "@/hooks/useFavorites";
+import {
+  useFavorite,
+  useFavoriteAI,
+  useRemoveFavorite,
+  useUpdateFavoriteKind,
+} from "@/hooks/useFavorites";
 import { useUISettingKey } from "@/hooks/useUISettings";
 import { showToast } from "@/stores/toast-store";
+import { useFavoriteFilterStore } from "@/stores/favorite-filter-store";
 import { BackToTopButton } from "@/components/entry-content/BackToTopButton";
+import { AiSummaryBox } from "@/components/entry-content/AiSummaryBox";
 import { BackIcon, BookmarkIcon } from "@/components/ui/icons";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { Select } from "@/components/ui/select";
 import type { FavoriteKind } from "@/types/favorites";
 import {
@@ -17,6 +35,7 @@ import {
   getFavoriteSourceMeta,
   formatFavoriteDate,
 } from "./favorites-meta";
+import { FavoriteStatsRow } from "./FavoriteStatsRow";
 import {
   FavoriteArticleView,
   FavoriteOtherView,
@@ -44,6 +63,7 @@ function isFavoriteKind(value: string): value is FavoriteKind {
  * - 播客 → 播客视图（原「音乐」并入，封面 + 播客播放器面板）；
  * - 图片 / 通知 / 社交媒体 / 其他 → 图文卡片式展示（其他兜底）。
  * 各视图底部统一挂 entry.detail.footer 插件面板，评论类插件按原站 URL 命中。
+ * 顶栏提供收藏级翻译 / 总结；译文标题、摘要、正文在视图内按 showTranslation 切换。
  */
 export function FavoritesDetail({
   favoriteId,
@@ -55,10 +75,31 @@ export function FavoritesDetail({
   const { data: item, isLoading, isError } = useFavorite(favoriteId);
   const removeMutation = useRemoveFavorite();
   const kindMutation = useUpdateFavoriteKind();
+  const {
+    ai,
+    isTranslating,
+    isSummarizing,
+    translateError,
+    summaryError,
+    translate,
+    summarize,
+  } = useFavoriteAI(favoriteId);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null);
+  const [showTranslation, setShowTranslation] = useState(false);
+  // 切换收藏条目时收起译文展示，避免把上一条的译文套到新条目上。
+  const [prevFavoriteId, setPrevFavoriteId] = useState<string | null>(favoriteId);
+  if (prevFavoriteId !== favoriteId) {
+    setPrevFavoriteId(favoriteId);
+    setShowTranslation(false);
+  }
   const contentPanelBackground = useUISettingKey("contentPanelBackground") ?? true;
+  const sourceNames = useFavoriteFilterStore((state) => state.sourceNames);
   const panelBgClass = contentPanelBackground ? "bg-card" : "bg-background";
+
+  const hasTranslation = Boolean(
+    ai?.translatedTitle || ai?.translatedSummary || ai?.translatedContent,
+  );
 
   const handleRemove = async () => {
     if (!item) return;
@@ -86,6 +127,32 @@ export function FavoritesDetail({
         error instanceof Error ? error.message : t("favorites.kind_update_failed"),
       );
     }
+  };
+
+  const handleTranslate = () => {
+    if (!favoriteId) return;
+    // 已有译文时再点一次 = 原文 / 译文切换；没有译文才触发生成。
+    if (hasTranslation && !isTranslating) {
+      setShowTranslation((value) => !value);
+      return;
+    }
+    translate(false, {
+      onSuccess: () => setShowTranslation(true),
+      onError: (error) =>
+        showToast(
+          error instanceof Error ? error.message : t("favorites.translate_failed"),
+        ),
+    });
+  };
+
+  const handleSummarize = () => {
+    if (!favoriteId) return;
+    summarize(false, {
+      onError: (error) =>
+        showToast(
+          error instanceof Error ? error.message : t("favorites.summarize_failed"),
+        ),
+    });
   };
 
   if (!favoriteId) {
@@ -131,7 +198,7 @@ export function FavoritesDetail({
     );
   }
 
-  const meta = getFavoriteSourceMeta(item.source);
+  const meta = getFavoriteSourceMeta(item.source, sourceNames[item.source]);
   const savedLabel = formatFavoriteDate(item.savedAt);
   const publishedLabel = formatFavoriteDate(item.publishedAt);
   const kind: FavoriteKind = item.kind ?? "other";
@@ -155,14 +222,42 @@ export function FavoritesDetail({
 
   const kindView =
     kind === "video" ? (
-      <FavoriteVideoView item={item} scrollNode={scrollNode} />
+      <FavoriteVideoView
+        item={item}
+        scrollNode={scrollNode}
+        ai={ai}
+        showTranslation={showTranslation}
+      />
     ) : kind === "podcast" ? (
-      <FavoritePodcastView item={item} scrollNode={scrollNode} />
+      <FavoritePodcastView
+        item={item}
+        scrollNode={scrollNode}
+        ai={ai}
+        showTranslation={showTranslation}
+      />
     ) : kind === "article" ? (
-      <FavoriteArticleView item={item} scrollNode={scrollNode} />
+      <FavoriteArticleView
+        item={item}
+        scrollNode={scrollNode}
+        ai={ai}
+        showTranslation={showTranslation}
+      />
     ) : (
-      <FavoriteOtherView item={item} scrollNode={scrollNode} />
+      <FavoriteOtherView
+        item={item}
+        scrollNode={scrollNode}
+        ai={ai}
+        showTranslation={showTranslation}
+      />
     );
+
+  const translateTooltip = isTranslating
+    ? t("favorites.translating")
+    : hasTranslation
+      ? showTranslation
+        ? t("favorites.view_original")
+        : t("favorites.show_translation")
+      : t("favorites.translate");
 
   return (
     <div className={cn("flex h-full min-h-0 flex-col", panelBgClass)}>
@@ -186,6 +281,47 @@ export function FavoritesDetail({
         <div className="min-w-0 flex-1 truncate text-sm font-semibold">
           {t("favorites.detail_title")}
         </div>
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              size="sm"
+              variant="ghost"
+              isIconOnly
+              aria-label={translateTooltip}
+              onPress={handleTranslate}
+              className="size-8 shrink-0 rounded-full text-foreground hover:bg-item-hover"
+            >
+              {isTranslating ? (
+                <LoaderCircle className="size-4 animate-spin" />
+              ) : (
+                <Languages className="size-4" />
+              )}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{translateTooltip}</TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              size="sm"
+              variant="ghost"
+              isIconOnly
+              aria-label={t("favorites.summarize")}
+              onPress={handleSummarize}
+              className="size-8 shrink-0 rounded-full text-foreground hover:bg-item-hover"
+            >
+              {isSummarizing ? (
+                <LoaderCircle className="size-4 animate-spin" />
+              ) : (
+                <Sparkles className="size-4" />
+              )}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{t("favorites.summarize")}</TooltipContent>
+        </Tooltip>
+
         <a
           href={item.url}
           target="_blank"
@@ -241,6 +377,8 @@ export function FavoritesDetail({
             )}
           </div>
 
+          <FavoriteStatsRow stats={item.stats} className="mt-1.5" />
+
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span className="shrink-0">{t("favorites.kind_label")}</span>
             <Select
@@ -257,6 +395,20 @@ export function FavoritesDetail({
                 : t("favorites.kind_source_auto")}
             </span>
           </div>
+
+          {(ai?.summary || isSummarizing || summaryError) && (
+            <div className="mt-4">
+              <AiSummaryBox
+                content={ai?.summary ?? null}
+                isLoading={isSummarizing}
+                error={summaryError}
+                onRegenerate={() => summarize(true)}
+              />
+            </div>
+          )}
+          {translateError && (
+            <p className="mt-3 text-xs text-destructive">{translateError}</p>
+          )}
         </div>
 
         {kindView}

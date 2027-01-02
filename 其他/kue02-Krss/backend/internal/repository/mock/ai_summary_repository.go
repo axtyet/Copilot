@@ -100,6 +100,21 @@ func (mr *MockAISummaryRepositoryMockRecorder) GetStatusBatch(ctx, entryIDs, isR
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetStatusBatch", reflect.TypeOf((*MockAISummaryRepository)(nil).GetStatusBatch), ctx, entryIDs, isReadability, language)
 }
 
+// LatestSummary mocks base method.
+func (m *MockAISummaryRepository) LatestSummary(ctx context.Context, entryID int64) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LatestSummary", ctx, entryID)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LatestSummary indicates an expected call of LatestSummary.
+func (mr *MockAISummaryRepositoryMockRecorder) LatestSummary(ctx, entryID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LatestSummary", reflect.TypeOf((*MockAISummaryRepository)(nil).LatestSummary), ctx, entryID)
+}
+
 // Save mocks base method.
 func (m *MockAISummaryRepository) Save(ctx context.Context, entryID int64, isReadability bool, language, summary string) error {
 	m.ctrl.T.Helper()

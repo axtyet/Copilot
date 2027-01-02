@@ -33,25 +33,25 @@ type grantsSpec struct {
 }
 
 type grantsFixture struct {
-	dir      string
-	bin      string
-	reg      *plugin.Registry
-	repo     *fakePluginRepo
-	settings *settingsStub
+	dir       string
+	bin       string
+	reg       *plugin.Registry
+	repo      *fakePluginRepo
+	settings  *settingsStub
 	grantRepo repository.PluginGrantRepository
-	host     *service.PluginHost
-	svc      service.PluginService
+	host      *service.PluginHost
+	svc       service.PluginService
 }
 
 func newGrantsFixture(t *testing.T) *grantsFixture {
 	t.Helper()
 	db := testutil.NewTestDB(t)
 	return &grantsFixture{
-		dir:      shortTempDir(t),
-		bin:      pluginsrvBinary(t),
-		reg:      plugin.NewRegistry(),
-		repo:     newFakePluginRepo(),
-		settings: newSettingsStub(),
+		dir:       shortTempDir(t),
+		bin:       pluginsrvBinary(t),
+		reg:       plugin.NewRegistry(),
+		repo:      newFakePluginRepo(),
+		settings:  newSettingsStub(),
 		grantRepo: repository.NewPluginGrantRepository(db),
 	}
 }
@@ -440,4 +440,135 @@ func TestPluginGrants_ReplacesConflictsSharedTarget(t *testing.T) {
 
 	grants := f.getGrants(t, "reader-a")
 	require.ElementsMatch(t, []string{"reader-a", "reader-b"}, grants.ReplacesConflicts[plugin.CoreReadability])
+}
+
+// ⑯ 更新新增 Replaces 声明：旧授权保留，ConsentRequired=true（快照比对覆盖 replaces 组）。
+func TestPluginGrants_更新新增Replaces后需要重新确认(t *testing.T) {
+	f := newGrantsFixture(t)
+	f.install(t, grantsSpec{id: "reader", permissions: []string{"feeds:read"}})
+	f.boot(t)
+	f.catalog(t)
+
+	_, err := f.grantsSvc(t).SetPluginGrants(context.Background(), "reader",
+		[]string{"feeds:read"}, nil, nil, "user")
+	require.NoError(t, err)
+	_, err = f.svc.SetEnabled(context.Background(), "reader", true)
+	require.NoError(t, err)
+
+	// 新版包新增了 core.readability 替换声明。
+	f.rewriteManifest(t, grantsSpec{id: "reader", permissions: []string{"feeds:read"},
+		replaces: []string{plugin.CoreReadability}})
+	f.catalog(t)
+
+	grants := f.getGrants(t, "reader")
+	require.True(t, grants.ConsentRequired, "新增 replaces 声明要重新确认")
+	require.Equal(t, []string{"feeds:read"}, grants.Granted, "旧授权行保留")
+	require.Empty(t, grants.ReplacesGranted, "新 replaces 未授权，不能生效")
+	require.Equal(t, []string{plugin.CoreReadability}, grants.ReplacesDeclared)
+}
+
+// ⑰ Replaces 撤销 / 重授双向：撤销后 ReplaceGranted=false，重新授权后再放行。
+func TestPluginGrants_撤销Replace后门禁拦住且可重授(t *testing.T) {
+	f := newGrantsFixture(t)
+	f.install(t, grantsSpec{id: "reader", replaces: []string{plugin.CoreReadability}})
+	f.boot(t)
+	f.catalog(t)
+
+	gate, ok := f.svc.(service.ReplaceGate)
+	require.True(t, ok)
+
+	// 授权接管。
+	_, err := f.grantsSvc(t).SetPluginGrants(context.Background(), "reader", nil, nil,
+		[]string{plugin.CoreReadability}, "user")
+	require.NoError(t, err)
+	require.True(t, gate.ReplaceGranted(context.Background(), "reader", plugin.CoreReadability))
+
+	// 面板撤销：授权行被 Sync 删掉，门禁拦住。
+	grants, err := f.grantsSvc(t).SetPluginGrants(context.Background(), "reader", nil, nil, nil, "user")
+	require.NoError(t, err)
+	require.Empty(t, grants.ReplacesGranted)
+	require.False(t, gate.ReplaceGranted(context.Background(), "reader", plugin.CoreReadability),
+		"撤销 replaces 后不得再接管该链路")
+
+	// 重新授权。
+	_, err = f.grantsSvc(t).SetPluginGrants(context.Background(), "reader", nil, nil,
+		[]string{plugin.CoreReadability}, "user")
+	require.NoError(t, err)
+	require.True(t, gate.ReplaceGranted(context.Background(), "reader", plugin.CoreReadability))
+}
+
+// ⑱ Hosts 逐项撤销：只撤一个域名，其余域名授权行保留。
+func TestPluginGrants_撤销Host后其余主机保留(t *testing.T) {
+	f := newGrantsFixture(t)
+	f.install(t, grantsSpec{id: "demo", permissions: []string{"network"},
+		hosts: []string{"example.com", "api.example.org"}})
+	f.boot(t)
+	f.catalog(t)
+
+	_, err := f.grantsSvc(t).SetPluginGrants(context.Background(), "demo",
+		[]string{"network"}, []string{"example.com", "api.example.org"}, nil, "user")
+	require.NoError(t, err)
+
+	// 撤销 example.com，保留 api.example.org。
+	grants, err := f.grantsSvc(t).SetPluginGrants(context.Background(), "demo",
+		[]string{"network"}, []string{"api.example.org"}, nil, "user")
+	require.NoError(t, err)
+	require.Equal(t, []string{"api.example.org"}, grants.HostsGranted)
+	require.Equal(t, []string{"network"}, grants.Granted, "能力词授权不受主机撤销影响")
+}
+
+// ⑲ 旧格式快照（无 replaces 字段 / 坏 JSON / 空串）都按「未确认」处理，不放宽门禁。
+func TestPluginGrants_旧快照与坏快照都需要重新确认(t *testing.T) {
+	f := newGrantsFixture(t)
+	f.install(t, grantsSpec{id: "demo", permissions: []string{"feeds:read", "network"},
+		hosts: []string{"example.com"}, replaces: []string{plugin.CoreReadability}})
+	f.boot(t)
+	f.catalog(t)
+
+	ctx := context.Background()
+	// 旧版写入的快照没有 replaces 键（omitempty），当前声明却有 replaces ⇒ 未覆盖。
+	require.NoError(t, f.grantRepo.SetConsent(ctx, "demo",
+		`{"capabilities":["feeds:read","network"],"hosts":["example.com"]}`))
+	require.True(t, f.getGrants(t, "demo").ConsentRequired)
+
+	// 坏 JSON 快照：解析失败视为未覆盖。
+	require.NoError(t, f.grantRepo.SetConsent(ctx, "demo", "{not-json"))
+	require.True(t, f.getGrants(t, "demo").ConsentRequired)
+
+	// 空串快照：视为从未确认。
+	require.NoError(t, f.grantRepo.SetConsent(ctx, "demo", ""))
+	require.True(t, f.getGrants(t, "demo").ConsentRequired)
+}
+
+// ⑳ 新版 manifest 移除某权限后：授权面板按新声明展示；库里残留的旧授权行属于待清理 cruft，
+// 各道门禁都以「当前声明 ∩ 已授权」为准，未再出现在声明里的项不生效。
+func TestPluginGrants_声明移除后面板按新声明展示(t *testing.T) {
+	f := newGrantsFixture(t)
+	f.install(t, grantsSpec{id: "demo", permissions: []string{"feeds:read", "network"},
+		hosts: []string{"example.com"}})
+	f.boot(t)
+	f.catalog(t)
+
+	_, err := f.grantsSvc(t).SetPluginGrants(context.Background(), "demo",
+		[]string{"feeds:read", "network"}, []string{"example.com"}, nil, "user")
+	require.NoError(t, err)
+
+	// 新版包删掉 network 能力与主机声明。
+	f.rewriteManifest(t, grantsSpec{id: "demo", permissions: []string{"feeds:read"}})
+	f.catalog(t)
+
+	grants := f.getGrants(t, "demo")
+	require.Equal(t, []string{"feeds:read"}, grants.Declared)
+	require.Empty(t, grants.HostsDeclared)
+	require.Empty(t, grants.ReplacesDeclared)
+
+	// 残留 cruft：本用例只走目录刷新（未触发安装 / 更新对账），旧授权行还在库里；
+	// 下次面板保存（Sync）、安装 / 更新对账（ReconcileDeclaredGrants）或卸载（DeleteAll）时清掉。
+	// 面板条目只按声明生成，不会把残留行显示成已授权项。
+	rows, err := f.grantRepo.List(context.Background(), "demo")
+	require.NoError(t, err)
+	require.NotEmpty(t, rows, "残留授权行保留待清理（cruft），不主动放大")
+	for _, row := range rows {
+		require.Contains(t, []string{"feeds:read", "network", "example.com"}, row.Value)
+	}
 }

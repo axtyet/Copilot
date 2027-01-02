@@ -687,7 +687,7 @@ void InitializeSubsystems(HINSTANCE instance, Settings& settings)
     g_app.status = std::make_unique<SystemStatusReader>(g_app.host, WM_STATUS, WM_VOLUME);
     g_app.usb = std::make_unique<UsbVolumeMonitor>([host = g_app.host] { PostMessageW(host, WM_USB, 0, 0); });
     BindNoteAndWidgetCallbacks();
-    g_app.preview = std::make_unique<WindowPreview>(instance);
+    g_app.preview = std::make_unique<WindowPreview>(instance, *g_app.tasks);
     g_app.ime = std::make_unique<ImeBubble>(instance);
     g_app.moonrise = std::make_unique<Moonrise>(instance);
     g_app.moonrise->onActivate = [](const std::wstring& key, HMONITOR monitor) {

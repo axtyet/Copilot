@@ -14,6 +14,8 @@ var (
 	ErrConflict  = errors.New("conflict")
 	ErrInvalid   = errors.New("invalid")
 	ErrFeedFetch = errors.New("feed fetch failed")
+	// ErrEntryContentUnavailable 条目正文为空或明显是错误页/验证页，跳过 AI 质量 / 判定 / 标签，避免误标。
+	ErrEntryContentUnavailable = errors.New("entry content unavailable or error page")
 	// ErrUpdateCheckFailed 检查自身更新时请求 GitHub 失败（网络/限流/响应异常）—— handler 回 502。
 	ErrUpdateCheckFailed = errors.New("update check failed")
 	// ErrUpdateRateLimited GitHub 限流（匿名接口每小时 60 次）—— handler 回 429，
@@ -89,6 +91,14 @@ var (
 	ErrPluginHostNotGranted = errors.New("插件未获授权访问该域名")
 	// ErrPluginCapabilityUnknown 插件没有注册这个能力（404）。
 	ErrPluginCapabilityUnknown = errors.New("插件没有这个能力")
+	// ErrPluginCapabilityUndeclared 能力已在注册表登记，但目标插件 manifest 没声明（登记 ≠ 声明）。
+	ErrPluginCapabilityUndeclared = errors.New("能力未在插件声明中登记")
+	// ErrPluginInteropForbidden 跨插件调用：调用方没有 plugin.invoke 权限（403）。
+	ErrPluginInteropForbidden = errors.New("无权调用其他插件能力")
+	// ErrPluginInteropCycle 跨插件调用成环（含自调用）（409）。
+	ErrPluginInteropCycle = errors.New("插件调用成环")
+	// ErrPluginInteropDepthExceeded 跨插件调用链深度超限（409）。
+	ErrPluginInteropDepthExceeded = errors.New("插件调用链深度超限")
 	// 插件包上传（56-36）：zip 结构 / manifest / entrypoint 不合法、目标 id 已存在。
 	ErrPluginPackageInvalid = errors.New("插件包不合法")
 	ErrPluginPackageExists  = errors.New("插件已存在")
@@ -188,4 +198,13 @@ var (
 	ErrPluginDependencyCycle = errors.New("plugin dependency cycle")
 	// ErrPluginRequiredByDependents 插件被其他已启用插件必选依赖，拒绝停用 / 卸载 → 409。
 	ErrPluginRequiredByDependents = errors.New("plugin required by enabled dependents")
+)
+
+// 收藏模块（来源逻辑已插件化；宿主只做存取与桥接派发）。
+var (
+	ErrFavoriteNotFound       = errors.New("收藏条目不存在")
+	ErrFavoriteLoginRequired  = errors.New("未登录或登录已过期")
+	ErrFavoriteInvalidKind    = errors.New("不支持的收藏类型")
+	ErrFavoriteSourceUnknown  = errors.New("不支持的收藏来源")
+	ErrFavoriteRiskControl    = errors.New("来源平台风控拦截")
 )

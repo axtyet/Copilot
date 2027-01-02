@@ -36,12 +36,18 @@ struct ImeStatus {
     bool open = false;      // conversion is on (composition, not direct input)
     bool native = false;    // native script mode: Chinese letters, not latin
     bool fullShape = false; // full-width letters
-    bool upper = false;     // Shift held or CapsLock on: latin letters are capital
+    bool upper = false;     // Shift reverses CapsLock for Latin letters
     bool caps = false;      // CapsLock's toggle, read on the UI thread (it latches: always news)
     bool reliable = true;   // both control messages came back; false: this read got nothing
     bool Empty() const { return layout == 0; }
 
     bool Latin() const { return !ime || !open || !native; }
+
+    void SetModifiers(bool capsLock, bool shift)
+    {
+        caps = capsLock;
+        upper = capsLock != shift;
+    }
 
     // What an announcement reacts to: a change of these is worth showing. The
     // case is news only when CapsLock latches; a Shift held for a capital is a
@@ -122,9 +128,6 @@ public:
     ImeWatcher(const ImeWatcher&) = delete;
     ImeWatcher& operator=(const ImeWatcher&) = delete;
 
-    // CapsLock's latch: flipped by the hook on each press, read again from the foreground thread's
-    // queue when the foreground changes (a press the hook missed: the lock screen, UAC).
-    bool CapsLock() const { return caps_.load(); }
     // The input method entry's click, done on the worker: an IME between Chinese and English (its
     // native mode), else the next input language, for the window in front; then a read.
     void Toggle();
@@ -140,8 +143,6 @@ private:
     HANDLE wake_ = nullptr; // the worker reads after a burst of events
     std::atomic<bool> stop_{false};
     std::atomic<bool> toggle_{false}; // a click waits for the worker
-    std::atomic<bool> caps_{false}; // the latch (hook flips on VK_CAPITAL, worker resyncs on foreground change)
-    bool capsDown_ = false;         // ignores VK_CAPITAL auto-repeat
     bool winDown_ = false;          // a Windows key is held (tracked in key order on the hook thread)
     bool winSpace_ = false;         // Space pressed while Win held: a Win+Space switch is in progress
     HWINEVENTHOOK foreground_ = nullptr;
@@ -167,10 +168,9 @@ public:
             shown_ = status;
             return false;
         }
-        if (status.SameAs(shown_))
-            return false;
+        const bool announce = !status.SameAs(shown_);
         shown_ = status;
-        return true;
+        return announce;
     }
 
     const ImeStatus& State() const { return shown_; }

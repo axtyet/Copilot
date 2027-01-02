@@ -1,13 +1,18 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { useSetInterested, useSetNotInterested } from "@/hooks/useEntries";
 import { showToast } from "@/stores/toast-store";
 import { cn } from "@/lib/utils";
 import type { Entry } from "@/types/api";
+import { FeedbackAdjustDialog } from "./FeedbackAdjustDialog";
 
 /**
  * 条目行 / 卡片上的「感兴趣 / 不感兴趣」图标按钮。
  * 桌面端默认收起、悬停 / 聚焦卡片时浮现；移动端（< sm）常显可用。
+ *
+ * 点「不感兴趣」一键生效后出现带「撤销 / 调整」的提示条；「调整」打开反馈弹窗，
+ * 把选中的标签 / 作者 / 订阅写成少看约束。
  */
 export const entryFeedbackHoverClass =
   "sm:pointer-events-none sm:opacity-0 sm:transition-opacity sm:group-hover:pointer-events-auto sm:group-hover:opacity-100 sm:group-focus-within:pointer-events-auto sm:group-focus-within:opacity-100";
@@ -40,99 +45,160 @@ export function EntryFeedbackButtons({
   const { t } = useTranslation();
   const setInterested = useSetInterested();
   const setNotInterested = useSetNotInterested();
+  const [bannerOpen, setBannerOpen] = useState(false);
+  const [adjustOpen, setAdjustOpen] = useState(false);
+
+  const handleInterested = () => {
+    const value = !entry.interested;
+    onOptimisticUpdate?.(
+      entry.id,
+      value
+        ? { interested: true, notInterested: false, read: true }
+        : { interested: false },
+    );
+    setInterested.mutate(
+      { id: entry.id, value },
+      {
+        onError: () => {
+          onOptimisticUpdate?.(entry.id, {
+            read: Boolean(entry.read),
+            interested: Boolean(entry.interested),
+            notInterested: Boolean(entry.notInterested),
+          });
+          showToast(t("entry.interested_failed"));
+        },
+      },
+    );
+  };
+
+  const handleNotInterested = () => {
+    const value = !entry.notInterested;
+    onOptimisticUpdate?.(
+      entry.id,
+      value
+        ? { notInterested: true, interested: false, read: true }
+        : { notInterested: false },
+    );
+    setNotInterested.mutate(
+      { id: entry.id, value },
+      {
+        onSuccess: () => setBannerOpen(value),
+        onError: () => {
+          onOptimisticUpdate?.(entry.id, {
+            read: Boolean(entry.read),
+            interested: Boolean(entry.interested),
+            notInterested: Boolean(entry.notInterested),
+          });
+          showToast(t("entry.not_interested_failed"));
+        },
+      },
+    );
+  };
+
+  const handleUndo = () => {
+    setNotInterested.mutate(
+      { id: entry.id, value: false },
+      {
+        onSuccess: () => setBannerOpen(false),
+        onError: () => showToast(t("entry.not_interested_failed")),
+      },
+    );
+  };
 
   return (
-    <span
-      data-testid="entry-feedback-actions"
-      className={cn("flex shrink-0 items-center gap-0.5", className)}
-      onClick={(event) => event.stopPropagation()}
-    >
-      <button
-        type="button"
-        data-testid="entry-interested-button"
-        aria-label={
-          entry.interested ? t("entry.interested_off") : t("entry.interested")
-        }
-        aria-pressed={Boolean(entry.interested)}
-        title={entry.interested ? t("entry.interested_off") : t("entry.interested")}
-        onClick={(event) => {
-          event.stopPropagation();
-          const value = !entry.interested;
-          onOptimisticUpdate?.(
-            entry.id,
-            value
-              ? { interested: true, notInterested: false, read: true }
-              : { interested: false },
-          );
-          setInterested.mutate(
-            { id: entry.id, value },
-            {
-              onError: () => {
-                onOptimisticUpdate?.(entry.id, {
-                  read: Boolean(entry.read),
-                  interested: Boolean(entry.interested),
-                  notInterested: Boolean(entry.notInterested),
-                });
-                showToast(t("entry.interested_failed"));
-              },
-            },
-          );
-        }}
-        className={cn(
-          btnClass,
-          entry.interested && "text-emerald-600 dark:text-emerald-400",
-        )}
+    <>
+      <span
+        data-testid="entry-feedback-actions"
+        className={cn("flex shrink-0 items-center gap-0.5", className)}
+        onClick={(event) => event.stopPropagation()}
       >
-        <ThumbsUp
-          className={cn(iconClass, entry.interested && "fill-current")}
-        />
-      </button>
-      <button
-        type="button"
-        data-testid="entry-not-interested-button"
-        aria-label={
-          entry.notInterested
-            ? t("entry.not_interested_off")
-            : t("entry.not_interested")
-        }
-        aria-pressed={Boolean(entry.notInterested)}
-        title={
-          entry.notInterested
-            ? t("entry.not_interested_off")
-            : t("entry.not_interested")
-        }
-        onClick={(event) => {
-          event.stopPropagation();
-          const value = !entry.notInterested;
-          onOptimisticUpdate?.(
-            entry.id,
-            value
-              ? { notInterested: true, interested: false, read: true }
-              : { notInterested: false },
-          );
-          setNotInterested.mutate(
-            { id: entry.id, value },
-            {
-              onError: () => {
-                onOptimisticUpdate?.(entry.id, {
-                  read: Boolean(entry.read),
-                  interested: Boolean(entry.interested),
-                  notInterested: Boolean(entry.notInterested),
-                });
-                showToast(t("entry.not_interested_failed"));
-              },
-            },
-          );
-        }}
-        className={cn(
-          btnClass,
-          entry.notInterested && "text-destructive",
-        )}
-      >
-        <ThumbsDown
-          className={cn(iconClass, entry.notInterested && "fill-current")}
-        />
-      </button>
-    </span>
+        <button
+          type="button"
+          data-testid="entry-interested-button"
+          aria-label={
+            entry.interested ? t("entry.interested_off") : t("entry.interested")
+          }
+          aria-pressed={Boolean(entry.interested)}
+          title={entry.interested ? t("entry.interested_off") : t("entry.interested")}
+          onClick={(event) => {
+            event.stopPropagation();
+            handleInterested();
+          }}
+          className={cn(
+            btnClass,
+            entry.interested && "text-emerald-600 dark:text-emerald-400",
+          )}
+        >
+          <ThumbsUp
+            className={cn(iconClass, entry.interested && "fill-current")}
+          />
+        </button>
+        <button
+          type="button"
+          data-testid="entry-not-interested-button"
+          aria-label={
+            entry.notInterested
+              ? t("entry.not_interested_off")
+              : t("entry.not_interested")
+          }
+          aria-pressed={Boolean(entry.notInterested)}
+          title={
+            entry.notInterested
+              ? t("entry.not_interested_off")
+              : t("entry.not_interested")
+          }
+          onClick={(event) => {
+            event.stopPropagation();
+            handleNotInterested();
+          }}
+          className={cn(
+            btnClass,
+            entry.notInterested && "text-destructive",
+          )}
+        >
+          <ThumbsDown
+            className={cn(iconClass, entry.notInterested && "fill-current")}
+          />
+        </button>
+      </span>
+
+      {bannerOpen && (
+        <div
+          data-testid="entry-feedback-banner"
+          className="flex shrink-0 items-center gap-2 rounded-full border border-border/60 bg-secondary/40 px-2.5 py-1 text-xs text-muted-foreground"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <span className="whitespace-nowrap">{t("feedback.negative_banner")}</span>
+          <button
+            type="button"
+            data-testid="feedback-undo"
+            onClick={(event) => {
+              event.stopPropagation();
+              handleUndo();
+            }}
+            className="cursor-pointer text-primary underline-offset-2 hover:underline"
+          >
+            {t("feedback.undo")}
+          </button>
+          <button
+            type="button"
+            data-testid="feedback-adjust"
+            onClick={(event) => {
+              event.stopPropagation();
+              setAdjustOpen(true);
+            }}
+            className="cursor-pointer text-primary underline-offset-2 hover:underline"
+          >
+            {t("feedback.adjust")}
+          </button>
+        </div>
+      )}
+
+      <FeedbackAdjustDialog
+        entry={entry}
+        open={adjustOpen}
+        onOpenChange={setAdjustOpen}
+      />
+    </>
   );
 }

@@ -19,6 +19,10 @@ interface SettingsModalStore {
   initialTab: SettingsTabDeepLink | null;
   openWithTab: (tab: SettingsTabDeepLink) => void;
   consumeInitialTab: () => SettingsTabDeepLink | null;
+  /** 直达插件卡片的一次性落点：插件设置页据此展开对应卡片并滚动到可视位置 */
+  focusPluginId: string | null;
+  openWithPlugin: (pluginId: string) => void;
+  consumeFocusPlugin: () => string | null;
 }
 
 export const useSettingsModalStore = create<SettingsModalStore>((set, get) => ({
@@ -26,11 +30,19 @@ export const useSettingsModalStore = create<SettingsModalStore>((set, get) => ({
   setOpen: (open) => set({ open }),
   close: () => set({ open: false }),
   initialTab: null,
-  openWithTab: (tab) => set({ open: true, initialTab: tab }),
+  openWithTab: (tab) => set({ open: true, initialTab: tab, focusPluginId: null }),
   consumeInitialTab: () => {
     const { initialTab } = get();
     if (initialTab !== null) set({ initialTab: null });
     return initialTab;
+  },
+  focusPluginId: null,
+  openWithPlugin: (pluginId) =>
+    set({ open: true, initialTab: "plugins", focusPluginId: pluginId }),
+  consumeFocusPlugin: () => {
+    const { focusPluginId } = get();
+    if (focusPluginId !== null) set({ focusPluginId: null });
+    return focusPluginId;
   },
 }));
 

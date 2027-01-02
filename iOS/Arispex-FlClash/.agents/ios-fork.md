@@ -19,6 +19,7 @@ Files only the fork has, which upstream cannot conflict with:
   and `ForkPlugin.swift`, the channel to all of it. `lib/common/ios_fork.dart` is its Dart side and
   `lib/manager/ios_fork_manager.dart` joins it to the app's state.
 - `ios/PacketTunnel/ScriptNotice.swift` and `services/tunnel/src/fork.rs`: the extension's part of the last two.
+- `ios/TunnelRun/IPv6Offer.swift`: whether the system is given IPv6; see IPv6.
 - `lib/widgets/app_navigation_dock.dart` and `lib/providers/tab_bar.dart`: the tab bar.
 - `lib/common/ios_localizations.dart`: the app's name in upstream's texts.
 - `lib/models/ios_theme.dart`: the defaults drawn in place of settings hidden here.
@@ -39,15 +40,15 @@ Shared files the fork edits. After a conflict, or when upstream moved the code e
 | `ios/Runner/Plugins/TunnelManager.swift` | the provider's identifier ends in `.tunnel` |
 | `ios/Runner/AppDelegate.swift` | registers `ForkPlugin`, and `ScriptNoticeCenter` before the launch ends |
 | `ios/Runner/Info.plist` | the languages for the system's Settings |
-| `ios/PacketTunnel/PacketTunnelProvider.swift`, `ios/PacketTunnel/Tunnel.swift`, `ios/Shared/TunnelGroup.swift`, `services/tunnel/src/platform.rs`, `services/tunnel/src/run.rs` | the ask `notice` and the message `modeWished` |
+| `ios/PacketTunnel/PacketTunnelProvider.swift`, `ios/PacketTunnel/Tunnel.swift`, `ios/Shared/TunnelGroup.swift`, `services/tunnel/src/platform.rs`, `services/tunnel/src/run.rs` | the asks `notice` and `coreIpv6`, and the message `modeWished`; the network is set through `IPv6Offer` |
+| `ios/TunnelRun/NetworkSettings.swift`, `services/tunnel/src/session.rs` | `refuseIpv6` of the network and `ipv6` of the Core are read |
 | `ios/Shared/TunnelControl.swift`, `ios/Widget/` | the control's kind `vpn`, its name and its symbol |
 | `lib/application.dart` | `IosForkManager` under `VpnManager`; the theme goes through `drawn` |
 | `lib/common/app_localizations.dart` | texts come from `localizationsOf`; a saved language is not read on iOS |
 | `lib/manager/app_manager.dart` | no `PRE` corner banner on iOS |
 | `lib/pages/home.dart`, `lib/manager/app_manager.dart`, `lib/manager/theme_manager.dart`, `lib/providers/actions/theme.dart`, `lib/providers/state/navigation.dart`, `lib/providers/config.dart` | the tab bar, below |
-| `lib/views/config/general.dart`, `lib/views/theme.dart`, `lib/views/theme_color.dart`, `lib/views/theme_summary.dart`, `lib/views/tools.dart` | the settings hidden or replaced; see Settings on iOS |
+| `lib/views/theme.dart`, `lib/views/theme_color.dart`, `lib/views/theme_summary.dart`, `lib/views/tools.dart` | the settings hidden or replaced; see Settings on iOS |
 | `lib/views/about.dart` | the fork's name, logo and links, with upstream's project below |
-| `lib/providers/actions/setup.dart` | auto run is not heeded on iOS |
 | `lib/providers/actions/system.dart` | `openAppSettings` opens the app's page in the system's Settings |
 | `lib/pages/editor_view.dart`, `plugins/code_forge/lib/code_forge/code_area.dart` | the editor's keyboard follows the theme |
 | `plugins/setup/setup_hooks/lib/src/ios_core.dart` | builds the workspace `patchedConcord` returns; the certificate carries the app's name |
@@ -181,6 +182,24 @@ What a script says with `$notification.post` comes as a system notification, als
 - A tap opens the address the script gave, `http` and `https` only, as upstream's banner does.
 - The simulator has no VPN. On a phone, run a module whose timed script posts every minute, and lock the screen.
 
+## IPv6
+
+Some apps look up their servers on their own and try IPv6 wherever the system has an IPv6 route. Once that is refused
+a few never go on over IPv4 and stay offline. Upstream gives the tunnel IPv6 even where it is off, for the Core to
+refuse it (`refuseIpv6`), since iOS could send it around the tunnel.
+
+`IPv6Offer` gives the system no IPv6 address, route or resolver unless all three hold, and follows the last two as the
+tunnel runs:
+
+- IPv6 is on among the VPN's settings (`takesIPv6`);
+- the Core has `ipv6` on, which `fork.rs` tells with the ask `coreIpv6`;
+- the network below routes IPv6. A Wi-Fi may hand out local addresses alone.
+
+Measured on iOS 27 with a Wi-Fi that routes IPv6: without it a connection to an IPv6 address fails with
+`No route to host` and does not go around the tunnel. Older systems and cellular are not measured.
+
+To check: with IPv6 off, an app that resolves on its own, such as a messenger, connects on a Wi-Fi that has IPv6.
+
 ## Shortcuts
 
 `ios/Fork/Shortcuts.swift` has two actions, for the Shortcuts app, Siri, Spotlight and the Action button, from iOS 16
@@ -222,12 +241,19 @@ to date, or drop it.
 | `15-refused-entries` | a module's host entry the profile refuses, or a `GEOSITE` category the data lacks, goes alone |
 | `16-inline-script-check` | `mitm.readModule` finds the scripts a module carries inline |
 | `17-pattern-memory` | a module's patterns without the cache each used one kept |
+| `18-listening-interface` | ports that this phone's own apps reach while LAN access is on |
 
 To change them: clone `concord/` outside this repository, `git am` or apply and commit each patch, edit, then write the
 differences over the files. `05` to `16` build on each other, so the ones after one may need new context. Unit tests
 stay out of the patches: some of upstream's own fail where a patch changes what they pin.
 
 To drop one, delete its file, its row and its text here, then build and check again.
+
+**Listening ports.** iOS ties a socket the extension binds to every address, once its tunnel is up, to the interface of
+the network, and a connection from the phone's own loopback then times out. With LAN access on, the Core listens that
+way, so every app that follows the VPN's system proxy to `127.0.0.1` stayed offline. The patch lifts the tie once the
+socket listens. A socket bound to `127.0.0.1`, or opened before the tunnel is up, never had it. To check on a phone:
+switch on LAN access and the VPN's system proxy, start the VPN, and open apps that use the system's HTTP client.
 
 **`PROTOCOL,TLS` and `PROTOCOL,HTTP`.** A Stash module may close the TLS on a host's port 443 that MITM does not
 decrypt, or what is neither, so that an app falls back from a protocol of its own to HTTPS, which the module can read.

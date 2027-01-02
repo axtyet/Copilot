@@ -132,7 +132,7 @@ bool TryWindowIcons(const std::vector<TaskIconWindow>& windows, int size, IconIm
     return false;
 }
 
-// The window's own icon when it is not the exe's (a web app's page icon, a launcher's app).
+// The web app's own page icon when it differs from the browser's.
 bool TryWindowDiffIcon(const Job& job, const IconImage& exeImg, IconImage& out)
 {
     IconImage rawWin;
@@ -152,7 +152,9 @@ bool TryExeOrWindowDiffIcon(const Job& job, IconImage& out)
     IconImage exeImg;
     if (!LoadShellImage(job.exePath, job.size, exeImg))
         return false;
-    if ((job.pinPath.empty() || job.webApp) && TryWindowDiffIcon(job, exeImg, out))
+    // WM_GETICON can belong to an individual document. Ordinary apps with
+    // embedded artwork use it even when unpinned, regardless of the active HWND.
+    if (job.webApp && TryWindowDiffIcon(job, exeImg, out))
         return true;
     out = std::move(exeImg);
     return true;

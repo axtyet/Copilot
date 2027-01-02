@@ -105,9 +105,8 @@ func (s *mcpOutboundService) callAddFeed(ctx context.Context, args map[string]an
 	}
 
 	title := strings.TrimSpace(stringArg(args, "title"))
-	isR18 := boolArg(args, "isR18", false)
 
-	feed, err := s.writeFeeds.Add(ctx, feedURL, folderID, title, feedType, isR18)
+	feed, err := s.writeFeeds.Add(ctx, feedURL, folderID, title, feedType)
 	if err != nil {
 		var conflictErr *FeedConflictError
 		if errors.As(err, &conflictErr) {

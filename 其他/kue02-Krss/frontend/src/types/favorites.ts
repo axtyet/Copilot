@@ -12,6 +12,28 @@ export type FavoriteKind =
   | "other";
 export type FavoriteKindSource = "auto" | "manual";
 
+/** 条目展示元数据（GitHub 星标等插件来源填充；字段为空则界面不渲染对应项）。 */
+export interface FavoriteStats {
+  /** 主要语言名（如 TypeScript）。 */
+  language?: string;
+  /** 语言圆点颜色（#RRGGBB，可选；缺省用当前文本色 60%）。 */
+  languageColor?: string;
+  /** 是否有星标数（区分「0 星」与「没有星标字段」）。 */
+  hasStars?: boolean;
+  stars?: number;
+  /** 协议（SPDX 或通用名，如 MIT / Apache-2.0）。 */
+  license?: string;
+  /** 外部内容最近更新时间（RFC3339）。 */
+  updatedAt?: string;
+  /** 最新版本号 / tag。 */
+  latestRelease?: string;
+  latestReleaseUrl?: string;
+  /** 最新版本发布时间（RFC3339，可选）。 */
+  latestReleaseAt?: string;
+  /** 支持的平台标识（确定性顺序，如 macos / windows / linux / ios / android / docker / web / cli）。 */
+  platforms?: string[];
+}
+
 /** 收藏视图条目：自己在外部平台收藏的内容（不是订阅源抓来的条目，没有已读状态）。 */
 export interface FavoriteItem {
   id: string;
@@ -28,6 +50,9 @@ export interface FavoriteItem {
   kindSource: FavoriteKindSource;
   publishedAt?: string;
   savedAt: string;
+  /** 条目自带正文 HTML（可选；插件来源直接给，免再抓 readability）。 */
+  content?: string;
+  stats?: FavoriteStats;
 }
 
 /** 收藏详情按形态解析出的内容：文章正文 HTML / 播客音频地址。 */
@@ -92,6 +117,24 @@ export interface FavoriteAccountInfo {
   count: number;
 }
 
+/** 收藏来源声明的一项凭证输入（通用：Cookie / Token / API Key 等）；未声明时前端按旧 Cookie 多行输入兼容渲染。 */
+export interface FavoriteCredentialInput {
+  /** 凭证库字段名（cookie / token / apiKey …）。 */
+  field: string;
+  /** 输入框标签（插件下发的界面文案，宿主不硬编码站点文案）。 */
+  label: string;
+  /** 占位提示（可选）。 */
+  placeholder?: string;
+  /** 输入框下方说明文字（可选）。 */
+  help?: string;
+  /** 是否按密码输入（掩码显示）。 */
+  secret?: boolean;
+  /** 是否多行输入（Cookie 等长串用 true）。 */
+  multiline?: boolean;
+  /** 保存时是否必填。 */
+  required?: boolean;
+}
+
 export interface FavoriteSourceStatus {
   source: FavoriteSource;
   /** 插件收藏来源才有：宿主下发的插件 id / 来源 id（不靠拆 source 猜）。 */
@@ -106,7 +149,24 @@ export interface FavoriteSourceStatus {
   cookieCount: number;
   publicCount: number;
   cookieHint?: string;
+  /** 插件来源声明的凭证站点：非空时来源卡片复用凭证库账号 / 凭证输入 / 登录动作。 */
+  credentialSite?: string;
+  /** 插件登录动作所属站点（扫码登录）；为空回退 credentialSite。 */
+  loginSite?: string;
+  /** 风控冷却截止时间（RFC3339，可选）。 */
+  cooldownUntil?: string;
+  /** 凭证输入声明（通用 Cookie / Token / API Key）；缺省（空）按旧 Cookie 多行输入兼容。 */
+  credentialInputs?: FavoriteCredentialInput[];
   accounts?: FavoriteAccountInfo[];
+}
+
+/** 收藏 AI 缓存状态：翻译 / 总结结果（GET /api/favorites/:id/ai，只读缓存不触发生成）。 */
+export interface FavoriteAIState {
+  translatedTitle?: string;
+  translatedSummary?: string;
+  translatedContent?: string;
+  summary?: string;
+  sourceHash?: string;
 }
 
 export interface FavoriteSyncResult {
@@ -142,7 +202,8 @@ export interface SiteCookieAccount {
   name?: string;
   /** 平台头像地址 */
   avatar?: string;
-  cookie: string;
+  /** Cookie 账号才有；PAT 等字段型凭证账号后端省略该字段。 */
+  cookie?: string;
   primary: boolean;
   source?: string;
 }

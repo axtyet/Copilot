@@ -102,6 +102,7 @@ export function SectionCard({
   action,
   children,
   className,
+  dataTestId,
   inlineAction = false,
   descriptionMode = "auto",
 }: {
@@ -111,6 +112,8 @@ export function SectionCard({
   action?: ReactNode;
   children?: ReactNode;
   className?: string;
+  /** 根节点 data-testid，便于按卡片定位测试 */
+  dataTestId?: string;
   /** 标题、描述与右侧操作强制同一行；描述过长时由调用方自行精简 */
   inlineAction?: boolean;
   /** 描述呈现方式：auto=按长度（长说明转问号 Tooltip），inline=始终内联，tooltip=始终问号 */
@@ -126,6 +129,7 @@ export function SectionCard({
     (descriptionMode === "inline" || descriptionMode === "auto");
   return (
     <section
+      data-testid={dataTestId}
       className={cn(
         "overflow-hidden rounded-2xl border border-border/60 bg-card/30 shadow-nf-sm",
         className,

@@ -45,6 +45,20 @@ definitions:
         type: boolean
       baseUrl:
         type: string
+      embeddingBatchSize:
+        type: integer
+      embeddingDocPrefix:
+        type: string
+      embeddingMaxEntries:
+        type: integer
+      embeddingMinSimilarity:
+        type: number
+      embeddingQueryPrefix:
+        type: string
+      embeddingScopeDays:
+        type: integer
+      embeddingTextChars:
+        type: integer
       entryBriefEnabled:
         type: boolean
       fallbackToModel:
@@ -68,6 +82,8 @@ definitions:
         type: object
       sceneAutomation:
         type: string
+      sceneEmbedding:
+        type: string
       sceneQuality:
         description: 'SceneQuality：质量打分场景覆盖（issue #12）。空 = 跟随当前使用。'
         type: string
@@ -88,7 +104,7 @@ definitions:
         description: TranslateChannel：旧的单值通道（兼容用，缺失时后端会从 TranslateChannels 推导）
         type: string
       translateChannels:
-        description: TranslateChannels：翻译通道轮询列表（内置免 key + 插件通道，顺序即轮询顺序）；为空 = 翻译直接走模型
+        description: TranslateChannels：翻译通道轮询列表（插件通道，顺序即轮询顺序）；为空 = 翻译直接走模型
         items:
           type: string
         type: array
@@ -111,6 +127,20 @@ definitions:
         type: boolean
       baseUrl:
         type: string
+      embeddingBatchSize:
+        type: integer
+      embeddingDocPrefix:
+        type: string
+      embeddingMaxEntries:
+        type: integer
+      embeddingMinSimilarity:
+        type: number
+      embeddingQueryPrefix:
+        type: string
+      embeddingScopeDays:
+        type: integer
+      embeddingTextChars:
+        type: integer
       entryBriefEnabled:
         type: boolean
       fallbackToModel:
@@ -134,6 +164,8 @@ definitions:
         type: object
       sceneAutomation:
         type: string
+      sceneEmbedding:
+        type: string
       sceneQuality:
         description: 'SceneQuality：质量打分场景覆盖（issue #12）。空 = 跟随当前使用。'
         type: string
@@ -154,7 +186,7 @@ definitions:
         description: TranslateChannel：旧的单值通道（兼容用，缺失时后端会从 TranslateChannels 推导）
         type: string
       translateChannels:
-        description: TranslateChannels：翻译通道轮询列表（内置免 key + 插件通道，顺序即轮询顺序）；为空 = 翻译直接走模型
+        description: TranslateChannels：翻译通道轮询列表（插件通道，顺序即轮询顺序）；为空 = 翻译直接走模型
         items:
           type: string
         type: array
@@ -380,13 +412,19 @@ definitions:
       sort:
         type: string
     type: object
+  internal_handler.createConstraintRequest:
+    properties:
+      dimension:
+        type: string
+      label:
+        type: string
+      value:
+        type: string
+    type: object
   internal_handler.createFeedRequest:
     properties:
       folderId:
         type: string
-      isR18:
-        description: IsR18 可选：订阅级 R18 内容标记（迁移 43），缺省 false。
-        type: boolean
       mcpConfig:
         $ref: '#/definitions/internal_handler.mcpFeedConfigReq'
       sourceType:
@@ -469,6 +507,22 @@ definitions:
       intervalSeconds:
         type: integer
     type: object
+  internal_handler.embeddingBackfillRequest:
+    properties:
+      days:
+        description: Days 回填范围天数；缺省 / 0 = 用设置里的范围（ai.embedding_scope_days）。
+        type: integer
+      retryFailed:
+        description: RetryFailed 同时重试此前失败的条目。
+        type: boolean
+    type: object
+  internal_handler.entryCardDecorationsResponse:
+    properties:
+      decorations:
+        additionalProperties:
+          $ref: '#/definitions/plugin.EntryCardDecoration'
+        type: object
+    type: object
   internal_handler.entryClearResponse:
     properties:
       deleted:
@@ -493,12 +547,23 @@ definitions:
     type: object
   internal_handler.entryListResponse:
     properties:
+      degraded:
+        description: Degraded 请求语义搜索但不可用、已回退关键词时为 true；DegradedCode / DegradedReason
+          说明原因。
+        type: boolean
+      degradedCode:
+        type: string
+      degradedReason:
+        type: string
       entries:
         items:
           $ref: '#/definitions/internal_handler.entryResponse'
         type: array
       hasMore:
         type: boolean
+      mode:
+        description: Mode 搜索实际生效的模式：semantic（语义）/ keyword（关键词）；仅搜索接口填。
+        type: string
       providerHits:
         description: ProviderHits 插件搜索扩展来源补充命中（search.provider）；仅搜索接口填。
         items:
@@ -544,6 +609,8 @@ definitions:
       interested:
         description: 阅读反馈信号（推荐视图 v1）：感兴趣 / 不感兴趣 / 读完 / 最近打开时间 / 累计打开次数。
         type: boolean
+      moreLike:
+        type: boolean
       muted:
         description: Muted 条目是被过滤规则静音的（列表默认隐藏，可在「已静音」里回看）。
         type: boolean
@@ -561,6 +628,9 @@ definitions:
         type: boolean
       readableContent:
         type: string
+      similarity:
+        description: Similarity 仅语义搜索 / 找相似结果出现：余弦相似度（1 - 距离，0–1，越大越像）。
+        type: number
       snippet:
         description: Snippet 仅搜索结果里出现：命中关键词的正文片段（search 接口用）。
         type: string
@@ -599,6 +669,12 @@ definitions:
         items:
           type: string
         type: array
+    type: object
+  internal_handler.favoriteAIRequest:
+    properties:
+      force:
+        description: Force 为 true 时忽略缓存重新生成；缺省 false。
+        type: boolean
     type: object
   internal_handler.feedConflictResponse:
     properties:
@@ -722,9 +798,6 @@ definitions:
         type: string
       id:
         type: string
-      isR18:
-        description: IsR18 订阅级 R18 内容标记（迁移 43）。
-        type: boolean
       lastModified:
         type: string
       mcpConfig:
@@ -1209,6 +1282,12 @@ definitions:
         type: integer
       positive:
         type: integer
+      shortTerm:
+        type: string
+      shortTermAt:
+        type: string
+      trigger:
+        type: string
     type: object
   internal_handler.loginRequest:
     properties:
@@ -1451,6 +1530,18 @@ definitions:
     properties:
       targetId:
         type: string
+    type: object
+  internal_handler.moreLikeRequest:
+    properties:
+      value:
+        type: boolean
+    type: object
+  internal_handler.moreLikeResponse:
+    properties:
+      entryId:
+        type: string
+      moreLike:
+        type: boolean
     type: object
   internal_handler.networkSettingsRequest:
     properties:
@@ -1738,6 +1829,26 @@ definitions:
       enabled:
         type: boolean
     type: object
+  internal_handler.pluginInteropAuditResponse:
+    properties:
+      entries:
+        items:
+          $ref: '#/definitions/krss_backend_internal_service.InteropAuditEntry'
+        type: array
+    type: object
+  internal_handler.pluginInvokeInteropRequest:
+    properties:
+      chain:
+        $ref: '#/definitions/plugin.InteropChain'
+      key:
+        type: string
+      payload:
+        items:
+          type: integer
+        type: array
+      target:
+        type: string
+    type: object
   internal_handler.pluginInvokeRequest:
     properties:
       config:
@@ -1992,9 +2103,17 @@ definitions:
     type: object
   internal_handler.readingProfileResponse:
     properties:
+      customPrompt:
+        type: string
       learned:
         type: string
       learnedAt:
+        type: string
+      report:
+        $ref: '#/definitions/krss_backend_internal_service.ReadingProfileReport'
+      shortTerm:
+        type: string
+      shortTermAt:
         type: string
     type: object
   internal_handler.refreshStatusResponse:
@@ -2051,6 +2170,13 @@ definitions:
     properties:
       imported:
         type: integer
+    type: object
+  internal_handler.similarErrorResponse:
+    properties:
+      code:
+        type: string
+      error:
+        type: string
     type: object
   internal_handler.starredCountResponse:
     properties:
@@ -2375,10 +2501,6 @@ definitions:
         items:
           type: integer
         type: array
-      isR18:
-        items:
-          type: integer
-        type: array
       qualityAutoScore:
         items:
           type: integer
@@ -2573,6 +2695,13 @@ definitions:
         additionalProperties: {}
         type: object
     type: object
+  krss_backend_internal_service.AuthorOption:
+    properties:
+      key:
+        type: string
+      label:
+        type: string
+    type: object
   krss_backend_internal_service.BackupImportResult:
     properties:
       feedsCreated:
@@ -2721,6 +2850,30 @@ definitions:
         description: Total 评论总数（负数归零）。
         type: integer
     type: object
+  krss_backend_internal_service.ConstraintHit:
+    properties:
+      dimension:
+        type: string
+      label:
+        type: string
+      value:
+        type: string
+    type: object
+  krss_backend_internal_service.ConstraintView:
+    properties:
+      createdAt:
+        type: string
+      dimension:
+        type: string
+      expiresAt:
+        type: string
+      id:
+        type: integer
+      label:
+        type: string
+      value:
+        type: string
+    type: object
   krss_backend_internal_service.CredentialLibraryAccount:
     properties:
       avatar:
@@ -2745,11 +2898,126 @@ definitions:
       source:
         type: string
     type: object
+  krss_backend_internal_service.EmbeddingRebuildResult:
+    properties:
+      dim:
+        type: integer
+      model:
+        type: string
+      queued:
+        type: integer
+    type: object
+  krss_backend_internal_service.EmbeddingStatus:
+    properties:
+      batchSize:
+        type: integer
+      configured:
+        type: boolean
+      dim:
+        type: integer
+      docPrefix:
+        type: string
+      embedded:
+        type: integer
+      failed:
+        type: integer
+      lastError:
+        type: string
+      lastErrorAt:
+        type: string
+      limitReached:
+        type: boolean
+      maxEntries:
+        type: integer
+      message:
+        type: string
+      minSimilarity:
+        type: number
+      model:
+        type: string
+      needsRebuild:
+        type: boolean
+      pending:
+        type: integer
+      providerName:
+        type: string
+      queryPrefix:
+        type: string
+      ready:
+        type: boolean
+      reason:
+        type: string
+      running:
+        type: boolean
+      scopeDays:
+        type: integer
+      source:
+        type: string
+      textChars:
+        type: integer
+    type: object
   krss_backend_internal_service.ExportFile:
     properties:
       content:
         type: string
       name:
+        type: string
+    type: object
+  krss_backend_internal_service.ExternalMemoryProviderInfo:
+    properties:
+      id:
+        type: string
+      kind:
+        type: string
+      label:
+        type: string
+      pluginId:
+        type: string
+      selected:
+        type: boolean
+    type: object
+  krss_backend_internal_service.ExternalMemoryStatus:
+    properties:
+      cacheExpiresAt:
+        type: string
+      configured:
+        type: boolean
+      connected:
+        type: boolean
+      itemCount:
+        type: integer
+      lastError:
+        type: string
+      lastRecallAt:
+        type: string
+      provider:
+        $ref: '#/definitions/krss_backend_internal_service.ExternalMemoryProviderInfo'
+    type: object
+  krss_backend_internal_service.FavoriteAISummaryResult:
+    properties:
+      summary:
+        type: string
+    type: object
+  krss_backend_internal_service.FavoriteAITranslationResult:
+    properties:
+      translatedContent:
+        type: string
+      translatedSummary:
+        type: string
+      translatedTitle:
+        type: string
+    type: object
+  krss_backend_internal_service.FavoriteAIView:
+    properties:
+      sourceHash:
+        type: string
+      summary:
+        type: string
+      translatedContent:
+        type: string
+      translatedSummary:
+        type: string
+      translatedTitle:
         type: string
     type: object
   krss_backend_internal_service.FavoriteScopeLoadResult:
@@ -2794,6 +3062,13 @@ definitions:
       updatedAt:
         type: string
     type: object
+  krss_backend_internal_service.FeedOption:
+    properties:
+      id:
+        type: string
+      title:
+        type: string
+    type: object
   krss_backend_internal_service.FeedSyncSourceInfo:
     properties:
       icon:
@@ -2802,6 +3077,23 @@ definitions:
         type: string
       pluginId:
         type: string
+    type: object
+  krss_backend_internal_service.FeedbackOptions:
+    properties:
+      author:
+        $ref: '#/definitions/krss_backend_internal_service.AuthorOption'
+      entryId:
+        type: string
+      feed:
+        $ref: '#/definitions/krss_backend_internal_service.FeedOption'
+      moreLike:
+        type: boolean
+      notInterested:
+        type: boolean
+      tags:
+        items:
+          $ref: '#/definitions/krss_backend_internal_service.TagOption'
+        type: array
     type: object
   krss_backend_internal_service.ImportResult:
     properties:
@@ -2833,6 +3125,27 @@ definitions:
         type: string
       total:
         type: integer
+    type: object
+  krss_backend_internal_service.InteropAuditEntry:
+    properties:
+      caller:
+        type: string
+      depth:
+        type: integer
+      elapsedMs:
+        type: integer
+      key:
+        type: string
+      outcome:
+        type: string
+      payloadBytes:
+        type: integer
+      reason:
+        type: string
+      target:
+        type: string
+      time:
+        type: string
     type: object
   krss_backend_internal_service.LocalFont:
     properties:
@@ -3144,6 +3457,17 @@ definitions:
       url:
         type: string
     type: object
+  krss_backend_internal_service.MemoryDiagnosticHit:
+    properties:
+      bonus:
+        type: number
+      id:
+        type: string
+      source:
+        type: string
+      title:
+        type: string
+    type: object
   krss_backend_internal_service.NetworkSettings:
     properties:
       enabled:
@@ -3250,6 +3574,21 @@ definitions:
       version:
         type: string
     type: object
+  krss_backend_internal_service.PluginDiagnosticIssue:
+    properties:
+      code:
+        type: string
+      params:
+        additionalProperties:
+          type: string
+        type: object
+      scope:
+        type: string
+      severity:
+        type: string
+      subject:
+        type: string
+    type: object
   krss_backend_internal_service.PluginDiagnostics:
     properties:
       compatibility:
@@ -3262,6 +3601,10 @@ definitions:
         type: string
       hostVersion:
         type: string
+      issues:
+        items:
+          $ref: '#/definitions/krss_backend_internal_service.PluginDiagnosticIssue'
+        type: array
       lifecycleVersion:
         type: string
       logTail:
@@ -3354,6 +3697,10 @@ definitions:
     type: object
   krss_backend_internal_service.PluginDiagnosticsRuntime:
     properties:
+      cliJson:
+        allOf:
+        - $ref: '#/definitions/krss_backend_internal_service.cliJSONRuntimeState'
+        description: CLIJSON 仅 cli-json 传输形态有值：最近一次命令调用的契约 / 命令 / 成败与原因。
       crashed:
         type: boolean
       lastError:
@@ -3638,6 +3985,24 @@ definitions:
       name:
         type: string
     type: object
+  krss_backend_internal_service.ProfileSampleCounts:
+    properties:
+      explicitNegative:
+        type: integer
+      explicitPositive:
+        type: integer
+      implicitNegative:
+        type: integer
+      implicitPositive:
+        type: integer
+    type: object
+  krss_backend_internal_service.ProfileTagCount:
+    properties:
+      count:
+        type: integer
+      name:
+        type: string
+    type: object
   krss_backend_internal_service.ProxyEffective:
     properties:
       missing:
@@ -3722,6 +4087,87 @@ definitions:
       global:
         $ref: '#/definitions/krss_backend_internal_service.NetworkSettings'
     type: object
+  krss_backend_internal_service.ReadingProfileReport:
+    properties:
+      customPromptApplied:
+        type: boolean
+      generatedAt:
+        type: string
+      recentSampleCounts:
+        $ref: '#/definitions/krss_backend_internal_service.ProfileSampleCounts'
+      recentWindowDays:
+        type: integer
+      sampleCounts:
+        $ref: '#/definitions/krss_backend_internal_service.ProfileSampleCounts'
+      shortTerm:
+        type: string
+      topTags:
+        items:
+          $ref: '#/definitions/krss_backend_internal_service.ProfileTagCount'
+        type: array
+      trigger:
+        type: string
+      windowDays:
+        type: integer
+    type: object
+  krss_backend_internal_service.RecommendDiagnosis:
+    properties:
+      constraintHits:
+        items:
+          $ref: '#/definitions/krss_backend_internal_service.ConstraintHit'
+        type: array
+      constraintMultiplier:
+        type: number
+      entryAuthor:
+        type: string
+      entryId:
+        type: string
+      entryTags:
+        items:
+          type: string
+        type: array
+      entryTitle:
+        type: string
+      externalMemory:
+        items:
+          $ref: '#/definitions/krss_backend_internal_service.MemoryDiagnosticHit'
+        type: array
+      interestBucket:
+        type: string
+      memoryBonus:
+        type: number
+      position:
+        type: integer
+      reasons:
+        items:
+          $ref: '#/definitions/krss_backend_internal_service.RecommendReason'
+        type: array
+      recommended:
+        type: boolean
+      score:
+        type: number
+      skipReasons:
+        items:
+          type: string
+        type: array
+      slot:
+        type: string
+      source:
+        type: number
+      trace:
+        items:
+          $ref: '#/definitions/krss_backend_internal_service.ScoreTraceItem'
+        type: array
+    type: object
+  krss_backend_internal_service.RecommendReason:
+    properties:
+      impact:
+        type: string
+      label:
+        type: string
+      type:
+        type: string
+    type: object
   krss_backend_internal_service.RefreshFeedResult:
     properties:
       error:
@@ -3770,6 +4216,17 @@ definitions:
         items:
           $ref: '#/definitions/krss_backend_internal_service.RemoteAccessItem'
         type: array
+    type: object
+  krss_backend_internal_service.ScoreTraceItem:
+    properties:
+      delta:
+        type: number
+      key:
+        type: string
+      label:
+        type: string
+      multiplier:
+        type: number
     type: object
   krss_backend_internal_service.SettingsExport:
     properties:
@@ -3841,6 +4298,15 @@ definitions:
         type: string
       syncing:
         type: boolean
+    type: object
+  krss_backend_internal_service.TagOption:
+    properties:
+      id:
+        type: string
+      name:
+        type: string
+      slug:
+        type: string
     type: object
   krss_backend_internal_service.TranscriptGenerationRequest:
     properties:
@@ -4030,6 +4496,19 @@ definitions:
         type: integer
       updatedAt:
         type: string
+    type: object
+  krss_backend_internal_service.cliJSONRuntimeState:
+    properties:
+      command:
+        type: string
+      contract:
+        type: string
+      lastError:
+        type: string
+      lastInvokedAt:
+        type: string
+      lastOk:
+        type: boolean
     type: object
   krss_backend_internal_service.packageSignature:
     properties:
@@ -4277,6 +4756,13 @@ definitions:
     type: object
   plugin.CapabilityResult:
     properties:
+      errorCode:
+        description: |-
+          ErrorCode 结构化错误码（四码名单 plugin.ValidErrorCode 内；空 = 无错误码）。
+          能力派发链的通用载体：外部轨经既有 /capabilities 报文自动透传；未知码由适配器在边界拒绝，
+          不冒充合法码。注意：翻译 / 收藏 / 同步等既有契约的响应体有各自的错误形状（TranslateResponse /
+          FavoriteError / SyncError），该字段只做派发链上的附加引导码，不替代契约自身的错误对象。
+        type: string
       payload:
         items:
           type: integer
@@ -4429,9 +4915,9 @@ definitions:
         type: string
       panel:
         description: |-
-          Panel 设置卡片里的宿主渲染声明式面板（settings.section 专用）：该贡献不带 Page，
-          宿主在插件授权区下方调用 Action，按返回的 ResultKindPanel（PanelSpec）用原生组件渲染并负责刷新。
-          与 Page 互斥；不需要 ui:custom 权限。
+          Panel 宿主渲染声明式面板：该贡献不带 Page，宿主在挂点里调用 Action，按返回的
+          ResultKindPanel（PanelSpec）用原生组件渲染并负责刷新。支持 settings.section（设置卡片内嵌）、
+          feed.edit / folder.edit（订阅/文件夹编辑弹窗的「来自插件」内嵌）。与 Page 互斥；不需要 ui:custom 权限。
         type: boolean
       permissions:
         description: |-
@@ -4489,6 +4975,17 @@ definitions:
       debounceMs:
         description: DebounceMs >0 = 输入即查（防抖）；0 / 缺省 = 回车或点搜索按钮才查。
         type: integer
+      detail:
+        allOf:
+        - $ref: '#/definitions/plugin.QueryDetail'
+        description: |-
+          Detail 行点击查看详情的动作（可选）：不点行不触发，避免列表 N+1；
+          动作回 `data`（DataPayload）时宿主在详情层渲染。
+      filters:
+        description: Filters 声明式筛选字段（宿主按 options 画下拉 / 单选）；当前选中值由宿主随动作参数带回。
+        items:
+          $ref: '#/definitions/plugin.QueryFilter'
+        type: array
       footer:
         allOf:
         - $ref: '#/definitions/plugin.DataFooter'
@@ -4500,6 +4997,9 @@ definitions:
       keepResultsOnError:
         description: KeepResultsOnError 查询失败时是否保留上一次的结果（缺省 false = 失败即换成错误视图）。
         type: boolean
+      pageSize:
+        description: PageSize 每页条数（缺省 0 = 插件自己定页大小，宿主不主动分页）。
+        type: integer
       params:
         additionalProperties: {}
         description: Params 固定参数，宿主原样带给动作。
@@ -4518,6 +5018,11 @@ definitions:
         allOf:
         - $ref: '#/definitions/plugin.SearchSpec'
         description: Search 搜索框的补充规格（按钮文案 / 回车是否提交）；缺省 = 宿主默认。
+      sortOptions:
+        description: SortOptions 声明式排序选项；当前选中项由宿主随动作参数带回。
+        items:
+          $ref: '#/definitions/plugin.SortOption'
+        type: array
       states:
         allOf:
         - $ref: '#/definitions/plugin.DataStates'
@@ -4587,6 +5092,11 @@ definitions:
           type: integer
         type: array
     type: object
+  plugin.EntryCardDecoration:
+    properties:
+      kind:
+        type: string
+    type: object
   plugin.ExportFile:
     properties:
       content:
@@ -4629,6 +5139,13 @@ definitions:
         description: '"text" | "secret" | "select" | "bool"'
         type: string
     type: object
+  plugin.FilterOption:
+    properties:
+      label:
+        $ref: '#/definitions/plugin.Text'
+      value:
+        type: string
+    type: object
   plugin.HostTheme:
     properties:
       builtin:
@@ -4661,8 +5178,24 @@ definitions:
           $ref: '#/definitions/plugin.HostTheme'
         type: array
     type: object
+  plugin.InteropChain:
+    properties:
+      depth:
+        description: Depth 已走过的跳数（宿主直接派发插件不算入链）。
+        type: integer
+      seen:
+        description: Seen 链路上已经出现过的插件 id（含调用方与目标），成环检测用。
+        items:
+          type: string
+        type: array
+    type: object
   plugin.InvokeResult:
     properties:
+      errorCode:
+        description: |-
+          ErrorCode 结构化错误码（Sip 风格，旧插件可留空保持原行为）：前端据此挑选恢复引导
+          （去设置 / 去授权 / 稍后重试）；未知 code 被忽略，仍按 Message 展示。
+        type: string
       files:
         items:
           $ref: '#/definitions/plugin.ExportFile'
@@ -4674,6 +5207,12 @@ definitions:
         type: string
       message:
         type: string
+      navigate:
+        allOf:
+        - $ref: '#/definitions/plugin.NavigateTarget'
+        description: |-
+          Navigate 可选的宿主跳转目标：声明式动作无需沙箱 iframe，凭回执请求宿主跳转；
+          形状校验在宿主 service，执行在前端共享 navigate 工厂。旧插件不带此字段（零回归）。
       payload:
         description: Payload 对应 Kind 的结构化载荷（JSON 原样透传，结构见前端 ActionResponse 各分支）。
         items:
@@ -4799,6 +5338,18 @@ definitions:
       title:
         $ref: '#/definitions/plugin.Text'
     type: object
+  plugin.NavigateTarget:
+    properties:
+      entryId:
+        description: EntryID 要打开的条目 id（字符串形态，与 bridge navigate 一致）。
+        type: string
+      settings:
+        description: Settings 为 true 时打开宿主设置弹窗的插件标签页。
+        type: boolean
+      viewId:
+        description: ViewID 插件自己注册的视图 id（宿主补 owner 前缀；不是本插件声明的视图会被丢弃）。
+        type: string
+    type: object
   plugin.Option:
     properties:
       label:
@@ -4811,6 +5362,41 @@ definitions:
       en:
         type: string
       zh:
+        type: string
+    type: object
+  plugin.QueryDetail:
+    properties:
+      action:
+        description: Action 详情动作 id；宿主把被点行的 {key, props} 作为 payload 带给它。
+        type: string
+      label:
+        allOf:
+        - $ref: '#/definitions/plugin.Text'
+        description: Label 详情入口的可选文案（行的可点提示；缺省用宿主默认）。
+    type: object
+  plugin.QueryFilter:
+    properties:
+      default:
+        description: Default 缺省选中值；不在 Options 里时宿主回落第一个选项（空 = 不选）。
+        type: string
+      help:
+        allOf:
+        - $ref: '#/definitions/plugin.Text'
+        description: Help 字段下的说明文案。
+      key:
+        description: Key 筛选键名（动作参数 filters[key] 的键）；同一份贡献内不允许重复。
+        type: string
+      label:
+        allOf:
+        - $ref: '#/definitions/plugin.Text'
+        description: Label 筛选字段名（缺省回落 Key）。
+      options:
+        description: Options 候选值；Value 必填，Label 缺省回落 Value。
+        items:
+          $ref: '#/definitions/plugin.FilterOption'
+        type: array
+      type:
+        description: Type 控件形态：select（缺省）| radio。未知取值被清空。
         type: string
     type: object
   plugin.RemoteAccessEndpoint:
@@ -5065,6 +5651,22 @@ definitions:
       title:
         type: string
     type: object
+  plugin.SortOption:
+    properties:
+      default:
+        description: Default 是否缺省选中；多个默认只认第一个。
+        type: boolean
+      direction:
+        description: Direction 方向：asc（缺省）| desc。未知取值被清空。
+        type: string
+      key:
+        description: Key 排序键名（动作参数 sort.key 的键）；同一份贡献内不允许重复。
+        type: string
+      label:
+        allOf:
+        - $ref: '#/definitions/plugin.Text'
+        description: Label 选项名（缺省回落 Key）。
+    type: object
   plugin.StateSpec:
     properties:
       description:
@@ -5098,6 +5700,7 @@ definitions:
     - view.toolbar
     - entry.detail.footer
     - feed.edit
+    - folder.edit
     - add-feed.source
     - reader.sidebar
     - entry.detail.sidebar
@@ -5116,6 +5719,7 @@ definitions:
     - SurfaceViewToolbar
     - SurfaceEntryDetailFooter
     - SurfaceFeedEdit
+    - SurfaceFolderEdit
     - SurfaceAddFeedSource
     - SurfaceReaderSidebar
     - SurfaceEntryDetailSidebar
@@ -5429,6 +6033,78 @@ paths:
           schema:
             $ref: '#/definitions/internal_handler.errorResponse'
       summary: Rescore undecided or stale entries
+      tags:
+      - ai
+  /ai/embedding/backfill:
+    post:
+      consumes:
+      - application/json
+      description: Enqueue missing entries in scope for embedding (optionally retry
+        failed ones)
+      parameters:
+      - description: Backfill options
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/internal_handler.embeddingBackfillRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: integer
+            type: object
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_handler.similarErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: Backfill embedding index
+      tags:
+      - ai
+  /ai/embedding/rebuild:
+    post:
+      description: Probe embedding dimension, recreate the vector table and re-embed
+        entries in scope (async)
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.EmbeddingRebuildResult'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_handler.similarErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: Rebuild embedding index
+      tags:
+      - ai
+  /ai/embedding/status:
+    get:
+      description: 'Semantic index status: configuration, model/dim, embedded/failed/pending
+        counts, rebuild flags'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.EmbeddingStatus'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: Embedding index status
       tags:
       - ai
   /ai/judgements/clear:
@@ -5952,6 +6628,31 @@ paths:
       summary: 一条条目的正文装饰（各启用插件声明的段落样式区间）
       tags:
       - entries
+  /api/entries/card-decorations:
+    get:
+      description: |-
+        按 ids 批量询问各启用且已授权的 entry.card.decorate 插件；单个插件 2s 超时，
+        出错/超时/报文坏/未知 kind 一律跳过，返回的永远只是能画的那些。空 ids 返回空集合。
+      parameters:
+      - description: 逗号分隔的条目 id（≤200，超出由宿主截断）
+        in: query
+        name: ids
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.entryCardDecorationsResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 批量条目卡片装饰（整卡模糊等）
+      tags:
+      - entries
   /api/entries/search:
     get:
       description: Search entries by keyword with pagination, scope filters and relevance
@@ -5996,6 +6697,108 @@ paths:
       summary: Search entries
       tags:
       - entries
+  /api/favorites/{id}/ai:
+    get:
+      description: 返回已缓存的译文与摘要；未生成过的字段为空字符串，不触发模型调用。
+      parameters:
+      - description: 收藏 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.FavoriteAIView'
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties: true
+            type: object
+      summary: 读取收藏 AI 缓存
+      tags:
+      - 收藏
+  /api/favorites/{id}/summarize:
+    post:
+      description: 复用宿主 AI 配置生成收藏摘要；缓存命中且原文未变直接返回，force=true 重算。
+      parameters:
+      - description: 收藏 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 重算开关
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/internal_handler.favoriteAIRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.FavoriteAISummaryResult'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties: true
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties: true
+            type: object
+        "502":
+          description: Bad Gateway
+          schema:
+            additionalProperties: true
+            type: object
+      summary: 总结收藏
+      tags:
+      - 收藏
+  /api/favorites/{id}/translate:
+    post:
+      description: 复用宿主 AI 配置翻译收藏标题、摘要、正文；缓存命中且原文未变直接返回，force=true 重算。
+      parameters:
+      - description: 收藏 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 重算开关
+        in: body
+        name: body
+        schema:
+          $ref: '#/definitions/internal_handler.favoriteAIRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.FavoriteAITranslationResult'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties: true
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties: true
+            type: object
+        "502":
+          description: Bad Gateway
+          schema:
+            additionalProperties: true
+            type: object
+      summary: 翻译收藏
+      tags:
+      - 收藏
   /api/favorites/scopes/{id}/load-more:
     post:
       description: 按持久化分页游标拉取收藏夹/列表下一页并入库；平台风控冷却中返回 429。
@@ -6035,7 +6838,7 @@ paths:
       consumes:
       - application/json
       description: Per-feed override for auto translate / auto summary / article mode
-        / quality score / R18 (omitted = keep, null = follow global)
+        / quality score (omitted = keep, null = follow global)
       parameters:
       - description: Feed ID
         in: path
@@ -6823,7 +7626,7 @@ paths:
     put:
       consumes:
       - application/json
-      description: 只能授予 manifest 声明过的项（含 replaces 声明的核心设施）：越出声明一律 400；内置插件不接受逐条授权（409）。
+      description: 只能授予 manifest 声明过的项（含 replaces 声明的核心设施）：越出声明 / 内置插件逐条授权一律 400。
       parameters:
       - description: 插件 id
         in: path
@@ -6844,15 +7647,11 @@ paths:
           schema:
             $ref: '#/definitions/krss_backend_internal_service.PluginGrants'
         "400":
-          description: 越出 manifest 声明
+          description: 越出 manifest 声明 / 内置插件
           schema:
             $ref: '#/definitions/internal_handler.errorResponse'
         "404":
           description: Not Found
-          schema:
-            $ref: '#/definitions/internal_handler.errorResponse'
-        "409":
-          description: 内置插件 / 已停用
           schema:
             $ref: '#/definitions/internal_handler.errorResponse'
         "503":
@@ -6860,6 +7659,54 @@ paths:
           schema:
             $ref: '#/definitions/internal_handler.errorResponse'
       summary: 写一个插件的逐条授权（能力词 + 出网域名 + 替换设施）
+      tags:
+      - plugins
+  /api/plugins/{id}/host/invoke:
+    post:
+      consumes:
+      - application/json
+      description: 调用方须声明 plugin.invoke；目标启用 / 声明 / 授权 / 命名空间门禁、深度与成环守卫、超时由宿主 service
+        统一校验。
+      parameters:
+      - description: 调用方插件 id
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 目标插件 id、能力 key、载荷
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.pluginInvokeInteropRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/plugin.CapabilityResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "403":
+          description: 调用方未授权 / 目标未授权
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: 插件 / 能力不存在
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "409":
+          description: 停用 / 成环 / 深度超限
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "502":
+          description: 目标不可达 / 超时
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 跨插件调用（插件 A 调插件 B 的能力）
       tags:
       - plugins
   /api/plugins/{id}/host/themes:
@@ -6939,6 +7786,43 @@ paths:
       summary: 读取单条主题详情（插件 token 域，theme:read）
       tags:
       - plugins
+  /api/plugins/{id}/interop/audit:
+    get:
+      description: |-
+        内存里最近 200 条（新的在前）；outcome = ok | rejected | error。路径 :id 默认按调用方过滤，
+        caller 查询参数可覆盖路径 id，target 查询参数按目标插件收窄。只回结构化元数据，不含载荷内容。
+      parameters:
+      - description: 插件 id（默认按调用方过滤）
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 按调用方插件 id 过滤（覆盖路径 id）
+        in: query
+        name: caller
+        type: string
+      - description: 按目标插件 id 过滤
+        in: query
+        name: target
+        type: string
+      - description: 最多几条（默认 50，最大 200）
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.pluginInteropAuditResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: 某插件最近的互调审计记录
+      tags:
+      - plugins
   /api/plugins/{id}/net:
     post:
       consumes:
@@ -6998,7 +7882,7 @@ paths:
         name: id
         required: true
         type: string
-      - description: 最多几条（默认 50）
+      - description: 最多几条（默认 50，最大 200）
         in: query
         name: limit
         type: integer
@@ -8289,9 +9173,9 @@ paths:
         name: folderId
         type: integer
       - description: Filter by content type (article, picture, video, notification,
-          social, podcast, recommended). recommended + starredOnly=true returns plain
-          starred entries across all content types (used by the starred view opened
-          from recommended).
+          social, podcast, recommended, allview). allview = no content-type filter
+          (all content types). recommended + starredOnly=true returns plain starred
+          entries across all content types (used by the starred view opened from recommended).
         in: query
         name: contentType
         type: string
@@ -8427,6 +9311,42 @@ paths:
           schema:
             $ref: '#/definitions/internal_handler.errorResponse'
       summary: Toggle interested flag
+      tags:
+      - entries
+  /entries/{id}/more-like:
+    post:
+      consumes:
+      - application/json
+      description: Set/clear the more-like flag; true marks the entry read and clears
+        interested/not-interested; false only clears more-like.
+      parameters:
+      - description: Entry ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: More-like value
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.moreLikeRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.moreLikeResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: Toggle more-like flag
       tags:
       - entries
   /entries/{id}/not-interested:
@@ -8606,6 +9526,46 @@ paths:
       summary: Mark entry read completed
       tags:
       - entries
+  /entries/{id}/similar:
+    get:
+      description: Semantic similarity lookup for one entry (cosine KNN over the embedding
+        index)
+      parameters:
+      - description: Entry ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: Max results (default 10, max 50)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_handler.entryListResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/internal_handler.similarErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/internal_handler.similarErrorResponse'
+      summary: Find similar entries
+      tags:
+      - entries
   /entries/{id}/starred:
     patch:
       consumes:
@@ -8700,8 +9660,9 @@ paths:
         name: viewId
         type: integer
       - description: Content type (article, picture, video, notification, social,
-          podcast, recommended); recommended + starredOnly=true counts plain starred
-          entries across all content types
+          podcast, recommended, allview); allview = no content-type filter (all content
+          types); recommended + starredOnly=true counts plain starred entries across
+          all content types
         in: query
         name: contentType
         type: string
@@ -9416,7 +10377,8 @@ paths:
   /filters/view-counts:
     get:
       parameters:
-      - description: Only count this content type (article|picture|notification|social)
+      - description: Only count this content type (article|picture|video|notification|social|podcast|allview);
+          allview = no content-type filter (all content types)
         in: query
         name: contentType
         type: string
@@ -9427,6 +10389,10 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/internal_handler.viewCountsResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
         "500":
           description: Internal Server Error
           schema:
@@ -10015,6 +10981,26 @@ paths:
       summary: Import Status
       tags:
       - opml
+  /plugins/providers/{kind}:
+    delete:
+      description: Clear the explicit provider selection for a given kind, falling
+        back to the default sole-provider behavior.
+      parameters:
+      - description: Provider kind
+        in: path
+        name: kind
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+      summary: Clear provider selection
+      tags:
+      - plugins
   /podcast/entries/{entryId}/transcript:
     get:
       description: Get cached transcript, RSS transcript sources and current async
@@ -10350,6 +11336,155 @@ paths:
       summary: List proxy sources
       tags:
       - proxy
+  /recommend/constraints:
+    get:
+      description: List active low-priority constraints (soft down-weight ×0.5).
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+      summary: List recommend constraints
+      tags:
+      - recommend
+    post:
+      consumes:
+      - application/json
+      description: Add a low-priority constraint; same dimension+value reuses the
+        existing row and refreshes expiry.
+      parameters:
+      - description: Constraint to create
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_handler.createConstraintRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.ConstraintView'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: Create recommend constraint
+      tags:
+      - recommend
+  /recommend/constraints/{id}:
+    delete:
+      description: Revoke a constraint by ID.
+      parameters:
+      - description: Constraint ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: Revoke recommend constraint
+      tags:
+      - recommend
+  /recommend/diagnose:
+    get:
+      description: Return the scoring diagnosis for a single entry (read-only; no
+        profile/feedback/cache writes).
+      parameters:
+      - description: Entry ID (snowflake)
+        in: query
+        name: entryId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.RecommendDiagnosis'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: Recommend entry diagnose
+      tags:
+      - recommend
+  /recommend/entries/{entryId}/feedback-options:
+    get:
+      description: Return selectable feed / author / tags for the "adjust" dialog
+        of an entry.
+      parameters:
+      - description: Entry ID
+        in: path
+        name: entryId
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.FeedbackOptions'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
+      summary: Feedback options for an entry
+      tags:
+      - recommend
+  /recommend/memory/refresh:
+    post:
+      description: Force a fresh recall of external memory, bypassing the TTL cache.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.ExternalMemoryStatus'
+      summary: Refresh external memory
+      tags:
+      - recommend
+  /recommend/memory/status:
+    get:
+      description: Return connection / cache status of the selected external memory
+        provider.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/krss_backend_internal_service.ExternalMemoryStatus'
+      summary: External memory status
+      tags:
+      - recommend
   /remote-access:
     get:
       description: 聚合所有声明 remote.access 的插件及其隧道状态；单条调用超时 / 失败 / panic 只把该条降级为 error，不阻塞其它插件。Message
@@ -10833,6 +11968,13 @@ paths:
   /starred-count:
     get:
       description: Get the total count of starred entries
+      parameters:
+      - description: Only count this content type (article, picture, video, notification,
+          social, podcast, allview); allview = no content-type filter (all content
+          types)
+        in: query
+        name: contentType
+        type: string
       produces:
       - application/json
       responses:
@@ -10840,6 +11982,10 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/internal_handler.starredCountResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_handler.errorResponse'
       summary: Get starred count
       tags:
       - entries
@@ -10908,7 +12054,8 @@ paths:
         required: true
         type: integer
       - description: Only count this content type (article, picture, video, notification,
-          social)
+          social, podcast, allview); allview = no content-type filter (all content
+          types)
         in: query
         name: contentType
         type: string

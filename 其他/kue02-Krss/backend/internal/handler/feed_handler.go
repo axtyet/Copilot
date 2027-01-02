@@ -35,8 +35,6 @@ type createFeedRequest struct {
 	// 16 批：sourceType=mcp 时走 MCP 建源（url 可空，改由 mcpConfig 描述怎么取数）。
 	SourceType string            `json:"sourceType"`
 	MCPConfig  *mcpFeedConfigReq `json:"mcpConfig"`
-	// IsR18 可选：订阅级 R18 内容标记（迁移 43），缺省 false。
-	IsR18 *bool `json:"isR18"`
 }
 
 // mcpFeedConfigReq 建 MCP 订阅时带过来的配置（连接 + 工具/资源 + 参数 + 字段映射 + 分页）。
@@ -130,7 +128,6 @@ type updateFeedAIRequest struct {
 	AutoSummary      json.RawMessage `json:"autoSummary"`
 	ArticleMode      json.RawMessage `json:"articleMode"`
 	ReaderMode       json.RawMessage `json:"readerMode"`
-	IsR18            json.RawMessage `json:"isR18"`
 	QualityAutoScore json.RawMessage `json:"qualityAutoScore"`
 }
 
@@ -205,8 +202,6 @@ type feedResponse struct {
 	// 16 批：rss（默认）/ mcp；MCPConfig 只有 mcp 源才有。
 	SourceType string          `json:"sourceType"`
 	MCPConfig  json.RawMessage `json:"mcpConfig,omitempty"`
-	// IsR18 订阅级 R18 内容标记（迁移 43）。
-	IsR18 bool `json:"isR18"`
 	// QualityAutoScore 订阅级自动质量打分三态覆盖（迁移 47）：nil = 跟随全局类型范围。
 	QualityAutoScore *bool `json:"qualityAutoScore,omitempty"`
 	// SyncSource 插件托管订阅的同步源展示信息（插件 id / 显示名 / 图标），供列表行图标角标使用。
@@ -380,19 +375,10 @@ func (h *FeedHandler) Create(c echo.Context) error {
 			return writeServiceError(c, err)
 		}
 		logger.Info("mcp feed created", "module", "handler", "action", "create", "resource", "feed", "result", "ok", "feed_id", created.ID, "mcp_server_id", serverID)
-		// MCP 建源落库后再按需补写 R18 标记（AddMCP 本身不接收 isR18）。
-		if req.IsR18 != nil && *req.IsR18 != created.IsR18 {
-			updated, err := h.service.UpdateAIOverrides(c.Request().Context(), created.ID, service.KeepTriState(), service.KeepTriState(), service.KeepTriStateString(), service.SetTriState(*req.IsR18), service.KeepTriState())
-			if err != nil {
-				logger.Error("mcp feed r18 update failed", "module", "handler", "action", "create", "resource", "feed", "result", "failed", "feed_id", created.ID, "error", err)
-				return writeServiceError(c, err)
-			}
-			created = updated
-		}
 		return c.JSON(http.StatusCreated, toFeedResponse(created))
 	}
 
-	feed, err := h.service.Add(c.Request().Context(), req.URL, folderID, req.Title, feedType, req.IsR18 != nil && *req.IsR18)
+	feed, err := h.service.Add(c.Request().Context(), req.URL, folderID, req.Title, feedType)
 	if err != nil {
 		var conflictErr *service.FeedConflictError
 		if errors.As(err, &conflictErr) {
@@ -722,11 +708,11 @@ func (h *FeedHandler) MergeInto(c echo.Context) error {
 	})
 }
 
-// UpdateAIOverrides 单独设置某个订阅的自动翻译/自动摘要/正文打开方式/质量打分/R18。
+// UpdateAIOverrides 单独设置某个订阅的自动翻译/自动摘要/正文打开方式/质量打分。
 // 每个字段三态：缺省=保持原值（不修改）；显式 null=清空覆盖（跟随全局）；true/false=写入。
 //
 // @Summary Update feed AI overrides
-// @Description Per-feed override for auto translate / auto summary / article mode / quality score / R18 (omitted = keep, null = follow global)
+// @Description Per-feed override for auto translate / auto summary / article mode / quality score (omitted = keep, null = follow global)
 // @Tags feeds
 // @Accept json
 // @Param id path int true "Feed ID"
@@ -770,15 +756,11 @@ func (h *FeedHandler) UpdateAIOverrides(c echo.Context) error {
 			articleMode = service.SetTriStateString(model.ArticleModeRSS)
 		}
 	}
-	isR18, err := parseTriStateBool(req.IsR18)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid isR18"})
-	}
 	qualityAutoScore, err := parseTriStateBool(req.QualityAutoScore)
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid qualityAutoScore"})
 	}
-	feed, err := h.service.UpdateAIOverrides(c.Request().Context(), id, autoTranslate, autoSummary, articleMode, isR18, qualityAutoScore)
+	feed, err := h.service.UpdateAIOverrides(c.Request().Context(), id, autoTranslate, autoSummary, articleMode, qualityAutoScore)
 	if err != nil {
 		logger.Error("feed ai overrides update failed", "module", "handler", "action", "update", "resource", "feed", "result", "failed", "feed_id", id, "error", err)
 		return writeServiceError(c, err)
@@ -1150,7 +1132,6 @@ func toFeedResponse(feed model.Feed) feedResponse {
 		ProxyConfig:           toProxyConfigResponse(feed.ProxyConfig),
 		SourceType:            feedSourceTypeOrRSS(feed),
 		MCPConfig:             rawJSONOrNil(feed.MCPConfig),
-		IsR18:                 feed.IsR18,
 		QualityAutoScore:      feed.QualityAutoScore,
 		SyncFields:            feed.SyncFields,
 		IconBadgeOverrides:    feed.IconBadgeOverrides,

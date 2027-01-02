@@ -823,6 +823,8 @@
 "reason.backup.encrypted.hint" = "Enter the passphrase it was encrypted with.";
 "reason.backup.no_passphrase" = "No backup passphrase is saved";
 "reason.backup.no_passphrase.hint" = "Type a passphrase, or save one under WebDAV.";
+"reason.backup.not_applied" = "The backup was not restored: {detail}";
+"reason.backup.not_applied.hint" = "Your current configuration was not changed. A copy of it was saved first.";
 "reason.backup.passphrase" = "Wrong passphrase";
 "reason.backup.passphrase.hint" = "Use the passphrase chosen when the backup was made.";
 "reason.backup.passphrase_short" = "Use at least {min} characters for the passphrase";

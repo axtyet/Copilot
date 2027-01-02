@@ -12,7 +12,7 @@ const sandboxExecPath = ""
 func sandboxExecAvailable() bool { return false }
 
 // writeSandboxProfile 非 Darwin 无 profile 可写，返回空路径（调用方据此不套沙箱）。
-// remoteAccess 参数预留（非 Darwin 沙箱策略不变）。
-func (h *PluginHost) writeSandboxProfile(pluginDir string, remoteAccess bool) (string, error) {
+// remoteAccess / localNetwork 参数预留（非 Darwin 沙箱策略不变）。
+func (h *PluginHost) writeSandboxProfile(pluginDir string, remoteAccess, localNetwork bool) (string, error) {
 	return "", nil
 }

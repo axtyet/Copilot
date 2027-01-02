@@ -334,34 +334,35 @@ describe("FavoritesSourcesDialog 账号独立刷新", () => {
     );
   });
 
-  it("添加公开来源成功后立刻自动刷新该账号", async () => {
+  it("添加公开来源成功后立刻自动刷新该账号（按来源挂载卡片，addPublic 带 source）", async () => {
     const added: FavoritePublicAccount = {
       id: "pub_new",
-      source: "zhihu",
-      input: "https://www.zhihu.com/people/someone",
-      label: "知乎主页 someone",
-      name: "知乎用户",
-      routes: ["/zhihu/people/activities/someone"],
+      source: "bilibili",
+      input: "https://space.bilibili.com/123456",
+      label: "B站 UID 123456",
+      name: "新UP",
+      routes: ["/bilibili/user/like/123456"],
       createdAt: "2026-12-25T00:00:00Z",
     };
     mockState.addPublic.mockResolvedValue(added);
-    mockState.syncAccount.mockResolvedValue(okResult({ source: "zhihu", added: 5, total: 5 }));
+    mockState.syncAccount.mockResolvedValue(okResult({ source: "bilibili", added: 5, total: 5 }));
 
     render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
     fireEvent.change(
       screen.getByLabelText("favorites.public_input_label"),
-      { target: { value: "https://www.zhihu.com/people/someone" } },
+      { target: { value: "https://space.bilibili.com/123456" } },
     );
     fireEvent.click(screen.getByText("favorites.public_add"));
 
     await waitFor(() =>
       expect(mockState.addPublic).toHaveBeenCalledWith({
-        input: "https://www.zhihu.com/people/someone",
+        source: "bilibili",
+        input: "https://space.bilibili.com/123456",
       }),
     );
     await waitFor(() =>
       expect(mockState.syncAccount).toHaveBeenCalledWith({
-        source: "zhihu",
+        source: "bilibili",
         accountId: "pub_new",
       }),
     );
@@ -605,5 +606,202 @@ describe("站点凭证 fields 字段表消费", () => {
         cookie: "NEW_COOKIE",
       }),
     );
+  });
+});
+
+describe("插件来源卡片（credentialSite / loginSite / supportsPublic）", () => {
+  const pluginStatus: FavoriteSourceStatus = {
+    source: "githubstars.stars",
+    pluginId: "githubstars",
+    sourceId: "stars",
+    name: "GitHub 星标",
+    configured: true,
+    count: 7,
+    supportsPublic: true,
+    cookieCount: 1,
+    publicCount: 1,
+    credentialSite: "github.com",
+    loginSite: "github.com",
+    lastSyncAt: new Date().toISOString(),
+  };
+
+  it("声明 credentialSite 的插件来源复用凭证账号区块，登录动作按 loginSite 匹配，公开主页按来源过滤", () => {
+    mockState.statusSources = [pluginStatus];
+    mockState.loginActions = [
+      { pluginId: "githubstars", pluginName: "GitHub 星标", action: "login.start", site: "github.com" },
+    ];
+    mockState.publicAccounts = [
+      {
+        id: "pub_g",
+        source: "githubstars.stars",
+        input: "https://github.com/kue02",
+        label: "kue02",
+        name: "kue",
+        routes: ["/github/user/stars/kue02"],
+        createdAt: "2026-12-25T00:00:00Z",
+      },
+      {
+        id: "pub_other",
+        source: "bilibili",
+        input: "https://space.bilibili.com/1",
+        label: "B站 1",
+        routes: ["/bilibili/user/like/1"],
+        createdAt: "2026-12-25T00:00:00Z",
+      },
+    ];
+
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+
+    const card = screen.getByTestId("favorite-source-githubstars.stars");
+    // 凭证账号区块复用（mock 的站点凭证账号在该卡片内可见）
+    expect(within(card).getByTestId("cookie-account-ck_a1")).toBeTruthy();
+    // 扫码按钮按 loginSite=github.com 匹配到动作
+    expect(screen.getByTestId("qr-login-githubstars.stars")).toBeTruthy();
+    // 公开主页只渲染本来源账号，其它来源不出现
+    expect(within(card).getByTestId("public-account-pub_g")).toBeTruthy();
+    expect(within(card).queryByTestId("public-account-pub_other")).toBeNull();
+  });
+
+  it("未声明 credentialSite 的插件来源走简化卡片：不渲染凭证账号与 Cookie 输入", () => {
+    mockState.statusSources = [
+      {
+        source: "reddit.favorites",
+        pluginId: "reddit",
+        sourceId: "favorites",
+        name: "Reddit 收藏",
+        configured: false,
+        count: 2,
+        supportsPublic: false,
+        cookieCount: 0,
+        publicCount: 0,
+      },
+    ];
+    mockState.loginActions = [];
+
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+
+    const card = screen.getByTestId("favorite-source-reddit.favorites");
+    expect(within(card).queryByLabelText("favorites.cookie_input_label")).toBeNull();
+    expect(within(card).queryByTestId("cookie-account-ck_a1")).toBeNull();
+    expect(within(card).getByText("favorites.plugin_source_badge")).toBeTruthy();
+  });
+});
+
+describe("通用凭证输入（credentialInputs：Token / API Key）", () => {
+  const tokenStatus: FavoriteSourceStatus = {
+    source: "githubstars.stars",
+    pluginId: "githubstars",
+    sourceId: "stars",
+    name: "GitHub 星标",
+    configured: true,
+    count: 7,
+    supportsPublic: false,
+    cookieCount: 1,
+    publicCount: 0,
+    credentialSite: "github.com",
+    credentialInputs: [
+      {
+        field: "token",
+        label: "GitHub Personal Access Token（PAT）",
+        placeholder: "ghp_... / github_pat_...",
+        help: "仅读取公开仓库星标",
+        secret: true,
+        multiline: false,
+      },
+    ],
+  };
+
+  it("token PAT 声明渲染单行密码输入，界面无 Cookie 字样，保存按 fields 提交", async () => {
+    mockState.statusSources = [tokenStatus];
+    mockState.accounts = [
+      { id: "tok_1", name: "kue", primary: true },
+    ];
+
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+
+    const card = screen.getByTestId("favorite-source-githubstars.stars");
+    const input = within(card).getByLabelText(
+      "GitHub Personal Access Token（PAT）",
+    ) as HTMLInputElement;
+    expect(input.type).toBe("password");
+    // 通用字段上下文不回退旧 Cookie 输入：无 Cookie 文本域、无旧 Cookie 输入框与保存按钮
+    expect(within(card).queryByLabelText("favorites.cookie_input_label")).toBeNull();
+    expect(within(card).queryByText("favorites.save_cookie")).toBeNull();
+    expect(input.tagName).toBe("INPUT");
+    expect(card.querySelector("textarea")).toBeNull();
+    expect(card.textContent).toContain("favorites.credential_configured");
+
+    fireEvent.change(input, { target: { value: "ghp_123" } });
+    fireEvent.click(within(card).getByText("favorites.save_credential"));
+
+    await waitFor(() =>
+      expect(mockState.saveCredential).toHaveBeenCalledWith({
+        site: "github.com",
+        fields: { token: "ghp_123" },
+      }),
+    );
+  });
+
+  it("token 已保存账号（cookie 为空）不显示空尾与复制按钮，显示已保存文案，可删除", async () => {
+    mockState.statusSources = [tokenStatus];
+    mockState.accounts = [
+      // 后端对无 cookie 的字段型账号会省略 cookie 字段，不能假设它一定是字符串
+      { id: "tok_1", primary: true },
+    ];
+
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+
+    const row = screen.getByTestId("cookie-account-tok_1");
+    expect(row.textContent).toContain("favorites.credential_saved_label");
+    // 无 cookie 可复制：不出现复制按钮
+    expect(within(row).queryByLabelText("favorites.copy_account")).toBeNull();
+
+    fireEvent.click(within(row).getByLabelText("favorites.delete_account"));
+    await waitFor(() =>
+      expect(mockState.deleteAccount).toHaveBeenCalledWith({
+        site: "github.com",
+        accountId: "tok_1",
+      }),
+    );
+  });
+
+  it("退出登录仍清空该站点凭证账号", async () => {
+    mockState.statusSources = [tokenStatus];
+    mockState.accounts = [
+      { id: "tok_1", name: "kue", primary: true },
+    ];
+
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+
+    const card = screen.getByTestId("favorite-source-githubstars.stars");
+    fireEvent.click(within(card).getByText("favorites.logout_all"));
+    await waitFor(() =>
+      expect(mockState.saveCredential).toHaveBeenCalledWith({
+        site: "github.com",
+        cookie: "",
+      }),
+    );
+  });
+
+  it("未声明 credentialInputs 的旧来源仍渲染多行 Cookie 文本域", () => {
+    mockState.statusSources = [
+      {
+        source: "bilibili",
+        name: "B站",
+        configured: false,
+        count: 3,
+        supportsPublic: true,
+        cookieCount: 0,
+        publicCount: 0,
+      },
+    ];
+    mockState.accounts = [];
+
+    render(<FavoritesSourcesDialog open onOpenChange={() => {}} />);
+
+    const card = screen.getByTestId("favorite-source-bilibili");
+    const legacyInput = within(card).getByLabelText("favorites.cookie_input_label");
+    expect(legacyInput.tagName).toBe("TEXTAREA");
+    expect(within(card).getByText("favorites.save_cookie")).toBeTruthy();
   });
 });

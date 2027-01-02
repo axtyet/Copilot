@@ -219,6 +219,19 @@ func TestSettingsService_AppearanceSettings_Defaults(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, settings.ContentTypes, len(service.DefaultAppearanceContentTypes))
 	require.Equal(t, service.DefaultAppearanceContentTypes[0], settings.ContentTypes[0])
+
+	// 新增一级视图 allview：默认可选，且排在 favorites 正上方（与迁移补入位置一致）。
+	allviewIndex, favoritesIndex := -1, -1
+	for i, ct := range settings.ContentTypes {
+		switch ct {
+		case "allview":
+			allviewIndex = i
+		case "favorites":
+			favoritesIndex = i
+		}
+	}
+	require.NotEqual(t, -1, allviewIndex, "default appearance types should include allview")
+	require.Equal(t, favoritesIndex-1, allviewIndex, "allview should sit right above favorites")
 }
 
 func TestSettingsService_AppearanceSettings_Validate(t *testing.T) {
@@ -494,14 +507,14 @@ func TestSettingsService_TranslateChannelsRoundTrip(t *testing.T) {
 	require.NoError(t, svc.SetAISettings(context.Background(), &service.AISettings{
 		Provider:          "openai",
 		Model:             "gpt-4",
-		TranslateChannels: []string{"youdao", "google"},
+		TranslateChannels: []string{"plugin:youdao-translate.youdao", "plugin:google-translate.google"},
 	}))
 	got, err := svc.GetAISettings(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, []string{"youdao", "google"}, got.TranslateChannels)
-	require.Equal(t, "youdao", got.TranslateChannel, "旧键应等于轮询列表的第一个通道")
+	require.Equal(t, []string{"plugin:youdao-translate.youdao", "plugin:google-translate.google"}, got.TranslateChannels)
+	require.Equal(t, "plugin:youdao-translate.youdao", got.TranslateChannel, "旧键应等于轮询列表的第一个通道")
 
-	// 空列表 = 不走免费通道，翻译直接用模型
+	// 空列表 = 不走插件通道，翻译直接用模型
 	require.NoError(t, svc.SetAISettings(context.Background(), &service.AISettings{
 		Provider:          "openai",
 		Model:             "gpt-4",
@@ -513,23 +526,49 @@ func TestSettingsService_TranslateChannelsRoundTrip(t *testing.T) {
 	require.Empty(t, got2.TranslateChannel)
 }
 
-// 老库只有旧单值 google → 只保留 google，不再扩容。
+// 老库只有旧单值 google → 读取时映射为固定插件通道引用，不再扩容。
 func TestSettingsService_TranslateChannelsLegacyDerived(t *testing.T) {
 	repo := newSettingsRepoStub()
 	repo.data[service.KeyAITranslateChannel] = "google"
 	svc := service.NewSettingsService(repo, ai.NewRateLimiter(0))
 	got, err := svc.GetAISettings(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, []string{"google"}, got.TranslateChannels)
+	require.Equal(t, []string{"plugin:google-translate.google"}, got.TranslateChannels)
 }
 
-// 全新安装（两个通道键都不存在）→ 默认勾选全部免费通道。
-func TestSettingsService_FreshInstallDefaultsAllChannels(t *testing.T) {
+// 全新安装（两个通道键都不存在）且目录未装配 → 空列表（不给默认通道）。
+func TestSettingsService_FreshInstallDefaultsEmptyWithoutCatalog(t *testing.T) {
 	repo := newSettingsRepoStub()
 	svc := service.NewSettingsService(repo, ai.NewRateLimiter(0))
 	got, err := svc.GetAISettings(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, []string{"google", "youdao", "microsoft", "bilibili"}, got.TranslateChannels)
+	require.Equal(t, []string{}, got.TranslateChannels)
+}
+
+// 全新安装且目录已装配 → 默认勾选目录里全部可用插件翻译通道。
+func TestSettingsService_FreshInstallDefaultsCatalogChannels(t *testing.T) {
+	repo := newSettingsRepoStub()
+	svc := service.NewSettingsService(repo, ai.NewRateLimiter(0))
+	service.SetPluginTranslateCatalog(fakeTranslateCatalog{
+		providers: []service.PluginTranslateProvider{
+			{PluginID: "deepl", ProviderID: "deepl", Label: "DeepL", Channel: "plugin:deepl.deepl"},
+			{PluginID: "google-translate", ProviderID: "google", Label: "Google", Channel: "plugin:google-translate.google"},
+		},
+	})
+	t.Cleanup(func() { service.SetPluginTranslateCatalog(nil) })
+
+	got, err := svc.GetAISettings(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, []string{"plugin:deepl.deepl", "plugin:google-translate.google"}, got.TranslateChannels)
+}
+
+// fakeTranslateCatalog 测试用的翻译通道目录。
+type fakeTranslateCatalog struct {
+	providers []service.PluginTranslateProvider
+}
+
+func (f fakeTranslateCatalog) PluginTranslateProviders(_ context.Context) []service.PluginTranslateProvider {
+	return f.providers
 }
 
 // 切换「当前使用」不能把旧 active 的真实 key 套到新 active 上，且平铺 ai.api_key 要跟到新 active。
@@ -786,4 +825,76 @@ func TestSettingsService_TestAIAndListModels_FollowUseProxy(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"gpt-4"}, models)
 	require.Greater(t, atomic.LoadInt32(hits), int32(0), "开启后 ListAIModels 应走代理客户端")
+}
+
+func TestSettingsService_SetAISettings_EmbeddingExplicitZeroHonored(t *testing.T) {
+	repo := newSettingsRepoStub()
+	svc := service.NewSettingsService(repo, ai.NewRateLimiter(0))
+	ctx := context.Background()
+
+	// 显式传 0：scope_days=0（不限时间）与 min_similarity=0（不过滤）必须落库为 0，而不是回落默认 90 / 0.30。
+	err := svc.SetAISettings(ctx, &service.AISettings{
+		Provider:                  ai.ProviderOpenAI,
+		BaseURL:                   "https://api.example.com",
+		Model:                     "embed-1",
+		SceneEmbedding:            "provider:p1#embed-1",
+		Providers:                 []service.AIProviderConfig{{ID: "p1", Provider: ai.ProviderOpenAI, BaseURL: "https://api.example.com", Model: "embed-1"}},
+		EmbeddingScopeDaysSet:     true,
+		EmbeddingScopeDays:        0,
+		EmbeddingMinSimilaritySet: true,
+		EmbeddingMinSimilarity:    0,
+	})
+	require.NoError(t, err)
+	got, err := svc.GetAISettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 0, got.EmbeddingScopeDays)
+	require.Equal(t, 0.0, got.EmbeddingMinSimilarity)
+	// 未传的其它参数仍用默认值。
+	require.Equal(t, service.DefaultEmbeddingMaxEntries, got.EmbeddingMaxEntries)
+	require.Equal(t, service.DefaultEmbeddingBatchSize, got.EmbeddingBatchSize)
+	require.Equal(t, service.DefaultEmbeddingTextChars, got.EmbeddingTextChars)
+
+	// 负值仍夹回默认 / 0；不传整组仍回到全套默认。
+	err = svc.SetAISettings(ctx, &service.AISettings{Provider: ai.ProviderOpenAI, Model: "gpt-4"})
+	require.NoError(t, err)
+	got, err = svc.GetAISettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, service.DefaultEmbeddingScopeDays, got.EmbeddingScopeDays)
+	require.Equal(t, service.DefaultEmbeddingMinSimilarity, got.EmbeddingMinSimilarity)
+}
+
+func TestSettingsService_ExplorationLevelPersistence(t *testing.T) {
+	repo := newSettingsRepoStub()
+	svc := service.NewSettingsService(repo, ai.NewRateLimiter(0))
+	ctx := context.Background()
+
+	def, err := svc.GetRecommendPreferences(ctx)
+	require.NoError(t, err)
+	require.Equal(t, service.ExplorationLevelStandard, def.ExplorationLevel)
+
+	require.NoError(t, svc.SetRecommendPreferences(ctx, &service.RecommendPreferences{ExplorationLevel: service.ExplorationLevelMore}))
+	got, err := svc.GetRecommendPreferences(ctx)
+	require.NoError(t, err)
+	require.Equal(t, service.ExplorationLevelMore, got.ExplorationLevel)
+
+	require.NoError(t, svc.SetRecommendPreferences(ctx, &service.RecommendPreferences{ExplorationLevel: service.ExplorationLevelLess}))
+	got, err = svc.GetRecommendPreferences(ctx)
+	require.NoError(t, err)
+	require.Equal(t, service.ExplorationLevelLess, got.ExplorationLevel)
+
+	// 只改其它字段不丢探索程度。
+	require.NoError(t, svc.SetRecommendPreferences(ctx, &service.RecommendPreferences{
+		ExplorationLevel: got.ExplorationLevel,
+		DailySourceCap:   12,
+	}))
+	got, err = svc.GetRecommendPreferences(ctx)
+	require.NoError(t, err)
+	require.Equal(t, service.ExplorationLevelLess, got.ExplorationLevel)
+	require.Equal(t, 12, got.DailySourceCap)
+
+	// 非法值回落 standard。
+	require.NoError(t, svc.SetRecommendPreferences(ctx, &service.RecommendPreferences{ExplorationLevel: "bogus"}))
+	got, err = svc.GetRecommendPreferences(ctx)
+	require.NoError(t, err)
+	require.Equal(t, service.ExplorationLevelStandard, got.ExplorationLevel)
 }

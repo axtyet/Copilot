@@ -42,6 +42,8 @@ enum AppDataReset {
         guard KeychainWebDAVSecretBackend.removeAll() else { throw ResetError.keychainWebDAV }
 
         clearPreferences()
+        TTSProfileStore.shared.resetInMemoryStateAfterAppReset()
+        ReadAloudSessionStore.shared.reloadPlaybackRateFromDefaults()
         SourceExecutionSignalsStore.shared.clearAll()
         SourceTaxonomyStore.shared.clearAll()
         SourceManualOrderConfirmationStore.shared.clear()

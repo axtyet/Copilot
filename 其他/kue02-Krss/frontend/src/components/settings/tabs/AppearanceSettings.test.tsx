@@ -545,11 +545,11 @@ describe("AppearanceSettings 设置页精简第二批", () => {
     expect(uiMocks.setUISetting).toHaveBeenCalledWith("markReadAction", "above");
   });
 
-  it("按视图设置：7 视图分段条（含推荐）+ 单面板，一次只显示当前视图", () => {
+  it("按视图设置：9 视图分段条（推荐 + 全部视图 + 收藏）+ 单面板，一次只显示当前视图", () => {
     render(<AppearanceSettings />);
     clickSubTab("views");
     const tabs = screen.getByTestId("appearance-view-tabs");
-    for (const view of [
+    const allViews = [
       "recommended",
       "article",
       "picture",
@@ -557,28 +557,34 @@ describe("AppearanceSettings 设置页精简第二批", () => {
       "social",
       "video",
       "podcast",
-    ]) {
+      "allview",
+      "favorites",
+    ];
+    for (const view of allViews) {
       expect(within(tabs).getByRole("button", { name: view })).toBeTruthy();
     }
-    // 推荐排在最前；默认仍是文章
-    expect(within(tabs).getAllByRole("button")[0]!.textContent).toBe("recommended");
+    // 推荐排在最前，全部视图紧挨收藏正上方；默认仍是文章
+    const labels = within(tabs)
+      .getAllByRole("button")
+      .map((b) => b.textContent);
+    expect(labels[0]).toBe("recommended");
+    expect(labels.indexOf("allview")).toBe(labels.indexOf("favorites") - 1);
     expect(screen.getByTestId("appearance-view-panel-article")).toBeTruthy();
     expect(screen.queryByTestId("appearance-view-panel-notification")).toBeNull();
     expect(screen.getAllByText("appearance_view.read_decision")).toHaveLength(1);
 
-    for (const view of [
-      "recommended",
-      "article",
-      "picture",
-      "notification",
-      "social",
-      "video",
-      "podcast",
-    ]) {
+    for (const view of allViews.slice(0, -1)) {
       clickViewTab(view);
       expect(screen.getByTestId(`appearance-view-panel-${view}`)).toBeTruthy();
       expect(screen.getAllByText("appearance_view.read_decision")).toHaveLength(1);
     }
+    // 收藏面板：两档布局（列表 / 混合），没有已读判定
+    clickViewTab("favorites");
+    expect(screen.getByTestId("appearance-view-panel-favorites")).toBeTruthy();
+    const favLayoutRow = rowOf("appearance_view.layout");
+    expect(within(favLayoutRow).getByText("list")).toBeTruthy();
+    expect(within(favLayoutRow).getByText("mixed")).toBeTruthy();
+    expect(screen.queryByText("appearance_view.read_decision")).toBeNull();
   });
 
   it("通知面板常驻行含「正文显示位置」两档，切换写入 notificationBodyOnHover", () => {
@@ -1185,7 +1191,7 @@ describe("AppearanceSettings 设置页精简第二批", () => {
     ) as string[];
   }
 
-  it("分类视图默认 8 项：推荐最前、收藏最后，顺序与默认配置一致", () => {
+  it("分类视图默认 9 项：推荐最前、全部在收藏正上方、收藏最后，顺序与默认配置一致", () => {
     render(<AppearanceSettings />);
     openCategoriesSection();
     expect(categoryTypes()).toEqual([
@@ -1196,6 +1202,7 @@ describe("AppearanceSettings 设置页精简第二批", () => {
       "video",
       "podcast",
       "notification",
+      "allview",
       "favorites",
     ]);
   });
@@ -1217,7 +1224,7 @@ describe("AppearanceSettings 设置页精简第二批", () => {
       Array.from(hidden.querySelectorAll("[data-type]")).map((el) =>
         el.getAttribute("data-type"),
       ) as string[],
-    ).toEqual(["social", "picture", "podcast", "notification"]);
+    ).toEqual(["social", "picture", "podcast", "notification", "allview"]);
   });
 
   it("隐藏某一项后剩余顺序不乱，保存时携带剩余顺序", () => {

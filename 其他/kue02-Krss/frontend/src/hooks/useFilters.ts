@@ -179,9 +179,12 @@ export function useCreateFilterException() {
  * 相关 mutation 里会 invalidate 这个键（见 markAsRead / useCreateFilter 等）。
  */
 export function useViewCounts(contentType?: ListViewType) {
+  // 推荐视图不是内容类型（后端只认内容类型与 allview），不发这次请求：
+  // 既避免非法参数 400 重试，也保持推荐路由下侧栏视图角标原有的“不显示数字”表现。
   return useQuery({
     queryKey: viewCountsQueryKey(contentType),
     queryFn: () => getViewCounts(contentType),
+    enabled: contentType !== "recommended",
     staleTime: 30_000,
     refetchInterval: 120_000,
   });

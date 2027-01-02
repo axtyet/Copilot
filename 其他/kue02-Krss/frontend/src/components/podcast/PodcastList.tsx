@@ -25,12 +25,16 @@ import {
 } from "@/hooks/useSelection";
 import { useScrollToTop } from "@/hooks/useScrollToTop";
 import { flattenUniqueEntries } from "@/lib/entry-pagination";
+import { entriesFirstPageSize, entriesInfiniteQueryKey } from "@/lib/entries-query-key";
+import { syncEntriesHeadOnActivate } from "@/lib/entries-head-sync";
+import { queryClient } from "@/lib/queryClient";
 import { computeFolderSubtreeUnread } from "@/lib/folder-tree";
 import { cn } from "@/lib/utils";
 import { EntryListHeader } from "@/components/entry-list/EntryListHeader";
 import { MobileDocumentHeader } from "@/components/layout/MobileDocumentHeader";
 import { MobilePullToRefresh } from "@/components/mobile/MobilePullToRefresh";
-import { useEntryListScrollSurface } from "@/components/entry-list/scroll-surface";
+import { shouldWaitForScrollBeforeNextPage,
+  useEntryListScrollSurface } from "@/components/entry-list/scroll-surface";
 import { useScrollMarkRead } from "@/components/entry-list/useScrollMarkRead";
 import {
   getDeferredRemovalsVersion,
@@ -40,7 +44,7 @@ import {
 import { selectionScrollKey } from "@/components/entry-list/scroll-key";
 import { useViewRefresh } from "@/hooks/useViewRefresh";
 import { useReadDecisionSetting } from "@/hooks/useReadDecisionSetting";
-import { useUISettingKey } from "@/hooks/useUISettings";
+import { getEntryCardDecorationState } from "@/plugins/entry-card-decorations";
 import { HeadphonesIcon } from "@/components/ui/icons";
 import { MobileEntryActions } from "@/components/mobile/MobileEntryActions";
 import {
@@ -127,8 +131,17 @@ export function PodcastList({
     unreadOnly: starred ? false : unreadOnly,
     ...(starred ? { includeMuted: true } : {}),
   };
+  const entriesListKey = JSON.stringify(
+    entriesInfiniteQueryKey(entriesListParams),
+  );
+  // 切回缓存的列表时（staleTime 内不会自动重拉）补一次刷新后的头部同步
+  useEffect(() => {
+    void syncEntriesHeadOnActivate(queryClient, contentType);
+  }, [entriesListKey, contentType]);
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
-    useEntriesInfinite(entriesListParams);
+    useEntriesInfinite(entriesListParams, true, {
+      firstPageSize: entriesFirstPageSize(contentType),
+    });
   useRegisterMobileEntryList(entriesListParams);
   // 星标态未读数：按当前星标列表口径取（全局全部星标不带范围），不能拿订阅未读之和。
   const { data: starredUnreadCountData } = useEntryCount(
@@ -186,19 +199,9 @@ export function PodcastList({
   const { resolveFor: resolveScrollRead, timingFor: scrollReadTimingFor } =
     useReadDecisionSetting();
   const scrollReadEnabled = resolveScrollRead(contentType);
-  const r18Protection = useUISettingKey("r18Protection");
-  const r18ProtectedFeedIds = useMemo(
-    () =>
-      new Set(
-        (r18Protection ? feeds.filter((feed) => feed.isR18) : []).map(
-          (feed) => feed.id,
-        ),
-      ),
-    [feeds, r18Protection],
-  );
   const shouldSkipScrollRead = useCallback(
-    (entry: Entry) => r18ProtectedFeedIds.has(entry.feedId),
-    [r18ProtectedFeedIds],
+    (entry: Entry) => getEntryCardDecorationState(entry.id) !== "clear",
+    [],
   );
   const { endPaddingHeight: scrollReadEndPaddingHeight } = useScrollMarkRead({
     surface: scrollSurface,
@@ -286,12 +289,14 @@ export function PodcastList({
   ]);
 
   // 触底加载下一页
+  const pagesCount = data?.pages.length ?? 0;
   const handleScroll = useCallback(() => {
     if (!hasNextPage || isFetchingNextPage) return;
+    if (shouldWaitForScrollBeforeNextPage(scrollSurface, pagesCount)) return;
     if (scrollSurface.getDistanceToBottom() < 400) {
       void fetchNextPage();
     }
-  }, [hasNextPage, isFetchingNextPage, scrollSurface, fetchNextPage]);
+  }, [pagesCount, hasNextPage, isFetchingNextPage, scrollSurface, fetchNextPage]);
 
   useEffect(() => {
     handleScroll();

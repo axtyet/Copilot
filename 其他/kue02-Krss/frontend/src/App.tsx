@@ -20,6 +20,7 @@ import {
   installSettingsFlushOnHide,
 } from "@/lib/settings-sync";
 import { requestEntriesHeadSync } from "@/lib/entries-head-sync";
+import { useViewPrefetch } from "@/hooks/useViewPrefetch";
 import { useLocalFonts } from "@/hooks/useLocalFonts";
 import { showToast } from "@/stores/toast-store";
 import { ThreeColumnLayout } from "@/components/layout/three-column-layout";
@@ -73,7 +74,10 @@ import { ConvertToLocalDialogHost } from "@/plugins/ConvertToLocalDialog";
 import { AreaHostDialog } from "@/plugins/AreaHost";
 import { EntryViewOptionsPanel } from "@/components/entry-list/EntryViewOptions";
 import { PluginViewOutlet } from "@/plugins/PluginViewPane";
+import { createPluginNavigate } from "@/plugins/plugin-navigate";
+import { registerPluginHostNavigate } from "@/plugins/plugin-navigate-host";
 import { usePluginViewRoute } from "@/plugins/usePluginViewRoute";
+import { pluginViewKey } from "@/plugins/usePluginViews";
 import { SettingsModal, ProfileModal } from "@/components/settings";
 import { EditFeedDialog } from "@/components/settings/tabs/EditFeedDialog";
 import { useEditingFeedStore } from "@/stores/editing-feed-store";
@@ -271,6 +275,28 @@ function AuthenticatedApp() {
    * 放在这里而不是靠后的布局分支里 —— 它是钩子，必须在所有 early return 之前。
    */
   const pluginViewRoute = usePluginViewRoute();
+
+  // 声明式动作回执（`result.navigate`）的宿主跳转：注册一次。openView 按贡献归属插件补
+  // owner 前缀，并在已注册视图清单里校验归属；越权 / 未知视图不进宿主路由。
+  const { openView: openPluginView, views: pluginViews, resolution: pluginResolution } = pluginViewRoute;
+  useEffect(() => {
+    registerPluginHostNavigate((target, ownerPluginId) => {
+      const navigate = createPluginNavigate({
+        selectEntry,
+        openView: (viewId) => {
+          const owner =
+            ownerPluginId ??
+            (pluginResolution.status === "resolved" ? pluginResolution.view.plugin : "");
+          if (!owner) return;
+          const key = `${owner}:${viewId}`;
+          const owned = pluginViews.some((view) => pluginViewKey(view) === key);
+          if (owned) openPluginView(key);
+        },
+      });
+      navigate(target);
+    });
+    return () => registerPluginHostNavigate(null);
+  }, [openPluginView, pluginResolution, pluginViews, selectEntry]);
 
   /**
    * 页面内选条目模式：从预览页「选择条目…」进入后，收起设置弹窗 / 侧栏 Sheet / 移动端详情，
@@ -692,6 +718,13 @@ function AuthenticatedApp() {
     [appearanceSettings],
   );
   const favoritesVisible = visibleViewTypes.includes("favorites");
+  // 视图切换首屏预载：悬停切换器视图项 / 当前视图稳定后的空闲时间，预取首屏小页
+  const { prefetchView } = useViewPrefetch({
+    selection,
+    contentType,
+    unreadOnly,
+    visibleViewTypes,
+  });
 
   const goToFirstVisible = useCallback(() => {
     const next = visibleViewTypes[0];
@@ -899,8 +932,8 @@ function AuthenticatedApp() {
   );
 
   const mobileEntryContent = retainedDetailEntryId ? (
-    contentType === "recommended" ? (
-      // 推荐详情（文章 / 视频 / 播客混排）：与所有视图正文共用滑动切篇 pager；
+    contentType === "recommended" || contentType === "allview" ? (
+      // 推荐 / 全部详情（文章 / 视频 / 播客混排）：与所有视图正文共用滑动切篇 pager；
       // 跟手返回只在文章视图正文启用，这里不传 onBack（顶栏返回按钮照常走 handleMobileBack）。
       <MobileEntryPager
         entryId={retainedDetailEntryId}
@@ -909,6 +942,7 @@ function AuthenticatedApp() {
           <RecommendedDetail
             key={id}
             entryId={id}
+            view={contentType === "allview" ? "allview" : "recommended"}
             isMobile
             pageActive={pageActive}
             arrivedBySwitch={arrivedBySwitch}
@@ -1036,6 +1070,7 @@ function AuthenticatedApp() {
       onSelectFeed={handleSelectFeed}
       onSelectFolder={handleSelectFolder}
       onSelectAll={handleSelectAll}
+      onPrefetchView={prefetchView}
       favoritesActive={selection.type === "favorites"}
       onSelectFavorites={handleSelectFavorites}
       contentType={contentType}
@@ -1060,19 +1095,17 @@ function AuthenticatedApp() {
    * 前者给空底避免「先画内置列表再跳」，后者把回落交给 `PluginViewOutlet` 的 fallback。
    */
   if (pluginViewRoute.resolution.status !== "none") {
-    /** 沙箱里的「切视图 / 打开条目」：条目走宿主的选中（会离开插件视图），视图就地在插件内切 */
-    const handlePluginNavigate = (target: { viewId?: string; entryId?: string }) => {
-      if (target.entryId) {
-        selectEntry(target.entryId);
-        return;
-      }
-      if (!target.viewId) return;
-      const owner =
-        pluginViewRoute.resolution.status === "resolved"
-          ? pluginViewRoute.resolution.view.plugin
-          : "";
-      if (owner) pluginViewRoute.openView(`${owner}:${target.viewId}`);
-    };
+    /** 沙箱里的「切视图 / 打开条目 / 打开设置」：条目走宿主的选中（会离开插件视图），视图就地在插件内切，设置打开宿主设置弹窗的插件标签页 */
+    const handlePluginNavigate = createPluginNavigate({
+      selectEntry,
+      openView: (viewId) => {
+        const owner =
+          pluginViewRoute.resolution.status === "resolved"
+            ? pluginViewRoute.resolution.view.plugin
+            : "";
+        if (owner) pluginViewRoute.openView(`${owner}:${viewId}`);
+      },
+    });
 
     const pluginOutlet = (
       <PluginViewOutlet
@@ -1502,7 +1535,9 @@ function AuthenticatedApp() {
         <ScrollToTopZone />
         {/* Lightbox for picture mode（推荐视图混排里的照片叠卡也用同一个灯箱） */}
         {contentType === "picture" && <Lightbox />}
-        {contentType === "recommended" && <Lightbox />}
+        {(contentType === "recommended" || contentType === "allview") && (
+          <Lightbox />
+        )}
         {/* ImagePreview for article/notification mode */}
         {contentType !== "picture" && (
           <>
@@ -1651,9 +1686,9 @@ function AuthenticatedApp() {
     );
   }
 
-  // Desktop recommended mode —— 两栏（侧栏 + 混排流），没有常驻第三栏；
+  // Desktop recommended / allview mode —— 两栏（侧栏 + 混排流），没有常驻第三栏；
   // 列表常驻不卸载，点某条只在流上盖一层详情，并按被点条目所属类型复用对应详情样式。
-  if (contentType === "recommended") {
+  if (contentType === "recommended" || contentType === "allview") {
     return (
       <>
         <ThreeColumnLayout
@@ -1698,6 +1733,7 @@ function AuthenticatedApp() {
                   <RecommendedDetail
                     key={selectedEntryId}
                     entryId={selectedEntryId}
+                    view={contentType === "allview" ? "allview" : "recommended"}
                     onBack={() => selectEntry(null)}
                     onSelectFeedFromEntry={handleJumpToFeed}
                     tocSide={tocSide}

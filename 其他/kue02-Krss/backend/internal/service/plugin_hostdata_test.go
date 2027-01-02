@@ -27,6 +27,12 @@ type hostDataService interface {
 	PluginHostEntries(ctx context.Context, pluginID string, q plugin.HostEntriesQuery) (plugin.HostEntriesResponse, error)
 	PluginHostStats(ctx context.Context, pluginID string) (plugin.HostStats, error)
 	PluginHostEntryIDs(ctx context.Context, pluginID string, q plugin.HostEntryIDsQuery) ([]string, error)
+	PluginHostSemanticSearch(ctx context.Context, pluginID string, q plugin.HostSemanticSearchQuery) (plugin.HostSemanticSearchResponse, error)
+	PluginHostSimilar(ctx context.Context, pluginID string, q plugin.HostSimilarQuery) (plugin.HostSimilarResponse, error)
+	PluginHostEmbeddingStatus(ctx context.Context, pluginID string) (plugin.HostEmbeddingStatus, error)
+	PluginHostTags(ctx context.Context, pluginID string, includeCandidates bool) ([]plugin.HostTag, error)
+	PluginHostEntryTags(ctx context.Context, pluginID, entryID string) ([]plugin.HostEntryTag, error)
+	PluginHostRecommendPreferences(ctx context.Context, pluginID string) (plugin.HostRecommendPreferences, error)
 }
 
 type hostDataFixture struct {
@@ -41,7 +47,7 @@ type hostDataFixture struct {
 
 const hostDataPluginID = "host-probe"
 
-func newHostDataFixture(t *testing.T, declared, granted []string, recommend service.RecommendService) *hostDataFixture {
+func newHostDataFixture(t *testing.T, declared, granted []string, recommend service.RecommendService, embedding ...service.EmbeddingService) *hostDataFixture {
 	t.Helper()
 	ctrl := gomock.NewController(t)
 	db := testutil.NewTestDB(t)
@@ -65,6 +71,7 @@ func newHostDataFixture(t *testing.T, declared, granted []string, recommend serv
 		service.WithPluginGrantRepo(grants),
 		service.WithPluginHostData(service.PluginHostDataDeps{
 			Entries: entries, Feeds: feeds, Folders: folders, Filters: filters, Recommend: recommend,
+			Embedding: firstEmbedding(embedding),
 		}),
 	)
 	hd, ok := svc.(hostDataService)
@@ -86,6 +93,12 @@ func TestPluginHostData_PermissionGates(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrPluginCapabilityNotGranted)
 	_, err = f.svc.PluginHostEntries(ctx, hostDataPluginID, plugin.HostEntriesQuery{View: "article"})
 	require.ErrorIs(t, err, service.ErrPluginCapabilityNotGranted)
+	_, err = f.svc.PluginHostTags(ctx, hostDataPluginID, true)
+	require.ErrorIs(t, err, service.ErrPluginCapabilityNotGranted)
+	_, err = f.svc.PluginHostEntryTags(ctx, hostDataPluginID, "1")
+	require.ErrorIs(t, err, service.ErrPluginCapabilityNotGranted)
+	_, err = f.svc.PluginHostRecommendPreferences(ctx, hostDataPluginID)
+	require.ErrorIs(t, err, service.ErrPluginCapabilityNotGranted)
 
 	// 未知插件。
 	_, err = f.svc.PluginHostFeeds(ctx, "ghost")
@@ -106,6 +119,10 @@ func TestPluginHostData_PermissionGates(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrPluginCapabilityNotGranted)
 	_, err = f.svc.PluginHostEntries(ctx, hostDataPluginID, plugin.HostEntriesQuery{View: "article"})
 	require.ErrorIs(t, err, service.ErrPluginCapabilityNotGranted)
+	_, err = f.svc.PluginHostTags(ctx, hostDataPluginID, true)
+	require.ErrorIs(t, err, service.ErrPluginCapabilityNotGranted)
+	_, err = f.svc.PluginHostRecommendPreferences(ctx, hostDataPluginID)
+	require.ErrorIs(t, err, service.ErrPluginCapabilityNotGranted)
 
 	// entries:full 蕴含 entries:read。
 	grantTestPermissions(t, f.grants, hostDataPluginID, plugin.PermissionEntriesFull)
@@ -119,6 +136,16 @@ func TestPluginHostData_PermissionGates(t *testing.T) {
 	resp, err := f.svc.PluginHostEntries(ctx, hostDataPluginID, plugin.HostEntriesQuery{View: "article"})
 	require.NoError(t, err)
 	require.Empty(t, resp.Entries)
+	tags, err := f.svc.PluginHostTags(ctx, hostDataPluginID, true)
+	require.NoError(t, err)
+	require.Empty(t, tags)
+	entryTags, err := f.svc.PluginHostEntryTags(ctx, hostDataPluginID, "1")
+	require.NoError(t, err)
+	require.Empty(t, entryTags)
+	prefs, err := f.svc.PluginHostRecommendPreferences(ctx, hostDataPluginID)
+	require.NoError(t, err)
+	require.Equal(t, 5, prefs.DailySourceCap)
+	require.True(t, prefs.ExplorationEnabled)
 	require.NotNil(t, gotParams.ContentType)
 	require.Equal(t, "article", *gotParams.ContentType)
 
@@ -188,6 +215,9 @@ func (f *fakeRecommendService) ListRecommendedFolded(context.Context, int, int) 
 	return &service.RecommendFoldedResult{}, nil
 }
 func (f *fakeRecommendService) CountRecommendedFolded(context.Context) (int, error) { return 0, nil }
+func (f *fakeRecommendService) DiagnoseEntry(context.Context, int64) (*service.RecommendDiagnosis, error) {
+	return nil, nil
+}
 
 func hostStrPtr(s string) *string { return &s }
 
@@ -235,6 +265,7 @@ func TestPluginHostData_EntriesViewRecommendedAndContentGate(t *testing.T) {
 		ID: 9, FeedID: 2, Title: hostStrPtr("标题"), URL: hostStrPtr("https://e.example/9"),
 		Author: hostStrPtr("作者"), PublishedAt: &pub,
 		Content: hostStrPtr("<p>原始正文</p>"), ReadableContent: hostStrPtr(longContent),
+		Read: true, Starred: true,
 	}}, nil)
 	f.entries.EXPECT().Count(gomock.Any(), gomock.Any()).Return(1, nil)
 	resp, err := f.svc.PluginHostEntries(ctx, hostDataPluginID, plugin.HostEntriesQuery{View: "article", Limit: 3})
@@ -247,10 +278,11 @@ func TestPluginHostData_EntriesViewRecommendedAndContentGate(t *testing.T) {
 		Author: "作者", PublishedAt: "2026-12-28T08:30:00Z",
 		Summary: strings.Repeat("摘", 300) + "…",
 		Content: longContent,
+		Read:    true, Starred: true,
 	}, got[0])
 
 	// recommended 走 RecommendService.ListRecommended(limit, 0)。
-	rec := &fakeRecommendService{entries: []model.Entry{{ID: 21, FeedID: 2, Title: hostStrPtr("推荐条目")}}}
+	rec := &fakeRecommendService{entries: []model.Entry{{ID: 21, FeedID: 2, Title: hostStrPtr("推荐条目"), Read: true, Starred: true}}}
 	f2 := newHostDataFixture(t,
 		[]string{plugin.PermissionEntriesRead, plugin.PermissionEntriesFull},
 		[]string{plugin.PermissionEntriesRead}, rec)
@@ -262,6 +294,8 @@ func TestPluginHostData_EntriesViewRecommendedAndContentGate(t *testing.T) {
 	require.Len(t, gotRec, 1)
 	require.Equal(t, "21", gotRec[0].ID)
 	require.Empty(t, gotRec[0].Content, "仅 entries:read 时不下发正文")
+	require.True(t, gotRec[0].Read, "仅 entries:read 也下发已读状态")
+	require.True(t, gotRec[0].Starred, "仅 entries:read 也下发星标状态")
 	require.Equal(t, 1, rec.calls)
 	require.Equal(t, 100, rec.limit, "limit 上限 100")
 	require.Equal(t, 0, rec.offset)
@@ -383,4 +417,116 @@ func TestPluginHostData_EntriesFolderFilterAndFeedIDs(t *testing.T) {
 	}
 	_, err = f2.svc.PluginHostEntries(ctx, hostDataPluginID, plugin.HostEntriesQuery{FeedIDs: tooMany})
 	require.ErrorIs(t, err, service.ErrInvalid)
+}
+
+func firstEmbedding(list []service.EmbeddingService) service.EmbeddingService {
+	if len(list) == 0 {
+		return nil
+	}
+	return list[0]
+}
+
+// hostEmbeddingStub 只实现宿主语义接口用到的方法；嵌入接口其余方法不会被调用。
+type hostEmbeddingStub struct {
+	service.EmbeddingService
+	status   service.EmbeddingStatus
+	searchFn func(ctx context.Context, params service.SemanticSearchParams) (service.SemanticSearchResult, error)
+	similar  service.SemanticSearchResult
+}
+
+func (h *hostEmbeddingStub) Status(context.Context) service.EmbeddingStatus { return h.status }
+func (h *hostEmbeddingStub) Search(ctx context.Context, p service.SemanticSearchParams) (service.SemanticSearchResult, error) {
+	return h.searchFn(ctx, p)
+}
+func (h *hostEmbeddingStub) Similar(context.Context, int64, int) (service.SemanticSearchResult, error) {
+	return h.similar, nil
+}
+
+func TestPluginHostData_SemanticSearchSimilarAndStatus(t *testing.T) {
+	ctx := context.Background()
+	title := "猫咪饮食指南"
+	pub := time.Now().UTC().Truncate(time.Second)
+	stub := &hostEmbeddingStub{
+		status: service.EmbeddingStatus{
+			Configured: true, Ready: true, Source: "ai", ProviderName: "FakeEmbed", Model: "fake-embed",
+			Dim: 4, Embedded: 12, Pending: 0, ScopeDays: 30, MaxEntries: 500,
+		},
+		searchFn: func(_ context.Context, p service.SemanticSearchParams) (service.SemanticSearchResult, error) {
+			require.Equal(t, "猫", p.Query)
+			require.Equal(t, 5, p.Limit)
+			require.True(t, p.UnreadOnly)
+			return service.SemanticSearchResult{
+				Total: 1,
+				Hits:  []service.SemanticSearchHit{{Entry: model.Entry{ID: 11, FeedID: 2, Title: &title, PublishedAt: &pub}, Score: 0.8766}},
+			}, nil
+		},
+		similar: service.SemanticSearchResult{Hits: []service.SemanticSearchHit{{Entry: model.Entry{ID: 12, FeedID: 2, Title: &title}, Score: 0.5432}}},
+	}
+	f := newHostDataFixture(t, []string{plugin.PermissionEntriesRead}, []string{plugin.PermissionEntriesRead}, nil, stub)
+
+	f.feeds.EXPECT().GetByIDs(gomock.Any(), gomock.Any()).Return([]model.Feed{{ID: 2, Title: "宠物"}}, nil).Times(2)
+
+	resp, err := f.svc.PluginHostSemanticSearch(ctx, hostDataPluginID, plugin.HostSemanticSearchQuery{Query: " 猫 ", Limit: 5, UnreadOnly: true})
+	require.NoError(t, err)
+	require.Equal(t, "semantic", resp.Mode)
+	require.Empty(t, resp.Fallback)
+	require.Equal(t, 1, resp.Total)
+	require.Len(t, resp.Hits, 1)
+	require.Equal(t, "11", resp.Hits[0].Entry.ID)
+	require.Equal(t, "宠物", resp.Hits[0].Entry.FeedTitle)
+	require.InDelta(t, 0.877, resp.Hits[0].Similarity, 1e-9)
+
+	similar, err := f.svc.PluginHostSimilar(ctx, hostDataPluginID, plugin.HostSimilarQuery{EntryID: "11", Limit: 3})
+	require.NoError(t, err)
+	require.Equal(t, "11", similar.EntryID)
+	require.Len(t, similar.Hits, 1)
+	require.InDelta(t, 0.543, similar.Hits[0].Similarity, 1e-9)
+
+	st, err := f.svc.PluginHostEmbeddingStatus(ctx, hostDataPluginID)
+	require.NoError(t, err)
+	require.True(t, st.Configured)
+	require.True(t, st.Ready)
+	require.Equal(t, "ai", st.Source)
+	require.Equal(t, "fake-embed", st.Model)
+	require.Equal(t, 12, st.Embedded)
+	require.Equal(t, 4, st.Dim)
+}
+
+func TestPluginHostData_SemanticFallbackAndUnavailable(t *testing.T) {
+	ctx := context.Background()
+	stub := &hostEmbeddingStub{
+		searchFn: func(context.Context, service.SemanticSearchParams) (service.SemanticSearchResult, error) {
+			return service.SemanticSearchResult{}, errors.New("upstream secret stack trace")
+		},
+	}
+	f := newHostDataFixture(t, []string{plugin.PermissionEntriesRead}, []string{plugin.PermissionEntriesRead}, nil, stub)
+	title := "猫粮"
+	f.entries.EXPECT().Search(gomock.Any(), "猫粮", gomock.Any()).Return([]model.Entry{{ID: 7, FeedID: 2, Title: &title}}, nil)
+	f.feeds.EXPECT().GetByIDs(gomock.Any(), gomock.Any()).Return(nil, nil)
+
+	resp, err := f.svc.PluginHostSemanticSearch(ctx, hostDataPluginID, plugin.HostSemanticSearchQuery{Query: "猫粮", Limit: 5})
+	require.NoError(t, err)
+	require.Equal(t, "keyword", resp.Mode)
+	require.Equal(t, "keyword", resp.Fallback)
+	require.Equal(t, "unavailable", resp.FallbackReason, "不应透传上游原始错误文本")
+	require.Len(t, resp.Hits, 1)
+	require.Zero(t, resp.Hits[0].Similarity)
+
+	// 未装配 embedding：状态为 not_configured，找相似明确不可用，语义搜索回退关键词。
+	f2 := newHostDataFixture(t, []string{plugin.PermissionEntriesRead}, []string{plugin.PermissionEntriesRead}, nil)
+	st, err := f2.svc.PluginHostEmbeddingStatus(ctx, hostDataPluginID)
+	require.NoError(t, err)
+	require.False(t, st.Configured)
+	require.Equal(t, "not_configured", st.Reason)
+	_, err = f2.svc.PluginHostSimilar(ctx, hostDataPluginID, plugin.HostSimilarQuery{EntryID: "7"})
+	require.ErrorIs(t, err, service.ErrPluginHostDataSemanticUnavailable)
+
+	// 未授权 entries:read 时三个入口都拒绝。
+	f3 := newHostDataFixture(t, []string{plugin.PermissionEntriesRead}, nil, nil, stub)
+	_, err = f3.svc.PluginHostSemanticSearch(ctx, hostDataPluginID, plugin.HostSemanticSearchQuery{Query: "猫"})
+	require.ErrorIs(t, err, service.ErrPluginCapabilityNotGranted)
+	_, err = f3.svc.PluginHostSimilar(ctx, hostDataPluginID, plugin.HostSimilarQuery{EntryID: "7"})
+	require.ErrorIs(t, err, service.ErrPluginCapabilityNotGranted)
+	_, err = f3.svc.PluginHostEmbeddingStatus(ctx, hostDataPluginID)
+	require.ErrorIs(t, err, service.ErrPluginCapabilityNotGranted)
 }

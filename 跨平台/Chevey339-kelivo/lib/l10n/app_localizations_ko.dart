@@ -4677,8 +4677,22 @@ class AppLocalizationsKo extends AppLocalizations {
   }
 
   @override
-  String get providerQuotaSameHost =>
-      'HTTPS를 사용하고, 도메인은 API Base URL과 같아야 합니다.';
+  String get providerQuotaInvalidAddress =>
+      'API Base URL을 확인하고 잔액 조회에는 유효한 HTTPS 주소를 사용하세요.';
+
+  @override
+  String get providerBalanceGatewayPending => '외부 주소 확인 필요';
+
+  @override
+  String get providerBalanceGatewayTitle => '외부 잔액 조회를 허용하시겠습니까?';
+
+  @override
+  String providerBalanceGatewayMessage(String origin) {
+    return '기본적으로 잔액 조회 및 자동 새로 고침 시 이 공급자의 API 키가 아래 주소로 전송됩니다. 신뢰하는 경우에만 허용하세요.\n\n$origin';
+  }
+
+  @override
+  String get providerBalanceGatewayAllow => '허용하고 조회';
 
   @override
   String get providerQuotaDetect => '한 번 감지';
@@ -19828,9 +19842,15 @@ class AppLocalizationsKo extends AppLocalizations {
   String get creationPaymentHint => '공급자 잔액과 이 API 키의 사용 한도를 확인하세요.';
 
   @override
+  String creationReceiveTimeoutHint(int minutes) {
+    return '$minutes분 동안 데이터를 받지 못했습니다. 공급자가 아직 요청을 처리 중일 수 있습니다. 중복 청구를 피하려면 재시도하기 전에 상태를 확인하세요.';
+  }
+
+  @override
   String creationFailureCategory(String kind) {
     String _temp0 = intl.Intl.selectLogic(kind, {
       'network': '네트워크 연결',
+      'receiveTimeout': '응답 시간 초과',
       'rateLimited': '요청 빈도 제한',
       'server': '공급자 오류',
       'rejected': '요청 거부됨',

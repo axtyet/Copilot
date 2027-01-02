@@ -1,13 +1,21 @@
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Entry, Feed } from "@/types/api";
 
-const readDecisionState = vi.hoisted(() => ({ recommended: "clickOnly" }));
+const readDecisionState = vi.hoisted(() => ({
+  recommended: "clickOnly",
+  allview: "clickOnly",
+}));
 
 vi.mock("@/hooks/useReadDecisionSetting", () => ({
   useReadDecisionSetting: () => ({
     getDecision: (view: string) =>
-      view === "recommended" ? readDecisionState.recommended : "clickOnly",
+      view === "recommended"
+        ? readDecisionState.recommended
+        : view === "allview"
+          ? readDecisionState.allview
+          : "clickOnly",
   }),
 }));
 
@@ -28,7 +36,12 @@ vi.mock("@/lib/date-utils", () => ({
   formatRelativeTime: () => "1 天前",
 }));
 
-vi.mock("@/hooks/useIsR18", () => ({ useIsR18: () => false }));
+vi.mock("@/plugins/entry-card-decorations", () => ({
+  useEntryCardDecoration: () => "clear",
+  getEntryCardDecorationState: () => "clear",
+  invalidateEntryCardDecorations: vi.fn(),
+  resetEntryCardDecorations: vi.fn(),
+}));
 vi.mock("@/components/entry-list/entry-source-jump", () => ({
   useEntrySourceJump: () => ({ sourceProps: {} }),
 }));
@@ -56,6 +69,28 @@ vi.mock("@/components/entry-list/EntryListItem", () => ({
 import { RecommendedPictureCard } from "./RecommendedPictureCard";
 import { useEntryBriefStore } from "@/stores/entry-brief-store";
 import { useLightboxStore } from "@/stores/lightbox-store";
+
+const mocks = vi.hoisted(() => ({
+  invokePluginAction: vi.fn(),
+}));
+vi.mock("@/plugins/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/plugins/api")>()),
+  invokePluginAction: mocks.invokePluginAction,
+}));
+
+import { __setPluginAreas, resetPluginAreas } from "@/plugins/useAreas";
+import type { AreaContribution } from "@/plugins/areas";
+
+const LIST_ACTION_FIXTURE: AreaContribution = {
+  id: "demo:open",
+  plugin: "demo",
+  area: "entry.list.actions",
+  title: "打开原图",
+  icon: "image",
+  action: "open",
+  selection: "single",
+  visible: true,
+};
 
 const entry = {
   id: "pic-1",
@@ -302,5 +337,93 @@ describe("RecommendedPictureCard · 类型标签/画像行/一句话摘要", () 
     } finally {
       useLightboxStore.setState({ open: prevOpen });
     }
+  });
+
+  it("全部视图使用自己的已读判定：allview=manual 时开灯箱按 allview 解析而非 recommended", () => {
+    const prevOpen = useLightboxStore.getState().open;
+    try {
+      readDecisionState.recommended = "clickOnly";
+      readDecisionState.allview = "manual";
+      const openSpy = vi.fn();
+      useLightboxStore.setState({ open: openSpy });
+      const r1 = render(
+        <RecommendedPictureCard
+          entry={entry}
+          feed={feed}
+          view="allview"
+          onSelect={() => undefined}
+        />,
+      );
+      fireEvent.click(r1.getByTestId("recommend-picture-print"));
+      expect(openSpy).toHaveBeenCalledWith(
+        entry,
+        feed,
+        expect.any(Array),
+        0,
+        undefined,
+        "allview",
+      );
+      r1.unmount();
+
+      readDecisionState.recommended = "manual";
+      readDecisionState.allview = "followEntryView";
+      const openSpy2 = vi.fn();
+      useLightboxStore.setState({ open: openSpy2 });
+      const r2 = render(
+        <RecommendedPictureCard
+          entry={entry}
+          feed={feed}
+          view="allview"
+          onSelect={() => undefined}
+        />,
+      );
+      fireEvent.click(r2.getByTestId("recommend-picture-print"));
+      expect(openSpy2).toHaveBeenCalledWith(
+        entry,
+        feed,
+        expect.any(Array),
+        0,
+        undefined,
+        "picture",
+      );
+      r2.unmount();
+    } finally {
+      useLightboxStore.setState({ open: prevOpen });
+    }
+  });
+});
+
+describe("RecommendedPictureCard 插件条目动作挂点", () => {
+  beforeEach(() => {
+    mocks.invokePluginAction.mockClear();
+    __setPluginAreas({
+      areas: [LIST_ACTION_FIXTURE],
+      dictionaries: {},
+      capabilities: [],
+    });
+  });
+
+  it("顶行右端挂 entry.list.actions 按钮，点击带当前条目调用插件动作", async () => {
+    mocks.invokePluginAction.mockResolvedValue({ message: "ok" });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RecommendedPictureCard entry={entry} feed={feed} onSelect={() => undefined} />
+      </QueryClientProvider>,
+    );
+
+    const button = await screen.findByRole("button", { name: "打开原图" });
+    fireEvent.mouseDown(button);
+    fireEvent.mouseUp(button);
+    fireEvent.click(button);
+
+    expect(mocks.invokePluginAction).toHaveBeenCalledWith("demo", "open", expect.objectContaining({
+      surface: "entry.list.actions",
+      selection: { entryIds: ["pic-1"] },
+    }));
+  });
+
+  afterEach(() => {
+    resetPluginAreas();
   });
 });

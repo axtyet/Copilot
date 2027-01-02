@@ -3,6 +3,7 @@ import { render, cleanup, fireEvent, waitFor, screen, within } from "@testing-li
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { AISettings } from "./AISettings";
+import { getDirtySettings } from "@/stores/settings-dirty-store";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -26,29 +27,15 @@ vi.mock("@/components/settings/tabs/SpeechSettings", () => ({
 }));
 
 const {
-  getReadingProfile,
-  rescoreDecisions,
-  learnReadingProfile,
-  clearReadingProfileLearned,
   getAISettings,
   updateAISettings,
   testAIConnection,
   listAIModels,
-  scoreRecentQuality,
-  getQualityHistory,
+  getEmbeddingStatus,
+  rebuildEmbeddingIndex,
+  backfillEmbeddingIndex,
+  fetchProviders,
 } = vi.hoisted(() => ({
-  getReadingProfile: vi.fn(async () => ({
-    learned: "想看：\n- 独立游戏\n不想看：\n- 营销广告",
-    learnedAt: "2026-12-23T00:00:00Z",
-  })),
-  rescoreDecisions: vi.fn(async () => ({ queued: 12 })),
-  learnReadingProfile: vi.fn(async () => ({
-    learned: "想看：\n- 独立游戏\n- 机械键盘\n不想看：\n- 营销广告",
-    learnedAt: "2026-12-24T00:00:00Z",
-    positive: 5,
-    negative: 1,
-  })),
-  clearReadingProfileLearned: vi.fn(async () => ({ learned: "", learnedAt: "" })),
   getAISettings: vi.fn(async () => ({
     provider: "openai",
     apiKey: "",
@@ -56,8 +43,8 @@ const {
     model: "gpt-4o-mini",
     requestOptions: {},
     summaryLanguage: "zh-CN",
-    translateChannel: "google",
-    translateChannels: ["google"],
+    translateChannel: "",
+    translateChannels: [],
     fallbackToModel: true,
     useProxy: false,
     autoTranslate: false,
@@ -70,23 +57,43 @@ const {
   updateAISettings: vi.fn(async (_payload: Record<string, unknown>) => ({}) as Record<string, unknown>),
   testAIConnection: vi.fn(async () => ({ success: true, message: "ok" })),
   listAIModels: vi.fn(async () => []),
-  scoreRecentQuality: vi.fn(async () => ({})),
-  getQualityHistory: vi.fn(async () => ({ items: [], total: 0 })),
+  getEmbeddingStatus: vi.fn(async () => ({
+    configured: false,
+    ready: false,
+    dim: 0,
+    embedded: 0,
+    failed: 0,
+    pending: 0,
+    limitReached: false,
+    needsRebuild: false,
+    running: false,
+    scopeDays: 90,
+    maxEntries: 20000,
+    batchSize: 10,
+    textChars: 3000,
+    queryPrefix: "",
+    docPrefix: "",
+    minSimilarity: 0.3,
+  })),
+  rebuildEmbeddingIndex: vi.fn(async () => ({ queued: 0, dim: 0, model: "" })),
+  backfillEmbeddingIndex: vi.fn(async () => ({ queued: 0 })),
+  fetchProviders: vi.fn(async () => []),
 }));
 
 vi.mock("@/api", () => ({
   ApiError: class extends Error {},
-  getReadingProfile,
-  rescoreDecisions,
-  learnReadingProfile,
-  clearReadingProfileLearned,
   getAISettings,
   updateAISettings,
   testAIConnection,
   listAIModels,
-  scoreRecentQuality,
-  getQualityHistory,
+  getEmbeddingStatus,
+  rebuildEmbeddingIndex,
+  backfillEmbeddingIndex,
 }));
+
+vi.mock("@/plugins/api", () => ({
+  fetchProviders: fetchProviders,
+}))
 
 function renderSettings() {
   return render(
@@ -98,12 +105,9 @@ function renderSettings() {
 
 beforeEach(() => {
   cleanup();
-  getReadingProfile.mockClear();
-  rescoreDecisions.mockClear();
-  learnReadingProfile.mockClear();
-  clearReadingProfileLearned.mockClear();
   getAISettings.mockClear();
   updateAISettings.mockClear();
+  fetchProviders.mockClear().mockResolvedValue([]);
 });
 
 /** 切到「行为」子标签并等待核心行出现 */
@@ -158,7 +162,7 @@ describe("AI 子标签结构", () => {
     expect(screen.queryByText("ai_settings.profile_section")).toBeNull();
   });
 
-  it("切「行为」：摘要 / 翻译两组共 5 行可见，四个折叠头默认收起", async () => {
+  it("切「行为」：摘要 / 翻译两组共 5 行可见，高级选项与朗读两个折叠头默认收起", async () => {
     renderSettings();
     await waitFor(() => screen.getByText("ai_settings.providers"));
     await gotoBehavior();
@@ -177,26 +181,22 @@ describe("AI 子标签结构", () => {
       expect(screen.getByText(label)).toBeTruthy(),
     );
 
-    // 四个折叠头标题
+    // 折叠头标题：阅读画像 / 质量打分预览 / 全文重打分已迁到推荐页
     expect(screen.getByText("ai_settings.behavior_advanced")).toBeTruthy();
     expect(screen.getByText("settings.tts_title")).toBeTruthy();
-    expect(screen.getByText("ai_settings.profile_section")).toBeTruthy();
-    expect(screen.getByText("ai_settings.quality_preview_title")).toBeTruthy();
+    expect(screen.queryByText("ai_settings.profile_section")).toBeNull();
+    expect(screen.queryByText("recommend_settings.quality_preview_title")).toBeNull();
 
     // 高级选项内的控件未展开前不可见
     expect(screen.queryByText("ai_settings.fallback_to_model")).toBeNull();
 
     expect(collapsibleExpanded("ai-advanced-collapsible")).toBe("false");
     expect(collapsibleExpanded("ai-speech-collapsible")).toBe("false");
-    expect(collapsibleExpanded("ai-profile-collapsible")).toBe("false");
-    expect(collapsibleExpanded("ai-quality-collapsible")).toBe("false");
 
-    // 折叠卡顺序按草图 B：高级选项 → 文本朗读 → 阅读画像 → 质量打分预览
+    // 折叠卡顺序：高级 → 文本朗读
     const order = [
       "ai-advanced-collapsible",
       "ai-speech-collapsible",
-      "ai-profile-collapsible",
-      "ai-quality-collapsible",
     ].map((testId) => screen.getByTestId(testId));
     for (let i = 0; i < order.length - 1; i++) {
       const current = order[i];
@@ -209,7 +209,7 @@ describe("AI 子标签结构", () => {
     }
   });
 
-  it("展开高级选项可见原有 4 项控件", async () => {
+  it("展开高级选项可见 3 项控件，不含全文后重打分", async () => {
     renderSettings();
     await waitFor(() => screen.getByText("ai_settings.providers"));
     await gotoBehavior();
@@ -218,10 +218,20 @@ describe("AI 子标签结构", () => {
     expect(collapsibleExpanded("ai-advanced-collapsible")).toBe("true");
     expect(screen.getByText("ai_settings.fallback_to_model")).toBeTruthy();
     expect(screen.getByText("ai_settings.ai_use_proxy")).toBeTruthy();
-    expect(
-      screen.getByText("ai_settings.quality_rescore_on_full_text"),
-    ).toBeTruthy();
+    expect(screen.queryByText("ai_settings.quality_rescore_on_full_text")).toBeNull();
     expect(screen.getByText("ai_settings.rate_limit_label")).toBeTruthy();
+  });
+
+  it("AI 页不再出现阅读画像 / 质量打分 / 全文重打分入口", async () => {
+    renderSettings();
+    await waitFor(() => screen.getByText("ai_settings.providers"));
+    await gotoBehavior();
+
+    expect(screen.queryByText("ai_settings.profile_section")).toBeNull();
+    expect(screen.queryByText("recommend_settings.profile_section")).toBeNull();
+    expect(screen.queryByText("recommend_settings.quality_preview_title")).toBeNull();
+    expect(screen.queryByText("ai_settings.quality_rescore_on_full_text")).toBeNull();
+    expect(screen.queryByText("recommend_settings.quality_rescore_on_full_text")).toBeNull();
   });
 
   it("往返切换子标签保留未保存的行为改动", async () => {
@@ -245,162 +255,279 @@ describe("AI 子标签结构", () => {
     expect(toggleBack.getAttribute("data-state")).toBe("checked");
   });
 
-  it("往返切换子标签保留未保存的提供商草稿", async () => {
+  it("添加提供商走两步行内编辑：先填连接信息，再挑模型并保存", async () => {
     renderSettings();
     await waitFor(() => screen.getByText("ai_settings.providers"));
 
-    // 打开内联新建提供商表单
     fireEvent.click(
       screen.getByRole("button", { name: "ai_settings.add_provider" }),
     );
     await waitFor(() =>
-      expect(screen.getByText("ai_settings.creating_badge")).toBeTruthy(),
+      expect(screen.getByTestId("provider-editor-panel")).toBeTruthy(),
     );
+    // 行内展开，不弹 Modal
+    expect(screen.queryByRole("dialog")).toBeNull();
 
-    await gotoBehavior();
-    await gotoModels();
-
-    // 草稿表单仍在，未因子标签切换被卸载重置
-    expect(screen.getByText("ai_settings.creating_badge")).toBeTruthy();
-  });
-});
-
-describe("AISettings 自动阅读画像卡片", () => {
-  async function openProfile() {
-    const view = renderSettings();
-    await waitFor(() => screen.getByText("ai_settings.providers"));
-    await gotoBehavior();
-    expandCollapsible("ai-profile-collapsible");
-    return view;
-  }
-
-  it("只读展示自动画像 learned；不渲染手写 textarea / 保存 / 重新判定按钮", async () => {
-    const { container } = await openProfile();
-    await waitFor(() => {
-      expect(screen.getByTestId("reading-profile-learned")).toBeTruthy();
-    });
-    expect(
-      screen.getByTestId("reading-profile-learned").textContent,
-    ).toContain("想看：\n- 独立游戏\n不想看：\n- 营销广告");
-    expect(screen.getByText("ai_settings.profile_updated_at", { exact: false })).toBeTruthy();
-    // 旧的手写输入与保存 / 重新判定入口已删除
-    expect(screen.queryByText("ai_settings.profile_interests")).toBeNull();
-    expect(screen.queryByText("ai_settings.profile_skip")).toBeNull();
-    expect(screen.queryByText("ai_settings.profile_save")).toBeNull();
-    expect(screen.queryByText("ai_settings.profile_rescore")).toBeNull();
-    expect(container.querySelector("[data-testid='reading-profile-learned'] textarea")).toBeNull();
-  });
-
-  it("画像为空时展示冷启动空态，清空按钮禁用", async () => {
-    getReadingProfile.mockResolvedValueOnce({ learned: "", learnedAt: "" });
-    await openProfile();
-    await waitFor(() => {
-      expect(screen.getByText("ai_settings.profile_learned_empty")).toBeTruthy();
-    });
-    const clearButton = screen.getByRole("button", {
-      name: "ai_settings.profile_clear_learned",
+    // 第一步：Base URL 未填时不能进入下一步
+    const nextButton = screen.getByRole("button", {
+      name: "ai_settings.provider_modal_next",
     }) as HTMLButtonElement;
-    expect(clearButton.disabled).toBe(true);
-    const regenButton = screen.getByRole("button", {
-      name: "ai_settings.profile_regenerate",
+    expect(nextButton.disabled).toBe(true);
+
+    fireEvent.change(
+      screen.getByPlaceholderText("https://openrouter.ai/api/v1"),
+      { target: { value: "https://api.example.com/v1" } },
+    );
+    expect(nextButton.disabled).toBe(false);
+    fireEvent.click(nextButton);
+
+    // 第二步：手动补一个模型，成为默认模型后保存并设为当前
+    await waitFor(() =>
+      expect(screen.getByText("ai_settings.models_library")).toBeTruthy(),
+    );
+    const saveButton = screen.getByRole("button", {
+      name: "ai_settings.save_and_activate",
     }) as HTMLButtonElement;
-    expect(regenButton.disabled).toBe(false);
-  });
-
-  it("点「重新生成」立即学习、回填画像并触发重判", async () => {
-    await openProfile();
-    await waitFor(() => screen.getByTestId("reading-profile-learned"));
-    // 文案会随状态从「重新生成」变成「生成中…」，用当前可见的重新生成按钮触发
+    // 模型库为空时不能保存，避免把空的当前提供商落库
+    expect(saveButton.disabled).toBe(true);
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "ai_settings.add_model" }),
+      { target: { value: "gpt-4o" } },
+    );
     fireEvent.click(
-      screen.getByRole("button", { name: "ai_settings.profile_regenerate" }),
+      screen.getByRole("button", { name: "ai_settings.add_model" }),
     );
+    expect(screen.getByTestId("provider-model-gpt-4o")).toBeTruthy();
+    expect(saveButton.disabled).toBe(false);
 
-    await waitFor(() => {
-      expect(learnReadingProfile).toHaveBeenCalledTimes(1);
-    });
-    await waitFor(() => {
-      expect(
-        screen.getByTestId("reading-profile-learned").textContent,
-      ).toContain("想看：\n- 独立游戏\n- 机械键盘\n不想看：\n- 营销广告");
-      expect(rescoreDecisions).toHaveBeenCalledWith(200);
-    });
+    updateAISettings.mockResolvedValueOnce(await getAISettings());
+    fireEvent.click(saveButton);
+    await waitFor(() => expect(updateAISettings).toHaveBeenCalled());
+    const payload = updateAISettings.mock.calls.at(-1)?.[0] as Record<
+      string,
+      unknown
+    >;
+    const savedProviders = payload.providers as Array<
+      Record<string, unknown>
+    >;
+    expect(savedProviders[0]?.model).toBe("gpt-4o");
+    expect((payload.providers as unknown[]).length).toBe(1);
+    await waitFor(() =>
+      expect(screen.queryByTestId("provider-editor-panel")).toBeNull(),
+    );
   });
 
-  it("已有画像时，清空经二次确认后调用清空接口并回到空态", async () => {
-    await openProfile();
-    await waitFor(() => screen.getByTestId("reading-profile-learned"));
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "ai_settings.profile_clear_learned" }),
-    );
-    const confirmButtons = screen.getAllByText(
-      "ai_settings.profile_clear_learned",
-      { selector: "button" },
-    );
-    fireEvent.click(confirmButtons[confirmButtons.length - 1]!);
-
-    await waitFor(() => {
-      expect(clearReadingProfileLearned).toHaveBeenCalledTimes(1);
-    });
-    await waitFor(() => {
-      expect(screen.getByText("ai_settings.profile_learned_empty")).toBeTruthy();
-    });
-  });
-
-  it("重新生成失败时保留旧画像并显示错误", async () => {
-    learnReadingProfile.mockRejectedValueOnce(new Error("model down"));
-    await openProfile();
-    await waitFor(() => screen.getByTestId("reading-profile-learned"));
-    expect(
-      screen.getByTestId("reading-profile-learned").textContent,
-    ).toContain("想看：\n- 独立游戏\n不想看：\n- 营销广告");
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "ai_settings.profile_regenerate" }),
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText("ai_settings.profile_learn_failed")).toBeTruthy();
-    });
-    expect(
-      screen.getByTestId("reading-profile-learned").textContent,
-    ).toContain("想看：\n- 独立游戏\n不想看：\n- 营销广告");
-  });
-
-  it("清空失败时保留旧画像并显示错误", async () => {
-    clearReadingProfileLearned.mockRejectedValueOnce(new Error("boom"));
-    await openProfile();
-    await waitFor(() => screen.getByTestId("reading-profile-learned"));
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "ai_settings.profile_clear_learned" }),
-    );
-    const confirmButtons = screen.getAllByText(
-      "ai_settings.profile_clear_learned",
-      { selector: "button" },
-    );
-    fireEvent.click(confirmButtons[confirmButtons.length - 1]!);
-
-    await waitFor(() => {
-      expect(screen.getByText("ai_settings.profile_clear_failed")).toBeTruthy();
-    });
-    expect(
-      screen.getByTestId("reading-profile-learned").textContent,
-    ).toContain("想看：\n- 独立游戏\n不想看：\n- 营销广告");
-  });
-});
-
-describe("AISettings 质量打分预览折叠卡", () => {
-  it("展开后可见打分按钮与历史记录区", async () => {
+  it("提供商列表展示名称、协议、模型与当前标记，点编辑在行内展开编辑区", async () => {
+    getAISettings.mockResolvedValueOnce({
+      provider: "openai",
+      apiKey: "sk-test",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-4o-mini",
+      requestOptions: {},
+      summaryLanguage: "zh-CN",
+      translateChannel: "google",
+      translateChannels: ["google"],
+      fallbackToModel: true,
+      useProxy: false,
+      autoTranslate: false,
+      autoSummary: false,
+      qualityRescoreOnFullText: true,
+      rateLimit: 0,
+      activeProviderId: "p1",
+      providers: [
+        {
+          id: "p1",
+          provider: "openai",
+          name: "主力",
+          apiKey: "sk-test",
+          baseUrl: "https://api.openai.com/v1",
+          model: "gpt-4o-mini",
+          models: ["gpt-4o-mini", "gpt-4o"],
+        },
+      ],
+    } as never);
     renderSettings();
-    await waitFor(() => screen.getByText("ai_settings.providers"));
-    await gotoBehavior();
+    await waitFor(() => expect(screen.getByTestId("provider-item-p1")).toBeTruthy());
+    const row = screen.getByTestId("provider-item-p1");
+    expect(within(row).getByText("主力")).toBeTruthy();
+    expect(within(row).getByText("ai_settings.active_badge")).toBeTruthy();
+    expect(within(row).getByText("api.openai.com")).toBeTruthy();
+    expect(within(row).getByText("ai_settings.provider_openai")).toBeTruthy();
 
-    expandCollapsible("ai-quality-collapsible");
-    expect(collapsibleExpanded("ai-quality-collapsible")).toBe("true");
+    fireEvent.click(within(row).getByRole("button", { name: "actions.edit" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-editor-panel")).toBeTruthy(),
+    );
     expect(
-      screen.getByRole("button", { name: "ai_settings.quality_score_recent" }),
+      (
+        screen.getByPlaceholderText(
+          "ai_settings.provider_name_placeholder",
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("主力");
+  });
+  it("编辑有未保存改动时，点别的行或新建都不切换，并提示先保存或取消", async () => {
+    getAISettings.mockResolvedValueOnce({
+      provider: "openai",
+      apiKey: "sk-a",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-4o-mini",
+      requestOptions: {},
+      summaryLanguage: "zh-CN",
+      translateChannel: "google",
+      translateChannels: ["google"],
+      fallbackToModel: true,
+      useProxy: false,
+      autoTranslate: false,
+      autoSummary: false,
+      qualityRescoreOnFullText: true,
+      rateLimit: 0,
+      activeProviderId: "p1",
+      providers: [
+        {
+          id: "p1",
+          provider: "openai",
+          name: "主力",
+          apiKey: "sk-a",
+          baseUrl: "https://api.openai.com/v1",
+          model: "gpt-4o-mini",
+          models: ["gpt-4o-mini"],
+        },
+        {
+          id: "p2",
+          provider: "compatible",
+          name: "备用",
+          apiKey: "sk-b",
+          baseUrl: "https://openrouter.ai/api/v1",
+          model: "deepseek-chat",
+          models: ["deepseek-chat"],
+        },
+      ],
+    } as never);
+    renderSettings();
+    await waitFor(() => expect(screen.getByTestId("provider-item-p1")).toBeTruthy());
+
+    const row1 = screen.getByTestId("provider-item-p1");
+    const row2 = screen.getByTestId("provider-item-p2");
+    fireEvent.click(within(row1).getByRole("button", { name: "actions.edit" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-editor-panel")).toBeTruthy(),
+    );
+
+    fireEvent.change(
+      screen.getByPlaceholderText("ai_settings.provider_name_placeholder"),
+      { target: { value: "主力改" } },
+    );
+    // 已有未保存改动：点另一行不切换
+    fireEvent.click(within(row2).getAllByRole("button")[0]!);
+    expect(screen.getByTestId("provider-item-p1").getAttribute("data-editing")).toBe("true");
+    expect(screen.getByTestId("provider-item-p2").getAttribute("data-editing")).toBe("false");
+    expect(screen.getAllByText("ai_settings.draft_unsaved_switch_hint").length).toBeGreaterThan(0);
+
+    // 点新建也不切换
+    fireEvent.click(
+      screen.getByRole("button", { name: "ai_settings.add_provider" }),
+    );
+    expect(screen.getByTestId("provider-item-p1").getAttribute("data-editing")).toBe("true");
+    expect(
+      (
+        screen.getByPlaceholderText(
+          "ai_settings.provider_name_placeholder",
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("主力改");
+
+    // 取消丢弃改动后，可切到另一行
+    fireEvent.click(screen.getByRole("button", { name: "ai_settings.collapse_editor" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("provider-editor-panel")).toBeNull(),
+    );
+    fireEvent.click(within(row2).getAllByRole("button")[0]!);
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-item-p2").getAttribute("data-editing")).toBe("true"),
+    );
+    expect(
+      (
+        screen.getByPlaceholderText(
+          "ai_settings.provider_name_placeholder",
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("备用");
+  });
+
+  it("删除提供商先在行内二次确认，确认后移除并把当前使用切到剩余可用提供商", async () => {
+    getAISettings.mockResolvedValueOnce({
+      provider: "openai",
+      apiKey: "sk-a",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-4o-mini",
+      requestOptions: {},
+      summaryLanguage: "zh-CN",
+      translateChannel: "google",
+      translateChannels: ["google"],
+      fallbackToModel: true,
+      useProxy: false,
+      autoTranslate: false,
+      autoSummary: false,
+      qualityRescoreOnFullText: true,
+      rateLimit: 0,
+      activeProviderId: "p1",
+      providers: [
+        {
+          id: "p1",
+          provider: "openai",
+          name: "主力",
+          apiKey: "sk-a",
+          baseUrl: "https://api.openai.com/v1",
+          model: "gpt-4o-mini",
+          models: ["gpt-4o-mini"],
+        },
+        {
+          id: "p2",
+          provider: "compatible",
+          name: "备用",
+          apiKey: "sk-b",
+          baseUrl: "https://openrouter.ai/api/v1",
+          model: "deepseek-chat",
+          models: ["deepseek-chat"],
+        },
+      ],
+    } as never);
+    renderSettings();
+    await waitFor(() => expect(screen.getByTestId("provider-item-p1")).toBeTruthy());
+
+    // 点垃圾桶只在行内展开确认条；取消不落库
+    fireEvent.click(screen.getByTestId("provider-delete-p1"));
+    const confirm = await screen.findByTestId("provider-delete-confirm-p1");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(within(confirm).getByText("ai_settings.delete_provider_title")).toBeTruthy();
+    expect(
+      within(confirm).getByText("ai_settings.delete_provider_active_hint"),
     ).toBeTruthy();
+    fireEvent.click(within(confirm).getByRole("button", { name: "actions.cancel" }));
+    expect(updateAISettings).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("provider-delete-confirm-p1")).toBeNull();
+    expect(screen.getByTestId("provider-item-p1")).toBeTruthy();
+
+    // 确认删除：p1 被移除，当前使用切到 p2
+    fireEvent.click(screen.getByTestId("provider-delete-p1"));
+    const confirmAgain = await screen.findByTestId("provider-delete-confirm-p1");
+    updateAISettings.mockResolvedValueOnce(await getAISettings());
+    fireEvent.click(
+      within(confirmAgain).getByRole("button", {
+        name: "ai_settings.delete_provider",
+      }),
+    );
+    await waitFor(() => expect(updateAISettings).toHaveBeenCalled());
+    const payload = updateAISettings.mock.calls.at(-1)?.[0] as Record<
+      string,
+      unknown
+    >;
+    expect((payload.providers as Array<Record<string, unknown>>).map((p) => p.id)).toEqual([
+      "p2",
+    ]);
+    expect(payload.activeProviderId).toBe("p2");
+    expect(payload.model).toBe("deepseek-chat");
   });
 });
 
@@ -439,7 +566,15 @@ describe("AISettings 行为分组与主树样式翻译通道", () => {
     }
   });
 
-  it("「免费翻译通道」直接展开在主树样式卡片里，说明只走问号不内联", async () => {
+  it("「翻译通道」直接展开在主树样式卡片里，说明只走问号不内联", async () => {
+    fetchProviders.mockResolvedValue(translateProviderList() as never);
+    const selected = translateChannelOf(TRANSLATE_PROVIDERS[0]!);
+    getAISettings.mockResolvedValueOnce(
+      recommendSceneSettings({
+        translateChannel: selected,
+        translateChannels: [selected],
+      }) as never,
+    );
     renderSettings();
     await waitFor(() => screen.getByText("ai_settings.providers"));
     await gotoBehavior();
@@ -452,7 +587,7 @@ describe("AISettings 行为分组与主树样式翻译通道", () => {
     ).toBeTruthy();
     expect(screen.queryByText("ai_settings.translate_channel_hint")).toBeNull();
     // 当前已选通道 + 移除按钮直接可见；上下箭头已移除，条目整行可拖动排序
-    const channelItem = screen.getByText("ai_settings.translate_channel_google");
+    const channelItem = screen.getByText("Google 翻译");
     expect(channelItem).toBeTruthy();
     expect(
       screen.queryAllByTitle("ai_settings.translate_channel_up"),
@@ -479,25 +614,11 @@ describe("AISettings 行为分组与主树样式翻译通道", () => {
     expect(screen.queryByText("settings.tts_description")).toBeNull();
   });
 
-  it("未启用免费通道时直接显示空态与未选通道添加按钮", async () => {
-    getAISettings.mockResolvedValueOnce({
-      provider: "openai",
-      apiKey: "",
-      baseUrl: "",
-      model: "gpt-4o-mini",
-      requestOptions: {},
-      summaryLanguage: "zh-CN",
-      translateChannel: "",
-      translateChannels: [],
-      fallbackToModel: true,
-      useProxy: false,
-      autoTranslate: false,
-      autoSummary: false,
-      qualityRescoreOnFullText: true,
-      rateLimit: 0,
-      providers: [],
-      activeProviderId: "",
-    });
+  it("未选通道时直接显示空态与未选通道添加按钮", async () => {
+    fetchProviders.mockResolvedValue(translateProviderList() as never);
+    getAISettings.mockResolvedValueOnce(
+      recommendSceneSettings({ translateChannel: "", translateChannels: [] }) as never,
+    );
     renderSettings();
     await waitFor(() => screen.getByText("ai_settings.providers"));
     await gotoBehavior();
@@ -505,41 +626,67 @@ describe("AISettings 行为分组与主树样式翻译通道", () => {
     expect(screen.getByText("ai_settings.translate_channels_empty")).toBeTruthy();
     expect(screen.queryByText("ai_settings.translate_channel_hint")).toBeNull();
     // 未选通道全部以添加按钮形式出现
-    for (const key of [
-      "ai_settings.translate_channel_google",
-      "ai_settings.translate_channel_youdao",
-      "ai_settings.translate_channel_microsoft",
-      "ai_settings.translate_channel_bilibili",
-    ]) {
-      expect(screen.getByText(key)).toBeTruthy();
+    for (const provider of TRANSLATE_PROVIDERS) {
+      expect(screen.getByText(provider.label)).toBeTruthy();
     }
   });
 
-  it("翻译通道列表整行直接拖动排序并保留删除按钮，上下箭头已移除", async () => {
-    getAISettings.mockResolvedValueOnce({
-      provider: "openai",
-      apiKey: "",
-      baseUrl: "",
-      model: "gpt-4o-mini",
-      requestOptions: {},
-      summaryLanguage: "zh-CN",
-      translateChannel: "google",
-      translateChannels: ["google", "youdao"],
-      fallbackToModel: true,
-      useProxy: false,
-      autoTranslate: false,
-      autoSummary: false,
-      qualityRescoreOnFullText: true,
-      rateLimit: 0,
-      providers: [],
-      activeProviderId: "",
-    });
+  it("无可用翻译插件时显示空态说明，不出现任何通道", async () => {
+    fetchProviders.mockResolvedValue([]);
+    getAISettings.mockResolvedValueOnce(
+      recommendSceneSettings({ translateChannel: "", translateChannels: [] }) as never,
+    );
     renderSettings();
     await waitFor(() => screen.getByText("ai_settings.providers"));
     await gotoBehavior();
 
-    const googleNode = screen.getByText("ai_settings.translate_channel_google");
-    const youdaoNode = screen.getByText("ai_settings.translate_channel_youdao");
+    expect(screen.getByText("ai_settings.translate_channels_no_provider")).toBeTruthy();
+    expect(screen.queryAllByTitle("ai_settings.translate_channel_remove")).toHaveLength(0);
+  });
+
+  it("插件停用后已选通道继续保留并标记不可用，打开设置不会自动删掉配置", async () => {
+    fetchProviders.mockResolvedValue(
+      translateProviderList([TRANSLATE_PROVIDERS[0]!]) as never,
+    );
+    const available = translateChannelOf(TRANSLATE_PROVIDERS[0]!);
+    const unavailable = "plugin:ghost.gone";
+    getAISettings.mockResolvedValueOnce(
+      recommendSceneSettings({
+        translateChannel: available,
+        translateChannels: [available, unavailable],
+      }) as never,
+    );
+    renderSettings();
+    await waitFor(() => screen.getByText("ai_settings.providers"));
+    await gotoBehavior();
+
+    expect(screen.getByText("Google 翻译")).toBeTruthy();
+    const unavailableNode = screen.getByText("ai_settings.translate_channel_unavailable");
+    expect(unavailableNode).toBeTruthy();
+    expect(unavailableNode.closest("li")!.className).toContain("opacity-65");
+    expect(screen.getAllByTitle("ai_settings.translate_channel_remove")).toHaveLength(2);
+
+    // 超过行为区自动保存防抖时间，确认不可用通道不会被静默剔除后落库
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(updateAISettings).not.toHaveBeenCalled();
+  });
+
+  it("翻译通道列表整行直接拖动排序并保留删除按钮，上下箭头已移除", async () => {
+    fetchProviders.mockResolvedValue(translateProviderList() as never);
+    const first = translateChannelOf(TRANSLATE_PROVIDERS[0]!);
+    const second = translateChannelOf(TRANSLATE_PROVIDERS[1]!);
+    getAISettings.mockResolvedValueOnce(
+      recommendSceneSettings({
+        translateChannel: first,
+        translateChannels: [first, second],
+      }) as never,
+    );
+    renderSettings();
+    await waitFor(() => screen.getByText("ai_settings.providers"));
+    await gotoBehavior();
+
+    const googleNode = screen.getByText("Google 翻译");
+    const youdaoNode = screen.getByText("有道翻译");
     expect(googleNode).toBeTruthy();
     expect(youdaoNode).toBeTruthy();
     // 上下箭头与独立拖拽手柄按钮都不再存在
@@ -562,8 +709,8 @@ describe("AISettings 行为分组与主树样式翻译通道", () => {
     expect(googleItem.className).toContain("select-none");
     expect(youdaoItem.className).toContain("cursor-grab");
     // 未选通道保留添加按钮
-    expect(screen.getByText("ai_settings.translate_channel_microsoft")).toBeTruthy();
-    expect(screen.getByText("ai_settings.translate_channel_bilibili")).toBeTruthy();
+    expect(screen.getByText("微软翻译")).toBeTruthy();
+    expect(screen.getByText("哔哩哔哩翻译")).toBeTruthy();
 
     // 点第一条的删除按钮：列表里只剩一条（Google 会回到下方添加按钮，因此用剩余删除按钮数判断）
     fireEvent.click(
@@ -595,6 +742,29 @@ const recommendSceneProviders = [
     apiKey: "sk-ts-masked",
   },
 ];
+
+const TRANSLATE_PROVIDERS = [
+  { pluginId: "google", id: "web", label: "Google 翻译" },
+  { pluginId: "youdao", id: "web", label: "有道翻译" },
+  { pluginId: "microsoft", id: "web", label: "微软翻译" },
+  { pluginId: "bilibili", id: "web", label: "哔哩哔哩翻译" },
+] as const;
+
+function translateProviderList(
+  selection: ReadonlyArray<{ pluginId: string; id: string; label: string }> = TRANSLATE_PROVIDERS,
+) {
+  return selection.map((p, index) => ({
+    kind: "translate" as const,
+    pluginId: p.pluginId,
+    id: p.id,
+    label: p.label,
+    order: index,
+    selected: false,
+  }));
+}
+
+const translateChannelOf = (p: { pluginId: string; id: string }) =>
+  `plugin:${p.pluginId}.${p.id}`;
 
 function recommendSceneSettings(overrides: Record<string, unknown> = {}) {
   return {
@@ -637,95 +807,6 @@ async function chooseOption(ariaLabel: string, optionName: string) {
 }
 
 describe("AISettings 推荐场景与生效提供商提示", () => {
-  it("阅读画像卡片显示画像生成 / 阅读判定实际生效的提供商 · 模型，分场景行显示当前生效", async () => {
-    getAISettings.mockResolvedValueOnce(
-      recommendSceneSettings({
-        sceneRecommendProfile: "provider:chat#deepseek-reasoner",
-        sceneRecommendJudge: "provider:ts",
-      }) as never,
-    );
-    renderSettings();
-    await waitFor(() =>
-      expect(
-        screen.getByText("ai_settings.scene_recommend_profile"),
-      ).toBeTruthy(),
-    );
-    expect(screen.getByText("ai_settings.scene_recommend_judge")).toBeTruthy();
-    expect(
-      screen.getAllByText(
-        "ai_settings.scene_effective:DeepSeek · deepseek-reasoner",
-      ).length,
-    ).toBeGreaterThan(0);
-    expect(
-      screen.getAllByText("ai_settings.scene_effective:TypeSafe · jev-latest")
-        .length,
-    ).toBeGreaterThan(0);
-
-    await gotoBehavior();
-    expandCollapsible("ai-profile-collapsible");
-    await waitFor(() =>
-      expect(screen.getByTestId("reading-profile-scenes")).toBeTruthy(),
-    );
-    expect(
-      screen.getByTestId("reading-profile-generate-provider").textContent,
-    ).toBe("DeepSeek · deepseek-reasoner");
-    expect(
-      screen.getByTestId("reading-profile-judge-provider").textContent,
-    ).toBe("TypeSafe · jev-latest");
-  });
-
-  it("未配置时画像生成 / 阅读判定分别提示不会生成画像、不会判定；点「去设置场景」滚动到分场景模型", async () => {
-    const scrollIntoView = vi.fn();
-    const original = Element.prototype.scrollIntoView;
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value: scrollIntoView,
-    });
-    try {
-      getAISettings.mockResolvedValueOnce({
-        provider: "openai",
-        apiKey: "",
-        baseUrl: "",
-        model: "gpt-4o-mini",
-        requestOptions: {},
-        summaryLanguage: "zh-CN",
-        translateChannel: "",
-        translateChannels: [],
-        fallbackToModel: true,
-        useProxy: false,
-        autoTranslate: false,
-        autoSummary: false,
-        qualityRescoreOnFullText: true,
-        rateLimit: 0,
-        providers: [],
-        activeProviderId: "",
-      });
-      renderSettings();
-      await waitFor(() =>
-        expect(screen.getByText("ai_settings.scene_recommend_profile")).toBeTruthy(),
-      );
-      await gotoBehavior();
-      expandCollapsible("ai-profile-collapsible");
-      await waitFor(() =>
-        expect(screen.getByTestId("reading-profile-scenes")).toBeTruthy(),
-      );
-      expect(
-        screen.getByTestId("reading-profile-generate-provider").textContent,
-      ).toBe("ai_settings.profile_effective_generate_unset");
-      expect(
-        screen.getByTestId("reading-profile-judge-provider").textContent,
-      ).toBe("ai_settings.profile_effective_judge_unset");
-      fireEvent.click(screen.getByTestId("reading-profile-go-scenes"));
-      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
-      expect(screen.getByText("ai_settings.scene_section")).toBeTruthy();
-    } finally {
-      Object.defineProperty(Element.prototype, "scrollIntoView", {
-        configurable: true,
-        value: original,
-      });
-    }
-  });
-
   it("推荐 · 画像生成下拉只列普通模型（不含 TypeSafe）", async () => {
     getAISettings.mockResolvedValueOnce(recommendSceneSettings() as never);
     renderSettings();
@@ -742,7 +823,7 @@ describe("AISettings 推荐场景与生效提供商提示", () => {
     expect(screen.queryByRole("option", { name: "TypeSafe · jev-latest" })).toBeNull();
   });
 
-  it("阅读判定指向已删除的提供商：卡片提示不会判定，下拉标签显示不会判定", async () => {
+  it("阅读判定指向已删除的提供商：下拉标签显示不会判定", async () => {
     getAISettings.mockResolvedValueOnce(
       recommendSceneSettings({ sceneRecommendJudge: "provider:gone" }) as never,
     );
@@ -750,14 +831,6 @@ describe("AISettings 推荐场景与生效提供商提示", () => {
     await waitFor(() =>
       expect(screen.getByText("ai_settings.scene_recommend_judge")).toBeTruthy(),
     );
-    await gotoBehavior();
-    expandCollapsible("ai-profile-collapsible");
-    await waitFor(() =>
-      expect(
-        screen.getByTestId("reading-profile-judge-provider").textContent,
-      ).toBe("ai_settings.profile_effective_judge_unset"),
-    );
-    await gotoModels();
     await openSelect("ai_settings.scene_recommend_judge");
     expect(
       await screen.findByRole("option", {
@@ -854,8 +927,15 @@ describe("AISettings 推荐场景与生效提供商提示", () => {
   });
 
   it("翻译选只用免费：自动保存 sceneTranslate=free 并禁用模型回落", async () => {
+    fetchProviders.mockResolvedValue(
+      translateProviderList([TRANSLATE_PROVIDERS[0]!]) as never,
+    );
+    const selected = translateChannelOf(TRANSLATE_PROVIDERS[0]!);
     getAISettings.mockResolvedValueOnce(
-      recommendSceneSettings({ translateChannels: ["google"] }) as never,
+      recommendSceneSettings({
+        translateChannel: selected,
+        translateChannels: [selected],
+      }) as never,
     );
     updateAISettings.mockImplementationOnce(async (payload) => payload);
     renderSettings();
@@ -990,6 +1070,7 @@ describe("AISettings 推荐场景与生效提供商提示", () => {
   });
 
   it("翻译选只用免费但未启用任何免费通道：空通道与生效提示都换成不可用说明", async () => {
+    fetchProviders.mockResolvedValue(translateProviderList() as never);
     getAISettings.mockResolvedValueOnce(
       recommendSceneSettings({
         sceneTranslate: "free",
@@ -1011,4 +1092,266 @@ describe("AISettings 推荐场景与生效提供商提示", () => {
     );
   });
 
+  it("关闭设置时：仅展开的空草稿不会阻断行为区改动落库", async () => {
+    const initial = {
+      provider: "openai",
+      apiKey: "",
+      baseUrl: "",
+      model: "gpt-4o-mini",
+      requestOptions: {},
+      summaryLanguage: "zh-CN",
+      translateChannel: "google",
+      translateChannels: ["google"],
+      fallbackToModel: true,
+      useProxy: false,
+      autoTranslate: false,
+      autoSummary: false,
+      qualityRescoreOnFullText: true,
+      rateLimit: 0,
+      providers: [],
+      activeProviderId: "",
+    };
+    getAISettings.mockResolvedValueOnce(initial as never);
+    updateAISettings.mockImplementation(
+      async (p) => ({ ...initial, ...p }) as never,
+    );
+    renderSettings();
+    await waitFor(() => screen.getByText("ai_settings.providers"));
+
+    // 展开新建面板但一个字没填、也没有模型
+    fireEvent.click(
+      screen.getByRole("button", { name: "ai_settings.add_provider" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-editor-panel")).toBeTruthy(),
+    );
+    await gotoBehavior();
+    const toggle = rowWithLabel("ai_settings.auto_translate").querySelector(
+      '[role="switch"]',
+    )!;
+    fireEvent.click(toggle);
+
+    const entry = getDirtySettings().find(
+      (e) => e.label === "settings.dirty_label_ai",
+    );
+    expect(entry?.save).toBeTruthy();
+    await entry!.save!();
+
+    await waitFor(() => expect(updateAISettings).toHaveBeenCalledTimes(1));
+    const payload = updateAISettings.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(payload.autoTranslate).toBe(true);
+    expect(payload.providers).toEqual([]);
+    expect(screen.queryByText("ai_settings.model_required")).toBeNull();
+  });
+
+  it("关闭设置时：草稿不合法保存失败，行为区改动仍单独落库", async () => {
+    const initial = {
+      provider: "openai",
+      apiKey: "",
+      baseUrl: "",
+      model: "gpt-4o-mini",
+      requestOptions: {},
+      summaryLanguage: "zh-CN",
+      translateChannel: "google",
+      translateChannels: ["google"],
+      fallbackToModel: true,
+      useProxy: false,
+      autoTranslate: false,
+      autoSummary: false,
+      qualityRescoreOnFullText: true,
+      rateLimit: 0,
+      providers: [],
+      activeProviderId: "",
+    };
+    getAISettings.mockResolvedValueOnce(initial as never);
+    updateAISettings.mockImplementation(
+      async (p) => ({ ...initial, ...p }) as never,
+    );
+    renderSettings();
+    await waitFor(() => screen.getByText("ai_settings.providers"));
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "ai_settings.add_provider" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-editor-panel")).toBeTruthy(),
+    );
+    // 只填 Base URL、没有模型：草稿已脏但暂时不合法
+    fireEvent.change(
+      screen.getByPlaceholderText("https://openrouter.ai/api/v1"),
+      { target: { value: "https://api.example.com/v1" } },
+    );
+    await gotoBehavior();
+    const toggle = rowWithLabel("ai_settings.auto_translate").querySelector(
+      '[role="switch"]',
+    )!;
+    fireEvent.click(toggle);
+
+    const entry = getDirtySettings().find(
+      (e) => e.label === "settings.dirty_label_ai",
+    );
+    const saveResult = await entry!.save!();
+    expect(saveResult).toBe(false);
+
+    await waitFor(() => expect(updateAISettings).toHaveBeenCalled());
+    const payload = updateAISettings.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(payload.autoTranslate).toBe(true);
+    expect(payload.providers).toEqual([]);
+    // 保存失败后切回模型子标签并滚到编辑区，错误不能被藏在行为页后面
+    await waitFor(() =>
+      expect(screen.getAllByText("ai_settings.model_required").length).toBeGreaterThan(0),
+    );
+    expect(
+      screen.getByTestId("provider-editor-panel").getAttribute("data-step"),
+    ).toBe("models");
+  });
+
+  it("关闭设置时：行内编辑草稿与行为改动同时落库，不互相覆盖", async () => {
+    const initial = {
+      provider: "openai",
+      apiKey: "sk-a",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-4o-mini",
+      requestOptions: {},
+      summaryLanguage: "zh-CN",
+      translateChannel: "google",
+      translateChannels: ["google"],
+      fallbackToModel: true,
+      useProxy: false,
+      autoTranslate: false,
+      autoSummary: false,
+      qualityRescoreOnFullText: true,
+      rateLimit: 0,
+      activeProviderId: "p1",
+      providers: [
+        {
+          id: "p1",
+          provider: "openai",
+          name: "主力",
+          apiKey: "sk-a",
+          baseUrl: "https://api.openai.com/v1",
+          model: "gpt-4o-mini",
+          models: ["gpt-4o-mini"],
+        },
+      ],
+    };
+    getAISettings.mockResolvedValueOnce(initial as never);
+    updateAISettings.mockImplementation(
+      async (p) => ({ ...initial, ...p }) as never,
+    );
+    renderSettings();
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-item-p1")).toBeTruthy(),
+    );
+
+    fireEvent.click(
+      within(screen.getByTestId("provider-item-p1")).getByRole("button", {
+        name: "actions.edit",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-editor-panel")).toBeTruthy(),
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText("ai_settings.provider_name_placeholder"),
+      { target: { value: "主力改" } },
+    );
+
+    // 编辑未保存时切到行为区改开关，再关闭设置（走 dirty store 的 save）
+    await gotoBehavior();
+    const toggle = rowWithLabel("ai_settings.auto_translate").querySelector(
+      '[role="switch"]',
+    )!;
+    fireEvent.click(toggle);
+
+    const entry = getDirtySettings().find(
+      (e) => e.label === "settings.dirty_label_ai",
+    );
+    expect(entry?.save).toBeTruthy();
+    expect(await entry!.save!()).toBe(true);
+
+    await waitFor(() =>
+      expect(updateAISettings.mock.calls.length).toBeGreaterThanOrEqual(2),
+    );
+    const last = updateAISettings.mock.calls.at(-1)?.[0] as Record<
+      string,
+      unknown
+    >;
+    expect(last.autoTranslate).toBe(true);
+    const lastProviders = last.providers as Array<Record<string, unknown>>;
+    expect(lastProviders[0]?.name).toBe("主力改");
+    expect((lastProviders[0]?.models as string[])?.[0]).toBe("gpt-4o-mini");
+  });
+
+
+
+  it("行内编辑与删除确认条支持键盘焦点回退和 Esc 取消", async () => {
+    const initial = {
+      provider: "openai",
+      apiKey: "sk-a",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-4o-mini",
+      requestOptions: {},
+      summaryLanguage: "zh-CN",
+      translateChannel: "google",
+      translateChannels: ["google"],
+      fallbackToModel: true,
+      useProxy: false,
+      autoTranslate: false,
+      autoSummary: false,
+      qualityRescoreOnFullText: true,
+      rateLimit: 0,
+      activeProviderId: "p1",
+      providers: [
+        {
+          id: "p1",
+          provider: "openai",
+          name: "主力",
+          apiKey: "sk-a",
+          baseUrl: "https://api.openai.com/v1",
+          model: "gpt-4o-mini",
+          models: ["gpt-4o-mini"],
+        },
+      ],
+    };
+    getAISettings.mockResolvedValueOnce(initial as never);
+    renderSettings();
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-item-p1")).toBeTruthy(),
+    );
+
+    const editButton = screen.getByTestId("provider-edit-p1");
+    fireEvent.click(editButton);
+    const panel = await screen.findByTestId("provider-editor-panel");
+    expect(panel.getAttribute("role")).toBe("region");
+    expect(panel.getAttribute("aria-labelledby")).toBe(
+      "provider-editor-p1-title",
+    );
+    expect(editButton.getAttribute("aria-controls")).toBe("provider-editor-p1");
+    await waitFor(() => expect(document.activeElement).toBe(panel));
+
+    // 收起编辑区后焦点回到触发的「编辑」按钮
+    fireEvent.click(
+      screen.getByRole("button", { name: "ai_settings.collapse_editor" }),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(editButton));
+    expect(screen.queryByTestId("provider-editor-panel")).toBeNull();
+
+    // 删除确认条自动聚焦「取消」，Esc 可取消并把焦点还给垃圾桶
+    const deleteButton = screen.getByTestId("provider-delete-p1");
+    fireEvent.click(deleteButton);
+    const confirm = await screen.findByTestId("provider-delete-confirm-p1");
+    const cancel = within(confirm).getByRole("button", {
+      name: "actions.cancel",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    expect(confirm.getAttribute("aria-labelledby")).toBe(
+      "provider-delete-title-p1",
+    );
+    fireEvent.keyDown(cancel, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByTestId("provider-delete-confirm-p1")).toBeNull(),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(deleteButton));
+  });
 });

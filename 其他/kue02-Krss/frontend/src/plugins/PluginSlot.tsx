@@ -154,6 +154,7 @@ export function PluginItem({
     <>
       <PluginIcon
         name={item.icon}
+        pluginId={item.plugin}
         className="size-4 shrink-0 text-muted-foreground"
       />
       {item.label}

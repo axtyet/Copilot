@@ -64,12 +64,12 @@ describe("EntryToolbarCustomizer 三行直接拖拽", () => {
 
   afterEach(() => cleanup());
 
-  it("渲染工具栏 / 收起 / 隐藏三行，11 项按默认去向放好", () => {
+  it("渲染工具栏 / 收起 / 隐藏三行，12 项按默认去向放好", () => {
     render(<ControlledCustomizer />);
     expect(screen.getByTestId("entry-toolbar-group-toolbar")).toBeTruthy();
     expect(screen.getByTestId("entry-toolbar-group-more")).toBeTruthy();
     expect(screen.getByTestId("entry-toolbar-group-hidden")).toBeTruthy();
-    expect(screen.getByTestId("entry-toolbar-count-toolbar").textContent).toBe("9");
+    expect(screen.getByTestId("entry-toolbar-count-toolbar").textContent).toBe("10");
     expect(screen.getByTestId("entry-toolbar-count-more").textContent).toBe("2");
     expect(screen.getByTestId("entry-toolbar-count-hidden").textContent).toBe("0");
     expect(idsIn("toolbar")).toEqual([
@@ -77,6 +77,7 @@ describe("EntryToolbarCustomizer 三行直接拖拽", () => {
       "read",
       "summary",
       "quality",
+      "similar",
       "translate",
       "originalsite",
       "readable",
@@ -123,7 +124,7 @@ describe("EntryToolbarCustomizer 三行直接拖拽", () => {
     );
     fireEvent.click(reset);
     expect(ui.setEntryToolbar).not.toHaveBeenCalled();
-    expect(idsIn("toolbar")).toHaveLength(9);
+    expect(idsIn("toolbar")).toHaveLength(10);
 
     fireEvent.click(screen.getByTestId("entry-toolbar-close"));
     expect(screen.getByTestId("entry-toolbar-save-dialog")).toBeTruthy();

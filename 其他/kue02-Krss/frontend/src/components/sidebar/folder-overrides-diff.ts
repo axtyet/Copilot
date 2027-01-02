@@ -14,7 +14,6 @@ import type { SyncFeedField } from "@/plugins/types";
 
 export type AiChoice = "keep" | "global" | "on" | "off";
 export type ArticleModeChoice = "keep" | "global" | FeedArticleMode;
-export type R18Choice = "keep" | "on" | "off";
 export type ProxyChoice = "keep" | "inherit" | "proxy" | "direct";
 export type BadgeScopeChoice = "keep" | "global" | FeedIconBadgeScope;
 export type BadgeVisibilityChoice = "keep" | "global" | "show" | "hide";
@@ -24,8 +23,6 @@ export interface FolderOverrideSelection {
   autoSummary: AiChoice;
   qualityAutoScore: AiChoice;
   articleMode: ArticleModeChoice;
-  /** undefined = 不修改；true = 开；false = 关 */
-  isR18: boolean | undefined;
   /** undefined = 不修改 */
   proxyMode: "inherit" | "proxy" | "direct" | undefined;
   /** 图标角标：keep = 不修改；global = 跟随全局；on/off = 覆盖开关 */
@@ -41,7 +38,6 @@ export type OverrideFieldKey =
   | "autoSummary"
   | "qualityAutoScore"
   | "articleMode"
-  | "isR18"
   | "proxyMode"
   | "badgeEnabled"
   | "badgeScope"
@@ -131,7 +127,6 @@ const FIELD_LABEL_KEYS: Record<StandardOverrideFieldKey, string> = {
   autoSummary: "feeds.auto_summary",
   qualityAutoScore: "feeds.quality_auto_score",
   articleMode: "feeds.reader_mode",
-  isR18: "feeds.r18_content",
   proxyMode: "proxy.override_label",
   badgeEnabled: "feeds.feed_badge_override_title",
   badgeScope: "feeds.feed_badge_scope_label",
@@ -148,11 +143,6 @@ const ARTICLE_MODE_VALUE_KEYS: Record<"global" | FeedArticleMode, string> = {
   reader: "feeds.reader_mode_on",
   rss: "feeds.reader_mode_off",
   site: "feeds.reader_mode_site",
-};
-
-const R18_VALUE_KEYS: Record<"on" | "off", string> = {
-  on: "feeds.on",
-  off: "feeds.off",
 };
 
 const PROXY_VALUE_KEYS: Record<ProxyMode, string> = {
@@ -181,7 +171,6 @@ export function hasOverrideSelection(selection: FolderOverrideSelection): boolea
     selection.autoSummary !== "keep" ||
     selection.qualityAutoScore !== "keep" ||
     selection.articleMode !== "keep" ||
-    selection.isR18 !== undefined ||
     selection.proxyMode !== undefined ||
     (selection.badgeEnabled !== undefined && selection.badgeEnabled !== "keep") ||
     (selection.badgeScope !== undefined && selection.badgeScope !== "keep") ||
@@ -329,22 +318,6 @@ export function computeFolderOverridesDiff(
       ),
     );
     push(articleModeDiff(feed, selection.articleMode));
-
-    if (selection.isR18 !== undefined) {
-      // R18 的 undefined 与 false 都算「关」
-      const current = feed.isR18 === true;
-      if (current !== selection.isR18) {
-        diffs.push({
-          field: "isR18",
-          labelKey: FIELD_LABEL_KEYS.isR18,
-          beforeKey: R18_VALUE_KEYS[current ? "on" : "off"],
-          afterKey: R18_VALUE_KEYS[selection.isR18 ? "on" : "off"],
-        });
-        // R18 默认「关」；只有原本开着才算已有自定义
-        hasStandardChange = true;
-        if (current) hasCustom = true;
-      }
-    }
 
     if (selection.proxyMode !== undefined) {
       // 代理 undefined 与 inherit 都算「跟随上级」

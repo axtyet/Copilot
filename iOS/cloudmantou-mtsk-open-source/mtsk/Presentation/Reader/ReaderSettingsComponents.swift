@@ -2215,20 +2215,33 @@ struct ReaderThemeTextureView: View {
     }
 }
 
-/// 日间 / 夜间背景槽位共用的小尺寸纸样缩略图：按自身明暗自适应内描边，避免深浅背景在深/浅底色上产生视觉大小差。
+/// 日间 / 夜间背景槽位共用的小尺寸纸样缩略图：
+/// 统一使用跟随宿主明暗的外框 + 内嵌留缝纸样，消除深浅纸样因反向内描边吃边与明暗对比造成的视觉大小差。
 struct ReaderAppearanceSlotThumbnail: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
     let option: ReaderThemeOption
     let width: CGFloat
     let height: CGFloat
     let cornerRadius: CGFloat
     let fontSize: CGFloat
+    var frameBorderColor: Color? = nil
 
-    private var borderColor: Color {
-        option.isDark ? Color.white.opacity(0.22) : Color.black.opacity(0.18)
+    private var resolvedFrameBorderColor: Color {
+        if let frameBorderColor { return frameBorderColor }
+        let darkOpacity = colorSchemeContrast == .increased ? 0.42 : 0.28
+        let lightOpacity = colorSchemeContrast == .increased ? 0.36 : 0.22
+        return colorScheme == .dark ? Color.white.opacity(darkOpacity) : Color.black.opacity(lightOpacity)
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let inset: CGFloat = 1.5
+        let innerWidth = max(1, width - inset * 2)
+        let innerHeight = max(1, height - inset * 2)
+        let outerShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let innerShape = RoundedRectangle(cornerRadius: max(2, cornerRadius - inset), style: .continuous)
+
         ZStack {
             option.fallbackBackgroundColor
             ReaderThemeTextureView(theme: option, isThumbnail: true)
@@ -2236,10 +2249,13 @@ struct ReaderAppearanceSlotThumbnail: View {
             Text("文")
                 .appChromeFont(size: fontSize, weight: .medium)
                 .foregroundStyle(option.textColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
+        .frame(width: innerWidth, height: innerHeight)
+        .clipShape(innerShape)
         .frame(width: width, height: height)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(borderColor, lineWidth: 0.75))
+        .overlay(outerShape.strokeBorder(resolvedFrameBorderColor, lineWidth: 0.75))
     }
 }
 

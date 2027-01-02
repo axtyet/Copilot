@@ -44,7 +44,19 @@ bool BarExtrasPainter::Draw(const std::wstring& key, ID2D1DeviceContext2* d2d, D
     faded.a *= opacity;
     if (key == L"#start")
         DrawLogo(d2d, r, opacity);
-    else if (key == L"#launchpad")
+    else if (key == L"#taskView") {
+        const auto box = Square(r, 0.80f);
+        const float w = box.right - box.left, radius = w * 0.09f;
+        auto pane = [&](float x, float y, float alpha) {
+            auto color = faded;
+            color.a *= alpha;
+            brush->SetColor(color);
+            const float left = box.left + x * w, top = box.top + y * w;
+            d2d->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left, top, left + 0.72f * w, top + 0.55f * w), radius, radius), brush);
+        };
+        pane(0.28f, 0.10f, 0.45f);
+        pane(0.f, 0.35f, 1.f);
+    } else if (key == L"#launchpad")
         DrawLaunchpad(d2d, r, brush, faded);
     else if (key == L"#spotlight")
         DrawSpotlight(d2d, r, brush, faded);

@@ -33,7 +33,7 @@ func TestFeedHandler_Create_VideoType(t *testing.T) {
 	c, rec := newTestContext(e, req)
 
 	mockService.EXPECT().
-		Add(gomock.Any(), "https://example.com/feed.xml", gomock.Any(), "", "video", false).
+		Add(gomock.Any(), "https://example.com/feed.xml", gomock.Any(), "", "video").
 		Return(model.Feed{ID: 1, Title: "Video Feed", URL: "https://example.com/feed.xml", Type: "video"}, nil)
 
 	err := h.Create(c)

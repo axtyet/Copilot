@@ -189,8 +189,12 @@ enum ConfigTransferCatalog {
         static let turnPage = 0...6
         /// 朗读引擎。
         static let speechEngine = 0...8
-        /// 朗读语速。
+        /// 朗读语速（旧版键值）。
         static let speechRate = 0.0...2.0
+        /// 听书播放倍速（新版 7 档范围 0.5x–2.0x）。
+        static let readAloudPlaybackRate = 0.5...2.0
+        /// 听书音频缓存上限（10 MB – 10 GB）。
+        static let ttsMaxCacheSizeBytes = (10 * 1024 * 1024)...(10 * 1024 * 1024 * 1024)
         /// 朗读音调。
         static let speechPitch = 0.25...4.0
         /// 字号。
@@ -368,7 +372,12 @@ enum ConfigTransferCatalog {
         ConfigTransferSwitch("reader.listening.defaultsForNewBooks", .data, "新书朗读默认配置", .speech),
         ConfigTransferSwitch("com.mtsk.readaloud.pill_edge", .string, "朗读胶囊停靠边", .speech),
         ConfigTransferSwitch("com.mtsk.readaloud.pill_fraction", .double, "朗读胶囊纵向位置", .speech),
-        ConfigTransferSwitch("com.mtsk.audiobook.display_mode", .string, "听书界面样式", .speech)
+        ConfigTransferSwitch("com.mtsk.audiobook.display_mode", .string, "听书界面样式", .speech),
+        ConfigTransferSwitch("com.mtsk.readaloud.playback_rate", .double, "听书播放倍速", .speech,
+                             validator: doubleIn(Bounds.readAloudPlaybackRate)),
+        ConfigTransferSwitch("com.mtsk.tts.enable_prefetch.v1", .bool, "听书预取音频", .speech),
+        ConfigTransferSwitch("com.mtsk.tts.max_cache_size.v1", .int, "听书缓存上限", .speech,
+                             validator: intIn(Bounds.ttsMaxCacheSizeBytes))
     ]
 
     // MARK: 书架
@@ -513,10 +522,16 @@ enum ConfigTransferCatalog {
         "bs_pinnedBookIDs",                  // 书架置顶的书（属于书架内容）
         "app.theme.favorites",               // 主题广场本机收藏的主题 ID（可能含本地导入主题）
         ReaderCatalogDismissDirectionPreference.storageKey, // 各主题本机目录返回方向（第一阶段仅限本机，不随配置/主题包迁移）
-        // 诊断、额度与实验开关。
+        // 诊断、额度、隐私授权与本机 TTS 配置状态。
         "com.mtsk.speech.official_listening_quota.v1",
         "com.mtsk.speech.role-analysis.v1",
         "com.mtsk.speech.director.context.enabled.v1",
+        "com.mtsk.tts.profiles.v2",                // 含本机已安装语音包与服务列表，避免跨机覆盖
+        "com.mtsk.tts.active_profile_id.v2",       // 依赖本机 profiles.v2 与本地模型
+        "com.mtsk.tts.cloud-consent.v1",           // 云端发送文字同意须由用户在本机显式确认
+        "com.mtsk.tts.system_voice_migrated.v1",   // 本机一次性迁移标记
+        "com.mtsk.tts.legacy_speech_migrated.v1",  // 本机一次性迁移标记
+        "com.mtsk.tts.profiles.v2.unreadable_backup", // 本机损坏配置原始备份
         "reader.contentFilter.v1",
         "mtsk.cookie.store",
         // 旧版键：仅用于读取历史备份与首次启动迁移，不再面向用户。

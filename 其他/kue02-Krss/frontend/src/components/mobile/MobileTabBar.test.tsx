@@ -368,6 +368,22 @@ describe("MobileTabBar 收起逻辑", () => {
     expect(screen.queryByTestId("mobile-tab-recommended")).toBeNull();
     expect(screen.getAllByRole("tab")).toHaveLength(2);
   });
+
+  it("全部视图 tab：按配置出现、选中态与点击回调 allview", () => {
+    const onSelect = vi.fn();
+    render(
+      <MobileTabBar
+        contentType="allview"
+        visibleViewTypes={["recommended", "allview", "article", "favorites"]}
+        onSelect={onSelect}
+        onSelectFavorites={() => {}}
+      />,
+    );
+    const tab = screen.getByTestId("mobile-tab-allview");
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(tab);
+    expect(onSelect).toHaveBeenCalledWith("allview");
+  });
 });
 
 describe("MobileTabBar 经典样式（贴底通栏，2026-12-24）", () => {

@@ -60,7 +60,9 @@ bootstrap_venv() {
         dyldextractor-2.2.2-relative-base-lists.patch \
         dyldextractor-2.2.2-protocol-size.patch \
         dyldextractor-2.2.2-shared-method-types.patch \
-        dyldextractor-2.2.2-ipad-objc-opt-ro.patch; do
+        dyldextractor-2.2.2-ipad-objc-opt-ro.patch \
+        dyldextractor-2.2.2-a12-extra-sections.patch \
+        dyldextractor-2.2.2-py312-distutils.patch; do
         patch -d "$sp" -p1 -s < "$UNCACHE_DIR/patches/$p"
     done
 }
@@ -95,7 +97,9 @@ EOF
 chmod +x "$ADAPTER"
 
 echo "[uncache] dyldex: $DSC_IMG"
-"$VENV/bin/dyldex" -e "$DSC_IMG" -o "$WORK/dex.macho" "$IPAD_DSC" >/dev/null
+# Invoke dyldex through the venv interpreter binary (not its shebang): a console-script
+# shebang breaks with "bad interpreter" when the repo path contains a space.
+"$VENV/bin/python3" "$VENV/bin/dyldex" -e "$DSC_IMG" -o "$WORK/dex.macho" "$IPAD_DSC" >/dev/null
 
 echo "[uncache] uncache.py (slideInfo v5 + LC_DYLD_CHAINED_FIXUPS): $(basename "$OUT_MACHO")"
 VZ_MAC=1 \

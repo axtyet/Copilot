@@ -22,6 +22,7 @@ import { AlertDialog, Button } from "@heroui/react";
 import { useFeeds } from "@/hooks/useFeeds";
 import { useGeneralSettings } from "@/hooks/useGeneralSettings";
 import { useEntryPrefetch } from "@/hooks/useEntryPrefetch";
+import { useRecommendationImpressions } from "@/hooks/useRecommendationImpressions";
 import { useListTranslations } from "@/hooks/useListTranslations";
 import { useListSummaryStatuses } from "@/hooks/useListSummaryStatuses";
 import { useListBriefs } from "@/hooks/useListBriefs";
@@ -32,7 +33,9 @@ import {
   requestEntriesHeadSync,
   syncEntriesHeadOnActivate,
 } from "@/lib/entries-head-sync";
-import { getRefreshStatus, isRefreshInProgress, refreshAllFeeds, refreshFeeds } from "@/api";
+import { entriesFirstPageSize } from "@/lib/entries-query-key";
+import { getRefreshStatus, isRefreshInProgress, listEntries, refreshAllFeeds, refreshFeeds } from "@/api";
+import { getEntryCardDecorationState } from "@/plugins/entry-card-decorations";
 import { showToast, showKeyedToast } from "@/stores/toast-store";
 import { REFRESH_TOAST_KEY } from "@/stores/refresh-report-store";
 import { useFolders } from "@/hooks/useFolders";
@@ -65,6 +68,8 @@ import {
   EntryRowErrorFallback,
 } from "@/components/error-boundary";
 import { EntryListHeader } from "./EntryListHeader";
+import { SimilarEntriesPane } from "./SimilarEntriesPane";
+import { useSimilarViewStore } from "@/stores/similar-view-store";
 import { useRecommendationAuto } from "./useRecommendationAuto";
 import { needsListTranslation as needsListTranslationAsync } from "@/lib/language-detect-async";
 import {
@@ -95,7 +100,10 @@ import {
   subscribeDeferredRemovals,
 } from "./deferred-removal";
 import { collectUnreadIdsUpToVisible } from "./mark-above-visible";
-import { useEntryListScrollSurface } from "./scroll-surface";
+import {
+  shouldWaitForScrollBeforeNextPage,
+  useEntryListScrollSurface,
+} from "./scroll-surface";
 import { useEntryHotkeys } from "@/hooks/useEntryHotkeys";
 import {
   useUISettingKey,
@@ -167,6 +175,7 @@ const EMPTY_STATE_MESSAGE_KEYS: Record<ListViewType, string> = {
   video: "entry_list.no_videos",
   podcast: "entry_list.no_podcasts",
   recommended: "recommended.empty",
+  allview: "entry_list.no_entries",
 };
 
 interface EntryListProps {
@@ -211,7 +220,25 @@ interface EntryListProps {
   ) => ReactNode;
 }
 
-export function EntryList({
+export function EntryList(props: EntryListProps) {
+  const similarActive = useSimilarViewStore((state) => state.active);
+  if (similarActive) {
+    return (
+      <SimilarEntriesPane
+        selection={props.selection}
+        selectedEntryId={props.selectedEntryId}
+        onSelectEntry={props.onSelectEntry}
+        contentType={props.contentType}
+        isMobile={props.isMobile}
+        unreadOnly={props.unreadOnly}
+        renderInlineContent={props.renderInlineContent}
+      />
+    );
+  }
+  return <EntryListInner {...props} />;
+}
+
+function EntryListInner({
   selection,
   selectedEntryId,
   onSelectEntry,
@@ -237,9 +264,13 @@ export function EntryList({
   "use no memo";
 
   const { t } = useTranslation();
-  /** 推荐视图是混排，不参与「按视图」的设置表；退回 article 默认档。 */
+  /** 推荐 / 全部视图是混排，不参与「按视图」的设置表；退回 article 默认档。 */
   const recordKey: ContentType =
-    contentType === "recommended" ? "article" : contentType;
+    contentType === "recommended" || contentType === "allview"
+      ? "article"
+      : contentType;
+  /** 文章视图排布档：同时决定首屏小页的行高估算（见 entriesFirstPageSize） */
+  const articleLayout = useUISettingKey("articleLayout");
   /**
    * 「已静音」是独立的回看态（2026-09-17 起入口在 设置 → 自动化）。
    *
@@ -309,6 +340,10 @@ export function EntryList({
   // 星标列表同样忽略未读筛选（看过了才收藏，只看未读没有意义）。
   const effectiveUnreadOnly = mutedOnly || starred ? false : unreadOnly;
   const isRecommendedView = contentType === "recommended";
+  /** 全部视图：与推荐视图共用同一套混排渲染，但去掉推荐专属（反馈 / 推荐原因 / 推荐查询）。 */
+  const isAllView = contentType === "allview";
+  /** 混合视图 = 推荐 | 全部：共用混排卡片渲染。 */
+  const isMixedView = isRecommendedView || isAllView;
   /* 推荐的专属数据/提示逻辑只在真正的推荐流里启用；从推荐视图点星标进来的
      星标列表（混合全部内容类型）仍复用混排卡片渲染，但不能误跑推荐折叠口径/推荐提示。 */
   const isRecommendedFeed = isRecommendedView && !starred;
@@ -436,8 +471,30 @@ export function EntryList({
     [foldedData],
   );
 
+  // 推荐视图曝光：卡片露出一半即批量上报（一屏一次）；普通视图不启用。
+  useRecommendationImpressions(containerRef, isRecommendedFeed && isActive);
+
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
-    useEntriesInfinite(entriesListParams);
+    useEntriesInfinite(entriesListParams, true, {
+      firstPageSize: entriesFirstPageSize(contentType, { articleLayout }),
+    });
+  const [isRankingRefreshing, setIsRankingRefreshing] = useState(false);
+  const rankingRefreshInFlightRef = useRef(false);
+  const handleRefreshRanking = useCallback(async () => {
+    if (rankingRefreshInFlightRef.current) return;
+    rankingRefreshInFlightRef.current = true;
+    setIsRankingRefreshing(true);
+    try {
+      // refresh=true 让后端跳过会话稳定缓存并重建推荐顺序，随后刷新普通列表取新排序。
+      await listEntries({ ...entriesListParams, limit: 50, refresh: true }).catch(
+        () => undefined,
+      );
+      await queryClient.invalidateQueries({ queryKey: ["entries"] });
+    } finally {
+      rankingRefreshInFlightRef.current = false;
+      setIsRankingRefreshing(false);
+    }
+  }, [entriesListParams, queryClient]);
   // 移动端切上下篇严格跟随当前主列表：折叠查询（foldedOnly）不注册，只注册这一份。
   useRegisterMobileEntryList(entriesListParams);
   // 推荐视图元信息（已判定 / 候选总数 / 画像是否为空等）；普通视图没有这个字段。
@@ -552,8 +609,8 @@ export function EntryList({
   } = useReadDecisionSetting();
   /** 推荐视图当前选的是「跟随所属视图」：每条按所属内容类型视图自己的已读判定解析 */
   const recommendFollowReadDecision =
-    contentType === "recommended" &&
-    getReadDecision("recommended") === "followEntryView";
+    (contentType === "recommended" || contentType === "allview") &&
+    getReadDecision(contentType) === "followEntryView";
   /** 已读条目先别消失（设置项已移除，恒开）：摘除推迟到离开这个列表时 */
   const autoMarkOnOpen = marksReadOnOpenFor(contentType);
   // 已读按钮左键动作（全局设置「外观 → 视图 → 已读按钮」）：all=全部已读（默认）/ above=可视区域以上
@@ -567,7 +624,6 @@ export function EntryList({
    * 设置里能调的只有粒度与折叠行数（15-5）。
    */
   const isNotificationTimeline = contentType === "notification";
-  const articleLayout = useUISettingKey("articleLayout");
   /** 通知视图排布档：timeline（时间轴，默认）/ cards（卡片流） */
   const notificationLayout = useUISettingKey("notificationLayout") ?? "timeline";
   const notificationLayoutOrder: Array<"timeline" | "cards"> = [
@@ -704,23 +760,36 @@ export function EntryList({
    * 2026-11-30：切回一个「刷新时不在前台」的列表时补一次头部同步。
    *
    * 刷新完成时 `requestEntriesHeadSync` 只并 active 查询；用户在文件夹里看时，
-   * 社媒根视图的缓存没有新条目。若这份缓存还在 staleTime（30s）内，切回来
+   * 社媒根视图的缓存没有新条目。若这份缓存还在条目列表 staleTime（5 分钟）内，切回来
    * `refetchOnMount` 不重拉，就会一直显示旧列表（用户报「点进文件夹有、点根视图没有」）。
    * 这里按「列表身份」补一次激活同步；去重交给 `entries-head-sync` 里
    * 「同一 stamp 已同步过」的 WeakMap，失败的下次切回来还能重试。
    */
   const activationSyncKey = `${scrollKey}\u0000${effectiveUnreadOnly ? "unread" : "all"}\u0000${filterValue}\u0000${activeViewId ?? ""}\u0000${mutedOnly ? "muted" : ""}`;
   useEffect(() => {
-    if (!isActive || contentType === "article") return;
-    void syncEntriesHeadOnActivate(queryClient);
+    if (!isActive) return;
+    // 文章列表也会走激活同步：entries-head-sync 对文章不做头部并入，只在缓存早于
+    // 本次刷新时整窗重取一次（见 syncOneQuery 的 article 分支）。
+    void syncEntriesHeadOnActivate(queryClient, contentType);
   }, [activationSyncKey, contentType, isActive]);
 
+  const mainPagesCount = data?.pages.length ?? 0;
   const maybeFetchNextPage = useCallback(() => {
     if (!isActive || !hasNextPage || isFetchingNextPage) return;
+    if (shouldWaitForScrollBeforeNextPage(scrollSurface, mainPagesCount)) {
+      return;
+    }
     if (scrollSurface.getDistanceToBottom() <= 600) {
       fetchNextPage();
     }
-  }, [fetchNextPage, hasNextPage, isActive, isFetchingNextPage, scrollSurface]);
+  }, [
+    fetchNextPage,
+    hasNextPage,
+    isActive,
+    isFetchingNextPage,
+    mainPagesCount,
+    scrollSurface,
+  ]);
 
   // 选中回调**必须身份稳定**：它作为 prop 传给每一张 EntryListItem，
   // 一变就是几百张卡全量重渲（实测：点一条 = 50 张卡重渲）。
@@ -801,23 +870,13 @@ export function EntryList({
   }, [feeds]);
 
   /**
-   * R18 保护：被模糊的订阅条目**不参与**「滚动/停留自动标已读」——
+   * 卡片装饰：被整卡模糊的条目**不参与**「滚动/停留自动标已读」——
    * 用户只是把内容滑过去、并没有真的消费，除非主动点进正文，否则不该变成已读。
    * 显式操作（点进详情、手动标已读、批量已读）不受影响。
    */
-  const r18Protection = useUISettingKey("r18Protection");
-  const r18ProtectedFeedIds = useMemo(
-    () =>
-      new Set(
-        (r18Protection ? feeds.filter((feed) => feed.isR18) : []).map(
-          (feed) => feed.id,
-        ),
-      ),
-    [feeds, r18Protection],
-  );
   const shouldSkipScrollRead = useCallback(
-    (entry: Entry) => r18ProtectedFeedIds.has(entry.feedId),
-    [r18ProtectedFeedIds],
+    (entry: Entry) => getEntryCardDecorationState(entry.id) !== "clear",
+    [],
   );
   /**
    * 推荐视图「跟随所属视图」：按条目的订阅内容类型解析滚动判定时机；
@@ -827,9 +886,9 @@ export function EntryList({
     (entry: Entry): ScrollMarkReadTiming | null => {
       if (!recommendFollowReadDecision) return null;
       const entryView = resolveEntryViewType(feedsMap.get(entry.feedId)?.type);
-      return scrollTimingForEntry("recommended", entryView);
+      return scrollTimingForEntry(contentType, entryView);
     },
-    [recommendFollowReadDecision, feedsMap, scrollTimingForEntry],
+    [recommendFollowReadDecision, feedsMap, scrollTimingForEntry, contentType],
   );
 
   const foldersMap = useMemo(() => {
@@ -872,7 +931,7 @@ export function EntryList({
    * 这样同条目内切到最后一张后，左右箭头能继续切到下一条图片条目。
    */
   const recommendPictureGallery = useMemo<LightboxGalleryItem[]>(() => {
-    if (!isRecommendedView) return [];
+    if (!isMixedView) return [];
     return entries
       .filter((entry) => feedsMap.get(entry.feedId)?.type === "picture")
       .map((entry) => {
@@ -884,7 +943,7 @@ export function EntryList({
         return { entry, feed: feedsMap.get(entry.feedId), images };
       })
       .filter((item) => item.images.length > 0);
-  }, [isRecommendedView, entries, feedsMap]);
+  }, [isMixedView, entries, feedsMap]);
 
   // 推荐视图混排里的播客单集：进度条 / 播放按钮与播客视图同口径，播放上下文限定为推荐流里的播客条目。
   const podcastProgressMap = usePodcastProgressSnapshot();
@@ -896,7 +955,7 @@ export function EntryList({
     (entry) => feedsMap.get(entry.feedId)?.type === "podcast",
   );
   useEffect(() => {
-    if (!isRecommendedView) return;
+    if (!isMixedView) return;
     const tracks: PodcastTrack[] = [];
     for (const entry of entries) {
       const feed = feedsMap.get(entry.feedId);
@@ -905,16 +964,16 @@ export function EntryList({
       if (track) tracks.push(track);
     }
     setPodcastPlayContext(tracks);
-  }, [isRecommendedView, entries, feedsMap, setPodcastPlayContext]);
+  }, [isMixedView, entries, feedsMap, setPodcastPlayContext]);
   useEffect(() => {
-    if (!isRecommendedView || !hasRecommendedPodcast) return;
+    if (!isMixedView || !hasRecommendedPodcast) return;
     if (queryClient.getQueryData(["podcastProgress"])) return;
     void queryClient.prefetchQuery({
       queryKey: ["podcastProgress"],
       queryFn: getPodcastProgress,
       staleTime: 30_000,
     });
-  }, [isRecommendedView, hasRecommendedPodcast]);
+  }, [isMixedView, hasRecommendedPodcast]);
 
   /**
    * 「正文推入方向 = 向下」合列（方案 2 · 整列一起滚）的两件事：
@@ -950,7 +1009,7 @@ export function EntryList({
    */
   const useVirtualList =
     !inlineNoVirtual &&
-    (contentType === "article" || isSocialView);
+    (contentType === "article" || isSocialView || isAllView);
   /**
    * 虚拟列表（文章 / 社媒）必须 `overflow-anchor:none` + JS 补「头部插入」：
    * 行是按 `estimateSize` 绝对定位的（社媒用 `transform: translateY(start)`），
@@ -1355,12 +1414,15 @@ export function EntryList({
     scrollKey,
     containerRef,
     entries,
-    /* 社交卡片变高，按 600px 估；Inoreader 列表是固定 42px 单行档；其余卡片档 148px */
-    estimateSize: isSocialView
-      ? VIRTUAL_SOCIAL_ESTIMATE_PX
-      : isArticlePlain
-        ? VIRTUAL_PLAIN_ROW_ESTIMATE_PX
-        : undefined,
+    /* 社交卡片变高，按 600px 估；Inoreader 列表是固定 42px 单行档；其余卡片档 148px；
+       全部视图混排卡片（图/视频/通知/社媒混杂）变高且无界，首屏按 360px 估，实测回填。 */
+    estimateSize: isAllView
+      ? 360
+      : isSocialView
+        ? VIRTUAL_SOCIAL_ESTIMATE_PX
+        : isArticlePlain
+          ? VIRTUAL_PLAIN_ROW_ESTIMATE_PX
+          : undefined,
   });
   // 供键盘 j/k 的 revealEntry 使用（把被虚拟化卸载的选中行滚回来）。
   useEffect(() => {
@@ -1508,7 +1570,7 @@ export function EntryList({
     } else if (selection.type === "all") {
       // 推荐视图是混排全类型的全局视图：刷新范围就是全部订阅（不能按 feeds.type 过滤成空集）。
       ids =
-        contentType === "recommended"
+        contentType === "recommended" || contentType === "allview"
           ? feeds.map((feed) => feed.id)
           : feeds
               .filter((feed) => (feed.type ?? "article") === contentType)
@@ -1809,7 +1871,7 @@ export function EntryList({
     hasNextPage: Boolean(hasNextPage),
     // 5a：保存筛选视图（activeViewId）切换不改变 selection/contentType/scrollKey，
     // 之前 resetKey 不含它 ⇒ 切视图不触发 flush，滚动标掉的已读条目留在旧视图缓存里
-    // （叠加 QueryClient staleTime 30s 不重拉，切回来还在）。把 activeViewId 并入 resetKey，
+    // （叠加条目列表 staleTime 5 分钟不重拉，切回来还在）。把 activeViewId 并入 resetKey，
     // 切视图即 flush：把本段记的待摘 id 从 unreadOnly 缓存里摘掉，回来就看不到了。
     resetKey: `${scrollKey}\u0000${effectiveUnreadOnly}\u0000${scrollReadEnabled}\u0000${recommendFollowReadDecision ? "follow" : ""}\u0000${activeViewId ?? ""}`,
     // 已读判定按当前视图本身解析（推荐视图有自己的 readDecisionByView.recommended，
@@ -2038,6 +2100,8 @@ export function EntryList({
             return t("entry_list.all_social");
           case "recommended":
             return t("content_type.recommended");
+          case "allview":
+            return t("content_type.allview");
           default:
             return t("entry_list.all_articles");
         }
@@ -2074,9 +2138,9 @@ export function EntryList({
     const counts = unreadCounts.counts;
     switch (selection.type) {
       case "all":
-        // Sum all feeds' unread counts, filtered by contentType
+        // Sum all feeds' unread counts, filtered by contentType（全部视图 = 不限类型，求和全部）
         return feeds
-          .filter((f) => f.type === contentType)
+          .filter((f) => (contentType === "allview" ? true : f.type === contentType))
           .reduce((sum, f) => sum + (counts[f.id] ?? 0), 0);
       case "feed":
         return counts[selection.feedId] ?? 0;
@@ -2159,6 +2223,8 @@ export function EntryList({
           onMarkAboveEntry={handleMarkAboveEntry}
           onLongPress={handleEntryLongPress}
           isMobile={isMobile}
+          showFeedback={isRecommendedView}
+          mixedView={isAllView ? "allview" : "recommended"}
           articleExpandLong={expandLongByView?.article ?? false}
           socialExpandLong={expandLongByView?.social ?? false}
           pictureMultiStack={recommendPictureMultiStack}
@@ -2196,9 +2262,14 @@ export function EntryList({
           )
         : withEntrySelection(entry, card);
     if (isVirtual) {
+      // VirtualRow 只提供 data-index 与定位样式，不带混排流原有的居中限宽外壳；
+      // 这里补回同一层 mx-auto max-w-[clamp(45ch,60vw,65ch)]，保证全部视图（虚拟）
+      // 与推荐视图（非虚拟）卡片宽度、行长完全一致；不再叠 data-index 避免与 VirtualRow 重复。
       return (
         <Fragment key={entry.id}>
-          {wrapped}
+          <div className="mx-auto w-full max-w-[clamp(45ch,60vw,65ch)]">
+            {wrapped}
+          </div>
           {inlinePaneFor(entry.id)}
         </Fragment>
       );
@@ -2229,10 +2300,10 @@ export function EntryList({
     >
       <MobilePullToRefresh
         enabled={Boolean(isMobile && isActive)}
-        isRefreshing={showRefreshing}
-        onRefresh={handleRefresh}
-        progressTotal={showRefreshing ? shownTotal : 0}
-        progressCompleted={shownCompleted}
+        isRefreshing={isRecommendedFeed ? isRankingRefreshing : showRefreshing}
+        onRefresh={isRecommendedFeed ? handleRefreshRanking : handleRefresh}
+        progressTotal={isRecommendedFeed ? 0 : showRefreshing ? shownTotal : 0}
+        progressCompleted={isRecommendedFeed ? 0 : shownCompleted}
       />
       <MobileDocumentHeader
         enabled={usesDocumentScroll}
@@ -2264,7 +2335,8 @@ export function EntryList({
           onMarkAllRead={onMarkAllRead}
           onMarkAboveVisibleRead={handleMarkAboveVisibleRead}
           markReadAction={markReadAction}
-          onRefresh={handleRefresh}
+          onRefresh={isRecommendedFeed ? handleRefreshRanking : handleRefresh}
+          refreshKind={isRecommendedFeed ? "ranking" : "feeds"}
           onForceRefresh={() => void handleRefresh(true)}
           starredViewOnly={starred ? !starredAll : undefined}
           onToggleStarredViewOnly={
@@ -2275,9 +2347,9 @@ export function EntryList({
           starredActive={starred}
           starredCount={starredBadgeCount}
           onToggleStarred={onToggleStarred}
-          isRefreshing={showRefreshing}
-          refreshTotal={shownTotal}
-          refreshCompleted={shownCompleted}
+          isRefreshing={isRecommendedFeed ? isRankingRefreshing : showRefreshing}
+          refreshTotal={isRecommendedFeed ? 0 : shownTotal}
+          refreshCompleted={isRecommendedFeed ? 0 : shownCompleted}
           refreshStatus={globalRefreshStatus}
           scrollToTopScope="entrylist"
           isMobile={isMobile}
@@ -2506,15 +2578,28 @@ export function EntryList({
                     handleRef={notificationTimelineRef}
                   />
                 )
-              ) : isRecommendedView ? (
-                /* 推荐视图混排：第一栏参与订阅 + 主区按条目所属类型用各自视图的原生卡片
+              ) : isMixedView ? (
+                /* 推荐 / 全部视图混排：按条目所属类型用各自视图的原生卡片
                    （社媒/文章卡、照片叠卡、视频、紧凑通知、播客行），点击条目再按所属类型打开详情。 */
                 <div
                   className="w-full py-1"
                   data-testid="recommend-mixed-stream"
                 >
-                  {entries.map((entry, index) =>
-                    renderRecommendRow(entry, index, false),
+                  {useVirtualList ? (
+                    /* 全部视图承载无界全量条目：接整列虚拟容器，只挂可视行 + overscan，
+                       行高由 VirtualRow 实测回填（与文章 / 社媒同一条虚拟化路径）。 */
+                    <VirtualizedArticleList
+                      virtualList={virtualList}
+                      entries={entries}
+                      disableTransform={inlineActive}
+                      renderItem={(entry, index) =>
+                        renderRecommendRow(entry, index, true)
+                      }
+                    />
+                  ) : (
+                    entries.map((entry, index) =>
+                      renderRecommendRow(entry, index, false),
+                    )
                   )}
                 </div>
               ) : isArticlePlain ? (

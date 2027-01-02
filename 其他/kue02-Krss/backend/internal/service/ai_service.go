@@ -293,8 +293,71 @@ func (s *aiService) sceneSettingValue(ctx context.Context, key string) string {
 	return strings.TrimSpace(st.Value)
 }
 
+// loadEntryForFullContent 回库取条目，供「回库补全正文」与后续元信息（feedID / 摘要提示词）
+// 复用同一次查询，避免一次摘要 / 翻译里重复 GetByID（P3-1）。
+// entryRepo 未配置、entryID 非法或查询失败返回 nil（调用方按旧行为回退）。
+func (s *aiService) loadEntryForFullContent(ctx context.Context, entryID int64) *model.Entry {
+	if s.entryRepo == nil || entryID <= 0 {
+		return nil
+	}
+	entry, err := s.entryRepo.GetByID(ctx, entryID)
+	if err != nil {
+		logger.Warn("ai resolve full content failed, fallback to request content", "module", "service", "action", "fetch", "resource", "ai", "result", "degraded", "entry_id", entryID, "error", err)
+		return nil
+	}
+	return &entry
+}
+
+// feedIDFromEntry 取已加载条目的订阅 id；条目没取到（entryRepo 缺失 / 查询失败）返回 0。
+func feedIDFromEntry(entry *model.Entry) int64 {
+	if entry == nil {
+		return 0
+	}
+	return entry.FeedID
+}
+
+// resolveFullSourceContent 用已回库的条目补全请求正文，避免前端列表预览截断后的
+// 正文（如 2000 字符）被直接送进摘要 / 翻译（issue #32）。
+//
+// 规则：
+//   - entry == nil（entryRepo 未配置 / entryID 非法 / 查询失败）→ 原样返回 reqContent；
+//   - 阅读模式且 readable_content 非空 → 用 readable_content；否则用 entry.content；
+//     库源都为空 → 原样返回 reqContent；
+//   - reqContent 为空 → 用库里的源正文；
+//   - reqContent 是库源前缀 → 用库源全文；
+//   - 否则原样返回 reqContent（自动翻译流程传入的是译文 HTML，不是原文前缀，必须保留）。
+//
+// 前提（P3-2）：任何非空的「库源前缀」都视为列表截断预览（含极短前缀，如 "<"），
+// 没有最小长度或截断标记校验 —— 当前调用方只会传列表预览、手动全文或译文，
+// 不存在「只想摘要开头一段」的诉求；若未来有此类调用方需改走独立入口。
+// 另外若列表快照之后 DB 正文被刷新覆盖，旧前缀不再匹配时会回退 reqContent（即旧行为）。
+func resolveFullSourceContent(entry *model.Entry, isReadability bool, reqContent string) string {
+	if entry == nil {
+		return reqContent
+	}
+	dbSrc := ""
+	if isReadability && entry.ReadableContent != nil && strings.TrimSpace(*entry.ReadableContent) != "" {
+		dbSrc = *entry.ReadableContent
+	} else if entry.Content != nil && strings.TrimSpace(*entry.Content) != "" {
+		dbSrc = *entry.Content
+	}
+	if dbSrc == "" {
+		return reqContent
+	}
+	if reqContent == "" {
+		return dbSrc
+	}
+	// 全等已被 HasPrefix 包含，无需单独判断（P3-4）。
+	if strings.HasPrefix(dbSrc, reqContent) {
+		return dbSrc
+	}
+	return reqContent
+}
+
 func (s *aiService) Summarize(ctx context.Context, entryID int64, content, title string, isReadability bool) (<-chan string, <-chan error, error) {
 	language := s.GetSummaryLanguage(ctx)
+	entry := s.loadEntryForFullContent(ctx, entryID)
+	content = resolveFullSourceContent(entry, isReadability, content)
 	// 摘要场景选了「只用免费」或「只用本地规则」时不走模型调用；返回错误让 handler
 	// 按既有兜底路径调用 SummarizeLocal（它会按模式决定要不要先走免费翻译）。
 	if mode := s.summarySceneMode(ctx); mode != "" {
@@ -307,8 +370,8 @@ func (s *aiService) Summarize(ctx context.Context, entryID int64, content, title
 		return nil, nil, err
 	}
 
-	// Create provider
-	provider, err := s.newAIProvider(ctx, entryID, cfg)
+	// Create provider（复用这次已回库的 entry 取 feedID，不再重复 GetByID）
+	provider, err := s.newAIProviderForFeed(ctx, feedIDFromEntry(entry), cfg)
 	if err != nil {
 		logger.Warn("ai provider create failed", "module", "service", "action", "fetch", "resource", "ai", "result", "failed", "provider", cfg.Provider, "model", cfg.Model, "error", err)
 		_ = s.summaryRepo.UpsertStatus(ctx, entryID, isReadability, language, "failed", err.Error(), providerDisplayName(cfg), cfg.Model)
@@ -328,8 +391,8 @@ func (s *aiService) Summarize(ctx context.Context, entryID int64, content, title
 	}
 
 	// Get language setting
-	// Build system prompt
-	systemPrompt := s.buildSummarizeSystemPrompt(ctx, entryID, title)
+	// Build system prompt（复用已回库的 entry，避免 getSummaryPromptReminder 再查一次）
+	systemPrompt := s.buildSummarizeSystemPromptForEntry(ctx, entry, title)
 
 	// Convert HTML to plain text to save tokens
 	plainText := ai.HTMLToText(content)
@@ -366,7 +429,7 @@ const (
 	freeTranslateGateWaitTimeout = 5 * time.Second
 )
 
-// translateFreeTextChannelsWithChannel 抽成变量：生产走 ai 包的免费通道调度器，
+// translateFreeTextChannelsWithChannel 抽成变量：生产走插件通道轮询，
 // service 层单测可替换成桩，验证成功/失败/分块拼接与不回落模型；读写由 freeTranslateStubMu 保护。
 var (
 	translateFreeTextChannelsWithChannel  = translateFreeTextChannelsMixed
@@ -421,8 +484,8 @@ func translateFreeTextsGated(ctx context.Context, client *http.Client, channels 
 	return fn(ctx, client, channels, texts, targetLang)
 }
 
-// translateSegmentsIndividuallyGated 是 ai.TranslateSegmentsIndividually 的网关版本：
-// 分隔符被翻译器改写时逐段重试，每段同样走全局并发额度。
+// translateSegmentsIndividuallyGated 逐段翻译网关版本：分隔符被翻译器改写时逐段重试，
+// 每段同样走全局并发额度。
 func translateSegmentsIndividuallyGated(ctx context.Context, client *http.Client, channels []string, blockHTML string, segments []string, targetLang string) (string, bool) {
 	if len(segments) == 0 {
 		return "", false
@@ -473,6 +536,8 @@ func (s *aiService) summarizeViaProvider(ctx context.Context, entryID int64, tit
 
 func (s *aiService) SummarizeLocal(ctx context.Context, entryID int64, content, title string, isReadability bool) (string, error) {
 	language := s.GetSummaryLanguage(ctx)
+	entry := s.loadEntryForFullContent(ctx, entryID)
+	content = resolveFullSourceContent(entry, isReadability, content)
 	// 选中 summary Provider 时先走插件生成；未选中 / 失败回落本地规则摘要（零回归）。
 	if summary, ok := s.summarizeViaProvider(ctx, entryID, title, content, language); ok {
 		if err := s.SaveSummary(ctx, entryID, isReadability, summary); err != nil {
@@ -505,7 +570,7 @@ func (s *aiService) SummarizeLocal(ctx context.Context, entryID int64, content, 
 		if !translatedBody {
 			bodyToTranslate = plain
 		}
-		newTitle, newBody, changed := s.translateSummaryFreeFields(ctx, entryID, summaryTitle, bodyToTranslate, language)
+		newTitle, newBody, changed := s.translateSummaryFreeFields(ctx, entryID, feedIDFromEntry(entry), summaryTitle, bodyToTranslate, language)
 		summaryTitle = newTitle
 		if changed {
 			plain = newBody
@@ -528,7 +593,7 @@ func (s *aiService) SummarizeLocal(ctx context.Context, entryID int64, content, 
 // translateSummaryFreeFields 用免费翻译通道翻译摘要输入（标题 + 正文纯文本），不调用任何 AI 模型。
 // 已是目标语言/空文本会跳过；正文最多翻译前 summaryFreeTranslateMaxRunes 字；没有免费通道、
 // 超时或翻译失败时返回原文，让本地规则继续兜底。返回值 changed 只表示正文是否被替换为译文。
-func (s *aiService) translateSummaryFreeFields(ctx context.Context, entryID int64, title, body, targetLang string) (string, string, bool) {
+func (s *aiService) translateSummaryFreeFields(ctx context.Context, entryID, feedID int64, title, body, targetLang string) (string, string, bool) {
 	newTitle := title
 	newBody := body
 	changed := false
@@ -536,9 +601,10 @@ func (s *aiService) translateSummaryFreeFields(ctx context.Context, entryID int6
 	if len(channels) == 0 {
 		return newTitle, newBody, false
 	}
+	ctx = WithTranslateEntryContext(ctx, entryID, feedID)
 	ctx, cancel := context.WithTimeout(ctx, summaryFreeTranslateTimeout)
 	defer cancel()
-	client := s.httpClientForTranslate(ctx, entryID)
+	client := s.httpClientForTranslateFeed(ctx, feedID)
 	if trimmedTitle := strings.TrimSpace(title); trimmedTitle != "" && !subtitleAlreadyInTargetLanguage(trimmedTitle, targetLang) {
 		if translated, err := translatePlainTextFree(ctx, client, channels, trimmedTitle, targetLang); err == nil && strings.TrimSpace(translated) != "" {
 			newTitle = strings.TrimSpace(translated)
@@ -649,23 +715,37 @@ func splitFreeTranslateChunks(text string, maxRunes int) []string {
 }
 
 func (s *aiService) buildSummarizeSystemPrompt(ctx context.Context, entryID int64, title string) string {
-	return ai.GetSummarizePrompt(title, s.GetSummaryLanguage(ctx), s.getSummaryPromptReminder(ctx, entryID))
+	return s.buildSummarizeSystemPromptForEntry(ctx, s.loadSummaryPromptEntry(ctx, entryID), title)
 }
 
-func (s *aiService) getSummaryPromptReminder(ctx context.Context, entryID int64) string {
-	if s.entryRepo == nil || s.feedRepo == nil {
-		return ""
-	}
+// buildSummarizeSystemPromptForEntry 用已加载的条目拼摘要系统提示词（不重复查库）。
+func (s *aiService) buildSummarizeSystemPromptForEntry(ctx context.Context, entry *model.Entry, title string) string {
+	return ai.GetSummarizePrompt(title, s.GetSummaryLanguage(ctx), s.getSummaryPromptReminderForEntry(ctx, entry))
+}
 
+// loadSummaryPromptEntry 供 buildSummarizeSystemPrompt 单独使用时取条目；
+// entryRepo 或 feedRepo 未装配时直接返回 nil（与旧逻辑一致：没有订阅提醒可读）。
+func (s *aiService) loadSummaryPromptEntry(ctx context.Context, entryID int64) *model.Entry {
+	if s.entryRepo == nil || s.feedRepo == nil {
+		return nil
+	}
 	entry, err := s.entryRepo.GetByID(ctx, entryID)
 	if err != nil {
 		logger.Warn("ai summarize load entry failed", "module", "service", "action", "fetch", "resource", "ai", "result", "failed", "entry_id", entryID, "error", err)
+		return nil
+	}
+	return &entry
+}
+
+// getSummaryPromptReminderForEntry 读条目所属订阅配置的「摘要提示词补充」。
+func (s *aiService) getSummaryPromptReminderForEntry(ctx context.Context, entry *model.Entry) string {
+	if entry == nil || s.feedRepo == nil {
 		return ""
 	}
 
 	feed, err := s.feedRepo.GetByID(ctx, entry.FeedID)
 	if err != nil {
-		logger.Warn("ai summarize load feed failed", "module", "service", "action", "fetch", "resource", "ai", "result", "failed", "entry_id", entryID, "feed_id", entry.FeedID, "error", err)
+		logger.Warn("ai summarize load feed failed", "module", "service", "action", "fetch", "resource", "ai", "result", "failed", "entry_id", entry.ID, "feed_id", entry.FeedID, "error", err)
 		return ""
 	}
 
@@ -683,6 +763,8 @@ func (s *aiService) SaveSummary(ctx context.Context, entryID int64, isReadabilit
 		return err
 	}
 	logger.Info("ai summary saved", "module", "service", "action", "save", "resource", "ai", "result", "ok", "entry_id", entryID, "readability", isReadability)
+	// 语义检索（issue #23）：摘要落库后通知向量化重算（未装配时零回归）。
+	notifyEntryContentChanged(ctx, entryID)
 	return nil
 }
 
@@ -994,10 +1076,12 @@ func (s *aiService) startEntryBrief(ctx context.Context, entryID int64, language
 		runCtx, cancel := context.WithTimeout(bg, entryBriefTimeout)
 		defer cancel()
 
-		briefSource := briefRaw
+		// 本地规则兜底与模型路径使用同一份纯文本输入（已去 HTML、截断到上限），
+		// 避免把整篇原始 HTML 交给本地规则导致长文噪声与开销失控。
+		briefSource := briefPlain
 		// 摘要场景「只用免费」：一句话摘要也先走免费翻译再交给本地规则。
 		if mode == "free" {
-			newTitle, newPlain, changed := s.translateSummaryFreeFields(runCtx, entryID, briefTitle, briefPlain, language)
+			newTitle, newPlain, changed := s.translateSummaryFreeFields(runCtx, entryID, entry.FeedID, briefTitle, briefPlain, language)
 			briefTitle = newTitle
 			if changed {
 				briefPlain = truncateBriefInput(newPlain, entryBriefMaxInputRunes)
@@ -1015,7 +1099,7 @@ func (s *aiService) startEntryBrief(ctx context.Context, entryID int64, language
 			// 先尝试配置好的模型；任何一步失败都留给后面本地规则兜底。
 			cfg, cfgErr := s.getAIConfigForScene(runCtx, SceneSummary)
 			if cfgErr == nil {
-				provider, provErr := s.newAIProvider(runCtx, entryID, cfg)
+				provider, provErr := s.newAIProviderForFeed(runCtx, entry.FeedID, cfg)
 				if provErr != nil {
 					logger.Warn("entry brief provider create failed, fallback to local", "module", "service", "action", "brief", "resource", "ai", "result", "degraded", "entry_id", entryID, "error", provErr)
 				} else {
@@ -1102,7 +1186,12 @@ const freeTranslateTimeout = 20 * time.Second
 func (s *aiService) httpClientForTranslate(ctx context.Context, entryID int64) *http.Client {
 	// 免费翻译目标主机不固定（多通道），交给 aiHTTPClientFor 在「目标未知」分支用
 	// 按域路由的 transport 逐请求解析：域名代理规则始终生效。
-	client, _ := s.aiHTTPClientFor(ctx, nil, s.feedIDForEntry(ctx, entryID), freeTranslateTimeout)
+	return s.httpClientForTranslateFeed(ctx, s.feedIDForEntry(ctx, entryID))
+}
+
+// httpClientForTranslateFeed 同 httpClientForTranslate，但直接用已知 feedID（调用方已回库取过条目时复用）。
+func (s *aiService) httpClientForTranslateFeed(ctx context.Context, feedID int64) *http.Client {
+	client, _ := s.aiHTTPClientFor(ctx, nil, feedID, freeTranslateTimeout)
 	return client
 }
 
@@ -1155,6 +1244,18 @@ func (s *aiService) aiHTTPClient(ctx context.Context, target *url.URL, timeout t
 //  2. 域名规则显式直连 → 显式直连（压过全局 / ai.use_proxy）；
 //  3. 目标域未知（免费翻译多主机、provider 默认基址）→ 用工厂的按域路由 transport 逐请求解析；
 //  4. 其余（无规则 / 未配 routeResolver）→ 旧逻辑：ai.use_proxy 开且工厂在则走工厂，否则默认直连。
+//
+// EmbeddingHTTPClient 语义检索（issue #23）调 /embeddings 时复用 AI 出网策略
+// （ai.use_proxy / 直连路由判定 / SmartTransport），与聊天补全走同一套代理口径。
+func (s *aiService) EmbeddingHTTPClient(ctx context.Context, baseURL string) *http.Client {
+	var target *url.URL
+	if parsed, err := url.Parse(strings.TrimSpace(baseURL)); err == nil {
+		target = parsed
+	}
+	client, _ := s.aiHTTPClientFor(ctx, target, 0, 0)
+	return client
+}
+
 func (s *aiService) aiHTTPClientFor(ctx context.Context, target *url.URL, feedID int64, timeout time.Duration) (*http.Client, string) {
 	host := ""
 	if target != nil {
@@ -1230,7 +1331,12 @@ func aiTargetURL(cfg ai.Config) *url.URL {
 // newAIProvider 构造模型提供商：按目标域选 HTTP 客户端（域名规则始终生效；
 // timeout=0 不设客户端超时，靠 ctx 控制；含 smart: 智能代理）。
 func (s *aiService) newAIProvider(ctx context.Context, entryID int64, cfg ai.Config) (ai.Provider, error) {
-	client, _ := s.aiHTTPClientFor(ctx, aiTargetURL(cfg), s.feedIDForEntry(ctx, entryID), 0)
+	return s.newAIProviderForFeed(ctx, s.feedIDForEntry(ctx, entryID), cfg)
+}
+
+// newAIProviderForFeed 同 newAIProvider，但直接用已知 feedID（调用方已回库取过条目时复用，避免重复 GetByID）。
+func (s *aiService) newAIProviderForFeed(ctx context.Context, feedID int64, cfg ai.Config) (ai.Provider, error) {
+	client, _ := s.aiHTTPClientFor(ctx, aiTargetURL(cfg), feedID, 0)
 	cfg.HTTPClient = client
 	return ai.NewProvider(cfg)
 }
@@ -1244,11 +1350,13 @@ func (s *aiService) isModelFallbackEnabled(ctx context.Context) bool {
 	return setting.Value != "false"
 }
 
-// getFreeTranslateChannels 读「翻译通道」设置，返回按顺序轮询的免费通道列表：
+// getFreeTranslateChannels 读「翻译通道」设置，返回按顺序轮询的插件翻译通道列表：
 // 优先读 ai.translate_channels（JSON 数组，尊重用户勾选与顺序）；若它没有有效值则用旧
-// 单值 ai.translate_channel（B 方案：只保留该单值，不再自动补充其它通道）。
-// 仅当两个键都从未保存过（全新安装）才默认启用全部免费通道。
-// 返回空表示不走免费通道，翻译直接用配置的模型。
+// 单值 ai.translate_channel（只保留该单值，不再自动补充其它通道）。
+// 配置里的通道再按当前目录（已启用 + 已授权 translate.text + 已声明 translate kind）过滤；
+// 仅当两个键都从未保存过（全新安装）才默认勾选目录里全部可用通道。
+// 目录未装配（测试 / 极简部署）时不做可用性过滤，全新安装也不给默认通道。
+// 返回空表示不走插件通道，翻译直接用配置的模型。
 func (s *aiService) getFreeTranslateChannels(ctx context.Context) []string {
 	var configured []string
 	hasChannelsKey := false
@@ -1268,11 +1376,32 @@ func (s *aiService) getFreeTranslateChannels(ctx context.Context) []string {
 		legacy = setting.Value
 	}
 	channels := ai.EffectiveTranslateChannels(configured, legacy)
-	if channels == nil && !hasChannelsKey && !hasLegacyKey {
-		// 全新安装：从未保存过通道设置 → 默认启用全部免费通道
-		channels = ai.DefaultFreeTranslateChannels()
+	catalog := pluginTranslateProviders(ctx)
+	if len(catalog) == 0 {
+		return channels
 	}
-	return channels
+	available := make(map[string]bool, len(catalog))
+	for _, p := range catalog {
+		available[p.Channel] = true
+	}
+	if len(channels) == 0 {
+		if !hasChannelsKey && !hasLegacyKey {
+			// 全新安装：从未保存过通道设置 → 默认勾选全部当前可用插件翻译通道
+			out := make([]string, 0, len(catalog))
+			for _, p := range catalog {
+				out = append(out, p.Channel)
+			}
+			return out
+		}
+		return nil
+	}
+	filtered := make([]string, 0, len(channels))
+	for _, c := range channels {
+		if available[c] {
+			filtered = append(filtered, c)
+		}
+	}
+	return filtered
 }
 
 func (s *aiService) GetSummaryLanguage(ctx context.Context) string {
@@ -1302,6 +1431,9 @@ const (
 	// SceneRecommendJudge 推荐 · 阅读判定：按画像给条目判 want/skip，只接受 TypeSafe（jev）。
 	// 与「质量打分」彻底解耦，空 = 不判定（不跟随当前使用）。
 	SceneRecommendJudge AIScene = "recommend_judge"
+	// SceneEmbedding 语义检索 · 向量化（issue #23）：只接受 openai / compatible 提供商，
+	// 空 = 不启用语义检索（不跟随当前使用，避免把聊天模型发去 /embeddings）。
+	SceneEmbedding AIScene = "embedding"
 )
 
 // sceneSettingKey 场景 → settings KV 键。
@@ -1319,6 +1451,8 @@ func sceneSettingKey(scene AIScene) string {
 		return "ai.scene_recommend_profile"
 	case SceneRecommendJudge:
 		return "ai.scene_recommend_judge"
+	case SceneEmbedding:
+		return "ai.scene_embedding"
 	default:
 		return ""
 	}
@@ -2219,7 +2353,7 @@ func (s *aiService) describeTranslateService(ctx context.Context) (service, prov
 
 // mergeTranslationUsage 合并「免费通道实际命中」与「模型兜底」的展示值。
 //   - 没有 fallback：原样返回（免费命中或纯模型都不改）；
-//   - 有 fallback 且有实际命中的免费通道：通道名后追加模型（“有道 / deepseek-chat”）；
+//   - 有 fallback 且有实际命中的插件通道：通道名后追加模型（“通道 / 模型”）；
 //   - 有 fallback 但没有实际命中（免费全失败）：直接用模型，**不能再拼一次**。
 func mergeTranslationUsage(baseService, baseProvider, baseModel, cfgModel, cfgProviderName string, hasChannel, fallback bool) (service, provider, model string) {
 	if !fallback {
@@ -2240,20 +2374,11 @@ func providerDisplayName(cfg ai.Config) string {
 	return cfg.Provider
 }
 
-// channelDisplayName 把免 key 通道 id 翻成用户能看懂的服务名 + 提供商。
+// channelDisplayName 把插件翻译通道引用翻成用户能看懂的服务名 + 提供商；
+// 目录里查不到 Label 时回退原始通道串。
 func channelDisplayName(channel string) (service, provider string) {
-	switch channel {
-	case "google":
-		return "Google 翻译", "Google"
-	case "youdao":
-		return "有道翻译", "有道"
-	case "microsoft":
-		return "微软翻译", "微软"
-	case "bilibili":
-		return "B站翻译", "哔哩哔哩"
-	default:
-		return channel, channel
-	}
+	label := pluginTranslateChannelLabel(channel)
+	return label, label
 }
 
 func (s *aiService) GetCachedTranslation(ctx context.Context, entryID int64, isReadability bool) (*model.AITranslation, error) {
@@ -2313,6 +2438,9 @@ func (s *aiService) SaveTranslation(ctx context.Context, entryID int64, isReadab
 // TranslateBlocks parses HTML into blocks and translates them in parallel.
 // Returns block info, a channel of results, an error channel, and any initial error.
 func (s *aiService) TranslateBlocks(ctx context.Context, entryID int64, content, title string, isReadability bool) ([]TranslateBlockInfo, <-chan TranslateBlockResult, <-chan error, error) {
+	entry := s.loadEntryForFullContent(ctx, entryID)
+	content = resolveFullSourceContent(entry, isReadability, content)
+	feedID := feedIDFromEntry(entry)
 	// Parse HTML into blocks
 	blocks, err := ai.ParseHTMLBlocks(content)
 	if err != nil {
@@ -2372,8 +2500,10 @@ func (s *aiService) TranslateBlocks(ctx context.Context, entryID int64, content,
 	// Create channels
 	resultCh := make(chan TranslateBlockResult)
 	errCh := make(chan error, len(blocks))
-	// 免 key 通道的客户端在这里建一次（按这条条目所属订阅取代理；一次翻译一个客户端，不是一次一块）
-	freeClient := s.httpClientForTranslate(ctx, entryID)
+	// 插件通道的客户端在这里建一次（按这条条目所属订阅取代理；一次翻译一个客户端，不是一次一块）
+	freeClient := s.httpClientForTranslateFeed(ctx, feedID)
+	// 条目上下文随 ctx 带进插件翻译请求（entryId / feedId）。
+	freeCtx := WithTranslateEntryContext(ctx, entryID, feedID)
 
 	// Start parallel translation
 	go func() {
@@ -2381,14 +2511,7 @@ func (s *aiService) TranslateBlocks(ctx context.Context, entryID int64, content,
 		defer close(errCh)
 
 		var wg sync.WaitGroup
-		// 有道对并发很敏感（并发压上去会大面积返回 errorCode=411）：仅当轮询首位是有道时串行。
-		// 首位是 google（含旧库 legacy 派生的 [google,youdao]）时保持并发 3，
-		// 否则历史 google 用户升级后会被静默降为 1（约 3 倍变慢）。
-		concurrency := 3
-		if len(freeChannels) > 0 && freeChannels[0] == ai.FreeChannelYoudao {
-			concurrency = 1
-		}
-		sem := make(chan struct{}, concurrency) // Limit concurrent translations
+		sem := make(chan struct{}, 3) // Limit concurrent translations
 
 		// Collect results for caching
 		var results []TranslateBlockResult
@@ -2451,7 +2574,7 @@ func (s *aiService) TranslateBlocks(ctx context.Context, entryID int64, content,
 						return
 					}
 
-					translatedText, usedChannel, freeErr := translateFreeTextGated(ctx, freeClient, freeChannels, payload, language)
+					translatedText, usedChannel, freeErr := translateFreeTextGated(freeCtx, freeClient, freeChannels, payload, language)
 					if freeErr == nil {
 						var html string
 						if segments != nil {
@@ -2465,7 +2588,7 @@ func (s *aiService) TranslateBlocks(ctx context.Context, entryID int64, content,
 								// 那会把 <br> 折行和多段结构压成一行，还会在页面留下字面 [[KRSS_SEP]]。
 								// 改为逐段单独翻译再按原树回填：不依赖分隔符，结构（含 <br>）保持原样。
 								logger.Warn("segmented free translate missing separators, retrying per segment", "module", "service", "action", "translate", "resource", "ai", "result", "degraded", "entry_id", entryID, "block", b.Index, "segments", len(segments))
-								if applied, ok := translateSegmentsIndividuallyGated(ctx, freeClient, freeChannels, b.HTML, segments, language); ok {
+								if applied, ok := translateSegmentsIndividuallyGated(freeCtx, freeClient, freeChannels, b.HTML, segments, language); ok {
 									html = applied
 								}
 							}
@@ -2519,7 +2642,7 @@ func (s *aiService) TranslateBlocks(ctx context.Context, entryID int64, content,
 					return
 				}
 				// Create provider for this goroutine
-				provider, err := s.newAIProvider(ctx, entryID, cfg)
+				provider, err := s.newAIProviderForFeed(ctx, feedID, cfg)
 				if err != nil {
 					select {
 					case errCh <- fmt.Errorf("create provider: %w", err):
@@ -2621,8 +2744,8 @@ func (s *aiService) TranslateBlocks(ctx context.Context, entryID int64, content,
 			// 记录 done 与本次实际使用的服务：正文手动翻译（流式）也走这里，
 			// 这样列表悬浮能显示「机器翻译 · Google 翻译 · Google」，不会只剩「机器翻译」。
 			service, provider, modelName := s.describeTranslateService(ctx)
-			// 免费通道会按顺序回退（google → youdao），这里用**实际命中**的通道覆盖
-			// describeTranslateService 的预测值，避免把有道的结果记成 Google。
+			// 插件通道会按顺序回退，这里用**实际命中**的通道覆盖 describeTranslateService 的预测值，
+			// 避免把后一个通道的结果记成第一个通道。
 			hasChannel := false
 			for _, r := range results {
 				if r.UsedChannel != "" {
@@ -2764,11 +2887,13 @@ func (s *aiService) TranslateBatch(ctx context.Context, articles []BatchArticleI
 			go func(a BatchArticleInput, eID int64) {
 				defer wg.Done()
 				defer func() { <-sem }()
+				// 本条条目上下文随 ctx 带进插件翻译请求（entryId / feedId）。
+				itemCtx := WithTranslateEntryContext(ctx, eID, 0)
 
 				/**
 				 * 单段文字翻译：**优先免费通道**，失败再回退模型（54-10）。
 				 *
-				 * 为什么不能只看模型：用户常见配置是「翻译通道 = Google 免费」且压根没填模型
+				 * 为什么不能只看模型：用户常见配置是「翻译通道 = 插件翻译」且压根没填模型
 				 * （列表批量翻译原来在 getAIConfigForScene 就直接 500 了）。整篇正文走
 				 * TranslateBlocks 时对免费通道有降级，标题/摘要却没有 —— 表现就是
 				 * 「正文是中文、标题一直英文」。这里补上同一条免费通道。
@@ -2801,7 +2926,7 @@ func (s *aiService) TranslateBatch(ctx context.Context, articles []BatchArticleI
 						return "", nil
 					}
 					if len(freeChannels) > 0 {
-						translated, usedChannel, freeErr := translateFreeTextGated(ctx, freeClient, freeChannels, text, language)
+						translated, usedChannel, freeErr := translateFreeTextGated(itemCtx, freeClient, freeChannels, text, language)
 						if freeErr == nil {
 							// 通道会按顺序回退（google → youdao），必须用实际命中的通道，
 							// 不能用 freeChannels[0]，否则 Google 失败时会把有道误标成 Google。

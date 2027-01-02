@@ -225,7 +225,8 @@ inline int GlyphTone(const IconImage& img)
     }
     // Skip full-bleed tiles and padded light/dark tiles carrying a coloured mark (e.g. Atrium's
     // own white squircle + blue A) so their background is never inverted as a monochrome glyph.
-    if (opaque < 8 || opaque * 4 > data.size() / 4 * 3 || colorful * 100 >= opaque * 15)
+    // Inverting just the dominant shade of a two-tone mark erases its internal contrast (#659).
+    if (opaque < 8 || opaque * 4 > data.size() / 4 * 3 || colorful * 100 >= opaque * 15 || std::min(light, dark) * 10 > opaque)
         return 0;
     return light * 10 >= opaque * 6 ? 1 : dark * 10 >= opaque * 6 ? -1 : 0;
 }

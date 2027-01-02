@@ -32,6 +32,8 @@ interface FavoriteFilterStore {
   kind: FavoriteKind | null;
   /** 每个来源下的账号（含头像/名称/计数），来自收藏状态接口 */
   accountsBySource: Record<string, FavoriteAccountInfo[]>;
+  /** 来源展示名（source 键 → 插件声明的来源名称），来自收藏状态接口 */
+  sourceNames: Record<string, string>;
   /** 当前来源/账号范围内的收藏夹分组计数，来自列表接口 */
   folders: FavoriteFolderCount[];
   /** 当前来源/账号范围内的分页抓取进度，每个收藏夹/列表的已加载数、总数与是否还有更多 */
@@ -47,6 +49,7 @@ interface FavoriteFilterStore {
   setFolder: (folder: FavoriteFolderSelection | null) => void;
   consumeScopeAutoLoad: (key: string) => void;
   setAccountsBySource: (accounts: Record<string, FavoriteAccountInfo[]>) => void;
+  setSourceNames: (names: Record<string, string>) => void;
   setKind: (kind: FavoriteKind | null) => void;
   setCounts: (payload: {
     counts?: Record<string, number>;
@@ -115,6 +118,7 @@ export const useFavoriteFilterStore = create<FavoriteFilterStore>((set) => ({
   scopeAutoLoadKey: null,
   kind: null,
   accountsBySource: {},
+  sourceNames: {},
   folders: [],
   scopes: [],
   counts: {},
@@ -150,6 +154,7 @@ export const useFavoriteFilterStore = create<FavoriteFilterStore>((set) => ({
       state.scopeAutoLoadKey === key ? { scopeAutoLoadKey: null } : {},
     ),
   setAccountsBySource: (accountsBySource) => set({ accountsBySource }),
+  setSourceNames: (sourceNames) => set({ sourceNames }),
   setKind: (kind) => set({ kind }),
   setCounts: ({ counts, kindCounts, folders, scopes, total }) =>
     set((state) => {

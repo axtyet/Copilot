@@ -121,13 +121,12 @@ func TestManagedFeed_Add_CreatesLocalAfterRemote(t *testing.T) {
 		},
 	)
 
-	created, err := svc.Add(context.Background(), "https://example.com/rss", nil, "覆盖标题", "article", false)
+	created, err := svc.Add(context.Background(), "https://example.com/rss", nil, "覆盖标题", "article")
 	require.NoError(t, err)
 	require.Equal(t, model.FeedSourcePlugin, captured.SourceType)
 	require.Equal(t, "远端标题", captured.Title)
 	require.Equal(t, "https://example.com/rss", captured.URL)
 	require.Equal(t, map[string]string{"custom_field": "v"}, captured.SyncFields)
-	require.False(t, captured.IsR18)
 	require.Equal(t, int64(123), created.ID)
 	require.Equal(t, 1, gw.createCalls)
 	require.Len(t, gw.links, 1)
@@ -150,7 +149,7 @@ func TestManagedFeed_Add_RemoteFailureLeavesNoLocal(t *testing.T) {
 	feeds.EXPECT().FindByURL(gomock.Any(), "https://example.com/rss").Return(nil, nil)
 	// Create 不得被调用（gomock 遇到未期望调用会直接失败）。
 
-	_, err := svc.Add(context.Background(), "https://example.com/rss", nil, "", "article", false)
+	_, err := svc.Add(context.Background(), "https://example.com/rss", nil, "", "article")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "上游不可用")
 	require.Equal(t, 1, gw.createCalls)
@@ -657,7 +656,7 @@ func TestManagedFeed_Add_FolderTypeAdopted(t *testing.T) {
 	)
 
 	// 请求类型是 article，但所选文件夹是 video：本地 Type 跟随文件夹，避免不可见。
-	created, err := svc.Add(context.Background(), "https://example.com/feed.xml", &target, "", "article", false)
+	created, err := svc.Add(context.Background(), "https://example.com/feed.xml", &target, "", "article")
 	require.NoError(t, err)
 	require.Equal(t, "video", captured.Type)
 	require.Equal(t, "video", created.Type)

@@ -26,7 +26,7 @@ inline bool ValidThumbnailSource(HRESULT hr, SIZE source) { return SUCCEEDED(hr)
 
 class WindowPreview {
 public:
-    explicit WindowPreview(HINSTANCE instance);
+    WindowPreview(HINSTANCE instance, const TaskModel& tasks);
     ~WindowPreview();
     WindowPreview(const WindowPreview&) = delete;
     WindowPreview& operator=(const WindowPreview&) = delete;
@@ -68,6 +68,7 @@ private:
     void SetWindows(const std::vector<HWND>& windows);
     int CardAt(POINT pt) const;
 
+    const TaskModel& tasks_;
     Surface surface_;
     WindowPeek peek_;
     std::wstring key_;

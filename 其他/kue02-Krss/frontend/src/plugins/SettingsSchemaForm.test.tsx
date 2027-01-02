@@ -33,6 +33,10 @@ vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ invalidateQueries: mocks.invalidateQueries }),
 }));
 
+vi.mock("@/api", () => ({
+  request: vi.fn(),
+}));
+
 vi.mock("./api", () => ({
   fetchPluginSettings: mocks.fetchPluginSettings,
   fetchPluginCredentialBundle: mocks.fetchPluginCredentialBundle,

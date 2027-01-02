@@ -54,6 +54,13 @@ func humanHelperLog(w io.Writer, v any) {
 	if o.Dir != "" {
 		fmt.Fprintf(w, "Linker Helper folder: %s\n", o.Dir)
 	}
+	if o.OpenFiles > 0 {
+		limit := ""
+		if o.OpenFilesLimit > 0 {
+			limit = fmt.Sprintf(" of at most %d", o.OpenFilesLimit)
+		}
+		fmt.Fprintf(w, "Open files: %d%s\n", o.OpenFiles, limit)
+	}
 	if o.Crash == "" {
 		fmt.Fprintln(w, "\ncrash.log: none (no crash recorded)")
 	} else {

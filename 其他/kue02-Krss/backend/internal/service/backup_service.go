@@ -4,9 +4,12 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -81,23 +84,25 @@ type BackupFolder struct {
 }
 
 type BackupFeed struct {
-	ID                    int64                      `json:"id"`
-	FolderID              *int64                     `json:"folderId,omitempty"`
-	Title                 string                     `json:"title"`
-	URL                   string                     `json:"url"`
-	SiteURL               *string                    `json:"siteUrl,omitempty"`
-	Description           *string                    `json:"description,omitempty"`
-	SummaryPromptReminder *string                    `json:"summaryPromptReminder,omitempty"`
-	Type                  string                     `json:"type"`
-	SourceType            string                     `json:"sourceType"`
-	MCPConfig             *string                    `json:"mcpConfig,omitempty"`
-	AutoTranslate         *bool                      `json:"autoTranslate,omitempty"`
-	AutoSummary           *bool                      `json:"autoSummary,omitempty"`
-	ArticleMode           *string                    `json:"articleMode,omitempty"`
-	ReaderMode            *bool                      `json:"readerMode,omitempty"`
-	IsR18                 bool                       `json:"isR18"`
-	ProxyMode             *model.ProxyMode           `json:"proxyMode,omitempty"`
-	ProxyConfig           *model.ProxyOverrideConfig `json:"proxyConfig,omitempty"`
+	ID                    int64   `json:"id"`
+	FolderID              *int64  `json:"folderId,omitempty"`
+	Title                 string  `json:"title"`
+	URL                   string  `json:"url"`
+	SiteURL               *string `json:"siteUrl,omitempty"`
+	Description           *string `json:"description,omitempty"`
+	SummaryPromptReminder *string `json:"summaryPromptReminder,omitempty"`
+	Type                  string  `json:"type"`
+	SourceType            string  `json:"sourceType"`
+	MCPConfig             *string `json:"mcpConfig,omitempty"`
+	AutoTranslate         *bool   `json:"autoTranslate,omitempty"`
+	AutoSummary           *bool   `json:"autoSummary,omitempty"`
+	ArticleMode           *string `json:"articleMode,omitempty"`
+	ReaderMode            *bool   `json:"readerMode,omitempty"`
+	// IsR18 是历史兼容字段：老版本备份导出 feeds.is_r18，插件化后标记存在 r18guard 的 plugin_data；
+	// 导出时从插件数据回填（仅标记为 true 的订阅输出该字段），导入时写回插件数据，避免跨版本丢标记。
+	IsR18       *bool                      `json:"isR18,omitempty"`
+	ProxyMode   *model.ProxyMode           `json:"proxyMode,omitempty"`
+	ProxyConfig *model.ProxyOverrideConfig `json:"proxyConfig,omitempty"`
 }
 
 type BackupPlugin struct {
@@ -154,6 +159,7 @@ type backupService struct {
 	settings   repository.SettingsRepository
 	plugins    repository.PluginRepository
 	mcpServers repository.MCPServerRepository
+	pluginData repository.PluginDataRepository
 }
 
 func NewBackupService(
@@ -162,6 +168,7 @@ func NewBackupService(
 	settings repository.SettingsRepository,
 	plugins repository.PluginRepository,
 	mcpServers repository.MCPServerRepository,
+	pluginData repository.PluginDataRepository,
 ) BackupService {
 	return &backupService{
 		folders:    folders,
@@ -169,6 +176,7 @@ func NewBackupService(
 		settings:   settings,
 		plugins:    plugins,
 		mcpServers: mcpServers,
+		pluginData: pluginData,
 	}
 }
 
@@ -214,7 +222,13 @@ func (s *backupService) ExportWithOptions(ctx context.Context, opts BackupExport
 		if err != nil {
 			return nil, fmt.Errorf("list feeds: %w", err)
 		}
+		r18Marked := s.loadR18MarkedFeedIDs(ctx)
 		for _, f := range feeds {
+			var isR18 *bool
+			if r18Marked[f.ID] {
+				v := true
+				isR18 = &v
+			}
 			doc.Feeds = append(doc.Feeds, BackupFeed{
 				ID:                    f.ID,
 				FolderID:              f.FolderID,
@@ -230,7 +244,7 @@ func (s *backupService) ExportWithOptions(ctx context.Context, opts BackupExport
 				AutoSummary:           f.AutoSummary,
 				ArticleMode:           f.ArticleMode,
 				ReaderMode:            f.ReaderMode,
-				IsR18:                 f.IsR18,
+				IsR18:                 isR18,
 				ProxyMode:             f.ProxyMode,
 				ProxyConfig:           sanitizeProxyConfig(f.ProxyConfig),
 			})
@@ -339,8 +353,14 @@ func (s *backupService) Import(ctx context.Context, reader io.Reader) (BackupImp
 	if err != nil {
 		return result, err
 	}
-	if err := s.importFeeds(ctx, doc.Feeds, folderMap, &result); err != nil {
+	markedFeedIDs, err := s.importFeeds(ctx, doc.Feeds, folderMap, &result)
+	if err != nil {
 		return result, err
+	}
+	if len(markedFeedIDs) > 0 {
+		if err := s.mergeR18Marked(ctx, markedFeedIDs); err != nil {
+			return result, fmt.Errorf("restore r18 marks: %w", err)
+		}
 	}
 
 	// 设置：只跳过「永不出导」键（user.password_hash / user.jwt_secret）。
@@ -376,6 +396,9 @@ func (s *backupService) Import(ctx context.Context, reader io.Reader) (BackupImp
 			return result, err
 		}
 	}
+
+	// 批量入库汇总事件：只发一次（备份恢复不逐条 entry.created；Count 为本路径新建订阅条数）。
+	publishEntriesBulkChanged("backup_restore", result.FeedsCreated, "backup")
 
 	logger.Info("backup import completed", "module", "service", "action", "import", "resource", "backup", "result", "ok", "folders_created", result.FoldersCreated, "folders_skipped", result.FoldersSkipped, "feeds_created", result.FeedsCreated, "feeds_skipped", result.FeedsSkipped, "settings", result.SettingsApplied, "plugins", result.PluginsApplied)
 	return result, nil
@@ -478,7 +501,9 @@ func (s *backupService) ensureFolder(ctx context.Context, f BackupFolder, newPar
 	return folder, true, nil
 }
 
-func (s *backupService) importFeeds(ctx context.Context, feeds []BackupFeed, folderMap map[int64]int64, result *BackupImportResult) error {
+// importFeeds 导入订阅，返回备份里标记 isR18=true 对应的宿主订阅 ID（含已存在而跳过的订阅）。
+func (s *backupService) importFeeds(ctx context.Context, feeds []BackupFeed, folderMap map[int64]int64, result *BackupImportResult) ([]int64, error) {
+	var markedFeedIDs []int64
 	for _, bf := range feeds {
 		url := strings.TrimSpace(bf.URL)
 		if url == "" {
@@ -486,9 +511,12 @@ func (s *backupService) importFeeds(ctx context.Context, feeds []BackupFeed, fol
 			continue
 		}
 		if existing, err := s.feeds.FindByURL(ctx, url); err != nil {
-			return fmt.Errorf("find feed %s: %w", url, err)
+			return nil, fmt.Errorf("find feed %s: %w", url, err)
 		} else if existing != nil {
 			result.FeedsSkipped++
+			if bf.IsR18 != nil && *bf.IsR18 {
+				markedFeedIDs = append(markedFeedIDs, existing.ID)
+			}
 			continue
 		}
 
@@ -513,22 +541,102 @@ func (s *backupService) importFeeds(ctx context.Context, feeds []BackupFeed, fol
 			AutoSummary:           bf.AutoSummary,
 			ArticleMode:           bf.ArticleMode,
 			ReaderMode:            bf.ReaderMode,
-			IsR18:                 bf.IsR18,
 			ProxyMode:             bf.ProxyMode,
 			ProxyConfig:           sanitizeProxyConfig(bf.ProxyConfig),
 		}
 		created, err := s.feeds.Create(ctx, feed)
 		if err != nil {
-			return fmt.Errorf("create feed %s: %w", url, err)
+			return nil, fmt.Errorf("create feed %s: %w", url, err)
 		}
 		// Create 不落 auto_*/proxy_* 等覆盖项，用 Update 补齐（Type/SourceType/MCPConfig 已由 Create 落库）。
 		feed.ID = created.ID
 		if _, err := s.feeds.Update(ctx, feed); err != nil {
-			return fmt.Errorf("restore feed overrides %s: %w", url, err)
+			return nil, fmt.Errorf("restore feed overrides %s: %w", url, err)
+		}
+		if bf.IsR18 != nil && *bf.IsR18 {
+			markedFeedIDs = append(markedFeedIDs, created.ID)
 		}
 		result.FeedsCreated++
 	}
-	return nil
+	return markedFeedIDs, nil
+}
+
+// R18 标记的备份兼容读写：宿主 R18 专属标记已迁给 r18guard 插件，
+// 备份文件继续用历史 isR18 字段承载，避免老备份丢标记、也避免新备份带不走标记。
+const (
+	r18GuardPluginID = "r18guard"
+	r18MarkedColl    = "feeds"
+	r18MarkedKey     = "marked"
+	r18MarkedEntryID = int64(0)
+)
+
+func (s *backupService) loadR18MarkedFeedIDs(ctx context.Context) map[int64]bool {
+	out := map[int64]bool{}
+	if s.pluginData == nil {
+		return out
+	}
+	raw, err := s.pluginData.Get(ctx, r18GuardPluginID, r18MarkedColl, r18MarkedKey, r18MarkedEntryID)
+	if err != nil {
+		if !errors.Is(err, repository.ErrNotFound) {
+			logger.Warn("backup export: read r18 marks", "module", "service", "action", "export", "resource", "backup", "error", err)
+		}
+		return out
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		logger.Warn("backup export: parse r18 marks", "module", "service", "action", "export", "resource", "backup", "error", err)
+		return out
+	}
+	for _, id := range ids {
+		if n, err := strconv.ParseInt(strings.TrimSpace(id), 10, 64); err == nil && n > 0 {
+			out[n] = true
+		}
+	}
+	return out
+}
+
+func (s *backupService) mergeR18Marked(ctx context.Context, feedIDs []int64) error {
+	if s.pluginData == nil || len(feedIDs) == 0 {
+		return nil
+	}
+	set := map[string]bool{}
+	if raw, err := s.pluginData.Get(ctx, r18GuardPluginID, r18MarkedColl, r18MarkedKey, r18MarkedEntryID); err == nil {
+		var existing []string
+		if err := json.Unmarshal([]byte(raw), &existing); err == nil {
+			for _, id := range existing {
+				id = strings.TrimSpace(id)
+				if id != "" {
+					set[id] = true
+				}
+			}
+		} else {
+			logger.Warn("backup import: parse existing r18 marks, replacing corrupt value", "module", "service", "action", "import", "resource", "backup", "error", err)
+		}
+	} else if !errors.Is(err, repository.ErrNotFound) {
+		return err
+	}
+	for _, id := range feedIDs {
+		if id > 0 {
+			set[strconv.FormatInt(id, 10)] = true
+		}
+	}
+	ids := make([]string, 0, len(set))
+	for id := range set {
+		ids = append(ids, id)
+	}
+	sort.SliceStable(ids, func(a, b int) bool {
+		na, errA := strconv.ParseInt(ids[a], 10, 64)
+		nb, errB := strconv.ParseInt(ids[b], 10, 64)
+		if errA == nil && errB == nil {
+			return na < nb
+		}
+		return ids[a] < ids[b]
+	})
+	payload, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	return s.pluginData.Put(ctx, r18GuardPluginID, r18MarkedColl, r18MarkedKey, string(payload), r18MarkedEntryID)
 }
 
 func (s *backupService) importMCPServers(ctx context.Context, servers []BackupMCPServer, result *BackupImportResult) error {

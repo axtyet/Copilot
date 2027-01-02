@@ -39,6 +39,8 @@
           "fw_subdir": "a12_spring2019_{build}",
           "dec_subdir": "a12_{build}",
           "kernel_candidates": [
+            "dec/a12_{build}/kernelcache.release.ipad11*",
+            "a12_spring2019_{build}/{build}__*/kernelcache.release.ipad11*",
             "a12_spring2019_{build}/{build}__*/kernelcache.release.iPad11,1*",
             "dec/a12_{build}/kernelcache.release.iPad11,1*"
           ],
@@ -51,6 +53,8 @@
           "fw_subdir": "a12_102_{build}",
           "dec_subdir": "a12_{build}",
           "kernel_candidates": [
+            "dec/a12_{build}/kernelcache.release.ipad11*",
+            "a12_102_{build}/{build}__*/kernelcache.release.ipad11*",
             "a12_102_{build}/{build}__*/kernelcache.release.iPad11,6*",
             "dec/a12_{build}/kernelcache.release.iPad11,6*"
           ],
@@ -108,6 +112,8 @@
           "fw_subdir": "a12_spring2019_{build}",
           "dec_subdir": "a12_{build}",
           "kernel_candidates": [
+            "dec/a12_{build}/kernelcache.release.ipad11*",
+            "a12_spring2019_{build}/{build}__*/kernelcache.release.ipad11*",
             "a12_spring2019_{build}/{build}__*/kernelcache.release.iPad11,1*",
             "dec/a12_{build}/kernelcache.release.iPad11,1*"
           ],
@@ -120,6 +126,8 @@
           "fw_subdir": "a12_102_{build}",
           "dec_subdir": "a12_{build}",
           "kernel_candidates": [
+            "dec/a12_{build}/kernelcache.release.ipad11*",
+            "a12_102_{build}/{build}__*/kernelcache.release.ipad11*",
             "a12_102_{build}/{build}__*/kernelcache.release.iPad11,6*",
             "dec/a12_{build}/kernelcache.release.iPad11,6*"
           ],

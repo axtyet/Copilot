@@ -2,9 +2,7 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -32,19 +30,9 @@ type favoriteReadability interface {
 	FetchReadableFromURL(ctx context.Context, rawURL, cookie string) (string, error)
 }
 
-type favoriteAudioResolver interface {
-	ResolveAudio(ctx context.Context, feedID int64, rawURL string) (*BilibiliAudioResult, error)
-}
-
 // WithReadability 注入正文抓取能力（收藏文章按需加载全文）。
 func (s *favoriteService) WithReadability(readability favoriteReadability) *favoriteService {
 	s.readability = readability
-	return s
-}
-
-// WithAudioResolver 注入 B 站音频直链解析（收藏播客走播客播放器）。
-func (s *favoriteService) WithAudioResolver(resolver favoriteAudioResolver) *favoriteService {
-	s.audioResolver = resolver
 	return s
 }
 
@@ -67,6 +55,18 @@ func (s *favoriteService) resolveContent(ctx context.Context, favoriteID int64) 
 		return FavoriteContent{}, err
 	}
 	result := FavoriteContent{Kind: item.Kind}
+	// 插件来源：优先走插件正文 / 音频解析能力；插件未实现该能力时回退通用链路。
+	if bridge := pluginExtBridge(); bridge != nil && isPluginFavoriteSource(item.Source) {
+		if content, err := bridge.FavoriteContent(ctx, item.Source, "", item.SourceItemID, item.URL); err == nil {
+			result.Content = content.Content
+			result.AudioURL = content.AudioURL
+			result.DurationSeconds = content.DurationSeconds
+			result.AudioReferer = content.AudioReferer
+			return result, nil
+		} else if !errors.Is(err, ErrPluginCapabilityUnknown) {
+			return FavoriteContent{}, err
+		}
+	}
 	switch item.Kind {
 	case model.FavoriteKindArticle:
 		content, err := s.fetchFavoriteArticle(ctx, item)
@@ -94,11 +94,11 @@ func (s *favoriteService) fetchFavoriteArticle(ctx context.Context, item model.F
 	if strings.TrimSpace(item.URL) == "" && strings.TrimSpace(item.Content) == "" {
 		return "", errors.New("这条收藏没有原文链接，无法加载正文")
 	}
-	// 1) 同步时平台接口已经带回正文（知乎收藏/赞同接口会随条目返回 content HTML）。
+	// 1) 同步时平台接口已经带回正文（插件条目随条目返回 content HTML）。
 	if content := strings.TrimSpace(item.Content); content != "" && !looksLikeStructuredJSONContent(content) {
 		return content, nil
 	}
-	// 2) 复用订阅条目里已入库的同链接全文（如 RSSHub 的知乎动态），不必再打一次源站。
+	// 2) 复用订阅条目里已入库的同链接全文，不必再打一次源站。
 	if content := s.findCachedEntryContent(ctx, item); content != "" && !looksLikeStructuredJSONContent(content) {
 		s.saveFavoriteContent(ctx, item.ID, content)
 		return content, nil
@@ -106,25 +106,7 @@ func (s *favoriteService) fetchFavoriteArticle(ctx context.Context, item model.F
 	if strings.TrimSpace(item.URL) == "" {
 		return "", errors.New("这条收藏没有原文链接，无法加载正文")
 	}
-	// 3) 知乎：只走 v4 内容接口，不再回退抓 zhuanlan/www 的 HTML。
-	//    知乎网页未带浏览器生成的 zse_ck 时几乎必 403（反爬挑战页），既拿不到正文又白白加深 IP 风控；
-	//    接口若返回 40352/40362 风控，直接把原因交给前端，由用户在知乎完成安全验证后重试。
-	if item.Source == model.FavoriteSourceZhihu || isZhihuHostURL(item.URL) {
-		// 串行化知乎正文请求：多条收藏同时打开时也只有一个在途请求，避免并发撞风控。
-		s.zhihuContentMu.Lock()
-		defer s.zhihuContentMu.Unlock()
-		if zhihuContentAPIPath(item.URL) == "" {
-			return "", errors.New("这条知乎内容暂不支持自动加载正文，请稍后重试或前往原站查看")
-		}
-		content, err := s.fetchZhihuArticleAPI(ctx, item)
-		if err != nil {
-			return "", err
-		}
-		// 抓取成功立刻回写，之后打开/换设备都直接读本地，不再重复请求知乎。
-		s.saveFavoriteContent(ctx, item.ID, content)
-		return content, nil
-	}
-	// 4) 其它站点：复用可读正文抓取（Chrome 指纹 + 系统 Cookie）。
+	// 3) 通用可读正文抓取（站点专属接口已随内置来源移除，由插件正文解析能力提供）。
 	if s.readability == nil {
 		return "", errors.New("正文抓取服务不可用")
 	}
@@ -144,15 +126,6 @@ func (s *favoriteService) saveFavoriteContent(ctx context.Context, favoriteID in
 		return
 	}
 	_ = s.repo.UpdateContent(ctx, favoriteID, content)
-}
-
-func isZhihuHostURL(rawURL string) bool {
-	parsed, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(strings.TrimPrefix(parsed.Hostname(), "www."))
-	return host == "zhihu.com" || strings.HasSuffix(host, ".zhihu.com")
 }
 
 // looksLikeStructuredJSONContent 有些 JSON 接口地址会被 readability 当成网页，
@@ -175,109 +148,19 @@ func structurlessHTMLText(content string) string {
 }
 
 func (s *favoriteService) findCachedEntryContent(ctx context.Context, item model.Favorite) string {
-	if s.repo == nil || strings.TrimSpace(item.URL) == "" && item.Source != model.FavoriteSourceZhihu {
+	if s.repo == nil || strings.TrimSpace(item.URL) == "" {
 		return ""
 	}
-	patterns := make([]string, 0, 3)
-	if item.Source == model.FavoriteSourceZhihu {
-		var meta zhihuFavoriteMeta
-		if err := json.Unmarshal([]byte(item.SourceMeta), &meta); err == nil && meta.ContentID != "" {
-			id := meta.ContentID.String()
-			switch meta.ContentType {
-			case "article":
-				patterns = append(patterns, "%/p/"+id+"%")
-			case "answer":
-				patterns = append(patterns, "%/answer/"+id+"%", "%/answers/"+id+"%")
-			case "pin":
-				patterns = append(patterns, "%/pin/"+id+"%")
-			case "question":
-				patterns = append(patterns, "%/question/"+id+"%")
-			}
-		}
-	}
-	content, err := s.repo.FindCachedEntryContent(ctx, item.URL, patterns)
+	content, err := s.repo.FindCachedEntryContent(ctx, item.URL, nil)
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(content)
 }
 
-var (
-	zhihuAnswerURLPattern  = regexp.MustCompile(`^/question/\d+/answer/(\d+)`)
-	zhihuArticleURLPattern = regexp.MustCompile(`^/p/(\d+)`)
-	zhihuPinURLPattern     = regexp.MustCompile(`^/pin/(\d+)`)
-)
-
-// zhihuContentAPIPath 把知乎常见内容链接（回答 / 专栏文章 / 想法 / api.zhihu.com 域名）映射到 v4 接口。
-func zhihuContentAPIPath(rawURL string) string {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Host == "" {
-		return ""
-	}
-	host := strings.ToLower(strings.TrimPrefix(u.Hostname(), "www."))
-	pathValue := u.Path
-	if host == "api.zhihu.com" {
-		segs := strings.Split(strings.Trim(pathValue, "/"), "/")
-		if len(segs) >= 2 && segs[1] != "" {
-			switch segs[0] {
-			case "answers", "articles", "pins":
-				return "/api/v4/" + segs[0] + "/" + segs[1]
-			}
-		}
-		return ""
-	}
-	if host != "zhihu.com" && !strings.HasSuffix(host, ".zhihu.com") {
-		return ""
-	}
-	if m := zhihuAnswerURLPattern.FindStringSubmatch(pathValue); len(m) == 2 {
-		return "/api/v4/answers/" + m[1]
-	}
-	if m := zhihuArticleURLPattern.FindStringSubmatch(pathValue); len(m) == 2 {
-		return "/api/v4/articles/" + m[1]
-	}
-	if m := zhihuPinURLPattern.FindStringSubmatch(pathValue); len(m) == 2 {
-		return "/api/v4/pins/" + m[1]
-	}
-	return ""
-}
-
-func (s *favoriteService) fetchZhihuArticleAPI(ctx context.Context, item model.Favorite) (string, error) {
-	apiPath := zhihuContentAPIPath(item.URL)
-	if apiPath == "" {
-		return "", errors.New("这条知乎内容暂不支持自动加载正文，请稍后重试或前往原站查看")
-	}
-	baseURL := s.zhihuContentAPI
-	if strings.TrimSpace(baseURL) == "" {
-		baseURL = "https://www.zhihu.com"
-	}
-	adapter := NewZhihuFavoriteAdapter(baseURL)
-	fullURL := adapter.baseURL + apiPath + "?include=content,content_html,excerpt"
-	body, status, err := adapter.do(ctx, s.httpClient(ctx), http.MethodGet, fullURL, s.favoriteCookie(ctx, item), nil)
-	if err != nil {
-		return "", fmt.Errorf("加载知乎正文失败: %w", err)
-	}
-	if err := zhihuCheckAuth(status, body); err != nil {
-		return "", err
-	}
-	var resp struct {
-		Content     string `json:"content"`
-		ContentHTML string `json:"content_html"`
-	}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return "", errors.New("知乎正文接口返回格式无法解析")
-	}
-	content := strings.TrimSpace(resp.Content)
-	if content == "" {
-		content = strings.TrimSpace(resp.ContentHTML)
-	}
-	if content == "" || looksLikeStructuredJSONContent(content) {
-		return "", errors.New("知乎接口未返回正文，请检查登录状态或稍后重试")
-	}
-	return content, nil
-}
-
 // resolveFavoriteAudio 找到可直接播放的音频地址：
-// 1) 链接本身就是音频文件；2) B 站链接用系统 Cookie 换 DASH 音频直链；3) 从页面 og:audio / <audio> 里找。
+// 1) 链接本身就是音频文件；2) 从页面 og:audio / <audio> 里找。
+// 站点专属直链解析已随内置来源移除，由插件 ResolveFavoriteContent 提供音频直链。
 func (s *favoriteService) resolveFavoriteAudio(ctx context.Context, item model.Favorite) (audioURL string, duration float64, referer string) {
 	rawURL := strings.TrimSpace(item.URL)
 	if rawURL == "" {
@@ -289,14 +172,6 @@ func (s *favoriteService) resolveFavoriteAudio(ctx context.Context, item model.F
 	}
 	if isDirectAudioURL(u) {
 		return rawURL, 0, rawURL
-	}
-	host := strings.ToLower(strings.TrimPrefix(u.Hostname(), "www."))
-	if host == "bilibili.com" || strings.HasSuffix(host, ".bilibili.com") || host == "b23.tv" {
-		if s.audioResolver != nil {
-			if res, err := s.audioResolver.ResolveAudio(ctx, 0, rawURL); err == nil && res != nil && res.URL != "" {
-				return res.URL, res.DurationSeconds, "https://www.bilibili.com/"
-			}
-		}
 	}
 	if fromHTML := s.discoverAudioFromHTML(ctx, item, u); fromHTML != "" {
 		return fromHTML, 0, rawURL

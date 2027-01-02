@@ -33,6 +33,8 @@ type ProviderService interface {
 	SelectProvider(ctx context.Context, kind, pluginID, id string) error
 	// SelectedProvider 解析某一类当前生效的 Provider；选中项已消失 ⇒ 返回 nil（安全回落）。
 	SelectedProvider(ctx context.Context, kind string) (*plugin.ProviderRef, error)
+	// ClearProviderByKind 清除某一类的显式选择（回到「唯一 Provider 自动生效」的默认回落）。
+	ClearProviderByKind(ctx context.Context, kind string) error
 }
 
 type providerService struct {
@@ -109,6 +111,18 @@ func (s *providerService) SelectProvider(ctx context.Context, kind, pluginID, id
 		return err
 	}
 	return s.settings.Set(ctx, providerSettingKey(kind), string(raw))
+}
+
+// ClearProviderByKind 清除某一类的显式选择。
+func (s *providerService) ClearProviderByKind(ctx context.Context, kind string) error {
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		return ErrInvalid
+	}
+	if s.settings == nil {
+		return nil
+	}
+	return s.settings.Delete(ctx, providerSettingKey(kind))
 }
 
 // SelectedProvider 读已保存的选择并校验仍可用；不可用 / 未保存 ⇒ nil。

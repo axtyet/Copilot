@@ -200,7 +200,7 @@ void TaskModel::Impl::NoteForeground(HWND fg)
     if (!fg)
         return;
     HWND root = GetAncestor(fg, GA_ROOTOWNER);
-    lastActive[fg] = ++seq;
+    windowOrder.Activate(fg);
     attention.erase(fg);
     // The app in front: also a window of it that flashed hidden (in the tray) has been answered.
     DWORD fgPid = 0;
@@ -212,7 +212,7 @@ void TaskModel::Impl::NoteForeground(HWND fg)
             return pid == fgPid;
         });
     if (root && root != fg) {
-        lastActive[root] = ++seq;
+        windowOrder.Activate(root);
         attention.erase(root);
     }
     lastFg = root ? root : fg;
@@ -370,6 +370,7 @@ void TaskModel::Impl::Rescan()
                 rt->second.RecordRetryFailure(nowMs);
         }
         seen.insert(h);
+        windowOrder.Observe(h);
         scan.push_back(TaskScanRec{h, z, std::move(title), it->second});
     }
     std::erase_if(infos, [&](const auto& kv) { return !seen.contains(kv.first); });
@@ -389,7 +390,7 @@ void TaskModel::Impl::Rescan()
         KillTimer(ui, kReidentifyTimerId);
         reidentifyTimerArmed = false;
     }
-    std::erase_if(lastActive, [](const auto& kv) { return !IsWindow(kv.first); });
+    windowOrder.EndScan(seen);
     std::erase_if(attention, [](HWND h) { return !IsWindow(h); });
     // Foreground changes normally arrive as events; this covers a missed one.
     HWND fg = ForegroundRoot();
@@ -608,12 +609,8 @@ std::vector<const TaskScanRec*> TaskModel::Impl::SortScanByActivity() const
     sorted.reserve(scan.size());
     for (const TaskScanRec& r : scan)
         sorted.push_back(&r);
-    auto activity = [&](HWND h) {
-        auto it = lastActive.find(h);
-        return it == lastActive.end() ? uint64_t(0) : it->second;
-    };
     std::ranges::stable_sort(sorted, [&](const TaskScanRec* a, const TaskScanRec* b) {
-        const uint64_t x = activity(a->hwnd), y = activity(b->hwnd);
+        const uint64_t x = windowOrder.Active(a->hwnd), y = windowOrder.Active(b->hwnd);
         return x != y ? x > y : a->z < b->z;
     });
     return sorted;
@@ -639,8 +636,8 @@ void FillTaskMetaFromRecord(TaskMeta& m, const std::wstring& key, const TaskScan
         m.source.aumid = r.info.aumid;
     if (m.relaunchCommand.empty() && !r.info.relaunchCommand.empty())
         m.relaunchCommand = r.info.relaunchCommand;
-    if (!pinned && m.source.relaunchIcon.empty() && !r.info.relaunchIcon.empty())
-        m.source.relaunchIcon = r.info.relaunchIcon;
+    if (!pinned)
+        m.MergeRelaunchIcon(r.info.relaunchIcon);
     if (m.source.relaunchName.empty() && !r.info.relaunchName.empty())
         m.source.relaunchName = r.info.relaunchName;
     m.source.windows.push_back({r.hwnd, r.info.pid});
@@ -926,6 +923,8 @@ TaskModel::TaskModel(HWND uiWindow, std::function<void()> onChanged, const std::
 TaskModel::~TaskModel() = default;
 
 std::vector<TaskItem> TaskModel::Snapshot(bool all) const { return impl_->Snapshot(all); }
+
+uint64_t TaskModel::WindowOrder(HWND window) const { return impl_->windowOrder.First(window); }
 
 void TaskModel::SetPins(const std::vector<PinnedApp>& pins) { impl_->SetPins(pins); }
 

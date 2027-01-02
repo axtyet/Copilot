@@ -15,6 +15,8 @@ import (
 type fakeCredentialService struct {
 	view        service.FavoriteCredentialView
 	savedCookie string
+	savedFields map[string]string
+	savedSource string
 	updated     map[string]string
 	updatedSite string
 	updatedID   string
@@ -51,6 +53,11 @@ func (f *fakeCredentialService) SetPrimaryCredentialAccount(_ context.Context, _
 func (f *fakeCredentialService) UpdateSiteCredentialAccountFields(_ context.Context, site, accountID string, values map[string]string) (service.FavoriteCookieAccount, error) {
 	f.updatedSite, f.updatedID, f.updated = site, accountID, values
 	return service.FavoriteCookieAccount{Site: site, ID: accountID}, nil
+}
+
+func (f *fakeCredentialService) SaveCredentialFields(_ context.Context, site, label, source string, fields map[string]string) (service.FavoriteCookieAccount, error) {
+	f.savedFields, f.savedSource = fields, source
+	return service.FavoriteCookieAccount{Site: site, Fields: fields}, nil
 }
 
 // TestSiteCredentialHandler_GetReturnsFields GET /site-credentials/:site 响应同时带顶层 cookie 与完整 fields 字段表。
@@ -95,4 +102,45 @@ func TestSiteCredentialHandler_UpdateAccountFields(t *testing.T) {
 	var resp service.CredentialLibraryView
 	parseJSONResponse(t, rec, &resp)
 	require.Len(t, resp.Sites, 2)
+}
+
+// TestSiteCredentialHandler_SetFields PUT fields 走通用字段表派发；响应回传当前视图。
+func TestSiteCredentialHandler_SetFields(t *testing.T) {
+	e := newTestEcho()
+	fake := &fakeCredentialService{view: service.FavoriteCredentialView{
+		Site:       "githubstars",
+		Fields:     map[string]string{"token": "ghp_x"},
+		Configured: true,
+	}}
+	handler.NewSiteCredentialHandler(fake).RegisterRoutes(e.Group(""))
+
+	req := newJSONRequest(http.MethodPut, "/site-credentials/githubstars", map[string]any{
+		"label":  "GitHub 账号",
+		"fields": map[string]string{"token": "ghp_x"},
+	})
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "ghp_x", fake.savedFields["token"])
+	require.Empty(t, fake.savedSource)
+
+	var resp service.FavoriteCredentialView
+	parseJSONResponse(t, rec, &resp)
+	require.True(t, resp.Configured)
+}
+
+// TestSiteCredentialHandler_SetCookieLegacy 未带 fields 时完全保持旧 cookie 行为，不派发字段表保存。
+func TestSiteCredentialHandler_SetCookieLegacy(t *testing.T) {
+	e := newTestEcho()
+	fake := &fakeCredentialService{}
+	handler.NewSiteCredentialHandler(fake).RegisterRoutes(e.Group(""))
+
+	req := newJSONRequest(http.MethodPut, "/site-credentials/bilibili", map[string]any{
+		"cookie": "SESSDATA=one",
+	})
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "SESSDATA=one", fake.savedCookie)
+	require.Nil(t, fake.savedFields)
 }

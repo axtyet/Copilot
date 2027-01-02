@@ -520,6 +520,43 @@ void main() {
       },
     );
 
+    testWidgets('clipboard link switch saves or rolls back: $failSave', (
+      tester,
+    ) async {
+      final repository = _SettingsRepository()..failSave = failSave;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [settingsRepositoryProvider.overrideWithValue(repository)],
+          child: MaterialApp(
+            builder: AppNoticeHost.builder,
+            home: const Scaffold(
+              body: SettingsScreen(category: SettingsCategory.layout),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final toggle = find.widgetWithText(SwitchListTile, '自动识别剪贴板播放链接');
+      final container = ProviderScope.containerOf(tester.element(toggle));
+      expect(container.read(clipboardLinksEnabledProvider), isTrue);
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, failSave);
+      expect(repository.settings.recognizeClipboardLinks, failSave);
+      expect(container.read(clipboardLinksEnabledProvider), failSave);
+      if (failSave) {
+        expect(find.text('设置保存失败，请重试'), findsOneWidget);
+      } else {
+        await container
+            .read(settingsControllerProvider.notifier)
+            .resetToDefaults();
+        await tester.pumpAndSettle();
+        expect(container.read(clipboardLinksEnabledProvider), isTrue);
+      }
+    });
+
     testWidgets('full text tooltips save or roll back (failure: $failSave)', (
       tester,
     ) async {
@@ -1462,7 +1499,7 @@ void main() {
   }
 
   for (final inPlayer in [false, true]) {
-    testWidgets('subtitle bottom distance saves 240 px (player: $inPlayer)', (
+    testWidgets('subtitle mode and offset persist (player: $inPlayer)', (
       tester,
     ) async {
       final repository = _SettingsRepository();
@@ -1487,6 +1524,16 @@ void main() {
       if (inPlayer) {
         await tester.tap(find.text('字幕设置'));
         await tester.pumpAndSettle();
+      }
+      expect(find.text('默认不显示字幕'), findsOneWidget);
+      for (final (label, preference) in [
+        ('优先选择非 AI 字幕', SubtitlePreference.preferNonAi),
+        ('跳过 AI 字幕', SubtitlePreference.skipAi),
+        ('静音下允许 AI 字幕', SubtitlePreference.allowAiWhenMuted),
+      ]) {
+        await chooseSetting(tester, '自动开启字幕', label);
+        expect(repository.settings.subtitlePreference, preference);
+        expect(find.text(label), findsOneWidget);
       }
       final slider = find.byWidgetPredicate(
         (widget) => widget is Slider && widget.max == 240,
@@ -1884,7 +1931,7 @@ void main() {
   }
   for (final inPlayer in [false, true]) {
     testWidgets(
-      'control mode and double tap save independently (player: $inPlayer)',
+      'control mode, double tap and featured overlays save independently (player: $inPlayer)',
       (tester) async {
         final repository = _SettingsRepository();
         await tester.pumpWidget(
@@ -1918,9 +1965,25 @@ void main() {
         final fullscreen = find.widgetWithText(ChoiceChip, '切换全屏');
         expect(tester.widget<ChoiceChip>(click).selected, isTrue);
         expect(tester.widget<ChoiceChip>(fullscreen).selected, isTrue);
-        Future<void> choose(Finder choice, {bool succeeds = true}) async {
+        Future<void> reveal(Finder choice) async {
+          if (choice.evaluate().isEmpty) {
+            await tester.scrollUntilVisible(
+              choice,
+              150,
+              scrollable: find
+                  .descendant(
+                    of: find.byType(ListView).first,
+                    matching: find.byType(Scrollable),
+                  )
+                  .first,
+            );
+          }
           await Scrollable.ensureVisible(tester.element(choice), alignment: .5);
           await tester.pumpAndSettle();
+        }
+
+        Future<void> choose(Finder choice, {bool succeeds = true}) async {
+          await reveal(choice);
           await tester.tap(choice);
           await tester.pumpAndSettle();
           expect(tester.widget<ChoiceChip>(choice).selected, succeeds);
@@ -1930,6 +1993,7 @@ void main() {
           final container = ProviderScope.containerOf(tester.element(choice));
           container.invalidate(settingsControllerProvider);
           await tester.pumpAndSettle();
+          await reveal(choice);
           expect(tester.widget<ChoiceChip>(choice).selected, succeeds);
         }
 
@@ -1961,6 +2025,26 @@ void main() {
         repository.failSave = true;
         await choose(playPause, succeeds: false);
         expect(tester.widget<ChoiceChip>(fullscreen).selected, isTrue);
+        repository.failSave = false;
+        final hidden = find.widgetWithText(ChoiceChip, '默认隐藏');
+        final follow = find.widgetWithText(ChoiceChip, '跟随播放控件');
+        await choose(hidden);
+        expect(
+          repository.settings.featuredOverlayMode,
+          FeaturedOverlayMode.hidden,
+        );
+        await choose(follow);
+        expect(
+          repository.settings.featuredOverlayMode,
+          FeaturedOverlayMode.followControls,
+        );
+        expect(
+          repository.settings.playerControlsMode,
+          PlayerControlsMode.click,
+        );
+        repository.failSave = true;
+        await choose(hidden, succeeds: false);
+        expect(tester.widget<ChoiceChip>(follow).selected, isTrue);
         expect(tester.takeException(), isNull);
       },
     );

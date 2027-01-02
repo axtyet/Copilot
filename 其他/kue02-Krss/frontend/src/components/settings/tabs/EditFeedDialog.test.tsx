@@ -10,6 +10,7 @@ import {
 import type { ReactNode } from "react";
 import { EditFeedDialog } from "./EditFeedDialog";
 import { ApiError } from "@/api";
+import { useSettingsModalStore } from "@/stores/settings-modal-store";
 import type {
   Feed,
   FeedStats,
@@ -44,6 +45,9 @@ const mocks = vi.hoisted(() => ({
   areaContribs: { current: [] as AreaContribution[] },
   surfaceContribs: { current: [] as PluginContribution[] },
   fetchPlugins: vi.fn(),
+  navigate: undefined as
+    | ((target: { viewId?: string; entryId?: string; settings?: boolean }) => void)
+    | undefined,
   dialogHandlers: {
     onInteractOutside: undefined as
       | ((event: { preventDefault: () => void }) => void)
@@ -215,6 +219,21 @@ vi.mock("@/plugins/AreaHost", () => ({
     </div>
   ),
 }));
+vi.mock("@/plugins/DeclarativePanel", () => ({
+  PluginDeclarativePanel: (props: {
+    plugin: string;
+    loadAction: string;
+    surface: string;
+    selection?: Record<string, unknown>;
+  }) => (
+    <div
+      data-testid={`mock-declarative-panel-${props.loadAction}`}
+      data-plugin={props.plugin}
+      data-surface={props.surface}
+      data-selection={JSON.stringify(props.selection ?? {})}
+    />
+  ),
+}));
 vi.mock("@/plugins/SandboxFrame", () => ({
   SandboxFrame: (props: {
     pluginId: string;
@@ -223,18 +242,26 @@ vi.mock("@/plugins/SandboxFrame", () => ({
     permissions?: readonly string[];
     feed?: Record<string, unknown>;
     locale?: string;
+    onNavigate?: (target: {
+      viewId?: string;
+      entryId?: string;
+      settings?: boolean;
+    }) => void;
     className?: string;
-  }) => (
-    <div
-      data-testid={`mock-sandbox-${props.pluginId}`}
-      data-page={props.page}
-      data-title={props.title}
-      data-feed={JSON.stringify(props.feed ?? null)}
-      data-permissions={JSON.stringify(props.permissions ?? [])}
-      data-locale={props.locale}
-      className={props.className}
-    />
-  ),
+  }) => {
+    mocks.navigate = props.onNavigate;
+    return (
+      <div
+        data-testid={`mock-sandbox-${props.pluginId}`}
+        data-page={props.page}
+        data-title={props.title}
+        data-feed={JSON.stringify(props.feed ?? null)}
+        data-permissions={JSON.stringify(props.permissions ?? [])}
+        data-locale={props.locale}
+        className={props.className}
+      />
+    );
+  },
 }));
 
 function buildFeed(overrides: Partial<Feed> = {}): Feed {
@@ -371,6 +398,8 @@ describe("EditFeedDialog（三期：即时保存 / 层级文件夹 / 来自插�
     mocks.rules.current = [];
     mocks.areaContribs.current = [];
     mocks.surfaceContribs.current = [];
+    mocks.navigate = undefined;
+    useSettingsModalStore.setState({ open: false, initialTab: null, focusPluginId: null });
     // 默认永挂起：只有需要插件显示名/失败回退的用例才解析它，避免后台微任务触发 act 警告
     mocks.fetchPlugins.mockReturnValue(new Promise<PluginMeta[]>(() => {}));
   });
@@ -605,7 +634,7 @@ describe("EditFeedDialog（三期：即时保存 / 层级文件夹 / 来自插�
   it("AI PATCH 与标题 PUT 共用串行队列，互不并发覆盖", async () => {
     const titlePending = deferred<Feed>();
     mocks.updateFeed.mockReturnValueOnce(titlePending.promise);
-    renderDialog(buildFeed({ autoTranslate: null, isR18: false }));
+    renderDialog(buildFeed({ autoTranslate: null }));
     const titleInput = screen.getByLabelText("feeds.feed_title");
     fireEvent.change(titleInput, { target: { value: "队列标题" } });
     fireEvent.blur(titleInput);
@@ -897,7 +926,6 @@ describe("EditFeedDialog（三期：即时保存 / 层级文件夹 / 来自插�
         qualityAutoScore: null,
         articleMode: null,
         readerMode: null,
-        isR18: false,
       }),
     );
     goToSection("feeds.edit_section_ai");
@@ -948,13 +976,6 @@ describe("EditFeedDialog（三期：即时保存 / 层级文件夹 / 来自插�
       expect(mocks.updateFeedAI).toHaveBeenCalledWith({
         id: "feed-1",
         articleMode: "reader",
-      }),
-    );
-    fireEvent.click(screen.getByRole("switch", { name: "feeds.r18_content" }));
-    await waitFor(() =>
-      expect(mocks.updateFeedAI).toHaveBeenCalledWith({
-        id: "feed-1",
-        isR18: true,
       }),
     );
 
@@ -1362,6 +1383,36 @@ describe("EditFeedDialog（三期：即时保存 / 层级文件夹 / 来自插�
     expect(screen.queryByText("only-action")).toBeNull();
   });
 
+  it("来自插件：feed.edit 声明式面板按插件分组渲染，传入单订阅 feedIds", async () => {
+    mocks.fetchPlugins.mockResolvedValue([
+      buildPluginMeta({ id: "r18guard", name: "R18 保护" }),
+    ]);
+    mocks.surfaceContribs.current = [
+      {
+        plugin: "r18guard",
+        id: "feed-panel",
+        surface: "feed.edit",
+        action: "feedPanel",
+        label: "标为 R18",
+        panel: true,
+        selection: "single",
+      },
+    ];
+    renderDialog(buildFeed({ id: "feed-1", title: "当前订阅" }));
+    goToSection("feeds.edit_section_plugins");
+    await waitFor(() => expect(screen.getByText("R18 保护")).toBeTruthy());
+    const section = document.querySelector<HTMLElement>(
+      'section[data-plugin-id="r18guard"]',
+    );
+    expect(section).not.toBeNull();
+    const panel = within(section!).getByTestId("feed-plugin-panel-feed-panel");
+    const declarative = within(panel).getByTestId("mock-declarative-panel-feedPanel");
+    expect(declarative.getAttribute("data-plugin")).toBe("r18guard");
+    expect(declarative.getAttribute("data-surface")).toBe("feed.edit");
+    expect(declarative.getAttribute("data-selection")).toBe('{"feedIds":["feed-1"]}');
+    expect(screen.queryByTestId("mock-sandbox-r18guard")).toBeNull();
+  });
+
   it("来自插件：按 pluginId 合并统一 area 与沙箱 page，order/id 排序、selection feedIds、feed 上下文、折叠展开", async () => {
     mocks.fetchPlugins.mockResolvedValue([
       buildPluginMeta({ id: "bili", name: "B 站", icon: "bell" }),
@@ -1487,6 +1538,36 @@ describe("EditFeedDialog（三期：即时保存 / 层级文件夹 / 来自插�
     fireEvent.click(groupButton);
     expect(groupButton.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("mock-area-bili:area-1")).toBeTruthy();
+  });
+
+  it("feed.edit 内嵌沙箱的 navigate：settings 打开插件设置页；entryId/viewId 静默忽略", async () => {
+    mocks.fetchPlugins.mockResolvedValue([
+      buildPluginMeta({ id: "bili", name: "B 站" }),
+    ]);
+    mocks.surfaceContribs.current = [
+      {
+        plugin: "bili",
+        id: "bili-page",
+        surface: "feed.edit",
+        action: "",
+        label: "B 站自定义",
+        page: "index.html",
+        selection: "none",
+        permissions: ["data"],
+      },
+    ];
+    renderDialog(buildFeed({ id: "feed-1", title: "当前订阅" }));
+    goToSection("feeds.edit_section_plugins");
+    await waitFor(() => screen.getByTestId("mock-sandbox-bili"));
+
+    expect(typeof mocks.navigate).toBe("function");
+    // 没有列表上下文：entryId / viewId 被静默忽略，不打开设置弹窗
+    mocks.navigate?.({ entryId: "e9", viewId: "stats" });
+    expect(useSettingsModalStore.getState().open).toBe(false);
+
+    mocks.navigate?.({ settings: true });
+    expect(useSettingsModalStore.getState().open).toBe(true);
+    expect(useSettingsModalStore.getState().initialTab).toBe("plugins");
   });
 
   it("来自插件：surface 按 matchSpec/feedIds/hosts/types 过滤后再分组计数，area 按 selection 过滤并保留 entry 形态", async () => {

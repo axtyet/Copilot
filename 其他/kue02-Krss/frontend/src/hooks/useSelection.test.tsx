@@ -133,6 +133,42 @@ describe("selectionToParams 内容类型口径", () => {
   });
 });
 
+describe("全部视图（allview）口径", () => {
+  it("selectionToParams：订阅 / 文件夹 / 全部 都带 contentType=allview", () => {
+    expect(selectionToParams({ type: "feed", feedId: "e1" }, "allview")).toEqual({
+      feedId: "e1",
+      contentType: "allview",
+    });
+    expect(
+      selectionToParams({ type: "folder", folderId: "f1" }, "allview"),
+    ).toEqual({ folderId: "f1", contentType: "allview" });
+    expect(selectionToParams({ type: "all" }, "allview")).toEqual({
+      contentType: "allview",
+    });
+  });
+
+  it("从侧栏点订阅 / 文件夹保持 allview（不跳到单类型视图）", () => {
+    mocks.navigate.mockClear();
+    mocks.location = "/all";
+    mocks.search = "?type=allview&unread=false";
+    const { result } = renderHook(() => useSelection(), { wrapper });
+
+    act(() => {
+      result.current.selectFeed("e1", { replace: true });
+    });
+    expect(mocks.navigate.mock.calls[0]?.[0] as string).toContain(
+      "type=allview",
+    );
+
+    act(() => {
+      result.current.selectFolder("f1", { replace: true }, "allview");
+    });
+    expect(mocks.navigate.mock.calls[1]?.[0] as string).toContain(
+      "type=allview",
+    );
+  });
+});
+
 describe("toggleStarred / toggleStarredAll", () => {
   beforeEach(() => {
     mocks.navigate.mockClear();

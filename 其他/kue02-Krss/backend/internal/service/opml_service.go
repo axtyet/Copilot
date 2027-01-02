@@ -89,6 +89,9 @@ func (s *opmlService) Import(ctx context.Context, reader io.Reader, onProgress f
 
 	}
 
+	// 批量入库汇总事件：只发一次（新订阅由后台刷新拉取条目，不逐条 entry.created）。
+	publishEntriesBulkChanged("opml_import", result.FeedsCreated, "opml")
+
 	// Concurrently refresh newly created feeds and backfill icons
 	if len(newFeedIDs) > 0 {
 		go func() {

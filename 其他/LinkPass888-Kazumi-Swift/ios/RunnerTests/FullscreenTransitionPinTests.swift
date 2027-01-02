@@ -2,7 +2,26 @@
 //  FullscreenTransitionPinTests.swift
 //  Kazumi
 //
-//  已废弃：横屏转场回滚到多次重建后，钉住/推迟重建的判断逻辑已拆除，
-//  对应测试改写为 FullscreenTransitionRebuildTests。本文件保留为空桩，
-//  可在 Xcode 中直接删除。
+//  按钮进出全屏钉住目标尺寸的纯函数：目标 bounds 按屏幕缩放换算成物理
+//  drawableSize。VO 重建已由 MoltenVK 原生 resize 取代，不再有重建判断。
 //
+import Foundation
+import Testing
+@testable import Runner
+
+@MainActor
+struct FullscreenTransitionPinTests {
+    @Test func pinsTargetBoundsAtDisplayScale() {
+        #expect(MPVHostView.pinnedDrawableSize(
+            for: CGSize(width: 1000, height: 500),
+            displayScale: 3
+        ) == CGSize(width: 3000, height: 1500))
+    }
+
+    @Test func fallsBackToUnitScaleWhenDisplayScaleInvalid() {
+        #expect(MPVHostView.pinnedDrawableSize(
+            for: CGSize(width: 640, height: 360),
+            displayScale: 0
+        ) == CGSize(width: 640, height: 360))
+    }
+}

@@ -137,21 +137,22 @@ These two frequently reported behaviors are **two sides of the same mechanism** 
 
 - To keep the glass from capturing itself, Atrium normally excludes its windows only from DXGI Desktop Duplication. Remote desktop and recording tools that use the same method also miss those windows. If Atrium falls back to Windows Graphics Capture (WGC), it must exclude those windows from capture system-wide, which can affect other screenshot and recording tools too.
 - **Fix**:
-  - For **RustDesk** or **UU Remote**: keep **Remote control compatibility** on **Auto** (detecting RustDesk also requires **Host tray icons** enabled and the RustDesk tray icon visible).
+  - For **RustDesk**, use **Auto** with **Host tray icons** enabled and the RustDesk tray icon visible.
+  - **UU Remote** detection relies on windows from both the client and server. It can trigger on the controlling PC or miss a host running only the service. If this happens, choose **Always enabled** on the host and **Disabled** on a PC used only to control other computers.
   - For **ToDesk, Parsec, OBS, screen sharing**, or other remote tools: set **Remote control compatibility** to **Always enabled**.
 
-### Case B: Taskbar/panel glass shows only static wallpaper instead of live windows behind it
+### Case B: Taskbar/panel glass shows only the desktop background
 
-- **Most common cause (Remote control compatibility is active)**: Whenever remote control compatibility is active, Atrium stops live desktop capture so remote tools can see Atrium without recursive glass artifacts, and **switches the glass backdrop to static wallpaper**.
-  - Even if you did not select **Always enabled**, keeping the default **Auto** mode while **RustDesk** or **UU Remote** is running in the background automatically triggers this mode.
+- **Remote control compatibility** stops full-screen capture to prevent the glass from capturing itself. The glass reflects the desktop background without showing the apps behind it.
+  - For animated wallpaper, choose **Glass reflects › Live** in widget settings. If Atrium cannot capture the desktop window hosting the animation, it falls back to the Windows wallpaper. Without a static wallpaper, this can look black.
   - **To restore live refraction**: exit RustDesk / UU Remote when not in use, or set **Settings › System › Remote control compatibility** to **Disabled**.
-- **Hybrid GPU laptop / capture fallback**: On some iGPU + dGPU laptops, if desktop capture fails or returns black frames due to GPU adapter mismatch, Atrium falls back to wallpaper so the glass does not turn black. In Windows **Settings › System › Display › Graphics**, set `Atrium.exe` to **Power saving** (matching the display-driving GPU) and restart Atrium; if it persists, attach `core.log`.
+- **Yellow border or black glass after switching displays on a hybrid GPU laptop**. If `core.log` reports `DXGI lists the bar's monitor under`, set `Atrium.exe` to **Let Windows decide** under **Settings › System › Display › Graphics** and restart Atrium. Older versions could select **Power saving** automatically. If the problem persists, select the GPU driving the affected screen and restart Atrium. The internal and external displays may use different GPUs. Forcing **Power saving** can break capture on a display connected to the discrete GPU.
 
 ### Why do I see a ghost cursor in the glass when I move the mouse over the taskbar?
 
 On some devices, the desktop image captured by DXGI already includes the pointer. The glass blurs and refracts that copy along with the background, so you may see a faint second pointer next to the real one as you move the mouse.
 
-**To avoid the ghost cursor, try setting Settings › System › Remote control compatibility to Always enabled.** The glass will show static wallpaper and lose live refraction. You can restore your previous setting after testing.
+**To avoid the ghost cursor, try setting Settings › System › Remote control compatibility to Always enabled.** The glass will reflect the desktop background and omit application windows. You can restore your previous setting after testing.
 
 Atrium originally used WGC, which can omit the pointer but can also hide Atrium windows from screenshots, recordings, and remote sessions. To keep those windows visible in more tools, Atrium [switched to DXGI by default](https://github.com/wynter-yaxley/atrium-desktop/commit/2d937953a8611b5cdd714251bb694c87b51731b0). See [#254](https://github.com/wynter-yaxley/atrium-desktop/issues/254#issuecomment-7270845636) and [#575](https://github.com/wynter-yaxley/atrium-desktop/issues/575).
 

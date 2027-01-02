@@ -771,3 +771,58 @@ describe("EntryListHeader 通知卡片样式切换已移除", () => {
     expect(screen.queryByTestId("notification-style-toggle")).toBeNull();
   });
 });
+
+describe("EntryListHeader 推荐页刷新入口合并（2027-01-01）", () => {
+  it("推荐页只保留右侧刷新按钮（标题旁不再有第二颗重排按钮），文案为「立即重排推荐」", () => {
+    const onRefresh = vi.fn();
+    render(
+      <EntryListHeader
+        {...baseProps}
+        title="推荐"
+        entryView="recommended"
+        refreshKind="ranking"
+        onRefresh={onRefresh}
+      />,
+    );
+
+    const buttons = screen.getAllByTitle("recommended.refresh_ranking");
+    expect(buttons).toHaveLength(1);
+    expect(screen.queryByTitle("entry.refresh_view")).toBeNull();
+    fireEvent.click(buttons[0]!);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("推荐页重排进行中：右侧按钮只转圈、不显示订阅刷新的剩余源数", () => {
+    render(
+      <EntryListHeader
+        {...baseProps}
+        refreshKind="ranking"
+        onRefresh={vi.fn()}
+        isRefreshing
+        refreshTotal={23}
+        refreshCompleted={8}
+      />,
+    );
+
+    const button = screen.getByTitle("recommended.refresh_ranking");
+    expect(button.querySelector(".animate-spin")).not.toBeNull();
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    expect(button.textContent).toBe("");
+  });
+
+  it("普通视图（默认 feeds）仍保持订阅刷新：原标题不变、转圈显示剩余源数", () => {
+    render(
+      <EntryListHeader
+        {...baseProps}
+        onRefresh={vi.fn()}
+        isRefreshing
+        refreshTotal={3}
+        refreshCompleted={1}
+      />,
+    );
+
+    const button = screen.getByTitle("entry.refresh_view");
+    expect(button.textContent).toBe("2");
+    expect(screen.queryByTitle("recommended.refresh_ranking")).toBeNull();
+  });
+});

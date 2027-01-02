@@ -31,15 +31,16 @@ func (macDNS) Services() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var svcs []string
-	for i, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if i == 0 || line == "" || strings.HasPrefix(line, "*") {
-			continue
-		}
-		svcs = append(svcs, line)
+	enabled, _ := parseNetworkServices(string(out))
+	return enabled, nil
+}
+func (macDNS) Known() ([]string, error) {
+	out, err := dnsCommand("-listallnetworkservices")
+	if err != nil {
+		return nil, err
 	}
-	return svcs, nil
+	_, known := parseNetworkServices(string(out))
+	return known, nil
 }
 func (macDNS) Read(svc string) ([]string, error) {
 	out, err := dnsCommand("-getdnsservers", svc)

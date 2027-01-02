@@ -135,6 +135,10 @@ describe("router", () => {
       expect(parseRoute("/all", "type=notification").contentType).toBe(
         "notification",
       );
+      expect(parseRoute("/all", "type=recommended").contentType).toBe(
+        "recommended",
+      );
+      expect(parseRoute("/all", "type=allview").contentType).toBe("allview");
       expect(parseRoute("/all", "type=invalid").contentType).toBe("article");
     });
 

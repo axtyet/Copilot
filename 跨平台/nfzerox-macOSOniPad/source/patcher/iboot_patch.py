@@ -25,6 +25,7 @@ class IBootPatchReport:
     bootargs_cave_off: int | None
     bootargs: str | None
     stick_fsboot_patches: dict[str, int] | None = None
+    rsep_preload_patches: dict[str, int] | None = None
 
 
 def _find_ekey_callback(buf: bytearray) -> int:
@@ -214,6 +215,10 @@ def _find_cmd_func(buf: bytearray, base: int, cmd_name: bytes) -> int:
             break
         packed = struct.pack("<QQ", base + idx, base + idx)
         tbl = buf.find(packed, 0x100000)
+        if tbl == -1:
+            # A12 j217 22G100: command table can sit at 0xe7xxx (<0x100000). Only fall back
+            # to the whole image when the original search window finds nothing.
+            tbl = buf.find(packed)
         if tbl != -1 and tbl + 0x28 <= len(buf):
             fn_va = struct.unpack_from("<Q", buf, tbl + 0x20)[0]
             fn_off = fn_va - base
@@ -579,12 +584,124 @@ def patch_stick_autostart(in_path: str | Path, out_path: str | Path, delay_s: in
     return code
 
 
+def _decode_bl_target(pc: int, insn: int) -> int | None:
+    if (insn & 0xFC000000) != 0x94000000:
+        return None
+    imm26 = insn & 0x03FFFFFF
+    if imm26 & (1 << 25):
+        imm26 -= 1 << 26
+    return pc + (imm26 << 2)
+
+
+def _decode_cbz_target(pc: int, insn: int) -> int | None:
+    if (insn & 0xFF00001F) != 0x34000000:
+        return None
+    imm19 = (insn >> 5) & 0x7FFFF
+    if imm19 & (1 << 18):
+        imm19 -= 1 << 19
+    return pc + (imm19 << 2)
+
+
+def _apply_rsep_preload_patch(buf: bytearray) -> dict[str, int]:
+    """Redirect cmd_rsepfirmware to Apple's existing SEP preload helper (0xafe68 on 22G100).
+
+    Stock cmd_rsepfirmware verifies the IMG4 and locks TZ0 (0xb0058 + 0xb0194) without saving
+    the SEPFW descriptor at 0x266bb0, so bootx never emits sepfw-loaded or /chosen/memory-map/SEPFW.
+    Patching the 5 instructions around the bl inside cmd_rsepfirmware passes the caller's exact
+    bounds into the preload helper and jumps back to the status epilogue (0xb107c).
+    """
+    base = _detect_iboot_base(buf)
+    cmd_off = _find_cmd_func(buf, base, b"rsepfirmware")
+
+    bl_off = None
+    fn_verify = None
+    tz0_block = None
+    for off in range(cmd_off, min(len(buf) - 20, cmd_off + 0x160), 4):
+        w0, w1, w2, w3, w4 = struct.unpack_from("<5I", buf, off)
+        if w0 == 0x528CAE04 and w1 == 0x72AE4E64 and w2 == 0xAA1303E6:
+            fn_verify = _decode_bl_target(off + 12, w3)
+            tz0_block = _decode_cbz_target(off + 16, w4)
+            if fn_verify is not None and tz0_block is not None:
+                bl_off = off + 12
+                break
+    if bl_off is None or fn_verify is None or tz0_block is None:
+        raise LookupError(f"Could not locate 'rsep' verify/cbz sequence in cmd_rsepfirmware ({cmd_off:#x})")
+
+    s0, s1, s2 = struct.unpack_from("<3I", buf, bl_off - 0x24)
+    if (s0, s1, s2) != (0xA9022BE9, 0xA90123E8, 0xA90003F5):
+        raise LookupError(
+            f"Unexpected stack setup before cmd_rsepfirmware bl @ {bl_off:#x}: "
+            f"{s0:#010x} {s1:#010x} {s2:#010x}"
+        )
+
+    fn_tz0 = None
+    set_res_off = None
+    for off in range(tz0_block, min(len(buf) - 16, tz0_block + 0x30), 4):
+        w0, w1, w2, w3 = struct.unpack_from("<4I", buf, off)
+        tgt = _decode_bl_target(off, w0)
+        if tgt is not None and (w1, w2, w3) == (0x7100001F, 0x1A9F17F4, 0x5A9F03F3):
+            fn_tz0 = tgt
+            set_res_off = off + 4
+            break
+    if fn_tz0 is None or set_res_off is None:
+        raise LookupError(f"Could not locate tz0 bl + status epilogue inside {tz0_block:#x}")
+
+    # Dynamically locate the unique preload helper calling fn_verify then fn_tz0 (excluding cmd_rsepfirmware).
+    preload_candidates: list[int] = []
+    for off in range(0, len(buf) - 0x44, 4):
+        if cmd_off <= off < cmd_off + 0x200:
+            continue
+        w = struct.unpack_from("<I", buf, off)[0]
+        if _decode_bl_target(off, w) != fn_verify:
+            continue
+        has_tz0 = False
+        for fwd in range(off + 4, min(len(buf) - 4, off + 0x44), 4):
+            wf = struct.unpack_from("<I", buf, fwd)[0]
+            if _decode_bl_target(fwd, wf) == fn_tz0:
+                has_tz0 = True
+                break
+        if not has_tz0:
+            continue
+        for back in range(4, 0x104, 4):
+            if off - back < 0:
+                break
+            if struct.unpack_from("<I", buf, off - back)[0] == PACIBSP:
+                fn_p = off - back
+                if fn_p not in preload_candidates:
+                    preload_candidates.append(fn_p)
+                break
+    if len(preload_candidates) != 1:
+        raise LookupError(
+            f"Expected 1 SEP preload helper calling {fn_verify:#x}+{fn_tz0:#x}, found {[hex(x) for x in preload_candidates]}"
+        )
+    fn_preload = preload_candidates[0]
+
+    struct.pack_into("<III", buf, bl_off - 0x24, 0xF90013EA, 0xA90127E8, 0xA90023F5)
+    struct.pack_into(
+        "<II",
+        buf,
+        bl_off,
+        0x80000000 | _encode_b(bl_off, fn_preload),
+        _encode_b(bl_off + 4, set_res_off),
+    )
+    return {
+        "cmd_rsepfirmware": cmd_off,
+        "stack_setup": bl_off - 0x24,
+        "bl_site": bl_off,
+        "fn_verify": fn_verify,
+        "fn_tz0": fn_tz0,
+        "fn_preload": fn_preload,
+        "set_res_off": set_res_off,
+    }
+
+
 def patch_iboot(
     in_path: str | Path,
     out_path: str | Path,
     bootargs: str | None = None,
     redirect_ramdisk: bool = False,
     stick_fsboot: bool = False,
+    rsep_preload: bool = False,
 ) -> IBootPatchReport:
     buf = bytearray(Path(in_path).read_bytes())
 
@@ -638,6 +755,10 @@ def patch_iboot(
             raise ValueError("stick_fsboot=True requires bootargs to be set")
         stick_patches = _apply_stick_fsboot_patches(buf)
 
+    rsep_patches = None
+    if rsep_preload:
+        rsep_patches = _apply_rsep_preload_patch(buf)
+
     Path(out_path).write_bytes(buf)
     return IBootPatchReport(
         img4_cb_off=cb_off,
@@ -645,4 +766,5 @@ def patch_iboot(
         bootargs_cave_off=ba_cave,
         bootargs=bootargs,
         stick_fsboot_patches=stick_patches,
+        rsep_preload_patches=rsep_patches,
     )

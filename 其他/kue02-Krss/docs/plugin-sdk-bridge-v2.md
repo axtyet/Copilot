@@ -131,3 +131,17 @@
    - `bridge-probe`：`entries.query` 返回 3 条、`feeds.list` 返回 2 个源、`panels.list` 返回 3 个 panel、`toast` 正常；证明 P5 四个新命名空间在真实宿主全链路可用。
 3. **SDK 资源两轨直出**：内置/外部插件 `GET /api/plugins/<id>/ui/bridge.js`（`var VERSION = 2`）与 `/ui/plugin-ui.css` 均 200 `text/css`，commit `fc0dadd`。
 4. **语料库**：`krss-plugin-corpus` 分支 `plugin-corpus` commit `342a96d`，`node scripts/record.mjs` 真跑 9 步 9 图、`trace.json`、`consoleErrors=[]`。
+
+---
+
+## 7. 外部记忆 Provider（memory，2026-12-31 推荐极简化）
+
+宿主新增一类通用 Provider：`kind = "memory"`，权限词 `memory.context`（「作为外部记忆通道：按当前工作上下文返回只读记忆条目」）。契约类型在 SDK `plugin` 包：`MemoryRequest` / `MemoryItem` / `MemoryResponse`，经通用能力派发入口调用，未选中 / 失败 / 超时 / 响应 `error` 非空时宿主静默回落为空快照，不影响推荐；记忆条目只读、不写回画像 / 偏好 / 约束 / 条目状态。
+
+- 宿主打分链只消费确定性词项匹配结果，情境加分封顶 0.08，放在少看约束乘数（×0.5）之前；诊断只读暴露命中的约束与记忆来源。
+- **Nowledge Mem 映射建议（不实现专属适配器）**：Nowledge Mem 作为一个 `memory` 类外部插件接入，而不是 Krss 内置 Nowledge 专用适配器：
+  - Provider 描述：`Descriptor.Kind = "memory"`，权限声明 `memory.context`；
+  - 请求侧：把 `MemoryRequest.Context`（当前视图 / 候选条目上下文）转给 Nowledge 的检索/记忆读取接口；
+  - 返回侧：把 Nowledge 的笔记 / 片段映射到 `MemoryItem`（`id` 用 Nowledge 条目 id，`title` 标题，`summary`/`text` 正文片段，`keywords` 标签，`confidence` 相关度，`updatedAt` 更新时间）；
+  - 仍由 Krss 宿主做词项匹配与加分封顶，插件只负责取数与字段映射；写回（回写 Krss 条目或画像）不属于 memory 通道职责。
+  - 缓存 `cacheTtlSeconds` 为建议值 300（秒）；宿主按 30–3600 秒 clamp，未填走默认 300。

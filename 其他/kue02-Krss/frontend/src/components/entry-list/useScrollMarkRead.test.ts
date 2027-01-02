@@ -226,7 +226,7 @@ describe("useScrollMarkRead 的已读判定时机", () => {
     });
   });
 
-  it("shouldSkipEntry 命中的条目滑过去也不标已读（R18 保护）", () => {
+  it("shouldSkipEntry 命中的条目滑过去也不标已读（内容保护跳过）", () => {
     const container = document.createElement("div");
     const { contentRoot, card, surface } = makeHarness(container);
     const card2 = document.createElement("div");

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
@@ -165,8 +166,7 @@ public sealed partial class MainWindow
         MainMenuBar.MenuBarAppsDragCompleted += OnMenuBarAppsDragCompleted;
         MainMenuBar.MenuBarRunningOnlyToggled += OnMenuBarRunningOnlyToggled;
         SideMenuBar.MenuBarSwitch.Toggled += OnMenuBarToggled;
-        foreach (var radio in new[] { SideMenuBar.MenuBarHideNever, SideMenuBar.MenuBarHideFullscreen, SideMenuBar.MenuBarHideAlways })
-            radio.Checked += OnMenuBarAutoHideChecked;
+        SideMenuBar.MenuBarVisibilityPicker.SelectionChanged += OnMenuBarVisibilityChanged;
         SideMenuBar.MenuBarDodge.Toggled += (_, _) =>
         {
             if (_loading) return;
@@ -207,12 +207,9 @@ public sealed partial class MainWindow
         RefreshMenuBarApps();
         MainMenuBar.MenuBarRunningOnlySwitch.IsOn = CurrentSettings.MenuBarAppsRunningOnly;
         SideMenuBar.MenuBarSwitch.IsOn = CurrentSettings.MenuBar;
-        (CurrentSettings.MenuBarAutoHide switch
-        {
-            "fullscreen" => SideMenuBar.MenuBarHideFullscreen,
-            "always" => SideMenuBar.MenuBarHideAlways,
-            _ => SideMenuBar.MenuBarHideNever,
-        }).IsChecked = true;
+        var picker = SideMenuBar.MenuBarVisibilityPicker;
+        picker.SelectedItem = picker.Items.OfType<ComboBoxItem>().FirstOrDefault(item => item.Tag as string == CurrentSettings.MenuBarAutoHide)
+            ?? picker.Items[0];
         SideMenuBar.MenuBarDodge.IsOn = CurrentSettings.MenuBarDodge;
         SideMenuBar.MenuBarFullscreenHide.IsOn = CurrentSettings.MenuBarFullscreenHide;
         UpdateMenuBarVisibilityRows();
@@ -332,12 +329,15 @@ public sealed partial class MainWindow
     private IEnumerable<ToggleTile> MenuBarFeatureToggles() =>
         new[] { TrayMenuBarSwitch, ImeMenuBarSwitch, StatusMenuBarSwitch, ClockMenuBarSwitch, _npMenuBarSwitch, _spMenuBarSwitch }.OfType<ToggleTile>();
 
-    private void OnMenuBarToggled(object s, RoutedEventArgs e) => Set(x => x.MenuBar = SideMenuBar.MenuBarSwitch.IsOn);
-
-    // The show mode, as the taskbar's: dodge also applies to never/fullscreen, "Hide for full-screen apps" only to never.
-    private void OnMenuBarAutoHideChecked(object s, RoutedEventArgs e)
+    private void OnMenuBarToggled(object s, RoutedEventArgs e) => Set(x =>
     {
-        if (_loading || s is not RadioButton { Tag: string tag }) return;
+        x.MenuBar = SideMenuBar.MenuBarSwitch.IsOn;
+        UpdateClockOptions();
+    });
+
+    private void OnMenuBarVisibilityChanged(object s, SelectionChangedEventArgs e)
+    {
+        if (_loading || SideMenuBar.MenuBarVisibilityPicker.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
         Set(x => x.MenuBarAutoHide = tag);
         UpdateMenuBarVisibilityRows();
     }
@@ -345,7 +345,7 @@ public sealed partial class MainWindow
     private void UpdateMenuBarVisibilityRows()
     {
         string mode = CurrentSettings.MenuBarAutoHide;
-        SideMenuBar.MenuBarDodge.Visibility = mode != "always" ? Visibility.Visible : Visibility.Collapsed;
+        SideMenuBar.MenuBarDodge.Visibility = mode is "never" or "fullscreen" ? Visibility.Visible : Visibility.Collapsed;
         SideMenuBar.MenuBarFullscreenHide.Visibility = mode == "never" ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -368,6 +368,7 @@ public sealed partial class MainWindow
             var shown = new HashSet<string>(x.MenuBarItems);
             if (tile.IsOn) shown.Add(id); else shown.Remove(id);
             x.MenuBarItems = [.. BarSettings.MenuBarItemIds.Where(shown.Contains)];
+            if (id == "clock") UpdateClockOptions();
         });
         RefreshMenuBarPreview();
     }
@@ -473,7 +474,7 @@ public sealed partial class MainWindow
     // The network speed's arrow (Canvas::Arrow): as tall as the capitals, in the small icons' stroke.
     private static Microsoft.UI.Xaml.Shapes.Path Arrow(bool down, Color ink) => ArrowGlyph.Create(Design.TypeBody, down, ink);
 
-    private static FrameworkElement MenuBarEntry(string id, bool light)
+    private FrameworkElement MenuBarEntry(string id, bool light)
     {
         var ink = MenuBarInk(light, Design.InkText);
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Design.MenuBarPairGap, VerticalAlignment = VerticalAlignment.Center };
@@ -512,7 +513,12 @@ public sealed partial class MainWindow
                 Canvas.SetLeft(ime, imeW / 2);
                 Canvas.SetTop(ime, Design.IconSmBox / 2);
                 return imeBox;
-            case "clock": return MenuBarText(PreviewClock.Now.ToString(Loc.English ? "ddd MMM d  h:mm tt" : "M月d日 ddd  HH:mm", Loc.DateCulture), ink);
+            case "clock":
+                bool seconds = CurrentSettings.ShowClockSeconds;
+                bool hours24 = !Loc.English || CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.Contains('H');
+                string date = Loc.English ? "ddd MMM d  " : "M月d日 ddd  ";
+                string time = hours24 ? (seconds ? "HH:mm:ss" : "HH:mm") : (seconds ? "h:mm:ss tt" : "h:mm tt");
+                return MenuBarText(PreviewClock.Now.ToString(date + time, Loc.DateCulture), ink);
             case "weather":
                 row.Children.Add(IconBox(SunGlyph(Design.IconSmCircle / 0.86, ink), Design.IconSmCircle)); // the rays span 0.86 of the sun's box
                 row.Children.Add(MenuBarText("23°", ink));

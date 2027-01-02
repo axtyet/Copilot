@@ -7,6 +7,7 @@ import '../../../domain/responsive_layout_settings.dart';
 import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/full_screen_direction_setting.dart';
 import '../../../shared/ui/mobile_mini_player_settings.dart';
+import '../../../shared/ui/player_controls_mode_setting.dart';
 import '../../../shared/ui/settings_group.dart';
 import '../../../shared/ui/television_step_slider.dart';
 import '../../../shared/ui/video_continuation_setting.dart';
@@ -54,6 +55,8 @@ class QuickSetupFields extends StatelessWidget {
   const QuickSetupFields({
     super.key,
     required this.draft,
+    required this.layoutPage,
+    required this.onLayoutPageChanged,
     required this.spacious,
     required this.step,
     required this.changed,
@@ -64,6 +67,8 @@ class QuickSetupFields extends StatelessWidget {
   });
 
   final QuickSetupDraft draft;
+  final PlaybackSplitPage layoutPage;
+  final ValueChanged<PlaybackSplitPage> onLayoutPageChanged;
   final QuickSetupStep step;
   final VoidCallback changed, toggleMore;
   final bool expanded, networkQuality, upgrade, spacious;
@@ -118,11 +123,14 @@ class QuickSetupFields extends StatelessWidget {
     double max,
     AppSettings Function(AppSettings, double) set, {
     bool percent = false,
+    String? unit,
     int? divisions,
   }) {
-    String label(double v) => percent
-        ? '${(v * 100).round()}%'
-        : '${double.parse(v.toStringAsFixed(2))}×';
+    String label(double v) => switch (unit) {
+      final suffix? => '${v.round()}$suffix',
+      null when percent => '${(v * 100).round()}%',
+      null => '${double.parse(v.toStringAsFixed(2))}×',
+    };
     void save(double v) => _set(name, get, v, set, label);
     final steps = divisions ?? ((max - min) * 20).round();
     if (TelevisionScope.active(context)) {
@@ -134,8 +142,8 @@ class QuickSetupFields extends StatelessWidget {
         max: max * factor,
         divisions: steps,
         save: (v) => save(v / factor),
-        fractionDigits: percent ? 0 : 2,
-        suffix: percent ? '%' : '×',
+        fractionDigits: percent || unit != null ? 0 : 2,
+        suffix: unit ?? (percent ? '%' : '×'),
       );
     }
     return Column(
@@ -273,7 +281,6 @@ class QuickSetupFields extends StatelessWidget {
           (a) => a.font,
           {
             AppFontPreference.douyinSans: '抖音美好体',
-            AppFontPreference.harmonyOsSans: 'HarmonyOS Sans',
             AppFontPreference.system: '系统默认',
             if (original.font == AppFontPreference.installed)
               AppFontPreference.installed: original.systemFontFamily,
@@ -580,6 +587,17 @@ class QuickSetupFields extends StatelessWidget {
         (a, x) => a.copyWith(featuredAutoAdvance: x),
         '播完后自动进入下一条，关闭时循环当前视频。',
       ),
+      if (!tv)
+        FeaturedOverlayModeSetting(
+          value: s.featuredOverlayMode,
+          onChanged: (mode) => _set(
+            FeaturedOverlayModeSetting.title,
+            (a) => a.featuredOverlayMode,
+            mode,
+            (a, x) => a.copyWith(featuredOverlayMode: x),
+            (x) => x.label,
+          ),
+        ),
       _toggle(
         '进入播放页默认显示评论区',
         (a) => a.defaultShowComments,
@@ -645,6 +663,70 @@ class QuickSetupFields extends StatelessWidget {
         ),
       ],
     ]),
+  ];
+
+  List<Widget> _playbackLayout(BuildContext context) => [
+    SettingChoice(
+      title: '播放页类型',
+      value: layoutPage,
+      choices: playbackPageLabels,
+      onChanged: onLayoutPageChanged,
+    ),
+    _choice(
+      '${playbackPageLabels[layoutPage]}页左右布局样式',
+      (a) => a.responsiveLayout.playbackSplitStyleFor(layoutPage),
+      playbackSplitStyleLabels,
+      (a, style) => a.copyWith(
+        responsiveLayout: a.responsiveLayout.copyWith(
+          playbackSplitStyles: {
+            ...a.responsiveLayout.playbackSplitStyles,
+            layoutPage: style,
+          },
+        ),
+      ),
+    ),
+    Text(
+      '自动模式会在画面上下留白足够时，把标题和简介放到画面下方。',
+      style: Theme.of(context).textTheme.bodySmall,
+    ),
+    const SizedBox(height: 12),
+    const Divider(),
+    PlaybackBreakpointTile(
+      value: s.responsiveLayout.playbackSideBySideWidth,
+      draft: true,
+      onChanged: (value) async => _set(
+        '播放页左右布局阈值',
+        (a) => a.responsiveLayout.playbackSideBySideWidth,
+        value,
+        (a, x) => a.copyWith(
+          responsiveLayout: a.responsiveLayout.copyWith(
+            playbackSideBySideWidth: x,
+          ),
+        ),
+        (x) => '$x 逻辑像素',
+      ),
+    ),
+    _slider(
+      context,
+      '播放页右侧栏宽度',
+      (a) => a.responsiveLayout.playbackSidebarWidth,
+      ResponsiveLayoutSettings.minPlaybackSidebarWidth,
+      ResponsiveLayoutSettings.maxPlaybackSidebarWidth,
+      (a, x) => a.copyWith(
+        responsiveLayout: a.responsiveLayout.copyWith(playbackSidebarWidth: x),
+      ),
+      unit: ' 逻辑像素',
+      divisions:
+          (ResponsiveLayoutSettings.maxPlaybackSidebarWidth -
+              ResponsiveLayoutSettings.minPlaybackSidebarWidth) ~/
+          10,
+    ),
+    _toggle(
+      '自动收起播放页侧边栏',
+      (a) => a.autoCollapsePlaybackSidebar,
+      (a, x) => a.copyWith(autoCollapsePlaybackSidebar: x),
+      '进入播放页时先隐藏信息区，之后可以手动展开。',
+    ),
   ];
 
   List<Widget> _quality(BuildContext context, bool network) {
@@ -809,11 +891,12 @@ class QuickSetupFields extends StatelessWidget {
         (a, x) => a.copyWith(danmakuSpeed: x),
       ),
     ],
-    _toggle(
-      '默认显示字幕',
-      (a) => a.subtitlesEnabled,
-      (a, x) => a.copyWith(subtitlesEnabled: x),
-      '视频有可用字幕时自动选择。',
+    _choice(
+      '自动开启字幕',
+      (a) => a.subtitlePreference,
+      SubtitlePreference.choices,
+      (a, x) => a.copyWith(subtitlePreference: x),
+      menu: true,
     ),
     if (s.danmakuEnabled || s.subtitlesEnabled)
       _more(
@@ -930,6 +1013,11 @@ class QuickSetupFields extends StatelessWidget {
             ? '调整连播顺序，看看同一个视频从列表打开和直接打开时，下一项有什么不同。'
             : '选择从哪里开始、播完后怎么办。更多选项里可以设置精选连播和快速收藏。',
         _playback(context, mobile, tv),
+      ),
+      QuickSetupStep.playbackLayout => (
+        '播放信息放在哪里？',
+        '各类播放页可以分别设置。拖动示例宽度，看看页面何时从上下布局切换到左右布局。',
+        _playbackLayout(context),
       ),
       QuickSetupStep.quality => (
         '想用什么画质观看？',

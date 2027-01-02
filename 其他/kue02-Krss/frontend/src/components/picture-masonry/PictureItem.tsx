@@ -3,8 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Layers, Play } from "lucide-react";
 import { Chip } from "@heroui/react";
 import { cn } from "@/lib/utils";
-import { useIsR18 } from "@/hooks/useIsR18";
-import { R18Blur } from "@/components/r18/R18Blur";
+import { EntryCardBlur } from "@/components/entry-card/EntryCardBlur";
 import { useAuthedImageUrl } from "@/lib/use-authed-image";
 import { getEntryImages } from "@/lib/extract-images";
 import { getProxiedImageUrl } from "@/lib/image-proxy";
@@ -178,7 +177,6 @@ export const PictureItem = memo(function PictureItem({
   const { sourceProps } = useEntrySourceJump(feed, onSelectFeedFromEntry);
   const avatarJump =
     feed && onSelectFeedFromEntry ? () => onSelectFeedFromEntry(feed.id) : undefined;
-  const r18 = useIsR18(entry.feedId);
 
   /**
    * 条目的全部图片（代理后的 URL，顺序与灯箱一致），点击开灯箱时交给灯箱。
@@ -281,6 +279,7 @@ export const PictureItem = memo(function PictureItem({
         data-testid="picture-item"
         data-stack-count={stacked ? stackTotal : undefined}
       >
+        <EntryCardBlur entryId={entry.id}>
         <div className={cn("relative", stacked && stack.pad)}>
           {stacked && (
             <div
@@ -313,8 +312,7 @@ export const PictureItem = memo(function PictureItem({
               ))}
             </div>
           )}
-          <R18Blur active={r18}>
-            {/* z-10 落在封面自身：R18Blur 未命中时不渲染包裹，挂在它上面的类名会丢 */}
+            {/* z-10 落在封面自身 */}
             <div className="relative z-10 overflow-hidden rounded-xl bg-card shadow-nf">
               {/* Image container with aspect ratio */}
               <div
@@ -364,7 +362,6 @@ export const PictureItem = memo(function PictureItem({
                 )}
               </div>
             </div>
-          </R18Blur>
         </div>
 
         {/*
@@ -372,7 +369,6 @@ export const PictureItem = memo(function PictureItem({
           标题与来源都放在图外，图片本身保持干净；未读用标题前的小圆点表示。
         */}
         {showCaption && (
-          <R18Blur active={r18}>
             <div className="px-0.5 pt-1.5">
               {displayTitle && (
                 <div className="flex items-center gap-1.5">
@@ -427,8 +423,8 @@ export const PictureItem = memo(function PictureItem({
                 />
               </div>
             </div>
-          </R18Blur>
         )}
+        </EntryCardBlur>
       </div>
     </div>
   );

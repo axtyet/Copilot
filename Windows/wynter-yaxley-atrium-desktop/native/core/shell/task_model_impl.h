@@ -26,7 +26,22 @@ struct TaskMeta {
     std::vector<AppProcessIdentity> processTargets; // retained for pinned apps closed to the tray
     std::wstring relaunchCommand;
     bool webApp = false;
+    bool conflictingIcons = false;
     uint32_t pid = 0;
+
+    // A document-specific icon is not a stable identity for a group (#669).
+    // If windows disagree, fall back to the app regardless of activation order.
+    void MergeRelaunchIcon(const std::wstring& icon)
+    {
+        if (icon.empty() || conflictingIcons)
+            return;
+        if (source.relaunchIcon.empty())
+            source.relaunchIcon = icon;
+        else if (!webApp && source.relaunchIcon != icon) {
+            source.relaunchIcon.clear();
+            conflictingIcons = true;
+        }
+    }
 };
 
 struct TaskScanRec {
@@ -34,6 +49,38 @@ struct TaskScanRec {
     int z = 0; // EnumWindows order, top first
     std::wstring title;
     detail::TaskWinInfo info;
+};
+
+// One history for both views of a task. Activation changes cycling order,
+// never the position of an existing preview card or split icon (#643).
+class TaskWindowOrder {
+public:
+    void Activate(HWND window) { ranks_[window].active = ++sequence_; }
+    void Observe(HWND window)
+    {
+        auto& rank = ranks_[window];
+        if (!rank.first)
+            rank.first = ++sequence_;
+    }
+    void EndScan(const std::unordered_set<HWND>& visible)
+    {
+        // A window on another virtual desktop may be absent from this scan.
+        std::erase_if(ranks_, [&](const auto& entry) { return !visible.contains(entry.first) && !IsWindow(entry.first); });
+    }
+    uint64_t First(HWND window) const { return RankOf(window).first; }
+    uint64_t Active(HWND window) const { return RankOf(window).active; }
+
+private:
+    struct Rank {
+        uint64_t first = 0, active = 0;
+    };
+    Rank RankOf(HWND window) const
+    {
+        auto it = ranks_.find(window);
+        return it == ranks_.end() ? Rank{} : it->second;
+    }
+    std::unordered_map<HWND, Rank> ranks_;
+    uint64_t sequence_ = 0;
 };
 
 struct PendingClose {
@@ -70,9 +117,8 @@ struct TaskModel::Impl {
     std::unordered_map<std::wstring, size_t> pinByKey, pinByTarget;
     std::unordered_map<HWND, detail::TaskWinInfo> infos; // identity cache per window
     std::unordered_map<HWND, TaskReidentifyPolicy> reidentify;
-    std::unordered_map<HWND, uint64_t> lastActive;       // activation sequence number
+    TaskWindowOrder windowOrder;
     std::unordered_set<HWND> attention;
-    uint64_t seq = 0;
     HWND lastFg = nullptr;
     std::vector<TaskScanRec> scan;
     std::vector<std::wstring> order; // unpinned groups, first seen first

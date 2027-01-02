@@ -139,8 +139,6 @@ export function useUpdateFeedsOverrides() {
       /** null = 跟随全局；true / false = 覆盖 */
       qualityAutoScore?: boolean | null;
       articleMode?: FeedArticleMode | null;
-      /** undefined = 不修改（请求里不带该字段，后端保持原值） */
-      isR18?: boolean;
       /** undefined = 不修改（不调用代理接口） */
       proxyMode?: "inherit" | "proxy" | "direct";
       /** 插件字段逐订阅局部 PUT；只传本订阅真实变化的字段，保留其它字段不动 */
@@ -152,14 +150,12 @@ export function useUpdateFeedsOverrides() {
       // 用逐项捕获统计成功/失败条数，避免「改了一半却报整体失败」。
       //
       // 注意：PATCH /ai 的字段是「缺省=保持、显式 null=清空」，所以所有可写字段
-      // （含 isR18）都为「不修改」(undefined) 时**不能**发空请求；反过来只改 R18
-      // 也必须发出 AI 请求，否则用户只选 R18 时会静默成功却没有任何写入。
+      // 都为「不修改」(undefined) 时**不能**发空请求。
       const hasAiChange =
         payload.autoTranslate !== undefined ||
         payload.autoSummary !== undefined ||
         payload.qualityAutoScore !== undefined ||
-        payload.articleMode !== undefined ||
-        payload.isR18 !== undefined;
+        payload.articleMode !== undefined;
       const pluginUpdateById = new Map(
         (payload.pluginUpdates ?? []).map((update) => [update.id, update]),
       );
@@ -186,7 +182,6 @@ export function useUpdateFeedsOverrides() {
               autoSummary: payload.autoSummary,
               qualityAutoScore: payload.qualityAutoScore,
               articleMode: payload.articleMode,
-              isR18: payload.isR18,
             });
           } catch {
             failed = true;
@@ -264,14 +259,12 @@ export function useUpdateFeedAI() {
       autoSummary?: boolean | null;
       qualityAutoScore?: boolean | null;
       articleMode?: FeedArticleMode | null;
-      isR18?: boolean | null;
     }) =>
       updateFeedAI(payload.id, {
         autoTranslate: payload.autoTranslate,
         autoSummary: payload.autoSummary,
         qualityAutoScore: payload.qualityAutoScore,
         articleMode: payload.articleMode,
-        isR18: payload.isR18,
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["feeds"] });

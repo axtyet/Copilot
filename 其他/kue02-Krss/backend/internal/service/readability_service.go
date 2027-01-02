@@ -262,6 +262,8 @@ func (s *readabilityService) cacheReadable(ctx context.Context, entryID int64, c
 	}
 
 	logger.Info("readability cached", "module", "service", "action", "save", "resource", "entry", "result", "ok", "entry_id", entryID)
+	// 语义检索（issue #23）：抓全文成功后正文变化，通知向量化重算（未装配时零回归）。
+	notifyEntryContentChanged(ctx, entryID)
 	return content, nil
 }
 

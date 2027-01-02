@@ -781,7 +781,7 @@ describe("EntryViewOptions · 视图标签与按视图设置", () => {
     resetState();
   });
 
-  it("英文 locale 下 7 个视图标签改为两行网格，避免 300px 面板内横向溢出", () => {
+  it("英文 locale 下 9 个视图标签为 3 列网格，避免 300px 面板内横向溢出", () => {
     state.language = "en";
     renderOptions({
       view: "article",
@@ -792,12 +792,12 @@ describe("EntryViewOptions · 视图标签与按视图设置", () => {
     const tablist = within(dialog).getByRole("tablist", {
       name: "entry.view_options_switch_view",
     });
-    expect(tablist.className).toContain("grid-cols-12");
+    expect(tablist.className).toContain("grid-cols-3");
     expect(tablist.className).not.toContain("[&>button]:flex-1");
-    expect(within(tablist).getAllByRole("tab")).toHaveLength(7);
+    expect(within(tablist).getAllByRole("tab")).toHaveLength(9);
   });
 
-  it("中文 locale 下 7 个视图标签保持单行等分", () => {
+  it("中文 locale 下 9 个视图标签同样用 3 列网格（300px 放不下一行）", () => {
     renderOptions({
       view: "article",
       current: "list",
@@ -807,11 +807,12 @@ describe("EntryViewOptions · 视图标签与按视图设置", () => {
     const tablist = within(dialog).getByRole("tablist", {
       name: "entry.view_options_switch_view",
     });
-    expect(tablist.className).not.toContain("grid-cols-12");
-    expect(tablist.className).toContain("[&>button]:flex-1");
+    expect(tablist.className).toContain("grid-cols-3");
+    expect(tablist.className).not.toContain("[&>button]:flex-1");
+    expect(within(tablist).getAllByRole("tab")).toHaveLength(9);
   });
 
-  it("顶部提供 7 个视图标签；切换标签显示对应视图的布局与设置，面板不关闭也不换 DOM", () => {
+  it("顶部提供 9 个视图标签；切换标签显示对应视图的布局与设置，面板不关闭也不换 DOM", () => {
     renderOptions({
       view: "article",
       current: "list",
@@ -822,7 +823,7 @@ describe("EntryViewOptions · 视图标签与按视图设置", () => {
       name: "entry.view_options_switch_view",
     });
     const tabs = within(tablist).getAllByRole("tab");
-    expect(tabs).toHaveLength(7);
+    expect(tabs).toHaveLength(9);
     expect(
       within(tablist).getByRole("tab", {
         name: "appearance_view.view_tab_article",
@@ -847,7 +848,9 @@ describe("EntryViewOptions · 视图标签与按视图设置", () => {
         name: "appearance_view.view_tab_podcast",
       }),
     );
-    expect(within(dialog).queryByRole("group", { name: "entry.view_options_layout" })).toBeNull();
+    expect(
+      within(dialog).queryByRole("group", { name: "entry.view_options_layout" }),
+    ).toBeNull();
     expect(within(dialog).getByRole("tablist", { name: "appearance_view.read_decision" })).toBeTruthy();
     // 播客的已读判定含「播完自动标已读」
     fireEvent.click(
@@ -871,7 +874,11 @@ describe("EntryViewOptions · 视图标签与按视图设置", () => {
         name: "appearance_view.view_tab_recommended",
       }),
     );
-    expect(within(dialog).queryByRole("group", { name: "entry.view_options_layout" })).toBeNull();
+    // 推荐视图现在提供「布局 → 混合布局」（单档）
+    expect(
+      within(dialog).getByRole("group", { name: "entry.view_options_layout" }),
+    ).toBeTruthy();
+    expect(within(dialog).getByTestId("view-option-mixed")).toBeTruthy();
     fireEvent.click(
       within(dialog).getByRole("tab", {
         name: "appearance_view.recommend_media_layout_right",
@@ -883,6 +890,39 @@ describe("EntryViewOptions · 视图标签与按视图设置", () => {
         name: "appearance_view.read_decision_followEntryView",
       }),
     ).toBeTruthy();
+  });
+
+  it("全部视图：布局为唯一档「混合布局」，并带已读判定（含跟随所属视图）", () => {
+    renderOptions({ view: "allview", current: "mixed", order: ["mixed"] });
+    const dialog = openPanel();
+    expect(
+      within(dialog).getByRole("group", { name: "entry.view_options_layout" }),
+    ).toBeTruthy();
+    expect(within(dialog).getByTestId("view-option-mixed")).toBeTruthy();
+    expect(
+      within(dialog).getByRole("tab", {
+        name: "appearance_view.read_decision_followEntryView",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("收藏视图：布局两档（列表 / 混合），点「混合布局」写入 favoritesLayout，且无已读判定", () => {
+    renderOptions({
+      view: "favorites",
+      current: "list",
+      order: ["list", "mixed"],
+    });
+    const dialog = openPanel();
+    expect(
+      within(dialog).getByRole("group", { name: "entry.view_options_layout" }),
+    ).toBeTruthy();
+    fireEvent.click(within(dialog).getByTestId("view-option-mixed"));
+    expect(setUISetting).toHaveBeenCalledWith("favoritesLayout", "mixed");
+    expect(
+      within(dialog).queryByRole("tablist", {
+        name: "appearance_view.read_decision",
+      }),
+    ).toBeNull();
   });
 
   it("文章视图（列表布局）：展示可读正文抓取、配图/摘要行数，切换即写回设置", () => {
@@ -1141,18 +1181,23 @@ describe("EntryViewOptions · 全视图入口与默认标签", () => {
 
   const ALL_VIEWS: EntryViewOptionsView[] = [
     "recommended",
+    "allview",
     "article",
     "picture",
     "notification",
     "social",
     "video",
     "podcast",
+    "favorites",
   ];
   const LAYOUT_VIEWS: EntryViewOptionsView[] = [
+    "recommended",
+    "allview",
     "article",
     "notification",
     "picture",
     "video",
+    "favorites",
   ];
 
   it.each(ALL_VIEWS)(

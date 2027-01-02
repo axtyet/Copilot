@@ -90,6 +90,7 @@ func TestNewRouter_RegistersRoutes(t *testing.T) {
 		"",
 		true,
 		nil,
+		nil,
 	)
 
 	require.NotNil(t, e)
@@ -188,6 +189,7 @@ func TestNewRouter_SwaggerDisabled(t *testing.T) {
 		"",
 		false,
 		nil,
+		nil,
 	)
 
 	require.NotNil(t, e)
@@ -270,6 +272,7 @@ func TestNewRouter_LogoutRouteIsPublic(t *testing.T) {
 		authService,
 		"",
 		false,
+		nil,
 		nil,
 	)
 
@@ -366,6 +369,7 @@ func TestNewRouter_UpdateCheckRequiresAuth(t *testing.T) {
 		authService,
 		"",
 		false,
+		nil,
 		nil,
 	)
 

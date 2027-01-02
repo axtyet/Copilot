@@ -18,7 +18,9 @@ import '../../../core/platform/external_links.dart';
 import '../../../domain/app_failure.dart';
 import '../../../domain/request_cancellation.dart';
 import '../../../domain/video.dart';
+import '../../../shared/application/clipboard_link_controller.dart';
 import '../../../shared/ui/app_notice.dart';
+import '../../../shared/ui/favorite_folder_edit_dialog.dart';
 import '../../../shared/ui/recommendation_playback_scope.dart';
 import '../../../shared/ui/interaction_icon.dart';
 import '../../../shared/ui/player_controls_menu_scope.dart';
@@ -489,9 +491,22 @@ class _VideoActionsScopeState extends ConsumerState<VideoActionsScope>
 
   Future<void> _chooseFavoriteFolders(List<FavoriteFolder> folders) async {
     final current = _currentOperation();
+    final scope = ref.read(videoActionsRepositoryProvider).accountScope;
     final selected = await showAppDialog<Set<String>>(
       context: context,
-      builder: (_) => _FavoriteDialog(folders: folders),
+      builder: (context) => _FavoriteDialog(
+        folders: folders,
+        onCreate: () async {
+          if (!current()) return null;
+          final created = await showFavoriteFolderEditor(context, scope: scope);
+          if (created == null || !current()) return null;
+          return FavoriteFolder(
+            id: created.id,
+            title: created.title,
+            containsVideo: false,
+          );
+        },
+      ),
     );
     if (selected != null && current()) {
       await _run((c) => c.favorite(folders, selected));
@@ -532,9 +547,9 @@ class _VideoActionsScopeState extends ConsumerState<VideoActionsScope>
   Future<CommandOutcome> _share() async {
     final revision = _revision;
     try {
-      await Clipboard.setData(
-        ClipboardData(text: _shareTarget().link().toString()),
-      );
+      await ref
+          .read(clipboardLinkControllerProvider)
+          .copy(_shareTarget().link().toString());
     } on PlatformException {
       if (revision == _revision) _notice('无法复制视频链接');
       return CommandOutcome.failed;
@@ -1238,49 +1253,105 @@ class FeaturedVideoActions extends StatelessWidget {
 }
 
 class _FavoriteDialog extends StatefulWidget {
-  const _FavoriteDialog({required this.folders});
+  const _FavoriteDialog({required this.folders, required this.onCreate});
   final List<FavoriteFolder> folders;
+  final Future<FavoriteFolder?> Function() onCreate;
   @override
   State<_FavoriteDialog> createState() => _FavoriteDialogState();
 }
 
 class _FavoriteDialogState extends State<_FavoriteDialog> {
+  static const _minColumnWidth = 280.0;
+  static const _preferredColumnWidth = 360.0;
+
+  final _scroll = ScrollController();
+  late final List<FavoriteFolder> _folders;
   late final Set<String> _selected;
 
   @override
   void initState() {
     super.initState();
-    final alreadySaved = widget.folders.any((folder) => folder.containsVideo);
+    _folders = widget.folders.toList();
+    final alreadySaved = _folders.any((folder) => folder.containsVideo);
     _selected = {
-      for (final folder in widget.folders)
+      for (final folder in _folders)
         if (alreadySaved ? folder.containsVideo : folder.isDefault) folder.id,
     };
   }
 
   @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _createFolder() async {
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    final folder = await widget.onCreate();
+    if (!mounted || folder == null) return;
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    setState(() {
+      _folders.insert(0, folder);
+      _selected.add(folder.id);
+    });
+  }
+
+  Widget _folderTile(FavoriteFolder folder) => CheckboxListTile(
+    key: ValueKey(folder.id),
+    title: Text(folder.title),
+    value: _selected.contains(folder.id),
+    onChanged: (value) => setState(
+      () => value == true
+          ? _selected.add(folder.id)
+          : _selected.remove(folder.id),
+    ),
+  );
+
+  Widget _folderList(BuildContext context, BoxConstraints constraints) {
+    final twoColumns = constraints.maxWidth >= 2 * _minColumnWidth;
+    final rows = twoColumns ? (_folders.length + 1) ~/ 2 : _folders.length;
+    return ListView.builder(
+      controller: _scroll,
+      shrinkWrap: true,
+      itemCount: rows,
+      itemBuilder: (context, index) {
+        if (!twoColumns) return _folderTile(_folders[index]);
+        // Fill the left column first and scroll both columns as one list.
+        final right = index + rows;
+        return Row(
+          children: [
+            Expanded(child: _folderTile(_folders[index])),
+            if (right < _folders.length)
+              Expanded(child: _folderTile(_folders[right]))
+            else
+              const Spacer(),
+          ],
+        );
+      },
+    );
+  }
+
+  @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('收藏到'),
+    title: Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        const Text('收藏到'),
+        TextButton.icon(
+          onPressed: _createFolder,
+          icon: const Icon(Icons.add),
+          label: const Text('新建收藏夹'),
+        ),
+      ],
+    ),
     content: SizedBox(
-      width: 360,
-      child: widget.folders.isEmpty
-          ? const Text('还没有收藏夹，请先在哔哩哔哩创建收藏夹。')
+      width: _preferredColumnWidth * (_folders.length > 1 ? 2 : 1),
+      child: _folders.isEmpty
+          ? const Text('还没有收藏夹，请先新建收藏夹。')
           : ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 380),
-              child: ListView(
-                shrinkWrap: true,
-                children: [
-                  for (final folder in widget.folders)
-                    CheckboxListTile(
-                      title: Text(folder.title),
-                      value: _selected.contains(folder.id),
-                      onChanged: (value) => setState(
-                        () => value == true
-                            ? _selected.add(folder.id)
-                            : _selected.remove(folder.id),
-                      ),
-                    ),
-                ],
-              ),
+              child: LayoutBuilder(builder: _folderList),
             ),
     ),
     actions: [
@@ -1290,7 +1361,7 @@ class _FavoriteDialogState extends State<_FavoriteDialog> {
         child: const Text('取消'),
       ),
       FilledButton(
-        onPressed: widget.folders.isEmpty
+        onPressed: _folders.isEmpty
             ? null
             : () => Navigator.pop(context, _selected),
         child: const Text('保存'),

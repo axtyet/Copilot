@@ -4800,8 +4800,22 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get providerQuotaSameHost =>
-      'Use HTTPS and the same host as the API Base URL.';
+  String get providerQuotaInvalidAddress =>
+      'Check the API Base URL and use a valid HTTPS address for balance queries.';
+
+  @override
+  String get providerBalanceGatewayPending => 'Confirm external address';
+
+  @override
+  String get providerBalanceGatewayTitle => 'Allow external balance queries?';
+
+  @override
+  String providerBalanceGatewayMessage(String origin) {
+    return 'By default, balance checks and automatic refreshes send this provider’s API key to the address below. Only allow this if you trust it.\n\n$origin';
+  }
+
+  @override
+  String get providerBalanceGatewayAllow => 'Allow and check';
 
   @override
   String get providerQuotaDetect => 'Detect once';
@@ -20474,9 +20488,15 @@ class AppLocalizationsEn extends AppLocalizations {
       'Check the provider balance and the spending limit for this API key.';
 
   @override
+  String creationReceiveTimeoutHint(int minutes) {
+    return 'No data received for $minutes minutes. The provider may still be processing your request. Check its status before retrying to avoid duplicate charges.';
+  }
+
+  @override
   String creationFailureCategory(String kind) {
     String _temp0 = intl.Intl.selectLogic(kind, {
       'network': 'Network connection',
+      'receiveTimeout': 'Response timed out',
       'rateLimited': 'Rate limit',
       'server': 'Provider error',
       'rejected': 'Request rejected',

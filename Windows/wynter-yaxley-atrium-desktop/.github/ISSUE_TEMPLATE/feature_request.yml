@@ -7,6 +7,9 @@ body:
       value: |
         感谢建议！提交前请先看一眼 [常见问题与自查清单（docs/FAQ.md）](https://github.com/wynter-yaxley/atrium-desktop/blob/main/docs/FAQ.md)（包含不注入 DLL 的技术路线说明），并搜一下已有的 issue，相同的建议在同一处补充就好。如果是某个功能不正常，请用“问题反馈”模板。
         Thanks for the idea! Please check [docs/FAQ_EN.md](https://github.com/wynter-yaxley/atrium-desktop/blob/main/docs/FAQ_EN.md) (including the non-DLL-injection design policy) and search existing issues first. If something is broken, use the bug report template instead.
+
+        **请直接将附件拖入下方输入框，等 GitHub 上传完成后再提交。请勿粘贴网盘链接或提取码。**
+        **Drag files into the fields below and wait for uploads to finish. Do not post cloud storage links or access codes.**
   - type: checkboxes
     id: faq_checked
     attributes:
@@ -34,8 +37,8 @@ body:
     attributes:
       label: 参考图或视频 / Pictures or videos for reference
       description: |
-        截图、草图，或其他软件（macOS、Windows 各版本等）的类似效果，直接拖进来即可；视频建议 10 MB 以内的 mp4。
-        Screenshots, sketches, or how other software (macOS, other Windows versions…) does it. Drag them in; keep videos under 10 MB (mp4).
+        请把截图、草图或参考录屏直接拖到这里。视频太大时，请裁剪到关键片段（建议 10 MB 以内的 MP4），或改用几张截图。请勿填写网盘链接。
+        Drag screenshots, sketches or a short recording here. Trim large videos to the relevant part (ideally an MP4 under 10 MB) or attach a few screenshots. Do not link to a cloud drive.
   - type: input
     id: build
     attributes:

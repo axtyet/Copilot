@@ -24,6 +24,8 @@ type AIHandler struct {
 	httpClient *http.Client
 	// ttsCache 缓存已合成的音频，避免同一段文本重复计费（见 tts_cache.go）。
 	ttsCache *ttsAudioCache
+	// embedding 语义检索服务（issue #23：状态 / 重建 / 补全）；可空。
+	embedding service.EmbeddingService
 }
 
 // Request/Response types
@@ -64,6 +66,9 @@ func NewAIHandler(service service.AIService) *AIHandler {
 
 func (h *AIHandler) RegisterRoutes(g *echo.Group) {
 	g.POST("/tts", h.SynthesizeSpeech)
+	g.GET("/ai/embedding/status", h.EmbeddingStatus)
+	g.POST("/ai/embedding/rebuild", h.EmbeddingRebuild)
+	g.POST("/ai/embedding/backfill", h.EmbeddingBackfill)
 	g.POST("/ai/summarize", h.Summarize)
 	g.GET("/ai/summaries/:entryId", h.GetCachedSummary)
 	g.POST("/ai/translate", h.Translate)

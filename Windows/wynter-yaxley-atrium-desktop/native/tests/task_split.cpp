@@ -1,4 +1,5 @@
 #include "shell/task_split.h"
+#include "shell/task_model_impl.h"
 
 #include <gtest/gtest.h>
 
@@ -16,6 +17,39 @@ std::vector<TaskItem> Split(const std::vector<TaskItem>& items, const std::map<H
 }
 
 } // namespace
+
+TEST(TaskSplitTest, PreviewOrderSurvivesActivationAndPerMonitorFiltering)
+{
+    TaskWindowOrder order;
+    const HWND a = W(10), b = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr), c = W(30);
+    ASSERT_NE(b, nullptr);
+    order.Observe(a);
+    order.Activate(b);
+    order.Observe(b);
+    order.Observe(c);
+    order.Activate(c);
+    order.Observe(c);
+    order.Observe(b);
+    order.Observe(a);
+    order.EndScan({a, b, c});
+    auto display = [&](std::vector<HWND> windows) {
+        std::ranges::sort(windows, {}, [&](HWND window) { return order.First(window); });
+        return windows;
+    };
+    EXPECT_GT(order.Active(c), order.Active(b));
+    EXPECT_EQ(display({c, b, a}), (std::vector<HWND>{a, b, c}));
+    EXPECT_EQ(display({c, a}), (std::vector<HWND>{a, c}));
+    order.Activate(b);
+    EXPECT_GT(order.Active(b), order.Active(c));
+    EXPECT_EQ(display({b, c, a}), (std::vector<HWND>{a, b, c}));
+    order.EndScan({a, c});
+    EXPECT_EQ(display({b, c, a}), (std::vector<HWND>{a, b, c})) << "a live window returning from another desktop keeps its position";
+    DestroyWindow(b);
+    order.EndScan({a, c});
+    EXPECT_EQ(order.First(b), 0u);
+    order.Observe(b);
+    EXPECT_EQ(display({b, c, a}), (std::vector<HWND>{a, c, b}));
+}
 
 TEST(TaskSplitTest, WindowKeysRoundTrip)
 {

@@ -24,12 +24,17 @@ KEY_TESTS = {
     "testDiscoverFirstMenuItemOpensSourceSettingsWithOneTap", "testSiteManagerBackButtonWorksWithoutSwiping",
     "testReopenedStoreRejectsLateProgressFromPreviousBook",
     "testGateRejectsProgressSaveBeforeConfirmationAndForNonActualSources",
+    "storeDoesNotPublishUntilBoundAndBindingAppliesCurrentSnapshot",
+    "httpTTSProviderReleasesJSRuntimeAndContextAfterSynthesis",
+    "configTransferApplyRevertAndResetKeepLiveTTSStoresInSyncWithoutRepersistingDefaults",
 }
 
 # Implementation changes require review only. Avoid local variable names and full expressions.
 SIGNALS = {
     "锁屏播放速率": "NowPlayingRatePolicy.rate(",
     "播放状态同步": "updateNowPlaying(",
+    "朗读配置单向绑定": ".bindSessionSync(",
+    "听书统一倍速入口": ".setPlaybackRate(",
     "首页右滑回退": ".rightSwipeAction(",
     "书源名称截断": ".sourceLabel(",
     "全库续读": "ShelfResumeBook.latest(",

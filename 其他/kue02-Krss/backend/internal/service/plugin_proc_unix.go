@@ -27,9 +27,9 @@ func applyChildProcAttr(cmd *exec.Cmd) {
 }
 
 // buildPluginCommand 组装插件启动命令（Unix）：优先 re-exec 自身包装进程强制 rlimit；
-// Darwin 上 sandbox-exec 可用时外层再套沙箱 profile。remoteAccess=true 时 profile 放宽。
-func (h *PluginHost) buildPluginCommand(p *externalPluginProcess, entry string, remoteAccess bool) (*exec.Cmd, error) {
-	argv, err := h.pluginLaunchArgv(p, entry, remoteAccess)
+// Darwin 上 sandbox-exec 可用时外层再套沙箱 profile。remoteAccess/localNetwork 控制 profile 放宽。
+func (h *PluginHost) buildPluginCommand(p *externalPluginProcess, entry string, remoteAccess, localNetwork bool) (*exec.Cmd, error) {
+	argv, err := h.pluginLaunchArgv(p, entry, remoteAccess, localNetwork)
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +37,7 @@ func (h *PluginHost) buildPluginCommand(p *externalPluginProcess, entry string, 
 }
 
 // pluginLaunchArgv 计算启动 argv。包装二进制取不到时退回直接 exec（不阻断启动，记日志）。
-func (h *PluginHost) pluginLaunchArgv(p *externalPluginProcess, entry string, remoteAccess bool) ([]string, error) {
+func (h *PluginHost) pluginLaunchArgv(p *externalPluginProcess, entry string, remoteAccess, localNetwork bool) ([]string, error) {
 	wrapper := h.resolveWrapperBinary()
 	var argv []string
 	if wrapper != "" {
@@ -48,7 +48,7 @@ func (h *PluginHost) pluginLaunchArgv(p *externalPluginProcess, entry string, re
 		argv = []string{entry}
 	}
 	if sandboxExecAvailable() {
-		profile, err := h.writeSandboxProfile(p.dir, remoteAccess)
+		profile, err := h.writeSandboxProfile(p.dir, remoteAccess, localNetwork)
 		if err != nil {
 			logger.Warn("plugin sandbox profile 生成失败，退回无沙箱直启",
 				"module", "service", "action", "spawn", "resource", "plugin", "plugin_id", p.id, "error", err)
@@ -107,4 +107,12 @@ func processAlive(pid int) bool {
 	}
 	err := syscall.Kill(pid, 0)
 	return err != syscall.ESRCH
+}
+
+// killPluginGroup 按进程组强杀一次性命令（cli-json 超时 / 取消时回收整棵进程树）。
+func killPluginGroup(pid int) {
+	if pid <= 0 {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }

@@ -6,7 +6,7 @@ import {
 } from "./appearance-view-types";
 
 describe("appearance-view-types", () => {
-  it("默认顺序为推荐、六种内容类型、收藏", () => {
+  it("默认顺序为推荐、六种内容类型、全部、收藏", () => {
     expect(DEFAULT_APPEARANCE_VIEW_TYPES).toEqual([
       "recommended",
       "article",
@@ -15,6 +15,7 @@ describe("appearance-view-types", () => {
       "video",
       "podcast",
       "notification",
+      "allview",
       "favorites",
     ]);
     expect(normalizeAppearanceViewTypes(undefined)).toEqual(
@@ -39,11 +40,12 @@ describe("appearance-view-types", () => {
     ]);
   });
 
-  it("拆出内容类型时排除收藏与推荐（混排/聚合视图不是订阅类型）", () => {
+  it("拆出内容类型时排除收藏、推荐与全部（混排/聚合视图不是订阅类型）", () => {
     expect(
       contentTypesFromViewTypes([
         "favorites",
         "recommended",
+        "allview",
         "social",
         "video",
       ]),

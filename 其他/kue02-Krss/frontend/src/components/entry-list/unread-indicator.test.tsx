@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 
@@ -37,7 +40,11 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-import { UnreadIndicator, unreadRowClass } from "./unread-indicator";
+import {
+  UNREAD_MARKER_Z_INDEX,
+  UnreadIndicator,
+  unreadRowClass,
+} from "./unread-indicator";
 
 afterEach(() => {
   cleanup();
@@ -74,6 +81,67 @@ describe("已读/未读标记", () => {
     expect(document.querySelector('[data-unread-marker="badge"]')).toBeNull();
     // 点状徽标 = 官方「空内容 Badge」，不该有文字
     expect(dot!.textContent).toBe("");
+  });
+
+  it("未读标记层叠高于悬浮订阅图标的 z-index：悬浮时不被图标盖住", () => {
+    // 条目栏 FeedIconBadges 悬浮 / 聚焦 / 钉住时 .krss-fb-avatar 会抬到 30 层；
+    // 未读标记必须更高，否则图标把左上角圆点内侧盖掉一块。
+    const here = dirname(fileURLToPath(import.meta.url));
+    const badgeCss = readFileSync(
+      resolve(here, "../feed/feed-icon-badges.css"),
+      "utf8",
+    );
+    const hoverRule = badgeCss.match(
+      /\.krss-fb-avatar:hover[^{]*\{([^}]*)\}/,
+    );
+    expect(hoverRule).not.toBeNull();
+    const hoverZ = Number(hoverRule![1]!.match(/z-index:\s*(\d+)/)?.[1]);
+    expect(hoverZ).toBe(30);
+    expect(UNREAD_MARKER_Z_INDEX).toBeGreaterThan(hoverZ);
+
+    settings.unreadStyle = "badge";
+    settings.unreadBadge = {
+      content: "dot",
+      placement: "top-left",
+      size: 8,
+      followAccent: true,
+      color: "accent",
+      customColor: null,
+      variant: "primary",
+      offset: 4,
+    };
+    render(<UnreadIndicator unread>{icon}</UnreadIndicator>);
+    const dot = document.querySelector<HTMLElement>('[data-unread-marker="dot"]')!;
+    expect(Number(dot.style.zIndex)).toBe(UNREAD_MARKER_Z_INDEX);
+    cleanup();
+
+    settings.unreadBadge = {
+      content: "count",
+      placement: "bottom-right",
+      size: 12,
+      followAccent: true,
+      color: "accent",
+      customColor: null,
+      variant: "soft",
+      offset: 6,
+    };
+    render(
+      <UnreadIndicator unread count={7}>
+        {icon}
+      </UnreadIndicator>,
+    );
+    const count = document.querySelector<HTMLElement>('[data-unread-marker="count"]')!;
+    expect(Number(count.style.zIndex)).toBe(UNREAD_MARKER_Z_INDEX);
+    settings.unreadBadge = {
+      content: "dot",
+      placement: "top-left",
+      size: 8,
+      followAccent: true,
+      color: "accent",
+      customColor: null,
+      variant: "primary",
+      offset: 4,
+    };
   });
 
   it("变灰档：组件不出任何标记（透明度交给 unreadRowClass）", () => {

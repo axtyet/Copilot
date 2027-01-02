@@ -5,7 +5,6 @@ import { formatRelativeTime } from "@/lib/date-utils";
 import { isSafeUrl, getSafeHostname } from "@/lib/url";
 import { getProxiedImageUrl } from "@/lib/image-proxy";
 import { AuthedImage } from "@/components/ui/authed-image";
-import { Switch } from "@/components/ui/switch";
 import {
   FileTextIcon,
   HeadphonesIcon,
@@ -207,8 +206,6 @@ export function FeedPreviewCard({
   const [folderInput, setFolderInput] = useState("");
   const [showOptions, setShowOptions] = useState(false);
   const [showFolderDropdown, setShowFolderDropdown] = useState(false);
-  // R18 内容：订阅后该源条目在列表/预览里整卡模糊（详情仍清晰）
-  const [r18, setR18] = useState(false);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
@@ -267,7 +264,6 @@ export function FeedPreviewCard({
       title: customTitle || undefined,
       folderName: folderInput.trim() || undefined,
       targetFolderType,
-      isR18: r18 || undefined,
     });
   }, [
     feed.url,
@@ -277,7 +273,6 @@ export function FeedPreviewCard({
     contentType,
     nestedBlocked,
     onSubscribe,
-    r18,
   ]);
 
   const handleFolderSelect = useCallback((folderName: string) => {
@@ -612,19 +607,6 @@ export function FeedPreviewCard({
                   })}
                 </div>
               )}
-          </div>
-
-          {/* R18 内容：开启后该订阅的条目在列表和预览里整卡模糊，点开详情才清晰 */}
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <span className="block text-xs font-medium text-muted-foreground">
-                {t("add_feed.r18_content")}
-              </span>
-              <span className="mt-0.5 block text-[11px] text-muted-foreground/70">
-                {t("add_feed.r18_content_description")}
-              </span>
-            </div>
-            <Switch checked={r18} onCheckedChange={setR18} className="shrink-0" />
           </div>
         </div>
       )}

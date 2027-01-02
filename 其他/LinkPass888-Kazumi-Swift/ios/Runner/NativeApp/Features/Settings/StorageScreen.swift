@@ -2,6 +2,7 @@ import SwiftUI
 
 struct StorageScreen: View {
     @Environment(AppRouter.self) private var router
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
     @Environment(AppEnvironment.self) private var environment
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -82,7 +83,7 @@ struct StorageScreen: View {
             Section {
                 Group {
                     Button {
-                        router.push(.logs)
+                        openLogs()
                     } label: {
                         HStack {
                             Label("运行日志", systemImage: "doc.text.magnifyingglass")
@@ -112,8 +113,7 @@ struct StorageScreen: View {
         .frame(maxWidth: 700)
         .frame(maxWidth: .infinity)
         .scrollEdgeEffectStyle(.soft, for: .top)
-        .navigationTitle("存储与日志")
-        .navigationBarTitleDisplayMode(.large)
+        .settingsDetailNavigationTitle("存储与日志", .large)
         .scrollContentBackground(.hidden)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
         .task { await refreshSize() }
@@ -205,6 +205,14 @@ struct StorageScreen: View {
             return String(format: "%.1f MB", bytes / (1024 * 1024))
         }
         return String(format: "%.0f KB", max(1, bytes / 1024))
+    }
+
+    private func openLogs() {
+        if let settingsDetailPush {
+            settingsDetailPush.push(.logs)
+        } else {
+            router.push(.logs)
+        }
     }
 
     private func refreshSize() async {

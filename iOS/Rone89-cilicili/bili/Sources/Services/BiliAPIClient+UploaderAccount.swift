@@ -679,9 +679,8 @@ extension BiliAPIClient {
     }
     func sendAppSMSCode(phone: String, countryCode: String = "86") async throws -> AppSMSCodeInfo {
         let profile = BiliAppSigner.Profile.androidHD
-        let cookieHeader = await anonymousCookieHeader()
-        let buvid = Self.cookieValue(named: "buvid3", in: cookieHeader) ?? "0"
-        let headerContext = Self.piliPodStyleAppRecommendHeaders(cookieHeader: cookieHeader, profile: profile)
+        let buvid = Self.appLoginBuvid()
+        let headers = Self.appPassportLoginHeaders(buvid: buvid, profile: profile)
         let now = Date()
         let fields = BiliAppSigner.sign(
             [
@@ -692,8 +691,8 @@ extension BiliAPIClient {
                 "statistics": profile.statistics, "tel": phone,
             ], profile: profile, timestamp: Int(now.timeIntervalSince1970))
         let response: BiliResponse<AppSMSCodeInfo> = try await postSignedAppForm(
-            path: "/x/passport-login/sms/send", fields: fields, profile: profile, cookieHeader: cookieHeader,
-            additionalHeaders: headerContext.headers)
+            path: "/x/passport-login/sms/send", fields: fields, profile: profile,
+            additionalHeaders: headers)
         let info = try response.unwrap()
         if let recaptchaURL = info.recaptchaURL, !recaptchaURL.isEmpty {
             throw BiliAPIError.api(code: -105, message: "需要人机验证，请先使用 App 扫码登录。")
@@ -704,13 +703,12 @@ extension BiliAPIClient {
     func loginWithAppSMS(phone: String, countryCode: String = "86", code: String, captchaKey: String) async throws
         -> AppQRCodeLoginPollData {
         let profile = BiliAppSigner.Profile.androidHD
-        let cookieHeader = await anonymousCookieHeader()
-        let buvid = Self.cookieValue(named: "buvid3", in: cookieHeader) ?? "0"
-        let headerContext = Self.piliPodStyleAppRecommendHeaders(cookieHeader: cookieHeader, profile: profile)
+        let buvid = Self.appLoginBuvid()
+        let headers = Self.appPassportLoginHeaders(buvid: buvid, profile: profile)
         let webKey: AppLoginWebKeyData = try await getPayload(
             base: accountPassportURL, path: "/x/passport-login/web/key", query: [:],
             referer: "https://passport.bilibili.com/login", userAgent: Self.mobileUserAgent,
-            cachePolicy: .reloadIgnoringLocalCacheData)
+            cookieHeader: "", cachePolicy: .reloadIgnoringLocalCacheData)
         let encryptedDeviceToken = try Self.rsaEncryptedComponent(
             Self.randomAlphaNumeric(length: 16), publicKeyPEM: webKey.key)
         let deviceID = Self.appLoginDeviceID()
@@ -724,8 +722,8 @@ extension BiliAPIClient {
                 "mobi_app": profile.mobiApp, "platform": profile.platform, "s_locale": "zh_CN",
                 "statistics": profile.statistics, "tel": phone, ], profile: profile)
         let response: BiliResponse<AppQRCodeLoginPollData> = try await postSignedAppForm(
-            path: "/x/passport-login/login/sms", fields: fields, profile: profile, cookieHeader: cookieHeader,
-            additionalHeaders: headerContext.headers)
+            path: "/x/passport-login/login/sms", fields: fields, profile: profile,
+            additionalHeaders: headers)
         return try response.unwrap()
     }
     func pollQRCodeLogin(qrcodeKey: String) async throws -> QRCodeLoginPollResult {
@@ -764,6 +762,140 @@ extension BiliAPIClient {
             }
         return AppQRCodeLoginPollResult(status: status, message: response.displayMessage, loginData: response.payload)
     }
+    private static let appAccessKeyRefreshWindowSeconds = 5 * 24 * 60 * 60
+    func fetchAppOAuthInfo(accessKey: String, mid: Int) async throws -> AppOAuthInfoData {
+        let profile = BiliAppSigner.Profile.androidHD
+        let buvid = Self.appLoginBuvid()
+        let headers = Self.appSignedHeaders(buvid: buvid, profile: profile, mid: String(mid))
+        let query = BiliAppSigner.sign(["access_key": accessKey], profile: profile)
+        let response: BiliResponse<AppOAuthInfoData> = try await getAppSigned(
+            base: accountPassportURL, path: "/x/passport-login/oauth2/info", query: query,
+            userAgent: profile.userAgent, additionalHeaders: headers,
+            cachePolicy: .reloadIgnoringLocalCacheData)
+        return try response.unwrap()
+    }
+    func refreshAppAccessToken(accessKey: String, refreshToken: String, mid: Int) async throws
+        -> AppTokenRefreshResponseData
+    {
+        let profile = BiliAppSigner.Profile.androidHD
+        let buvid = Self.appLoginBuvid()
+        let headers = Self.appSignedHeaders(buvid: buvid, profile: profile, mid: String(mid))
+        let query = BiliAppSigner.sign(
+            ["access_key": accessKey, "refresh_token": refreshToken], profile: profile)
+        let response: BiliResponse<AppTokenRefreshResponseData> = try await postAppSignedForm(
+            base: accountPassportURL, path: "/x/passport-login/oauth2/refresh_token", query: query,
+            userAgent: profile.userAgent, additionalHeaders: headers)
+        return try response.unwrap()
+    }
+    func confirmAppTokenRefresh(accessKey: String, refreshToken: String, mid: Int, session: String) async throws {
+        let profile = BiliAppSigner.Profile.androidHD
+        let buvid = Self.appLoginBuvid()
+        let headers = Self.appSignedHeaders(buvid: buvid, profile: profile, mid: String(mid))
+        let query = BiliAppSigner.sign(
+            [
+                "access_key": accessKey, "refresh_token": refreshToken,
+                "mid": String(mid), "session": session,
+            ], profile: profile)
+        let response: BiliResponse<EmptyBiliPayload> = try await postAppSignedForm(
+            base: accountPassportURL, path: "/x/passport-login/confirm/refresh", query: query,
+            userAgent: profile.userAgent, additionalHeaders: headers)
+        try response.checkCode()
+    }
+    func ensureAppAccessKeyFreshIfNeeded(now: Date = Date()) async {
+        let taskID = UUID()
+        let (task, isOwner) = await state.joinOrStartAppTokenRefreshTask(id: taskID) { [self] in
+            Task(priority: .utility) {
+                await self.performAppAccessKeyFreshCheck(now: now)
+            }
+        }
+        await task.value
+        if isOwner { await state.finishAppTokenRefreshTask(id: taskID) }
+    }
+    private func performAppAccessKeyFreshCheck(now: Date) async {
+        let candidateMIDs = await MainActor.run { () -> [Int] in
+            var result = [Int]()
+            if let mainMID = sessionStore.mainAccountMID { result.append(mainMID) }
+            if libraryStore.multiAccountEnabled, let rcmdMID = sessionStore.recommendAccountMID,
+                !result.contains(rcmdMID)
+            {
+                result.append(rcmdMID)
+            }
+            return result
+        }
+        for mid in candidateMIDs {
+            await performAppAccessKeyFreshCheck(forAccountMID: mid, now: now)
+        }
+    }
+    private func performAppAccessKeyFreshCheck(forAccountMID targetMID: Int, now: Date) async {
+        guard let metadata = await MainActor.run(body: { sessionStore.appTokenMetadata(forAccountMID: targetMID) })
+        else { return }
+        let nowSeconds = Int(now.timeIntervalSince1970)
+        var resolvedExpiresAt = metadata.expiresAt
+        var confirmedInvalid = false
+        if resolvedExpiresAt == nil {
+            do {
+                let oauth = try await fetchAppOAuthInfo(accessKey: metadata.accessKey, mid: metadata.mid)
+                if let expiresIn = oauth.expiresIn, expiresIn > 0, (oauth.mid ?? metadata.mid) > 0 {
+                    let computedExpiresAt = nowSeconds + expiresIn
+                    resolvedExpiresAt = computedExpiresAt
+                    await MainActor.run {
+                        sessionStore.updateAccessKeyExpiresAt(computedExpiresAt, forAccountMID: metadata.mid)
+                    }
+                } else {
+                    confirmedInvalid = true
+                }
+            } catch let BiliAPIError.api(code, _) where Self.isInvalidAccessKeyAPICode(code) {
+                confirmedInvalid = true
+            } catch {
+                // Transient network or server error: do not invalidate current credentials.
+                return
+            }
+        }
+        let needsRefresh =
+            confirmedInvalid
+            || resolvedExpiresAt.map { ($0 - nowSeconds) < Self.appAccessKeyRefreshWindowSeconds } ?? false
+        guard needsRefresh else { return }
+        guard let refreshToken = metadata.refreshToken, !refreshToken.isEmpty else {
+            if confirmedInvalid || (resolvedExpiresAt.map { $0 <= nowSeconds } ?? false) {
+                await MainActor.run {
+                    sessionStore.markAccessKeyInvalidated(
+                        forAccountMID: metadata.mid, expectedAccessKey: metadata.accessKey)
+                }
+            }
+            return
+        }
+        do {
+            let refreshed = try await refreshAppAccessToken(
+                accessKey: metadata.accessKey, refreshToken: refreshToken, mid: metadata.mid)
+            guard (refreshed.status ?? 0) == 0,
+                let newAccessKey = refreshed.tokenInfo?.accessToken?.trimmedNil,
+                var cookieValues = refreshed.cookieInfo?.cookieValues,
+                let newSESSDATA = cookieValues["SESSDATA"]?.trimmedNil
+            else { return }
+            try await confirmAppTokenRefresh(
+                accessKey: metadata.accessKey, refreshToken: refreshToken, mid: metadata.mid, session: newSESSDATA)
+            cookieValues["b_nut"] = String(nowSeconds)
+            let nextExpiresAt = refreshed.tokenInfo?.expiresIn.flatMap { $0 > 0 ? nowSeconds + $0 : nil }
+            let nextRefreshToken = refreshed.tokenInfo?.refreshToken?.trimmedNil
+            await MainActor.run {
+                sessionStore.applyRefreshedAppSession(
+                    forAccountMID: metadata.mid, accessKey: newAccessKey, refreshToken: nextRefreshToken,
+                    expiresAt: nextExpiresAt, cookies: cookieValues)
+            }
+        } catch let BiliAPIError.api(code, _) where Self.isInvalidAccessKeyAPICode(code) {
+            if confirmedInvalid || (resolvedExpiresAt.map { $0 <= nowSeconds } ?? false) {
+                await MainActor.run {
+                    sessionStore.markAccessKeyInvalidated(
+                        forAccountMID: metadata.mid, expectedAccessKey: metadata.accessKey)
+                }
+            }
+        } catch {
+            // Keep existing credentials on transient failure.
+        }
+    }
+    private static func isInvalidAccessKeyAPICode(_ code: Int) -> Bool {
+        code == -101 || code == -2 || code == 61000 || code == 61001 || code == 61002
+    }
     func fetchNavUser() async throws -> NavUserInfo {
         if let task = await activeNavUserTask() { return try await task.value }
         let task = Task<NavUserInfo, Error>(priority: .utility) { [self] in
@@ -791,17 +923,60 @@ extension BiliAPIClient {
         return info
     }
     private func postSignedAppForm<T: Decodable & Sendable>(
-        path: String, fields: [String: String], profile: BiliAppSigner.Profile, cookieHeader: String,
+        path: String, fields: [String: String], profile: BiliAppSigner.Profile,
         additionalHeaders: [String: String]) async throws -> T {
-        var request = try await makeRequest(base: accountPassportURL, path: path, query: [:],
-            referer: "https://www.bilibili.com", userAgent: profile.userAgent, cookieHeader: cookieHeader,
-            additionalHeaders: additionalHeaders, cachePolicy: .reloadIgnoringLocalCacheData)
+        guard var components = URLComponents(url: accountPassportURL, resolvingAgainstBaseURL: false) else {
+            throw BiliAPIError.invalidURL
+        }
+        components.path = path
+        guard let url = components.url else { throw BiliAPIError.invalidURL }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        request.setValue(BiliURLSessionFactory.responseCompressionHeader, forHTTPHeaderField: "Accept-Encoding")
+        request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        request.setValue("no-cache", forHTTPHeaderField: "Pragma")
+        request.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+        for (key, value) in additionalHeaders { request.setValue(value, forHTTPHeaderField: key) }
         request.httpBody = Self.formBody(from: fields)
         let (data, _) = try await data(for: request, priority: URLSessionTask.highPriority)
         guard !data.isEmpty else { throw BiliAPIError.emptyData }
         return try await Self.decode(data, priority: URLSessionTask.highPriority)
+    }
+    static func appPassportLoginHeaders(buvid: String, profile: BiliAppSigner.Profile) -> [String: String] {
+        [
+            "buvid": buvid,
+            "env": "prod",
+            "app-key": profile.mobiApp,
+            "user-agent": profile.userAgent,
+            "x-bili-trace-id": piliPlusTraceID(),
+            "x-bili-aurora-eid": "",
+            "x-bili-aurora-zone": "",
+            "bili-http-engine": "cronet",
+        ]
+    }
+    static func appSignedHeaders(buvid: String, profile: BiliAppSigner.Profile, mid: String? = nil) -> [String: String] {
+        var headers = appPassportLoginHeaders(buvid: buvid, profile: profile)
+        headers["x-bili-aurora-zone"] = "sh001"
+        if let trimmedMID = mid?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmedMID.isEmpty, trimmedMID != "0"
+        {
+            headers["x-bili-mid"] = trimmedMID
+            let eid = BiliRiskControlIdentity.auroraEid(for: trimmedMID)
+            if !eid.isEmpty { headers["x-bili-aurora-eid"] = eid }
+        }
+        return headers
+    }
+    static func appLoginBuvid() -> String {
+        let key = "BiliAppLoginBuvid"
+        if let existing = UserDefaults.standard.string(forKey: key), BiliRiskControlIdentity.isValidAppBuvid(existing) {
+            return existing
+        }
+        let value = BiliRiskControlIdentity.generateAppBuvid()
+        UserDefaults.standard.set(value, forKey: key)
+        return value
     }
     private static func appLoginDeviceID() -> String {
         let key = "BiliAppLoginDeviceID"

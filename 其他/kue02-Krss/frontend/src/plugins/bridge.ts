@@ -20,7 +20,8 @@
  *   host→plugin  host:hostEffects.result {id, result? | input?, error?}（宿主效果 apply/read 回执）
  *   plugin→host  plugin:ready | plugin:data.get|set|list|remove | plugin:settings.get|set
  *                | plugin:credentials.get {id, site} | plugin:credentials.set {id, site, values}
- *                | plugin:entries.get | plugin:ui.toast | plugin:ui.confirm | plugin:ui.close | plugin:navigate
+ *                | plugin:entries.get | plugin:entries.query | plugin:entries.setRead | plugin:entries.setStarred
+ *                | plugin:ui.toast | plugin:ui.confirm | plugin:ui.close | plugin:navigate
  *                | plugin:net.get | plugin:export | plugin:clipboard.write | plugin:external.open | plugin:file.save
  *                | plugin:hostEffects.apply | plugin:hostEffects.read（宿主效果通用通道）
  *
@@ -51,6 +52,8 @@ import {
   savePluginCredential,
   savePluginCredentialAccount,
   savePluginSettings,
+  setPluginEntryRead,
+  setPluginEntryStarred,
   submitPluginTask,
 } from "./api";
 import type { PluginCredentialAccount } from "./api";
@@ -231,8 +234,15 @@ export type PluginBridgeOptions = {
    * 不传 = 没有确认能力，一律回 false。
    */
   confirm?: (request: { title: string; body?: string }) => Promise<boolean>;
-  /** 切视图 / 打开条目；不传 = 忽略（沙箱不能自己改宿主路由） */
-  navigate?: (target: { viewId?: string; entryId?: string }) => void;
+  /**
+   * 切视图 / 打开条目 / 打开宿主设置；不传 = 忽略（沙箱不能自己改宿主路由）。
+   * `settings: true` 打开宿主设置弹窗（插件标签页）；与 viewId / entryId 互斥，优先级见 handleNavigate。
+   */
+  navigate?: (target: {
+    viewId?: string;
+    entryId?: string;
+    settings?: boolean;
+  }) => void;
   /**
    * 插件调用凭证且站点有多个账号、插件尚未选过账号时，由宿主弹层让用户选择。
    * 返回账号 id；取消返回 null（此时插件拿到 error，不会默默用默认账号）。
@@ -602,8 +612,9 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
   }
 
   /**
-   * 导航：只允许「切视图」与「打开条目」这两种，其余键一律丢掉。
-   * 沙箱能改的只有宿主的选中态，不能借 navigate 揣一个任意 URL 进来。
+   * 导航：只允许「切视图」「打开条目」「打开宿主设置」三种，其余键一律丢掉。
+   * 沙箱能改的只有宿主的选中态 / 设置弹窗开关，不能借 navigate 揣一个任意 URL 进来。
+   * 优先级：viewId → entryId → settings；同一请求里给多个键时只认最先命中的那个。
    */
   function handleNavigate(payload: Record<string, unknown>): void {
     if (!navigate) return;
@@ -611,6 +622,51 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
     const entryId = str(payload.entryId);
     if (viewId) navigate({ viewId });
     else if (entryId) navigate({ entryId });
+    else if (payload.settings === true) navigate({ settings: true });
+  }
+
+  /**
+   * 写条目状态（已读 / 星标，`plugin:entries.setRead` / `plugin:entries.setStarred`）。
+   *
+   * 复用宿主既有的插件 token 域写接口，权限门 `entries:write`（未声明 / 未授权回
+   * `permission denied: entries:write`，不去打接口）。条目 id 只从 `entryId` 取：
+   * `payload.id` 是请求回执 id，绝不能当条目 id 兜底（与 panels.list 同口径）。
+   * 回执走 `host:data.result`（与 clipboard.write / file.save 同一条既有通道）。
+   */
+  async function handleEntryState(
+    action: "read" | "starred",
+    payload: Record<string, unknown>,
+    id: string,
+  ): Promise<void> {
+    const reply = (body: { value?: unknown; error?: string }) =>
+      post("host:data.result", { id, ...body });
+
+    if (!can("entries:write")) {
+      reply({ error: "permission denied: entries:write" });
+      return;
+    }
+    const entryId = str(payload.entryId);
+    if (!entryId) {
+      reply({ error: "entryId is required" });
+      return;
+    }
+    const raw = action === "read" ? payload.read : payload.starred;
+    const value = typeof raw === "boolean" ? raw : raw === "true";
+    try {
+      const outcome = await withTimeout(
+        action === "read"
+          ? setPluginEntryRead(pluginId, entryId, value)
+          : setPluginEntryStarred(pluginId, entryId, value),
+        timeoutMs,
+      );
+      if (!outcome.ok) {
+        reply({ error: outcome.error });
+        return;
+      }
+      reply({ value: true });
+    } catch (error) {
+      reply({ error: errorMessage(error) });
+    }
   }
 
   /** 文本写剪贴板（plugin:clipboard.write）：最多 1 MiB；navigator.clipboard 被拒时用 execCommand 回退。 */
@@ -1045,6 +1101,8 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
       id: entry.id,
       title: entry.title ?? "",
       url: entry.url ?? "",
+      read: entry.read,
+      starred: entry.starred,
     };
     if (entry.feedId) out.feedId = entry.feedId;
     if (entry.contentType) out.contentType = entry.contentType;
@@ -1060,7 +1118,7 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
   /**
    * 查一批条目（plugin:entries.query，契约 v2 §6.5）。
    *
-   * 只回身份与展示字段（`{id,title,url,feedId?,contentType?,date?,author?,summary?,thumbnailUrl?}`），
+   * 只回身份与展示字段（`{id,title,url,read,starred,feedId?,contentType?,date?,author?,summary?,thumbnailUrl?}`），
    * **绝不下发正文** —— 正文要插件按 entries:full 单独走 plugin:entries.get。
    * filter 宽进严出：feedIds 数字非法丢弃、types 只留字符串、limit 1..100、offset>=0。
    */
@@ -1426,6 +1484,12 @@ export function createPluginBridge(options: PluginBridgeOptions): PluginBridge {
         return;
       case "plugin:entries.query":
         void handleEntriesQuery(payload, id);
+        return;
+      case "plugin:entries.setRead":
+        void handleEntryState("read", payload, id);
+        return;
+      case "plugin:entries.setStarred":
+        void handleEntryState("starred", payload, id);
         return;
       case "plugin:feeds.list":
         void handleFeedsList(id);

@@ -16,6 +16,7 @@ import (
 )
 
 type fakeRecommendService struct {
+	diag            *service.RecommendDiagnosis
 	result          *service.RecommendResult
 	count           int
 	foldedResult    *service.RecommendFoldedResult
@@ -43,6 +44,10 @@ func (f *fakeRecommendService) CountRecommended(_ context.Context, query service
 	f.lastUnreadOnly = query.UnreadOnly
 	f.countCalls++
 	return &service.RecommendCountResult{Total: f.count, FeedCounts: f.feedCounts}, nil
+}
+
+func (f *fakeRecommendService) DiagnoseEntry(_ context.Context, _ int64) (*service.RecommendDiagnosis, error) {
+	return f.diag, nil
 }
 
 func (f *fakeRecommendService) ListRecommendedFolded(_ context.Context, limit, offset int) (*service.RecommendFoldedResult, error) {

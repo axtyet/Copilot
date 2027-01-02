@@ -4,6 +4,15 @@ struct DanmakuShieldScreen: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        shieldContent
+            .containerBackground(
+                KazumiPalette.groupedBackground(for: colorScheme),
+                for: .navigation
+            )
+            .settingsDetailNavigationTitle("弹幕屏蔽", .inline)
+    }
+
+    private var shieldContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -26,12 +35,6 @@ struct DanmakuShieldScreen: View {
             KazumiPalette.groupedBackground(for: colorScheme)
                 .ignoresSafeArea()
         }
-        .containerBackground(
-            KazumiPalette.groupedBackground(for: colorScheme),
-            for: .navigation
-        )
-        .navigationTitle("弹幕屏蔽")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

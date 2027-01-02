@@ -77,6 +77,11 @@ func main() {
 	feedRepo := repository.NewFeedRepository(dbConn)
 	entryRepo := repository.NewEntryRepository(dbConn)
 	settingsRepo := repository.NewSettingsRepository(dbConn)
+	// 推荐隐式反馈（曝光 / 停留）、受控标签库（迁移 95）。
+	recommendationRepo := repository.NewRecommendationRepository(dbConn)
+	recommendConstraintRepo := repository.NewRecommendConstraintRepository(dbConn)
+	profileHistoryRepo := repository.NewProfileHistoryRepository(dbConn)
+	tagRepo := repository.NewTagRepository(dbConn)
 	aiSummaryRepo := repository.NewAISummaryRepository(dbConn)
 	aiTranslationRepo := repository.NewAITranslationRepository(dbConn)
 	aiListTranslationRepo := repository.NewAIListTranslationRepository(dbConn)
@@ -172,7 +177,9 @@ func main() {
 		// 打分完成后补跑含 ai_quality_* 条件的规则动作（入库时未打分不命中，异步打分后补跑）。
 		WithQualityRuleReapplier(filterService)
 	// 阅读判定层 v1：入库后异步阅读判定 + 手动重判；场景未就绪 / 画像为空时 fail open。
-	decisionScorer := service.NewReadingDecisionScorer(aiService, decisionRepo, entryRepo, settingsService, entryRepo)
+	tagService := service.NewTagService(tagRepo)
+	decisionScorer := service.NewReadingDecisionScorer(aiService, decisionRepo, entryRepo, settingsService, entryRepo).
+		WithTagSink(tagService)
 	// P4-5 流水线编排器：两条入库路径（feedService / refreshService）共用同一个。
 	pipelineRunner := service.NewPipelineRunner(pluginRegistry)
 	// 宿主事件总线（entry.created / refresh.done / filter.matched）：异步投递、超时隔离。
@@ -184,14 +191,53 @@ func main() {
 	// §2.6 周期任务调度器：按插件自报 TaskSchedule 自动提交后台任务。
 	taskScheduler := service.NewPluginTaskScheduler(pluginRegistry, taskManager, pluginTaskRepo)
 	providerService := service.NewProviderService(pluginRegistry, settingsRepo)
+	// 语义检索（issue #23）：sqlite-vec 向量索引 + embedding 后台 worker + 语义搜索 / 找相似。
+	// 出网客户端复用 aiService 的代理口径；未在 AI 设置里选 embedding 模型时回退选中的 embedding 插件 Provider。
+	embeddingRepo := repository.NewEmbeddingRepository(dbConn)
+	var embeddingHTTPClientFor func(ctx context.Context, baseURL string) *http.Client
+	if provider, ok := aiService.(interface {
+		EmbeddingHTTPClient(context.Context, string) *http.Client
+	}); ok {
+		embeddingHTTPClientFor = provider.EmbeddingHTTPClient
+	}
+	embeddingService := service.NewEmbeddingService(service.EmbeddingServiceDeps{
+		Repo:          embeddingRepo,
+		Entries:       entryRepo,
+		Settings:      settingsRepo,
+		Summaries:     aiSummaryRepo,
+		HTTPClientFor: embeddingHTTPClientFor,
+	})
+	// 条目正文 / 摘要变化后重算向量（readability_service / ai_service 里的钩子）。
+	service.SetEntryEmbeddingReindexer(func(_ context.Context, entryID int64) {
+		embeddingService.EnqueueEntryIDs([]int64{entryID})
+	})
 	feedService := service.NewFeedService(feedRepo, folderRepo, entryRepo, iconService, settingsService, clientFactory, anubisSolver, filterService, mcpService).
 		WithQualityAutoScorer(qualityAutoScorer).
 		WithReadingDecisionScorer(decisionScorer).
 		WithPipeline(pipelineRunner)
+	// 语义检索（issue #23）：入库路径投递向量化队列。用可选能力断言接线，
+	// 避免把 setter 塞进 FeedService / RefreshService 接口（测试 stub / mock 不用跟着改）。
+	if setter, ok := feedService.(interface {
+		WithEmbeddingEnqueuer(service.EntryEmbeddingEnqueuer) service.FeedService
+	}); ok {
+		feedService = setter.WithEmbeddingEnqueuer(embeddingService)
+	}
 	// 条目列表要能按「保存筛选视图」（filters.kind = view）筛，所以 entryService 也拿到 filterRepo；
 	// 55-21：条目详情读取走插件阅读期处理（注册表没接上 = 老行为，原样返回）。
 	// 推荐视图 v1：候选过滤 + 打分 + 多样性 rerank + 理由生成。
 	recommendService := service.NewRecommendService(entryRepo, decisionRepo, settingsService)
+	if configurable, ok := recommendService.(interface {
+		WithRecommendationRepository(repository.RecommendationRepository) service.RecommendService
+		WithQualityRepository(repository.EntryAIQualityRepository) service.RecommendService
+		WithTagRepository(repository.TagRepository) service.RecommendService
+		WithConstraints(service.RecommendConstraintMatcher) service.RecommendService
+	}); ok {
+		configurable.WithRecommendationRepository(recommendationRepo)
+		configurable.WithQualityRepository(aiQualityRepo)
+		configurable.WithTagRepository(tagRepo)
+		configurable.WithConstraints(recommendConstraintRepo)
+	}
+	recommendationSignals := service.NewRecommendationSignalService(recommendationRepo, entryRepo)
 	entryService := service.NewEntryService(entryRepo, feedRepo, folderRepo, filterRepo).
 		WithPlugins(pluginRegistry).
 		// P4-5：阅读期 entry.enrich 阶段并入读路径。
@@ -215,6 +261,11 @@ func main() {
 		WithQualityAutoScorer(qualityAutoScorer).
 		// 阅读判定层 v1：入库后异步阅读判定。
 		WithReadingDecisionScorer(decisionScorer)
+	if setter, ok := refreshService.(interface {
+		WithEmbeddingEnqueuer(service.EntryEmbeddingEnqueuer) service.RefreshService
+	}); ok {
+		refreshService = setter.WithEmbeddingEnqueuer(embeddingService)
+	}
 	opmlService := service.NewOPMLService(folderService, feedService, refreshService, iconService, folderRepo, feedRepo)
 
 	// 代理媒体磁盘缓存（50-2）：图片/音视频取过一次就落盘，第二次起不再出网。
@@ -226,7 +277,9 @@ func main() {
 	folderHandler := handler.NewFolderHandler(folderService, proxySourceService)
 	feedHandler := handler.NewFeedHandler(feedService, refreshService, proxySourceService)
 	entryHandler := handler.NewEntryHandler(entryService, readabilityService, qualityAutoScorer).
-		WithRecommend(recommendService)
+		WithRecommend(recommendService).
+		WithEmbedding(embeddingService).
+		WithRecommendationSignals(recommendationSignals)
 	importTaskService := service.NewImportTaskService()
 	opmlHandler := handler.NewOPMLHandler(opmlService, importTaskService)
 	iconHandler := handler.NewIconHandler(iconService)
@@ -237,18 +290,32 @@ func main() {
 	proxySourceHandler := handler.NewProxySourceHandler(proxySourceService)
 	proxyRuleService := service.NewProxyRuleService(proxyRuleRepo)
 	proxyRuleHandler := handler.NewProxyRuleHandler(proxyRuleService)
-	aiHandler := handler.NewAIHandler(aiService)
+	aiHandler := handler.NewAIHandler(aiService).WithEmbedding(embeddingService)
 	aiQualityHandler := handler.NewAIQualityHandler(aiService, aiQualityRepo, entryRepo)
 	// 推荐视图 v1 · P：行为偏好归纳器（rescore 入队前 best-effort 调一次）。
 	profileLearner := service.NewProfileLearner(settingsService, entryRepo, aiService)
+	if withHistory, ok := profileLearner.(interface {
+		WithHistoryRepository(repository.ProfileHistoryRepository) service.ProfileLearner
+	}); ok {
+		profileLearner = withHistory.WithHistoryRepository(profileHistoryRepo)
+	}
 	entryHandler.WithProfileLearner(profileLearner)
 	aiDecisionHandler := handler.NewAIDecisionHandler(settingsService, decisionRepo, decisionScorer)
 	aiDecisionHandler.SetProfileLearner(profileLearner)
+	constraintTagResolver := &constraintTagLookup{repo: tagRepo}
+	recommendConstraintsService := service.NewRecommendConstraintsService(recommendConstraintRepo, entryRepo, feedRepo, constraintTagResolver)
 	authHandler := handler.NewAuthHandler(authService)
 	domainRateLimitHandler := handler.NewDomainRateLimitHandler(domainRateLimitService)
 	filterHandler := handler.NewFilterHandler(filterService)
+	tagHandler := handler.NewTagHandler(tagService, entryRepo)
 	mcpOutboundService := service.NewMCPOutboundService(settingsRepo, entryService, feedRepo, folderRepo).
 		WithWriteDependencies(feedService, refreshService, filterService, aiService)
+	// 语义检索（issue #23）：search_semantic 工具依赖；同样用可选能力断言接线，不扩 MCPOutboundService 接口。
+	if withEmbedding, ok := mcpOutboundService.(interface {
+		WithEmbedding(service.EmbeddingService) service.MCPOutboundService
+	}); ok {
+		mcpOutboundService = withEmbedding.WithEmbedding(embeddingService)
+	}
 	mcpHandler := handler.NewMCPHandler(mcpService, mcpOutboundService)
 	mcpEndpointHandler := handler.NewMCPEndpointHandler(mcpOutboundService)
 
@@ -268,6 +335,7 @@ func main() {
 	var siteCredentialService service.SiteCredentialService
 	// 收藏仓储先于插件服务创建：收藏详情评论目标（favorite:<id>）按收藏原站 URL 匹配评论来源。
 	favoriteRepo := repository.NewFavoriteRepository(dbConn)
+	favoriteAIRepo := repository.NewFavoriteAIRepository(dbConn)
 	pluginService := service.NewPluginService(pluginRegistry, pluginRepo, settingsRepo,
 		service.WithPluginHost(pluginHost),
 		// 界面直调（56-5）要按选择补条目/订阅/规则明细；只读 GetByID，走现成仓储。
@@ -318,6 +386,9 @@ func main() {
 			Feeds:     feedRepo,
 			Filters:   filterRepo,
 			Recommend: recommendService,
+			Embedding: embeddingService,
+			Tags:      tagRepo,
+			Settings:  settingsService,
 		}),
 		// 通用宿主写 API（/api/plugins/:id/host/*）：条目状态 / 订阅 / 文件夹 / 规则，复用现成业务服务。
 		service.WithPluginHostWrite(service.PluginHostWriteDeps{
@@ -326,6 +397,7 @@ func main() {
 			Folders:    folderService,
 			FolderRepo: folderRepo,
 			Filters:    filterService,
+			Signals:    recommendationSignals,
 		}))
 	// 扩展点桥接（收藏来源 / MCP 工具 / 搜索来源）：收藏服务、MCP 出站、条目搜索懒取本桥接。
 	// 未实现这些接口的插件不出现在枚举里；桥接未装配时消费方保持旧行为（零回归）。
@@ -339,6 +411,16 @@ func main() {
 		service.SetPluginTextTranslator(service.NewPluginCapabilityTextTranslator(invoker.InvokeCapability))
 		// P4-4 扩展类别：summary / quality / classify / asr / theme / notify 选中 Provider 通用派发。
 		service.SetProviderInvoker(service.NewProviderInvoker(providerService, invoker.InvokeCapability))
+	}
+	// 翻译通道目录：当前可用插件翻译 Provider 清单（设置默认通道 / 展示名解析 / 可用性过滤共用）。
+	if catalog, ok := pluginService.(service.PluginTranslateCatalog); ok {
+		service.SetPluginTranslateCatalog(catalog)
+	}
+	// entryID → feedID 解析：翻译请求里带 feedId，供插件做条目级上下文 / 代理解析。
+	if feeder, ok := pluginService.(interface {
+		EntryFeedID(ctx context.Context, entryID int64) (int64, bool)
+	}); ok {
+		service.SetPluginTranslateEntryFeedLookup(feeder.EntryFeedID)
 	}
 	// P4-1 级联：条目批量删除 / 合并订阅删掉重复条目后，清掉残留的条目级插件数据。
 	entryService.WithPluginDataCleaner(pluginService)
@@ -357,6 +439,7 @@ func main() {
 		Entries:   entryRepo,
 		Refresh:   refreshService,
 		Icons:     iconService,
+		Embedding: embeddingService,
 	})
 	// builder 原地改的是同一个 *entryService / *refreshService 实例（entryHandler 等早先已持有同一接口），
 	// 这里不需要重新赋值（赋值反被 staticcheck 判为无效）。
@@ -406,9 +489,26 @@ func main() {
 		}
 	}()
 
+	externalMemoryService := service.NewExternalMemoryService(providerService)
+	if withUID, ok := externalMemoryService.(interface {
+		WithUserIDSource(func(context.Context) string) service.ExternalMemoryService
+	}); ok {
+		withUID.WithUserIDSource(func(ctx context.Context) string {
+			if setting, err := settingsRepo.Get(ctx, "user.username"); err == nil && setting != nil {
+				return setting.Value
+			}
+			return ""
+		})
+	}
+	if withMem, ok := recommendService.(interface {
+		WithMemory(service.ExternalMemoryService) service.RecommendService
+	}); ok {
+		withMem.WithMemory(externalMemoryService)
+	}
+	recommendInsightHandler := handler.NewRecommendInsightHandler(recommendService, recommendConstraintsService, externalMemoryService, providerService)
 	pluginHandler := handler.NewPluginHandler(pluginService)
 	exportHandler := handler.NewExportHandler(service.NewExportService(settingsService))
-	backupHandler := handler.NewBackupHandler(service.NewBackupService(folderRepo, feedRepo, settingsRepo, pluginRepo, mcpServerRepo))
+	backupHandler := handler.NewBackupHandler(service.NewBackupService(folderRepo, feedRepo, settingsRepo, pluginRepo, mcpServerRepo, pluginDataRepo))
 	// 检查自身更新 + 容器内自更新（通道选择 / 下载校验解包备份切换）。
 	// 版本信息默认取 config.App*（ldflags 注入）；只有 entrypoint 注入 KRSS_UPDATE_MODE=managed 才允许自更新。
 	updateService := service.NewUpdateService(clientFactory,
@@ -458,14 +558,15 @@ func main() {
 	bilibiliPlayService.SetSiteCredential(siteCredentialService)
 	favoriteService := service.FavoriteService(service.NewFavoriteService(favoriteRepo, settingsRepo, siteCredentialService, clientFactory).
 		WithReadability(readabilityService).
-		WithAudioResolver(bilibiliPlayService).
 		WithSiteProfileResolver(service.NewHTTPSiteProfileResolver(clientFactory)).
+		WithAIService(aiService).
+		WithFavoriteAIRepo(favoriteAIRepo).
 		// 首次同步后自动后台补齐各收藏夹全部页（限速、风控冷却后自动续跑、重启后按持久化游标续拉）。
 		WithAutoBackfill(backfillCtx))
 	siteCredentialHandler := handler.NewSiteCredentialHandler(favoriteService)
 	favoriteHandler := handler.NewFavoriteHandler(favoriteService)
 
-	router := transport.NewRouter(folderHandler, feedHandler, entryHandler, opmlHandler, iconHandler, fontHandler, proxyHandler, settingsHandler, aiHandler, aiQualityHandler, aiDecisionHandler, authHandler, domainRateLimitHandler, filterHandler, proxySourceHandler, proxyRuleHandler, mcpHandler, mcpEndpointHandler, pluginHandler, exportHandler, backupHandler, updateHandler, podcastTranscriptHandler, siteCredentialHandler, favoriteHandler, authService, cfg.StaticDir, cfg.EnableSwagger, syncSourceHandler)
+	router := transport.NewRouter(folderHandler, feedHandler, entryHandler, opmlHandler, iconHandler, fontHandler, proxyHandler, settingsHandler, aiHandler, aiQualityHandler, aiDecisionHandler, authHandler, domainRateLimitHandler, filterHandler, proxySourceHandler, proxyRuleHandler, mcpHandler, mcpEndpointHandler, pluginHandler, exportHandler, backupHandler, updateHandler, podcastTranscriptHandler, siteCredentialHandler, favoriteHandler, authService, cfg.StaticDir, cfg.EnableSwagger, syncSourceHandler, tagHandler, recommendInsightHandler)
 	pprofServer := startPprofServer(cfg.PprofAddr)
 
 	// 定时刷新：间隔来自设置（设置 → 高级 → 拉取），每轮重新读一次 —— 改完下一轮生效，不用重启
@@ -479,6 +580,8 @@ func main() {
 	// 每轮定时刷新 tick 之后触发一轮同步源同步（与全局刷新同一间隔）。
 	sched.SetSyncSource(syncSourceService)
 	sched.Start()
+	// 语义检索后台 worker（入库队列消费 + pending 兜底扫描）：随进程启停。
+	embeddingService.Start(context.Background())
 
 	// Handle graceful shutdown
 	go func() {
@@ -492,6 +595,7 @@ func main() {
 		defer cancel()
 
 		sched.Stop()
+		embeddingService.Stop()
 		eventBus.Close()
 		readabilityService.Close()
 		proxyService.Close()
@@ -709,4 +813,25 @@ func pluginAPIBase(addr string) string {
 		host = "127.0.0.1"
 	}
 	return "http://" + net.JoinHostPort(host, port)
+}
+
+// constraintTagLookup 是少看约束服务对标签仓储的窄接口适配：支持按 id 或 slug/别名解析标签。
+type constraintTagLookup struct {
+	repo repository.TagRepository
+}
+
+func (a *constraintTagLookup) GetEntryTags(ctx context.Context, entryID int64) ([]repository.EntryTag, error) {
+	m, err := a.repo.ListEntryTags(ctx, []int64{entryID})
+	return m[entryID], err
+}
+
+func (a *constraintTagLookup) LookupTag(ctx context.Context, value string) (*repository.Tag, error) {
+	if id, err := strconv.ParseInt(value, 10, 64); err == nil && id > 0 {
+		t, err := a.repo.GetTag(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return &t, nil
+	}
+	return a.repo.FindTagBySlugOrAlias(ctx, []string{value})
 }

@@ -27,6 +27,10 @@ func (f *fakeRemoteGrantRepo) Sync(_ context.Context, id string, rows []reposito
 	f.rows[id] = rows
 	return nil
 }
+func (f *fakeRemoteGrantRepo) SyncWithConsent(_ context.Context, id string, rows []repository.PluginGrant, _ *string) error {
+	f.rows[id] = rows
+	return nil
+}
 func (f *fakeRemoteGrantRepo) DeleteAll(_ context.Context, id string) (int64, error) {
 	delete(f.rows, id)
 	return 0, nil

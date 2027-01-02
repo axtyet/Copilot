@@ -79,7 +79,7 @@ interface FeedIconBadgesProps {
   placeholderClassName?: string;
   /** 无图 / 图片失败时的占位节点；缺省用 FeedIcon */
   fallback?: ReactNode;
-  /** 未读标记被自定义到右下角时，角标排镜像到左下 */
+  /** 未读标记被自定义到右下角时，角标排镜像到左下（左/下各外探 2px） */
   mirror?: boolean;
   /** 设置页预览用：覆盖全局设置（不读已保存的 UI 设置） */
   globalOverride?: FeedBadgeGlobalSettings;
@@ -151,8 +151,9 @@ function BadgeIcon({
 /**
  * 订阅图标 + 右下角徽标摞（v7 定稿 + 动态排序）。
  *
- * - 排最前的可见徽标（最新变化 > 持续动态 > 未消费一次性 > 静态徽标）整枚钉在头像右下角；
- *   其余往右紧叠，出头像右缘最多 6px，再多的徽标自动收紧步进（总宽锁死 16px）。
+ * - 排最前的可见徽标（最新变化 > 持续动态 > 未消费一次性 > 静态徽标）整枚钉在头像右下角，
+ *   右缘与下缘各外探 2px（与左上未读标记镜像对齐）；其余往右紧叠，出头像右缘最多 6px
+ *   （身份徽标自身占 2px，剩余步进预算 4px），再多的徽标自动收紧步进。
  * - 悬浮 / 聚焦 / 点击时最前徽标不动，后层向左下汇成一列；订阅栏在下方垫白底小卡片，条目栏不垫。
  * - 一次性徽标（oneshot）的悬浮说明被看过并收起后记入本地消费，沉到活跃徽标之后；
  *   changedAt / revision 变化（新动态）时自动失效、重新置顶。持续徽标（persistent）不消费。
@@ -334,9 +335,11 @@ function FeedIconBadgesView({
   }, [resolvedFeedId, visibleLayers]);
 
   const multi = displayLayers.length > 1;
+  // 整摞右缘锁死在头像右缘 +6px：首枚徽标自身已外探 2px，其余徽标只剩 4px 步进预算
+  // （2 枚 3px、3 枚 2px、4 枚 4/3px、5 枚 1px）。
   const step =
     displayLayers.length > 1
-      ? Math.min(3, 6 / (displayLayers.length - 1))
+      ? Math.min(3, 4 / (displayLayers.length - 1))
       : 3;
 
   const expanded = multi && (open || hovered || focusVisible);

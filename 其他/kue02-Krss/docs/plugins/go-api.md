@@ -25,10 +25,12 @@ type Meta struct {
     SDKVersion     string   `json:"sdkVersion,omitempty"`     // 构建所用 SDK 版本，缺省 = 旧插件不校验
     MinHostVersion string   `json:"minHostVersion,omitempty"` // 要求的最低宿主版本，缺省 = 不限制
     Builtin        bool     `json:"builtin"`
-    Transport      string   `json:"transport,omitempty"`      // builtin | http
+    Transport      string   `json:"transport,omitempty"`      // builtin | http | cli-json
     DefaultEnabled *bool    `json:"defaultEnabled,omitempty"` // nil = 默认启用
     Permissions    []string `json:"permissions,omitempty"`
     Replaces       []string `json:"replaces,omitempty"`       // 申请接管的核心设施，见下
+    Provides       []string `json:"provides,omitempty"`       // 对外派发的能力 key（内置词或本插件命名空间自定义 key）
+    CLI            *CliJSONSpec `json:"cli,omitempty"`        // 仅 transport=cli-json，见下「cli-json 运行时」
     PublicRoutes   []PublicRoute `json:"publicRoutes,omitempty"` // 匿名公开只读前缀，需 public:http
     APIRoutes      []APIRoute    `json:"apiRoutes,omitempty"`    // 需鉴权 API 前缀，需 api:http
     Network        *NetworkConfig `json:"network,omitempty"`   // 出网策略，见下
@@ -75,7 +77,21 @@ type Invoker interface {
 }
 ```
 
-`InvokeResult` 可带 `Message/Level/Refresh`，以及 `Files []ExportFile`（导出文件，需要 `export` 权限）。
+`InvokeResult` 可带 `Message/Level/Refresh`，以及 `Files []ExportFile`（导出文件，需要 `export` 权限）；可选 `ErrorCode`（`errorCode,omitempty`）取标准码 `not_configured` / `auth_expired` / `rate_limited` / `upstream_error`（SDK `plugin.ErrorCode*` / `ErrorCodes` / `ValidErrorCode`），语义与前端恢复引导见 [protocol.md](protocol.md)。
+
+另带可选 `Navigate *NavigateTarget`（`navigate,omitempty`）请求宿主跳转：
+
+```go
+type NavigateTarget struct {
+    ViewID   string `json:"viewId,omitempty"`
+    EntryID  string `json:"entryId,omitempty"`
+    Settings bool   `json:"settings,omitempty"`
+}
+```
+
+- `ViewID` 切到本插件自己注册的视图；宿主做归属校验，越权 / 未知视图丢弃该项；`EntryID` 打开指定条目（不做归属校验，按存在性回落）；`Settings` 为 `true` 时打开宿主设置弹窗的插件标签页。
+- `NormalizeNavigateTarget(t)` 归一化：去空白、截长 200 字符、丢弃空目标；三类都空 ⇒ nil。
+- 声明式动作 / 面板结果不带沙箱 iframe，导航直接走本回执；bridge 沙箱页导航仍是既有 `krss.navigate` 通道（见 [ui.md](ui.md#界面与导航ui--navigate)）。
 
 ## 设置段 SettingsSection
 
@@ -182,6 +198,25 @@ readAndStarred, _ := host.HostEntryIDs(ctx, plugin.HostEntryIDsQuery{ // 按条�
 })
 ```
 
+语义检索（issue #23；均需 `entries:read`，只读，不暴露重建 / 回填等写操作）：
+
+```go
+// 语义搜索：未配置 / 未就绪 / 调用失败自动回退关键词；回退时 Mode="keyword"、Fallback="keyword"、
+// FallbackReason 为原因码（not_configured / empty / stale / invalid_config / error / unavailable）。
+found, _ := host.HostSemanticSearch(ctx, plugin.HostSemanticSearchQuery{
+    Query: "猫咪零食", Limit: 20, Offset: 0,
+    FeedID: "", UnreadOnly: true, StarredOnly: false,
+})
+// found.Mode: "semantic" | "keyword"；found.Hits[].Similarity 为 0–1 相似度（关键词回退时为 0）
+
+// 找相似：语义检索未配置 / 不可用时返回错误（错误信息含「语义检索不可用」）；目标条目未嵌入时宿主按需现算。
+similar, _ := host.HostSimilarEntries(ctx, plugin.HostSimilarQuery{EntryID: "42", Limit: 10})
+
+// 索引状态（只读）：调用前可先判断是否就绪，避免无谓触发关键词回退。
+st, _ := host.HostEmbeddingStatus(ctx)
+// st.Configured / st.Ready / st.Source("ai"|"plugin") / st.Model / st.Dim / st.Embedded / st.Pending / st.Reason...
+```
+
 站点凭证（`credentials` 权限；站点须在 manifest `credentialSites` 内）：
 
 ```go
@@ -222,6 +257,15 @@ _ = host.DeleteFilter(ctx, "9", false)                           // revert=true 
 ```
 
 入参类型：`HostFeedInput` / `HostFeedUpdate` / `HostFolderInput` / `HostFolderUpdate` / `HostFilterInput` / `HostEntryStateUpdate` / `HostMarkAllReadRequest`；`*Update` 中 nil 指针字段表示不修改。错误映射：未声明 / 未授权 403、实体不存在 404、参数非法 400，包装为 `*HostError`（带 `Status` / `Reason`）；宿主写服务暂不可用 503。
+
+插件间互调（`plugin.invoke` 权限）：
+
+```go
+result, err := host.InvokePluginCapability(ctx, "bark", "bark.notify", json.RawMessage(`{"text":"hi"}`))
+```
+
+- 调用另一个已启用插件对外派发的能力；`targetPluginID` 为目标插件 id，`key` 为目标内置能力词或自定义命名空间 key，`payload` 为不透明 JSON。链状态从 ctx 读取并随请求体 `chain`（`depth` / `seen`）跨跳传递，SDK `plugin.InteropChain`。
+- 门禁与链路限制：调用方需声明 / 授权 `plugin.invoke`；目标存在且启用、key 在目标 `provides` 内；宿主校验链状态（depth 0–5、seen 合法且去重 ≤6 条，伪造 / 非法链 400）；互调链 ≤ 5 跳、成环（含自调用）409，单跳 15s 超时，目标不可达 502，错误链原样回传。协议见 [protocol.md](protocol.md#插件间互调hostinvoke)。
 
 ## 需鉴权 API 路由 APIHTTPProvider
 
@@ -383,6 +427,18 @@ type Invoker      interface { Invoke(ctx context.Context, req InvokeRequest) (In
 
 完整载荷类型（`SyncRequest` / `SyncResponse` / `SyncPullResult` / `SyncFeed` / `SyncEntry` / `SyncChange` / `SyncPushResult` / `SyncPushFailure` / `SyncFeedCreateRequest` / `SyncFeedUpdateRequest` / `SyncFeedDeleteRequest` / `SyncError`）见 SDK `sdk/plugin/sync.go`；语义、宿主行为与 HTTP 接口见 [sync-source.md](sync-source.md)。
 
+## cli-json 运行时
+
+`transport: "cli-json"` 插件由宿主侧适配器包装外部命令，插件 SDK 侧只提供清单类型与归一化函数（`sdk/plugin/cli_json.go`），不常驻进程：
+
+- `CliJSONSpec`：manifest `cli` 段（`Contract` / `Command` / `Interpreter` / `Args` / `TimeoutMs` / `MaxOutputBytes` / `Provider`）。
+- `Contract` 合法取值 `translate` / `favorite` / `sync`，与必须声明的权限词一一对应：`translate` → `translate.text`；`favorite` → `favorites.sync` + `favorites.write`；`sync` → `sync.source`（SDK `plugin.CliJSONContractPermissions` 同源核对）。`Interpreter` 白名单仅限 `python3` / `node` / `nodejs`（不含 shell）；缺省 `Command` 为可执行文件本体，声明解释器后 `Command` 为插件目录内脚本（普通文件、非 symlink）。
+- `CliJSONPlaceholders`：参数占位符名单（`targetLang` / `sourceLang` / `providerId` / `text` / `texts` / `request`）；`CliJSONPlaceholderValues` 为一次调用的取值表；`ResolveCliJSONArgs` 逐个替换占位符（解析后仍是单独 argv 元素）。
+- `CliJSONEnvelope`：stdin 报文 `{Request, Settings}`，不含宿主凭证 / token。
+- `NormalizeCliJSONSpec(spec)`：校验并归一化 `cli` 段（填缺省值、裁空白、拒绝非法形状）；conformance / 上传校验复用。
+- 错误处理：stdout `errorCode` 经 `plugin.ValidErrorCode` 校验后包装为宿主侧结构化错误 `cliJSONError{Code, Message}`（可 `errors.As` 识别；非法 / 空 code 不落 Code，退化为纯文本）；错误文本经兜底脱敏（首行、去控制字符、常见凭证形态替换 `<redacted>`、512 rune 截断）。四码同时挂到 `CapabilityResult.ErrorCode`，但不替代契约自身错误对象；cli-json **不经过 `InvokeResult.errorCode`**，前端四码引导对该通道不适用。收藏契约的 `FavoriteError.Code` 走五码白名单（`plugin.FavoriteErrorCodes` / `ValidFavoriteErrorCode`），外部轨自报未知 / 非法码归一 `other`，不冒充动作四码。
+- 契约回执：`translate` → `TranslateResponse`；`favorite` 仅实现基础 `pull` / `remove`（范围分页 / 正文解析 / 公开账号等可选 op 未实现），失败 `FavoriteError`；`sync` → `SyncResponse`（含 `SyncError`）。进程边界与出网残留警示见 [security.md](security.md#272-cli-json-子进程边界transport-cli-json)。示例插件：`examples/cli-translate-demo/`（翻译）、`examples/cli-sync-demo/`（同步源 `feeds` 快照）。
+
 ## 流水线阶段 PipelineStage
 
 插件实现可选接口 `PipelineStage`（`StageName() string` / `Process(ctx, PipelineContext) (PipelineContext, error)`），在 `PipelineStages() []PipelineStage` 里挂出。宿主按阶段顺序调度，单阶段超时（默认 2s，可配）、panic 恢复、错误隔离记日志；失败跳过，不写库、不影响主流程。
@@ -408,8 +464,9 @@ type Invoker      interface { Invoke(ctx context.Context, req InvokeRequest) (In
 | `ProviderKindASR` | `asr.transcribe` | `ASRRequest` / `ASRResponse` | 播客字幕生成：下载音频前先问选中插件，返回文本即落库；未选 / 失败回落既有云端 / 本机识别 |
 | `ProviderKindTheme` | `theme.write`（既有） | `ThemeRequest` / `ThemeResponse` | Provider 通道形态的主题供给；既有插件动作 `hostEffects` 主题落库路径不变 |
 | `ProviderKindNotify` | `notify.send` | `NotifyRequest` / `NotifyResponse` | 过滤规则命中条目后转发给选中通知通道；未选 / 失败只记日志，既有 webhook 与插件动作路径不变 |
+| `ProviderKindEmbedding` | `embedding.generate` | `EmbeddingRequest` / `EmbeddingResponse` | 语义检索（issue #23）：AI 设置未单独指定 embedding 模型时，回退使用选中 embedding Provider 生成条目 / 查询向量 |
 
-请求载荷经 `CapabilityRequest.Payload`（JSON）派发；响应 `Payload` 反序列化对应类型。`QualityResponse.Score` 兼容 0–1 与 0–100 口径。读路径单调用超时 3s，通知 10s，转写 30s；插件 panic / 超时 / 报文坏由宿主隔离记日志，不中断主流程。
+请求载荷经 `CapabilityRequest.Payload`（JSON）派发；响应 `CapabilityResult{Payload, ErrorCode?}` 反序列化对应类型。`CapabilityResult.ErrorCode` 是派发链上的附加引导码，只取四码名单（`plugin.ValidErrorCode`），不替代契约自身的错误对象（如 `TranslateResponse` 无错误码字段，`FavoriteError` / `SyncError` 自带 Code）。`QualityResponse.Score` 兼容 0–1 与 0–100 口径。读路径单调用超时 3s，通知 10s，转写 30s；插件 panic / 超时 / 报文坏由宿主隔离记日志，不中断主流程。
 
 ## 宿主事件订阅
 
@@ -424,6 +481,7 @@ type Invoker      interface { Invoke(ctx context.Context, req InvokeRequest) (In
 | `EventFilterCreated` / `EventFilterUpdated` / `EventFilterDeleted` | 过滤规则新增 / 修改 / 删除 | `EventFilterPayload{Filter}` |
 | `EventRefreshDone` | 一轮刷新结束（带新 / 更新 / 失败摘要） | `EventRefreshDonePayload{Total, New, Updated, Failed, OK}` |
 | `EventFilterMatched` | 过滤规则命中一条条目并记账后 | `EventFilterMatchedPayload{Feed, Entry, FilterID, Actions}` |
+| `entries.bulk_changed` | 批量入库汇总（OPML 导入 / 备份恢复 / 同步源拉取完成后发一次；同步源拉取不逐条发 `entry.created` / `entry.updated`） | 载荷 `{op, count, source?}`（`op`：`opml_import` / `backup_restore` / `sync_source_pull`；`count` 入库条目数，`sync_source_pull` 为本轮新增 + 更新条目数；`source?` 可选备注，`sync_source_pull` 为 `sync_source`） |
 
 `Event` 结构：`Name`、`PluginID`、`Payload`（JSON）、`OccurredAt`。处理出错由宿主记 warning 跳过，不影响其他插件。新增事件名同时登记在 `plugin.AllEvents`（`ValidEvent` 校验）。
 
@@ -456,20 +514,30 @@ type LifecycleEvent struct {
 
 ## 收藏来源 FavoriteSourceProvider
 
-插件实现可选接口 `plugin.FavoriteSourceProvider`，把自己的收藏夹 / 书签源接入宿主收藏页，与内置来源（bilibili / zhihu / x）并列。
+插件实现可选接口 `plugin.FavoriteSourceProvider`，把自己的收藏夹 / 书签源接入宿主收藏页。
 
 ```go
 type FavoriteSourceProvider interface {
     FavoriteSources() []FavoriteSourceDescriptor
-    PullFavorites(ctx context.Context, sourceID, cursor string) (FavoriteList, error)
+    PullFavorites(ctx context.Context, req FavoritePullRequest) (FavoriteList, error)
     RemoveFavorite(ctx context.Context, sourceID string, ref FavoriteRef) error
 }
 ```
 
-- `FavoriteSources()` 声明来源（`ID` / `Label` / `Description` / `IconURL` / `Order`）；宿主用 `<pluginId>.<sourceId>` 作为仓储 `source` 值，内置 id 不被覆盖。
-- `PullFavorites` 分页拉取：`cursor` 为空 = 第一页；返回 `FavoriteList{Items, NextCursor, Done}`。宿主只在本轮成功拉完后清理上次未返回的条目。
-- `RemoveFavorite` 取消收藏：`ref` 带 `SourceID` / `ItemID` / `URL`；成功后宿主删除本地记录。
-- 权限：拉取 / 列出需 `favorites.sync`；取消收藏需 `favorites.write`（两道独立授权）。停用 / 卸载插件后其来源与条目从收藏页消失。
+- `FavoriteSources()` 声明来源（`ID` / `Label` / `Description` / `IconURL` / `Order` / `CredentialSite` / `LoginSite` / `SupportsPublicAccounts` / `SupportsScopes` / `CookieHint` / `CredentialInputs`）；宿主用 `<pluginId>.<sourceId>` 作为仓储 `source` 值。
+- `CredentialSite` 非空：宿主用站点凭证库的账号列表做来源账号、来源卡片复用 Cookie 输入 / 扫码登录（`LoginSite`），同步时逐账号调用插件并在请求里带 `AccountID`；插件用 `Host.CredentialAccounts` / `Host.CredentialsForAccount` 取该账号字段（需 `credentials` 权限）。
+- `CredentialInputs []FavoriteCredentialInput` 声明通用凭证输入（`Field` 字段名 / `Label` 标签 / `Placeholder` / `Help` / `Secret` 掩码 / `Multiline` 多行 / `Required` 必填）。未声明（空）时宿主按旧行为渲染 Cookie 多行输入并写入 `cookie` 字段；声明后宿主逐项渲染输入框，保存按字段表写入凭证库对应字段，插件在 `Pull` / `CredentialsForAccount` 按 `Field` 读取。
+- `PullFavorites(ctx, FavoritePullRequest{SourceID, AccountID, Cursor})` 分页拉取：`Cursor` 为空 = 第一页；返回 `FavoriteList{Items, NextCursor, Done, Truncated, Warnings}`。宿主只在本轮成功拉完后清理上次未返回的条目；`Truncated=true` 时保留未返回条目。
+- `FavoriteItem` 字段：`ID / Title / URL / Author / AuthorURL / FeedTitle / PublishedAt / SavedAt / Kind / Summary / ImageURL / Content / Meta / Stats`；`Meta` 落 `favorites.source_meta` 原样回传给 `FavoriteRef.Meta`；`SavedAt`（RFC3339，可选）为收藏时间，插件不提供时宿主保留已有值、新条目按同步时间递减兜底；`Kind`（可选）为插件声明的条目内容形态，取值 `video / article / picture / podcast / notification / social / other`（空或 `auto` = 宿主自动分类，非法值忽略并回退自动分类；用户手动标注仍优先且不被同步覆盖，可用 `model.FavoriteKindArticle` 等常量）；`Stats *FavoriteStats` 为展示元数据（语言 / 星标 / 协议 / 更新时间 / 最新版本 / `Platforms []string` 支持平台标识，按确定性顺序如 `macos/windows/linux/ios/android/docker/web/cli`）。
+- `RemoveFavorite` 取消收藏：`ref` 带 `SourceID / ItemID / URL / AccountID / Meta`；成功后宿主删除本地记录。
+- 结构化错误：返回 `*plugin.FavoriteError{Code, Message, RetryAfterSeconds}`（`login_required` / `risk_control` / `rate_limited` / `not_found` / `other`，SDK `plugin.FavoriteErrorCodes` / `ValidFavoriteErrorCode`；空码或非法码由 `NewFavoriteError` 与 cli-json 外部轨统一归一 `other`），宿主据此写冷却 / 登录提示。收藏五码与动作派发四码（`not_configured` / `auth_expired` / `rate_limited` / `upstream_error`）是两套互不混用的名单。
+- 能力派发由 SDK 生成：`NewCapabilityHost` 自动为 `FavoriteSourceProvider` 注册 `favorites.sync`（`pull` / `scopes` / `scope_page` / `content` / `refresh_public_account` / `fetch_public_account`）与 `favorites.write`（`remove` / `parse_public_account`），插件无需手写 `CapabilityProvider`；失败写 `payload.error`。
+- 可选扩展点：
+  - `FavoriteScopeProvider`（`SupportsScopes=true`）：`FavoriteScopes(ctx, FavoriteScopeRequest) (FavoriteScopeList, error)` / `PullFavoriteScope(ctx, FavoriteScopePullRequest) (FavoriteScopePage, error)`，收藏夹 / 列表维度分页（`ScopeKey` / `Kind` / `Folder` / `Title` / `Total` / `HasMore` / `NextCursor` / `Meta`）。
+  - `FavoriteContentProvider`：`ResolveFavoriteContent(ctx, FavoriteContentRequest{SourceID, AccountID, ItemID, URL}) (FavoriteContent{Content, AudioURL, DurationSeconds, AudioReferer}, error)`，条目详情正文 / 音频解析。
+  - `FavoritePublicAccountProvider`（`SupportsPublicAccounts=true`）：`ParseFavoritePublicAccount(ctx, sourceID, input, label)` / `RefreshFavoritePublicAccount(ctx, sourceID, account)` / `FetchFavoritePublicAccount(ctx, sourceID, account)`，公开主页账号解析 / 刷新 / 拉取；账号由宿主持久化在 `favorites.public_accounts`（`FavoritePublicAccountSpec`：ID / Source / Input / Label / Name / Avatar / UID / Routes）。
+- 宿主 Host 新 API：`Host.CredentialAccounts(ctx, site)`（只读账号元信息）、`Host.CredentialsForAccount(ctx, site, accountID)`（accountID 空 = 当前默认账号）、`Host.RSSHubConfig(ctx)`（宿主 RSSHub `baseUrl` / `accessKey`）。
+- 权限：读类（拉取 / 范围 / 正文 / 公开账号刷新与拉取）需 `favorites.sync`；写类（取消收藏 / 解析公开账号）需 `favorites.write`；凭证与 RSSHub 读需 `credentials`（RSSHub 也允许 `favorites.sync` + 已声明 `network`）。停用 / 卸载插件后其来源与条目从收藏页消失。
 - 类型见 SDK `sdk/plugin/favorite_source.go`。
 
 ## MCP 工具 MCPToolProvider
@@ -562,8 +630,47 @@ func (h *Host) HostDeleteTheme(ctx, themeID string) error              // 删除
 - 只读（列 / 读）需 `theme:read`；删除需 `theme.write`。内置主题（light / stone / leaf / dark / nord-dark）不可删；删除不存在的条目返回 404。
 - 类型见 SDK `sdk/plugin/theme_host.go`。
 
+## 宿主推荐与 Jev 标签 Host 方法
+
+插件凭自身 token 经 SDK `Host` 读取推荐设置与受控标签库，也能为自绘推荐界面补报曝光/停留信号：
+
+```go
+func (h *Host) HostTags(ctx, includeCandidates bool) ([]plugin.HostTag, error)                 // entries:read
+func (h *Host) HostEntryTags(ctx, entryID string) ([]plugin.HostEntryTag, error)              // entries:read
+func (h *Host) HostRecommendPreferences(ctx) (plugin.HostRecommendPreferences, error)         // entries:read（只读）
+func (h *Host) HostRecordImpressions(ctx, entryIDs []string) (int, error)                     // entries:write，单次最多 200 条
+func (h *Host) HostRecordDwell(ctx, entryID string, dwellMs int64) error                      // entries:write，上限 10 分钟
+```
+
+- HTTP 端点：`GET /api/plugins/:id/host/tags?includeCandidates=true`、`GET /api/plugins/:id/host/entries/:entryId/tags`、`GET /api/plugins/:id/host/recommend-preferences`、`POST /api/plugins/:id/host/entries/impressions`（`{entryIds}`）、`POST /api/plugins/:id/host/entries/:entryId/dwell`（`{dwellMs}`）。
+- 读接口需要 `entries:read`：可读取全局受控标签库（含候选标签、偏好）与只读推荐偏好快照；写接口需要 `entries:write`。
+- 曝光/停留写入与宿主前端埋点共用同一份推荐信号（`entry_signals`），超过 200 条的曝光会截断，dwellMs 非法或超上限返回 400。
+- 类型见 SDK `sdk/plugin/hostdata.go`（`HostTag`、`HostEntryTag`、`HostRecommendPreferences`）。
+
 ## 错误约定
 
 - 联系不上插件（进程没起 / socket 连不上 / 超时 / 报文坏）→ 宿主回 502。
 - 插件正常收到请求但报错（参数不对、先选中文字等）→ 宿主回 4xx，`err.Error()` 原样给用户。
 - 协议版本不兼容 → 宿主不重启插件，插件卡片显示错误，需要用新 SDK 重新编译。
+
+## 作者工具链（`sdk/cmd/krss-plugin`）
+
+SDK module 内自带最小作者 CLI，在 SDK 目录下运行：
+
+```bash
+go run ./cmd/krss-plugin <命令> [参数]
+```
+
+| 命令 | 说明 |
+| --- | --- |
+| `init <dir> --id <id> --name <名称> [--kind basic|sandbox-view] [--description 文本] [--version 0.0.1] [--force]` | 生成插件骨架；`basic` 为最小动作插件，`sandbox-view` 为沙箱自绘视图模板（衔接 [ui.md](ui.md) 逃生舱小节）；目标目录非空且未给 `--force` 时不写文件。SDK 定位顺序：环境变量 `KRSS_SDK_PATH` → 从当前工作目录向上找 module 为 `github.com/kue02/krss/sdk` 的 go.mod → 从可执行位置向上找；定位到后在生成的 `go.mod` 注入本地 `replace github.com/kue02/krss/sdk => <abs path>` 并复制 SDK go.sum，两模板开箱 `validate` + `test` 可离线跑通。**独立发版前**：删掉 `go.mod` 里的本地 `replace` 行及其注释，再 `go mod tidy`。 |
+| `validate <dir>` | 静态校验 `plugin.json`：必填项、id 与目录名一致、SemVer、权限词 / 事件名 / replaces、图标写法与本地资产存在性、entrypoint、contributions / views / areas（复用 SDK `NormalizeAreaContributions` 与严格组件树校验）、refresh 名单、i18n 中英齐备、network hosts、dependencies、routes 前缀语法；`provides` 字段校验：内置词放行，自定义 `<pluginId>.<name>` 必须归属本插件命名空间（非法 / 跨命名空间报错，重复声明警告）。有错误退出码 1，仅警告或通过退出码 0。 |
+| `test <dir>` | 在插件目录执行 `go test ./...`，输出透传，退出码与 `go test` 一致；跑前自动补齐 SDK 本地 `replace` / go.sum 并 `go mod tidy` 对齐间接依赖（tidy 失败不阻断，告警后继续；缺 `go.mod` 时给出 `go mod init` + 引入 SDK 引导）。 |
+
+契约断言 helper 在 `sdk/plugin/conformance`，插件在自己的 `go test` 里调用：
+
+- `AssertAction(t, action)`：动作身份契约（ID / Label 非空）。
+- `AssertInvoker(t, action)`：断言实现 `plugin.Invoker`（界面可直调）。
+- `AssertActionResult(t, result)`：校验一次 `InvokeResult` 的 kind / level / refresh / errorCode 合法。
+
+CLI 用法细节见 `sdk/cmd/krss-plugin/README.md`。

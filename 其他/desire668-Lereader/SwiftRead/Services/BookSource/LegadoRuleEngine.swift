@@ -518,7 +518,16 @@ enum LegadoRuleEngine {
         }
         let tailStart = jsRange.upperBound
         let delimiters = jsRegexDelimiters(in: rule, from: tailStart)
-        guard delimiters.count >= 2 else { return (rule, nil, nil) }
+        guard !delimiters.isEmpty else { return (rule, nil, nil) }
+        // 阅读允许省略末尾替换段：`@js:...##正则` 等价于替换为空串。
+        // 若把单个 `##` 留给 JSContext，会直接报 Invalid character: '#'。
+        if delimiters.count == 1 {
+            let hash = delimiters[0]
+            let body = String(rule[..<hash.lowerBound])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let pattern = String(rule[hash.upperBound...])
+            return (body, pattern.isEmpty ? nil : pattern, "")
+        }
         let patternStart = delimiters[delimiters.count - 2]
         let patternEnd = delimiters[delimiters.count - 1]
         let pattern = String(rule[patternStart.upperBound..<patternEnd.lowerBound])
@@ -1571,13 +1580,14 @@ enum LegadoRuleEngine {
                 current = current.compactMap { ($0 as? [String: Any])?[token] }
             }
         }
-        return current.map { value in
-            if let s = value as? String { return s }
-            if let n = value as? NSNumber { return n.stringValue }
-            if let dict = value as? [String: Any] {
-                return (try? JSONSerialization.data(withJSONObject: dict)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        var output: [String] = []
+        for value in current {
+            if let array = value as? [Any] {
+                output.append(contentsOf: array.compactMap { LegadoJSONPath.stringify($0) })
+            } else if let text = LegadoJSONPath.stringify(value) {
+                output.append(text)
             }
-            return String(describing: value)
         }
+        return output
     }
 }

@@ -30,6 +30,9 @@ const windowsJobMemoryLimit uintptr = 2 << 30
 // processAssignJobObject OpenProcess 权限位：把进程加入 Job Object 所需访问权。
 const processAssignJobObject = 0x00020000
 
+// processTerminate OpenProcess 权限位：终止进程所需访问权。
+const processTerminate = 0x0001
+
 // defaultMemoryWatchdog Windows 内存 / 进程树由 Job Object 承接，RSS 看门狗关闭。
 func defaultMemoryWatchdog() (int64, time.Duration) { return 0, 0 }
 
@@ -37,8 +40,8 @@ func defaultMemoryWatchdog() (int64, time.Duration) { return 0, 0 }
 func applyChildProcAttr(cmd *exec.Cmd) {}
 
 // buildPluginCommand 组装插件启动命令（Windows）：直起插件二进制，Job 在 attachPluginJob 挂接。
-// remoteAccess 参数预留（Windows 沙箱 / rlimit 策略不变，见 plugin_wrap_windows.go）。
-func (h *PluginHost) buildPluginCommand(p *externalPluginProcess, entry string, remoteAccess bool) (*exec.Cmd, error) {
+// remoteAccess / localNetwork 参数预留（Windows 沙箱 / rlimit 策略不变，见 plugin_wrap_windows.go）。
+func (h *PluginHost) buildPluginCommand(p *externalPluginProcess, entry string, remoteAccess, localNetwork bool) (*exec.Cmd, error) {
 	return exec.Command(entry), nil
 }
 
@@ -125,4 +128,19 @@ func processAlive(pid int) bool {
 	}
 	syscall.CloseHandle(h)
 	return true
+}
+
+// killPluginGroup Windows 无 POSIX 进程组语义：先 TerminateProcess 收主进程；派生孙进程
+// 由 Job Object（attachPluginJob / attachCliJSONJob）在句柄关闭时按 KILL_ON_JOB_CLOSE 回收。
+// 挂 Job 失败时孙进程回收退化为既有 Windows 行为（见 plugin_clijson_windows.go 注释）。
+func killPluginGroup(pid int) {
+	if pid <= 0 {
+		return
+	}
+	h, err := windows.OpenProcess(processTerminate, false, uint32(pid))
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(h)
+	_ = windows.TerminateProcess(h, 1)
 }

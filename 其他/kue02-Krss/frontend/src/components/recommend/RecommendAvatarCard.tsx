@@ -11,6 +11,7 @@ import { useUISettingKey } from "@/hooks/useUISettings";
 import { EntryBriefLine } from "@/components/entry-list/EntryBriefLine";
 import type { Entry, Feed } from "@/types/api";
 import { RecommendSourceRow } from "./RecommendSourceRow";
+import { EntryCardBlur } from "@/components/entry-card/EntryCardBlur";
 
 /**
  * 推荐视图混排流里「视频 / 播客 / 通知 / 图片」四类卡片共用的头像左列外壳。
@@ -36,6 +37,7 @@ interface RecommendAvatarCardRootProps
   extends Omit<React.HTMLAttributes<HTMLDivElement>, "className" | "children"> {
   className?: string;
   "data-testid"?: string;
+  "data-entry-id"?: string;
   "data-entry-card"?: "";
   "data-layout"?: "grid" | "list";
   "data-pull-row"?: "";
@@ -72,6 +74,10 @@ interface RecommendAvatarCardProps
   showContentTypeBadge?: boolean;
   /** 顶行是否显示画像 / 推荐理由 chips；默认显示（条目没有 reasons 时自动不渲染） */
   showReasonChips?: boolean;
+  /** 顶行是否显示「感兴趣 / 不感兴趣」反馈按钮；默认显示（推荐流外可整体关闭） */
+  showFeedback?: boolean;
+  /** 顶行右端是否挂插件行内动作（entry.list.actions）；文章 / 社媒卡走自带动作组，不在这里重复 */
+  showPluginActions?: boolean;
   /** 顶行下方是否展示「一句话摘要」；默认展示。播客 / 视频卡改为放进左图右文的内容列里，传 false */
   showBrief?: boolean;
   /** 预览模式（播客 / 视频）：把头像 + 统一顶行 + 一句话摘要放进图片右侧的内容列，不再单开左侧头像列 */
@@ -98,6 +104,8 @@ export const RecommendAvatarCard = memo(
         timeDataAttr = "data-entry-time",
         showContentTypeBadge = true,
         showReasonChips = true,
+        showFeedback = true,
+        showPluginActions = false,
         showBrief = true,
         inlineHeader = false,
         mediaSlot,
@@ -157,6 +165,10 @@ export const RecommendAvatarCard = memo(
     >
       <Ripple hoverOpacity={0} pressedOpacity={0.05} duration={100} />
 
+      <EntryCardBlur
+        entryId={entry.id}
+        className="flex min-w-0 flex-1 flex-row items-start p-3"
+      >
       {inlineHeader ? (
         /* 预览模式：头像 + 顶行 + 一句话摘要都放进图片右侧的内容列 */
         <div data-entry-content-col="" className="min-w-0 flex-1">
@@ -174,6 +186,8 @@ export const RecommendAvatarCard = memo(
                 timeDataAttr={timeDataAttr}
                 showContentTypeBadge={showContentTypeBadge}
                 showReasonChips={showReasonChips}
+                showFeedback={showFeedback}
+                showPluginActions={showPluginActions}
                 leading={avatarNode}
                 onSelectFeedFromEntry={onSelectFeedFromEntry}
               />
@@ -202,6 +216,8 @@ export const RecommendAvatarCard = memo(
               timeDataAttr={timeDataAttr}
               showContentTypeBadge={showContentTypeBadge}
               showReasonChips={showReasonChips}
+              showFeedback={showFeedback}
+              showPluginActions={showPluginActions}
               onSelectFeedFromEntry={onSelectFeedFromEntry}
             />
             {showBrief && (
@@ -211,6 +227,7 @@ export const RecommendAvatarCard = memo(
           </div>
         </>
       )}
+      </EntryCardBlur>
     </div>
   );
     },

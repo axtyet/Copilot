@@ -4,6 +4,12 @@ import UIKit
 struct PlayerPanelKeyboardHeight: ViewModifier {
     @Binding var height: CGFloat
 
+    private var screenHeight: CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        return scene?.screen.bounds.height ?? 0
+    }
+
     func body(content: Content) -> some View {
         content
             .onReceive(
@@ -13,7 +19,7 @@ struct PlayerPanelKeyboardHeight: ViewModifier {
             ) { note in
                 guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
                 else { return }
-                height = frame.maxY >= UIScreen.main.bounds.height - 1
+                height = frame.maxY >= screenHeight - 1
                     ? frame.height
                     : 0
             }

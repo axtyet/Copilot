@@ -71,7 +71,15 @@ interface UseEmbeddedVideoHostOptions {
    * 必须和飞行层属性一起当作「小窗接管中」，否则暂停兜底会误暂停共享 <video>。
    */
   isMiniOwned?: () => boolean;
+  /**
+   * 可见性观察目标。舞台模式下传入「宿主槽位」节点（容器被搬进小窗后槽位仍留在原位），
+   * 默认观察 containerRef；不能观察已被搬进小窗的 player 容器，否则浮起即误判为可见。
+   */
+  getVisibilityTarget?: () => HTMLElement | null;
 }
+
+/** 宿主槽位至少一半回到可视范围才自动把小窗交回，避免在半屏外/刚露头时就归位。 */
+const AUTO_HAND_BACK_VISIBLE_RATIO = 0.5;
 
 /** 该会话状态是否属于「活跃态」：另一条处于活跃态时不允许顶替。 */
 function isSessionActive(state: {
@@ -91,7 +99,8 @@ function isSessionActive(state: {
  *   同视图多条视频互不顶掉；
  * - 另一条活跃占用全局会话时本条不顶掉；会话空闲 / 释放后本 hook 订阅状态补登记，
  *   本地首次点播再做一次懒登记兜底；
- * - IntersectionObserver 观察容器：滚出可视范围且符合口径时 `floatEmbed` 升起小窗；
+ * - IntersectionObserver 观察宿主槽位：滚出可视范围且符合口径时 `floatEmbed` 升起小窗，
+ *   宿主槽位滚回 ≥50% 可见且本槽位持有小窗时 `handBackToHost` 自动无缝归位；
  * - 小窗接管本条目时暂停内嵌 `<video>`，避免双声；
  * - 返回挂载时的续播位置（小窗交回宿主续播用）。
  *
@@ -106,6 +115,7 @@ export function useEmbeddedVideoHost({
   containerRef,
   hostConnected = true,
   isMiniOwned,
+  getVisibilityTarget,
 }: UseEmbeddedVideoHostOptions) {
   const session = useVideoPlayerStore((s) => s.session);
   const sessionId = session?.entryId ?? null;
@@ -262,7 +272,8 @@ export function useEmbeddedVideoHost({
     useVideoPlayerStore.getState().setSource(src, entryId);
   }, [src, isSelf, entryId]);
 
-  // 滚出可视范围 → 升起小窗；卸载 / 切走由 cleanup 的 detachEmbed 兜底。
+  // 滚出可视范围 → 升起小窗；宿主槽位滚回可见（≥50%）→ 自动把浮起的小窗交回原位；
+  // 卸载 / 切走由 cleanup 的 detachEmbed 兜底。
   // 容器节点晚到（Suspense / 异步渲染）时挂一个 body 级观察器，节点出现后重挂 IO。
   useEffect(() => {
     if (!entryId || !hostConnected) return;
@@ -271,6 +282,10 @@ export function useEmbeddedVideoHost({
     let observer: IntersectionObserver | null = null;
     let attrObserver: MutationObserver | null = null;
     let nodeWatcher: MutationObserver | null = null;
+
+    const resolveTarget = (): HTMLElement | null =>
+      (getVisibilityTarget ? getVisibilityTarget() : containerRef.current) ??
+      null;
 
     const attach = (node: HTMLElement) => {
       // 列表真实滚容器优先（scrollSurface.getIntersectionRoot），否则回退最近滚动祖先。
@@ -290,10 +305,32 @@ export function useEmbeddedVideoHost({
                 const video = containerRef.current?.querySelector("video");
                 if (video && !video.paused) video.pause();
               }
+            } else if (
+              !isInsideMiniStage(node) &&
+              entry.intersectionRatio >= AUTO_HAND_BACK_VISIBLE_RATIO
+            ) {
+              // 原宿主槽位滚回可见：只有本条目会话正浮起、且本槽位就是小窗的持有者时才交回，
+              // 其它条目浮起 / 非持有槽位（同条目另有详情或卡片实例）都不得抢回。
+              const state = useVideoPlayerStore.getState();
+              const ownsMini = isMiniOwnedRef.current
+                ? isMiniOwnedRef.current()
+                : true;
+              if (
+                state.floating &&
+                state.session?.entryId === entryId &&
+                isSelfRef.current &&
+                ownsMini
+              ) {
+                state.handBackToHost(entryId);
+              }
             }
           }
         },
-        { root, rootMargin: "0px" },
+        {
+          root,
+          rootMargin: "0px",
+          threshold: [0, AUTO_HAND_BACK_VISIBLE_RATIO],
+        },
       );
       observer.observe(node);
 
@@ -319,12 +356,12 @@ export function useEmbeddedVideoHost({
       });
     };
 
-    const current = containerRef.current;
+    const current = resolveTarget();
     if (current) {
       attach(current);
     } else {
       nodeWatcher = new MutationObserver(() => {
-        const node = containerRef.current;
+        const node = resolveTarget();
         if (node) {
           attach(node);
           nodeWatcher?.disconnect();
@@ -338,7 +375,7 @@ export function useEmbeddedVideoHost({
       attrObserver?.disconnect();
       nodeWatcher?.disconnect();
     };
-  }, [entryId, hostConnected, containerRef, scrollRoot]);
+  }, [entryId, hostConnected, containerRef, scrollRoot, getVisibilityTarget]);
 
   // 小窗接管本条目时暂停内嵌播放器，避免双声。
   // 无缝舞台下本实例的容器就是被搬进小窗的那一份（同一个 <video>），不能暂停；

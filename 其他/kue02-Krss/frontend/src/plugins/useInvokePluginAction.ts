@@ -1,7 +1,9 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { showToast } from "@/stores/toast-store";
+import { invalidateEntryCardDecorations } from "./entry-card-decorations";
 import { exportPluginFiles, invokePluginAction } from "./api";
 import { openAreaView } from "./areaHostStore";
+import { dispatchPluginResultNavigate } from "./plugin-navigate-host";
 import type { PageModalSpec } from "./areas";
 import { parseFormModalSpec, parseLinkResultSpec } from "./declarative";
 import { parseActionResult } from "./action-result";
@@ -15,7 +17,8 @@ import type {
  * 插件动作的「刷新意图」→ 前端已有 query key（56-8）。
  *
  * 插件只会声明它希望刷新的**语义**名字（`refresh: ["entries"]`），拼具体 queryKey 是宿主的
- * 事：插件的 query key 一改，插件不该跟着改。这里只认这四类；插件写了别的一律忽略 ——
+ * 事：插件的 query key 一改，插件不该跟着改。这里只认 `REFRESH_QUERY_KEYS` 登记的五类
+ * （entries / feeds / filters / views / decorations）；插件写了别的一律忽略 ——
  * 宁可少刷一次，也不能让一条 `refresh: ["../../secret"]` 之类的手滑把整个缓存树打翻。
  */
 export const REFRESH_QUERY_KEYS: Record<string, readonly string[]> = {
@@ -26,6 +29,27 @@ export const REFRESH_QUERY_KEYS: Record<string, readonly string[]> = {
   // 56-32：正文装饰（标注插件高亮后要立刻重画，否则得手动刷新才看得到）
   decorations: ["decorations"],
 };
+
+/**
+ * 按插件返回的 refresh 语义名失效宿主缓存；完整动作链与声明式面板共用。
+ * queryClient 允许缺省（如面板在无 QueryClient 的单元测试里）：装饰仓仍会失效。
+ */
+export function applyPluginRefresh(
+  names: readonly string[] | undefined,
+  queryClient?: Pick<QueryClient, "invalidateQueries">,
+): void {
+  for (const name of names ?? []) {
+    const queryKey = REFRESH_QUERY_KEYS[name];
+    if (queryKey && queryClient) {
+      void queryClient.invalidateQueries({ queryKey });
+    }
+    // 条目卡片装饰（整卡模糊等）是独立模块级仓，不在 react-query 树里；
+    // 插件动作回 refresh:["decorations"]（如标记 / 取消隐藏内容）时一并失效重取。
+    if (name === "decorations") {
+      invalidateEntryCardDecorations();
+    }
+  }
+}
 
 export type InvokePluginActionInput = {
   selection: PluginSelection;
@@ -66,6 +90,8 @@ export function useInvokePluginAction(contribution: PluginContribution) {
     mutationFn: ({ selection, config, params, query, payload }) =>
       invokePluginAction(plugin, action, { surface, selection, config, params, query, payload }),
     onSuccess: (result, { selection }) => {
+      // 声明式动作回执里的宿主跳转：与视觉分派独立，先交给注册的宿主处理器（补 owner / 校验归属）。
+      dispatchPluginResultNavigate(result, plugin);
       const hostErrors = hostOpsErrors(result);
       const message = result.message ?? "";
       // hostOps 失败时后端回执里带逐条 errors；优先播报失败原因，避免同时弹插件成功文案。
@@ -140,11 +166,7 @@ export function useInvokePluginAction(contribution: PluginContribution) {
       }
 
       const refresh = result.refresh ?? contribution.refresh ?? [];
-      for (const name of refresh) {
-        const queryKey = REFRESH_QUERY_KEYS[name];
-        if (!queryKey) continue;
-        void queryClient.invalidateQueries({ queryKey });
-      }
+      applyPluginRefresh(refresh, queryClient);
     },
     onError: (error) => {
       showToast(error instanceof Error ? error.message : String(error));

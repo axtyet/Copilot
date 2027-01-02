@@ -1195,7 +1195,7 @@ func (s *Service) applyConfig(p *profile.Profile, dry bool, sm summary, backupRe
 	safe := !dry && safeOff(s.prof, p)
 	views := s.saveViews()
 	r, res, cfg, err := s.trialBuild(p)
-	if err == nil {
+	if err == nil && !s.restoring { // a backup may name lines dropped since; its preview says which
 		err = s.newlyGone(r)
 	}
 	if err != nil || dry {

@@ -37,6 +37,7 @@ extension PluginHTTPItem {
 
 struct PluginShopView: View {
     @Environment(PluginsController.self) private var plugins
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -183,8 +184,7 @@ struct PluginShopView: View {
             .refreshable { await refresh(force: true) }
         }
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle("规则仓库")
-        .navigationBarTitleDisplayMode(.large)
+        .settingsDetailNavigationTitle("规则仓库", .large)
         .toolbar {
             if selectedFilter == .update, plugins.updatablePluginCount > 0 {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -203,13 +203,23 @@ struct PluginShopView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    RulesRepositoryScreen()
-                } label: {
-                    Image(systemName: "link.badge.plus")
-                        .foregroundStyle(Color.primary)
+                if let settingsDetailPush {
+                    Button {
+                        settingsDetailPush.push(SettingsDetailPage.rulesRepository)
+                    } label: {
+                        Image(systemName: "link.badge.plus")
+                            .foregroundStyle(Color.primary)
+                    }
+                    .accessibilityLabel("自定义规则仓库")
+                } else {
+                    NavigationLink {
+                        RulesRepositoryScreen()
+                    } label: {
+                        Image(systemName: "link.badge.plus")
+                            .foregroundStyle(Color.primary)
+                    }
+                    .accessibilityLabel("自定义规则仓库")
                 }
-                .accessibilityLabel("自定义规则仓库")
             }
         }
         .overlay(alignment: .bottom) {

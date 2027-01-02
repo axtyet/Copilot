@@ -161,6 +161,26 @@ describe("PluginModal 容器规则（设计文档 §9 F1）", () => {
     await waitFor(() => expect(document.documentElement.style.overflow).toBe("hidden"));
   });
 
+  it("资产路径图标渲染为 img，src 指向宿主资产地址", async () => {
+    stubPointer(false);
+    render(
+      <PluginModal
+        isOpen
+        onClose={vi.fn()}
+        title="订阅源健康检查"
+        icon="icons/logo.svg"
+        pluginId="probe-plugin"
+        data-testid="m"
+      >
+        <p>正文</p>
+      </PluginModal>,
+    );
+    await screen.findByTestId("m");
+    expect(document.querySelector("img")?.getAttribute("src")).toBe(
+      "/api/plugin-icons/probe-plugin/assets/icons/logo.svg",
+    );
+  });
+
   it("isOpen=false：什么都不渲染", () => {
     stubPointer(false);
     render(

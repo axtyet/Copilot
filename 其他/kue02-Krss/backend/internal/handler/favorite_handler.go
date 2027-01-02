@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -29,6 +30,8 @@ type favoriteItemResponse struct {
 	KindSource   string  `json:"kindSource"`
 	PublishedAt  *string `json:"publishedAt,omitempty"`
 	SavedAt      string  `json:"savedAt"`
+	// Stats 插件来源附带的条目统计元数据（语言/星标/协议/更新时间/最新版本等）。
+	Stats json.RawMessage `json:"stats,omitempty"`
 }
 
 func favoriteToResponse(item model.Favorite) favoriteItemResponse {
@@ -45,11 +48,28 @@ func favoriteToResponse(item model.Favorite) favoriteItemResponse {
 		Folder:       item.Folder,
 		Kind:         item.Kind,
 		KindSource:   item.KindSource,
-		SavedAt:      item.SavedAt.UTC().Format(time.RFC3339),
 	}
+	// 旧数据可能残留零值 saved_at：回退 publishedAt / updatedAt / createdAt，绝不返回 0001-01-01。
+	saved := item.SavedAt
+	if saved.IsZero() {
+		switch {
+		case item.PublishedAt != nil && !item.PublishedAt.IsZero():
+			saved = *item.PublishedAt
+		case !item.UpdatedAt.IsZero():
+			saved = item.UpdatedAt
+		case !item.CreatedAt.IsZero():
+			saved = item.CreatedAt
+		default:
+			saved = time.Now().UTC()
+		}
+	}
+	resp.SavedAt = saved.UTC().Format(time.RFC3339)
 	if item.PublishedAt != nil && !item.PublishedAt.IsZero() {
 		published := item.PublishedAt.UTC().Format(time.RFC3339)
 		resp.PublishedAt = &published
+	}
+	if raw := strings.TrimSpace(item.Stats); raw != "" && json.Valid([]byte(raw)) {
+		resp.Stats = json.RawMessage(raw)
 	}
 	return resp
 }
@@ -71,6 +91,11 @@ type favoritePublicAccountRequest struct {
 	Source string `json:"source"`
 	Input  string `json:"input"`
 	Label  string `json:"label"`
+}
+
+type favoriteAIRequest struct {
+	// Force 为 true 时忽略缓存重新生成；缺省 false。
+	Force bool `json:"force"`
 }
 
 // FavoriteHandler 「收藏」视图：聚合 B站 / 知乎 / X 上自己的收藏。
@@ -97,6 +122,9 @@ func (h *FavoriteHandler) RegisterRoutes(g *echo.Group) {
 	g.GET("/favorites/:id/content", h.Content)
 	g.PATCH("/favorites/:id", h.UpdateKind)
 	g.DELETE("/favorites/:id", h.Remove)
+	g.POST("/favorites/:id/translate", h.Translate)
+	g.POST("/favorites/:id/summarize", h.Summarize)
+	g.GET("/favorites/:id/ai", h.FavoriteAI)
 }
 
 // List 分页列出收藏（?source=&q=&limit=&offset=）。
@@ -224,7 +252,7 @@ func (h *FavoriteHandler) RefreshAccount(c echo.Context) error {
 	return c.JSON(http.StatusOK, result)
 }
 
-// PublicAccounts 列出已配置的 RSSHub 公开主页/收藏夹来源。
+// PublicAccounts 列出已配置的公开主页/收藏夹来源。
 func (h *FavoriteHandler) PublicAccounts(c echo.Context) error {
 	accounts, err := h.service.ListPublicAccounts(c.Request().Context())
 	if err != nil {
@@ -233,7 +261,7 @@ func (h *FavoriteHandler) PublicAccounts(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]any{"accounts": accounts})
 }
 
-// AddPublicAccount 添加公开主页来源（B站/知乎主页链接或 RSSHub 路由）。
+// AddPublicAccount 添加公开主页来源（由插件解析）。
 func (h *FavoriteHandler) AddPublicAccount(c echo.Context) error {
 	var req favoritePublicAccountRequest
 	if err := c.Bind(&req); err != nil {
@@ -286,6 +314,82 @@ func (h *FavoriteHandler) Remove(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]any{"removed": true})
 }
 
+// Translate 翻译一条收藏（标题 / 摘要 / 正文），结果按收藏 + 语言缓存。
+//
+// @Summary 翻译收藏
+// @Description 复用宿主 AI 配置翻译收藏标题、摘要、正文；缓存命中且原文未变直接返回，force=true 重算。
+// @Tags 收藏
+// @Produce json
+// @Param id path int true "收藏 ID"
+// @Param body body favoriteAIRequest false "重算开关"
+// @Success 200 {object} service.FavoriteAITranslationResult
+// @Failure 400 {object} map[string]any
+// @Failure 404 {object} map[string]any
+// @Failure 502 {object} map[string]any
+// @Router /api/favorites/{id}/translate [post]
+func (h *FavoriteHandler) Translate(c echo.Context) error {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		return Error(c, http.StatusBadRequest, "收藏 id 不合法")
+	}
+	var req favoriteAIRequest
+	_ = c.Bind(&req)
+	result, err := h.service.TranslateFavorite(c.Request().Context(), id, req.Force)
+	if err != nil {
+		return writeFavoriteError(c, err)
+	}
+	return c.JSON(http.StatusOK, result)
+}
+
+// Summarize 总结一条收藏；优先以已缓存译文作为输入。
+//
+// @Summary 总结收藏
+// @Description 复用宿主 AI 配置生成收藏摘要；缓存命中且原文未变直接返回，force=true 重算。
+// @Tags 收藏
+// @Produce json
+// @Param id path int true "收藏 ID"
+// @Param body body favoriteAIRequest false "重算开关"
+// @Success 200 {object} service.FavoriteAISummaryResult
+// @Failure 400 {object} map[string]any
+// @Failure 404 {object} map[string]any
+// @Failure 502 {object} map[string]any
+// @Router /api/favorites/{id}/summarize [post]
+func (h *FavoriteHandler) Summarize(c echo.Context) error {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		return Error(c, http.StatusBadRequest, "收藏 id 不合法")
+	}
+	var req favoriteAIRequest
+	_ = c.Bind(&req)
+	result, err := h.service.SummarizeFavorite(c.Request().Context(), id, req.Force)
+	if err != nil {
+		return writeFavoriteError(c, err)
+	}
+	return c.JSON(http.StatusOK, result)
+}
+
+// FavoriteAI 只读收藏 AI 缓存（译文 / 摘要），不触发生成。
+//
+// @Summary 读取收藏 AI 缓存
+// @Description 返回已缓存的译文与摘要；未生成过的字段为空字符串，不触发模型调用。
+// @Tags 收藏
+// @Produce json
+// @Param id path int true "收藏 ID"
+// @Success 200 {object} service.FavoriteAIView
+// @Failure 404 {object} map[string]any
+// @Router /api/favorites/{id}/ai [get]
+func (h *FavoriteHandler) FavoriteAI(c echo.Context) error {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		return Error(c, http.StatusBadRequest, "收藏 id 不合法")
+	}
+	result, err := h.service.GetFavoriteAI(c.Request().Context(), id)
+	if err != nil {
+		return writeFavoriteError(c, err)
+	}
+	return c.JSON(http.StatusOK, result)
+}
+
 func writeFavoriteError(c echo.Context, err error) error {
 	switch {
 	case errors.Is(err, service.ErrFavoriteNotFound):
@@ -304,6 +408,10 @@ func writeFavoriteError(c echo.Context, err error) error {
 		return Error(c, http.StatusNotFound, err.Error())
 	case errors.Is(err, service.ErrFavoriteLoginRequired):
 		return Error(c, http.StatusBadRequest, err.Error())
+	case errors.Is(err, service.ErrFavoriteAINotConfigured):
+		return Error(c, http.StatusBadRequest, err.Error())
+	case errors.Is(err, service.ErrFavoriteAIUpstream):
+		return Error(c, http.StatusBadGateway, err.Error())
 	case errors.Is(err, service.ErrFavoriteRiskControl):
 		return Error(c, http.StatusTooManyRequests, err.Error())
 	default:

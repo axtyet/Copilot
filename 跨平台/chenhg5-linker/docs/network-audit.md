@@ -188,7 +188,13 @@ The updated Helper stores private, atomic records in its own data directory:
 - `dns-backup.json`: pending original/installed per-service DNS values. It is
   written **before** any DNS change and kept when recovery fails.
 - `dns-report.json`: the most recent per-service result, including restored,
-  failed, pending, and external changes deliberately preserved.
+  failed, pending, external changes deliberately preserved, and services that
+  were removed while enhanced mode ran (a deleted VPN service, for example).
+  A removed service has nothing to restore and does not hold up the others.
+- `dns-removed.json`: the original DNS of those removed services. A service of
+  another network location comes back when you switch back; if it then still
+  points at Linker, the Helper restores it the next time it starts, or
+  enhanced mode starts or stops.
 - `network-session.json`: observations before start, while active, and after
   stop/restart recovery. Snapshots include concurrent changes by other software;
   they are observations, not a claim of ownership of every difference.

@@ -123,3 +123,20 @@ export function useEntryListScrollSurface({
     };
   }, [containerRef, documentScroll, headerRef]);
 }
+
+/**
+ * 小页首屏的自动续页闸门：
+ * 首屏小页已经溢出可滚动（例如 24 条紧凑行高于视口）时，旧的「距底 <= 600px 就拉下一页」
+ * 会在数据刚返回、用户还没滚动时立刻再拉 50 条，等于没省。
+ * 仅当首屏内容连视口都撑不满（不可滚动）时才允许自动续页把第一屏填满；
+ * 用户已经开始滚动（scrollTop > 0）后恢复原来的触底阈值判断。
+ */
+export function shouldWaitForScrollBeforeNextPage(
+  surface: ScrollSurface,
+  pagesCount: number,
+): boolean {
+  if (pagesCount !== 1) return false;
+  const viewportHeight = surface.getViewportRect().height;
+  const scrollable = surface.getScrollHeight() > viewportHeight + 1;
+  return scrollable && surface.getScrollTop() <= 0;
+}

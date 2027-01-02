@@ -20,12 +20,13 @@
 | `app.command` | 设置 → 插件（已安装）页顶部「插件命令」区 |
 | `view.toolbar` | 条目列表工具栏 |
 | `entry.detail.footer` | 条目详情页底部富面板（沙箱 iframe，不是按钮） |
-| `feed.edit` | 订阅编辑弹窗富面板（沙箱 iframe，不是按钮） |
+| `feed.edit` | 订阅编辑弹窗「来自插件」面板（宿主声明式 `panel` 或沙箱 iframe，不是按钮；无 page/panel 的动作贡献被丢弃） |
+| `folder.edit` | 文件夹编辑弹窗「来自插件」面板（仅宿主声明式 `panel: true` + `action`，无 page） |
 | `add-feed.source` | 添加订阅源页面的插件来源入口（动作按钮 / 声明式 Modal / 沙箱面板；无条目上下文，`selection` 传空） |
 | `reader.sidebar` | 文章阅读器正文栏侧边区块（动作入口 / 沙箱面板，位于评论面板之上） |
 | `entry.detail.sidebar` | 条目详情页侧边区块（动作入口 / 沙箱面板，与 `entry.detail.footer` 并存、位于其上） |
 
-除富面板挂点外，其余挂点是「按钮 / 菜单项」，点下去走 `action` → `Invoke`；其中 `settings.section` 也可声明为**富面板**或**宿主声明式面板**（见下）。`entry.detail.footer` / `feed.edit` / `reader.sidebar` / `entry.detail.sidebar` / `add-feed.source` 可承载**富面板**：贡献带 `page` 指向插件自带的 HTML，宿主渲染成 `sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"` 的 iframe；这些挂点上不带 `page` 的动作类贡献仍渲染为按钮入口。`page` 只允许出现在 `entry.detail.footer`、`settings.section`、`feed.edit`、`add-feed.source`、`reader.sidebar`、`entry.detail.sidebar`，塞进别的挂点（或 `feed.edit` 上不带 `page` 的动作类贡献）会被宿主丢弃并留一条 warn。`page` 富面板还要求插件声明 `ui:custom` 权限；`settings.section` 的宿主声明式面板（`"panel": true` + `action`）不需要 `ui:custom`，不加载 iframe，由宿主用 HeroUI 原生控件直接渲染。
+除富面板挂点外，其余挂点是「按钮 / 菜单项」，点下去走 `action` → `Invoke`；其中 `settings.section` 也可声明为**富面板**或**宿主声明式面板**（见下）。`entry.detail.footer` / `settings.section` / `feed.edit` / `reader.sidebar` / `entry.detail.sidebar` / `add-feed.source` 可承载**富面板**：贡献带 `page` 指向插件自带的 HTML，宿主渲染成 `sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"` 的 iframe；这些挂点上不带 `page` 的动作类贡献仍渲染为按钮入口（`feed.edit` / `folder.edit` 例外：只接受面板，不带 page/panel 的贡献会被丢弃）。`page` 只允许出现在 `entry.detail.footer`、`settings.section`、`feed.edit`、`add-feed.source`、`reader.sidebar`、`entry.detail.sidebar`，塞进别的挂点会被宿主丢弃并留一条 warn。`page` 富面板还要求插件声明 `ui:custom` 权限；宿主声明式面板（`"panel": true` + `action`）不需要 `ui:custom`，不加载 iframe，由宿主用 HeroUI 原生控件直接渲染，可用于 `settings.section`、`feed.edit` 与 `folder.edit`（`folder.edit` 只接受声明式面板）。
 
 全部挂点前端都已接上渲染：
 
@@ -34,7 +35,8 @@
 - `app.command` → 「设置 → 插件 · 已安装」页顶部的「插件命令」区（应用级命令，无需选中对象）。
 - `view.toolbar` → 条目列表工具栏，接在宿主按钮之后（应用级动作，`selection` 传空）。
 - `entry.detail.footer` → 条目详情页底部富面板。
-- `feed.edit` → 订阅编辑弹窗内的富面板（`SandboxFrame`，`host:init` 带当前订阅上下文 `feed`）。
+- `feed.edit` → 订阅编辑弹窗「来自插件」页签：按插件分组渲染宿主声明式面板（`PluginDeclarativePanel`，`selection = { feedIds }`，动作结果带 `refresh: ["decorations"]` 时宿主失效条目装饰缓存并重拉面板）或沙箱页（`SandboxFrame`，`host:init` 带当前订阅上下文 `feed`）。
+- `folder.edit` → 文件夹编辑弹窗「来自插件」页签：按插件分组渲染宿主声明式面板（`PluginDeclarativePanel`，`selection = { folderId }`；未传 `folderId` 时不渲染），与同一插件的同步源字段合并为一张卡。
 - `add-feed.source` → 添加订阅源页面（`FeedUrlForm` 之后）的插件来源入口：动作按钮走 `PluginSlot`，沙箱面板走 `PluginPanel`；无条目 / 订阅上下文，`selection` 传空。
 - `reader.sidebar` → 文章阅读器正文栏侧边区块（`EntryContentBody` 内，评论面板之上；动作入口与沙箱面板，无贡献时整块不占位）。
 - `entry.detail.sidebar` → 视频 / 播客 / 收藏条目详情页侧边区块（`entry.detail.footer` 之上，与评论插件并存；动作入口与沙箱面板，无贡献时整块不占位）。
@@ -66,20 +68,117 @@
 | `target` | 可选目标 |
 | `action` | 交给插件 `Invoke` 的动作 id；富面板（带 `page`）不用填；宿主声明式面板（`panel: true`）必填，作为首次拉取 `PanelSpec` 的加载动作 |
 | `label` | 显示文字 |
-| `icon` | 图标名（宿主图标白名单） |
+| `icon` | 图标，两种写法二选一（规则见下 [图标](#图标icon)）：内置 lucide 图标名，或插件包内相对路径图片 |
 | `group` | 分组 |
 | `confirm` | 点击前二次确认文案 |
 | `fields` | 需要用户填的参数 |
 | `selection` | `none` / `single` / `multi`，缺省 `none` |
-| `refresh` | 调用成功后前端失效哪些缓存 |
+| `refresh` | 调用成功后前端失效哪些缓存；取值仅限 `entries` / `feeds` / `filters` / `views` / `decorations`，未知值被前端静默忽略（见下 [refresh 名单](#refresh-名单)） |
 | `page` | 富面板的 HTML 入口（相对 `/api/plugins/<id>/ui/`），只能配 `entry.detail.footer`、`settings.section`、`feed.edit`、`add-feed.source`、`reader.sidebar`、`entry.detail.sidebar` |
-| `panel` | 布尔值，仅 `settings.section`：声明为宿主声明式内嵌面板（配合 `action`，与 `page` 互斥、且不能带 `op`）；宿主调 `action` 取 `kind: "panel"` 的 `PanelSpec` 渲染 `form` / `linkList` / `info` / `tabs` 分段，不用 `ui:custom`、不渲染 iframe |
+| `panel` | 布尔值，可用于 `settings.section`、`feed.edit`、`folder.edit`：声明为宿主声明式内嵌面板（配合 `action`，与 `page` 互斥、且不能带 `op`；`folder.edit` 必填）；宿主调 `action` 取 `kind: "panel"` 的 `PanelSpec` 渲染 `form` / `linkList` / `info` / `tabs` 分段，不用 `ui:custom`、不渲染 iframe |
 | `order` | 可选排序；同一挂点内按升序排列（`settings.section` 的富面板用它定先后） |
 | `height` | 可选，仅 `settings.section` 富面板：建议 iframe 高度（px）；宿主收敛到 240–720，缺省 420 |
 | `match` | 主机后缀匹配（如 `bilibili.com`，可用逗号写多个 `youtube.com,youtu.be`）；前端取当前条目 URL 的 hostname，等于后缀或以 `.`+后缀结尾才命中（`evil-bilibili.com` 不算）；空 = 不限制。只对富面板有意义 |
 | `matchSpec` | 对象匹配谓词 `{types?, feedIds?, hosts?}`（与 `match` 二选一；`matchSpec` 优先）。三个维度同时满足才命中，空维度不限：`types` 内容类型白名单（article/picture/notification/social/video），`feedIds` 订阅源白名单，`hosts` 主机后缀白名单。旧字符串 `match` 仍被归一为 `{hosts: […]}` |
 
-`plugin` 与 `permissions` 两个字段由宿主注入，插件不要填。宿主丢弃贡献项时会打一条 warn 日志（`reason` 说明是未知 surface、空 id、富面板塞进按钮挂点、没声明 `ui:custom`、`panel` 挂到非 `settings.section` 或同时带 `page`/`op`/缺 `action`、普通挂点缺 `action`，还是同 surface 内 id 重复）。
+`plugin` 与 `permissions` 两个字段由宿主注入，插件不要填。宿主丢弃贡献项时会打一条 warn 日志（`reason` 说明是未知 surface、空 id、富面板塞进按钮挂点、没声明 `ui:custom`、`panel` 挂到不支持的挂点或同时带 `page`/`op`/缺 `action`、`folder.edit` 未用 `panel`、`feed.edit` 既无 `page` 也无 `panel`、普通挂点缺 `action`，还是同 surface 内 id 重复）。
+
+### 统一区域贡献 · 数据源（`areas[].query`）
+
+`areas` 贡献带 `query` 时，宿主画搜索框、声明式筛选/排序与结果列表，调插件 `action` 取 `kind: "data"` 的数据载荷；插件只交纯 JSON（行 `{key, props}`），不传 HTML。既有字段（`action` / `params` / `auto` / `debounceMs` / `placeholder` / `item` / `actions` / `states` / `footer` / `keepResultsOnError` / `rowState`）口径不变，下面是查询契约的完整形状。
+
+| `query` 字段 | 说明 |
+| --- | --- |
+| `action` | 查询动作 id（插件实现 `Invoker`） |
+| `params` | 固定参数，宿主原样带给动作 |
+| `auto` | 打开即查（缺省 `true`） |
+| `debounceMs` | `>0` 输入即查（防抖，夹到 5s 内）；`0`/缺省 = 回车或点搜索按钮才查 |
+| `placeholder` | 输入框占位文案 |
+| `filters` | 声明式筛选字段（见下）；当前选中值由宿主随动作参数带回 |
+| `sortOptions` | 声明式排序选项（见下）；当前选中项由宿主随动作参数带回 |
+| `pageSize` | 每页条数 `0..100`；`>0` 时宿主把 `pageSize` 并入查询 `params`（与 filters / sort / cursor 同形）；`0`/缺省 = 插件自己定页大小，宿主不分页 |
+| `item` | 结果行组件与默认 props（每行 props 与它合并，行覆盖默认） |
+| `actions` | 行内动作（宿主把被点行的 `{key, props}` 作为 `payload` 带给动作） |
+| `detail` | 行点击查看详情的动作（可选，见下）；不点行不请求，避免列表 N+1 |
+| `states` | `idle` / `loading` / `empty` / `error` 三态文案与骨架行数；整页错误态宿主带「重试」按钮 |
+
+**`filters[]`** 候选值与缺省值：
+
+| 字段 | 说明 |
+| --- | --- |
+| `key` | 筛选键名（动作参数 `filters[key]` 的键）；同一份贡献内不允许重复 |
+| `label` | 字段名（缺省回落 `key`） |
+| `type` | `select`（缺省）/ `radio`；未知取值清空 |
+| `options[]` | `{value, label?}`；`value` 必填，`label` 缺省回落 `value` |
+| `default` | 缺省选中值；不在 `options` 里时宿主回落第一个选项 |
+| `help` | 字段下的说明文案 |
+
+**`sortOptions[]`**：
+
+| 字段 | 说明 |
+| --- | --- |
+| `key` | 排序键名；同一份贡献内不允许重复 |
+| `label` | 选项名（缺省回落 `key`） |
+| `direction` | `asc`（缺省）/ `desc`；未知取值清空 |
+| `default` | 缺省选中；多个默认只认第一个 |
+
+**动作参数契约**：宿主在动作 `params` 上合并 `filters`（`{[筛选键]: 选中值}`，空值不带）、`sort`（`{key, direction}`）、`pageSize`（`>0` 时）、`cursor`（仅列表翻页时带，不透明游标原样回传）；`query` 仍是输入框内容，行内动作 `payload` 仍是 `{key, props}`。按需详情动作的 `params` 带当前 filters / sort / pageSize，**不带 cursor**；行数据字段留在 `payload`，不与 params 冲突。
+
+**数据载荷**：`{items: [{key, props}], total, nextCursor?, hasMore?}`。`nextCursor` 是下一页不透明游标（空 = 没有下一页）；`hasMore` 表示是否还有下一页。两者都缺省 = 一次性返回全部，宿主不画「加载更多」；翻页时宿主追加新行、不清空已有列表。
+
+**按需详情**：声明 `detail: {action, label?}` 后，点击行本体才调该动作（行内动作按钮/链接的点击不冒泡到详情）；动作回 `data` 在详情层渲染，其余结果走既有 ResultKind 分派（toast / 模态框 / 宿主效果等）。
+
+**兼容**：以上新字段全部可选；旧插件不带 `filters` / `sortOptions` / `pageSize` / `detail` / `nextCursor` / `hasMore` 时行为与既有版本完全一致。声明式面板行内动作可带 `disabled: true`，宿主渲染成不可点、不调插件动作。
+
+### 条目行内动作 area（`entry.list.actions`）
+
+条目行内动作的统一 area（`entry.list.actions`），selection 只带当前条目 `{entryIds: [id]}`，变体跟所在布局：`row`（行内图标按钮，默认）/ `menu`（菜单项）/ `sheet`（移动面板）。已挂载的宿主位置：
+
+- 文章 rows 列表（`ArticleRowsList`）与 plain 列表（`ArticlePlainList`）；
+- 通知卡（`NotificationCards`，既有 `RecommendAvatarCard` 链路分支，也有直挂分支）；
+- 条目卡（`EntryListItem`，文章 / 社媒条目共享卡片）；
+- 推荐壳链路：`RecommendEntryCard` 按内容形态分流 `VideoCard`（视频）/ `PodcastEpisodeRow`（播客）/ `RecommendedPictureCard`（图片）；`VideoCard`、`PodcastEpisodeRow`、`RecommendedPictureCard` 经 `RecommendAvatarCard` → `RecommendSourceRow` 挂出动作（`showPluginActions` 门控）；
+- 移动端条目操作面板（`MobileEntryActions`，`sheet` 变体）。
+
+密集铺排的图片 / 视频墙与社媒画廊不挂行内动作（避免挤占网格）；插件动作经长按 / 右键菜单进入。该 area 没有贡献时 `AreaMount` 零残留，不占布局、不撑操作栏。
+
+### 图标（`icon`）
+
+界面贡献上的 `icon`（area 贡献、modal 标题/底栏、RowAction、组件树含空态图标、DeclarativePanel/DeclarativeUI 动作、legacy `Contribution`，以及 `manifest.icon`、`badges[].icon`）支持两种写法，规则单一、前后端同源：
+
+- **内置 lucide 图标名**：语法 `^[a-z0-9][a-z0-9-]*$`，且必须在宿主内置图标白名单内（`frontend/src/plugins/icon-names.ts`；SDK 判定函数 `plugin.IsBuiltinIconNameSyntax`）。未知名不渲染图标。
+- **插件包内相对路径**：如 `icons/bilibili.svg`、`assets/logo.png`；允许扩展名 `.svg` `.png` `.jpg` `.jpeg` `.webp` `.gif` `.ico` `.avif`。拒绝外链 URL、绝对路径、`..` 穿越与 symlink；文件缺失、读取失败或非图片扩展名按未提供图标处理。SDK 判定函数 `plugin.IsIconAssetPath`；conformance 校验路径合法（可选传 `PluginDir` 时校验文件存在）。
+
+**回退语义**：未知名、文件缺失、读取失败、非法写法一律静默回退（不显示图标 / 回落默认图标），**不拒装、不报错、不阻塞该插件其余贡献**。包内资产经宿主公开只读路由 `GET /api/plugin-icons/:id/assets/*path` 提供（2MB 上限、nosniff、SVG CSP 禁脚本、404 不泄漏路径；边界见 [security.md](security.md)）。
+
+诊断 `icon.missing` 覆盖上述所有位置（含 legacy `contributions[].icon`，`where` 形如 `contributions.<id>.icon`）；内置图标名 / 空值跳过不记。
+
+### refresh 名单
+
+动作结果 / 贡献声明里的 `refresh` 告诉宿主失效哪几块缓存，语义名固定五个，前后端同源（SDK `plugin.RefreshTargets` / `plugin.ValidRefreshTarget`）：
+
+| 值 | 失效的缓存 |
+| --- | --- |
+| `entries` | 条目列表 / 条目展示缓存 |
+| `feeds` | 订阅源列表与元信息 |
+| `filters` | 过滤规则 / 智能文件夹 |
+| `views` | 视图声明与视图数据 |
+| `decorations` | 条目装饰（高亮/下划线/批注区间） |
+
+名单外的值被前端静默忽略；conformance 契约校验对声明中的未知 refresh 值报错（开发期可见，运行期不阻断）。
+
+### 动作结果错误码（`errorCode`）
+
+动作 `Invoke` 结果可带可选 `errorCode`（与 `message` 并存；协议与标准码见 [protocol.md](protocol.md)）。前端按错误码给恢复引导，`message` 仍作为兜底文案展示：
+
+| `errorCode` | 前端恢复引导 |
+| --- | --- |
+| `not_configured` | 引导去插件设置补齐配置（打开设置 → 插件该插件区） |
+| `auth_expired` | 引导去授权 / 站点凭证（打开凭证区或重新登录入口） |
+| `rate_limited` | 提示稍后重试，不给出直达设置 |
+| `upstream_error` | 提示上游出错、可重试 |
+
+未知 code 忽略、保持原 `message` 展示；旧插件不带 `errorCode` 时行为完全不变。
 
 ### 宿主声明式 UI（不写 HTML 的首选路径）
 
@@ -109,6 +208,26 @@
 | `permissions` | 宿主注入，插件填了也会被覆盖 |
 
 `kind: "custom"` 必须声明 `ui:custom` 权限，否则宿主丢弃该视图。自定义视图的静态资源通过 `GET /api/plugins/<id>/ui/<path>` 提供。
+
+### 沙箱自绘页：宿主没有的界面形态的逃生舱
+
+**选型原则**：能用声明式路径（area 贡献、组件树、`formModal` / `linkResult` / `panel`、统一区域数据源）就不要自绘——声明式由宿主原生渲染，跟随主题 / 响应式 / 触控尺寸与无障碍。声明式覆盖不了目标形态（自绘列表 / 看板 / 工具条 / 自定义布局、复杂卡片组合、宿主没有现成挂点的整页工具）时，沙箱自绘页是默认逃生舱：插件自带 HTML 页面跑在 `sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"` iframe 里，经 bridge v2 与宿主通信。
+
+可用的自绘入口：
+
+- **`kind: "custom"` 视图**：视图切换器里的整页沙箱 iframe（上表 `views` 声明，`entry` 指向页面）。
+- **动作结果 `kind: "pageModal"`**：顶层插件模态框（桌面居中 / 移动底部抽屉）加载沙箱页面，适合右键菜单等「一点就卸载」的触发器；`context` 经 `host:init.context` 原样注入，页面用 `krss.close()` 关闭（协议见 [protocol.md](protocol.md)）。
+- **富面板 `page`**：`entry.detail.footer`、`settings.section`、`feed.edit`、`add-feed.source`、`reader.sidebar`、`entry.detail.sidebar` 挂点内嵌沙箱面板。
+
+**bridge v2 已有能力**（见下文「bridge v2 API」）：插件数据 KV、设置 / 站点凭证读写、条目只读查询与已读 / 星标写回（`entries.setRead` / `entries.setStarred`，`entries:write`）、订阅只读列表、动作直调、宿主代抓、宿主效果（染色 / 纸纹等）、后台任务、导航（切视图 / 打开条目 / 打开设置弹窗）、toast / 确认 / 复制 / 外链 / 存文件、主题与语言跟随。
+
+**已知缺口（如实记录，未实现）**：
+
+- `entries.query` 回执已带 `read` / `starred` 已读 / 星标状态；无条目批量写、订阅写、文件夹写的 bridge 通道（写订阅 / 文件夹走 Go 侧 Host 方法，沙箱页面不可达）。
+- 无跨插件导航 / 跨插件调用。导航目标（切视图 / 打开条目 / 打开设置弹窗）已在 custom 视图、`PluginPanel` 富面板、`pageModal` 页面模态框透传（共享导航工厂）；设置页插件面板（`PluginsSettings`）、订阅编辑弹窗（`EditFeedDialog`）内嵌沙箱也复用 `createPluginNavigate({})` 接入 `onNavigate`：只对 `settings:true` 打开插件设置页，`entryId` / `viewId` 在该上下文没有对应依赖时静默忽略。声明式动作回执（无 iframe）另可经 `result.navigate` 请求宿主跳转，归属校验与通道见 [protocol.md](protocol.md) 的「动作」；`modal` 原生声明式弹框由宿主原生控件渲染、无 iframe，不走 bridge 导航（见 [navigate 说明](#界面与导航ui--navigate)）。
+- 宿主主动事件目前只推主题 / 语言变化，selection 等事件仍是预留。
+
+**最小接入**：manifest 声明 `ui:custom` 权限与 `views`（或贡献 `page` / 动作结果 `pageModal`）→ 页面引入 `./bridge.js` → `krss.ready()` + `krss.onInit(...)` 读取上下文与主题。最小可运行示例：`examples/plugin-sandbox-view/`（含 Go 侧 Meta / UIAssets、沙箱页面与契约自检测试）；脚手架 `krss-plugin init --kind sandbox-view` 生成同形态骨架。
 
 ## 沙箱页面
 
@@ -196,11 +315,13 @@
 | 调用 | 参数 | 返回 | 所需权限 |
 | --- | --- | --- | --- |
 | `krss.entries.get(entryId)` | `entryId` 非空字符串 | `Promise<entry \| null>`；条目正文取决于权限（见下） | `entries:read` 或 `entries:full` |
-| `krss.entries.query(options?)` | `options.filter?`, `options.limit?`, `options.offset?` | `Promise<entry[]>`（只含身份与展示字段，**绝不下发正文**） | `entries:read` 或 `entries:full` |
+| `krss.entries.query(options?)` | `options.filter?`, `options.limit?`, `options.offset?` | `Promise<entry[]>`（只含身份与展示字段，**绝不下发正文**；回执带 `read` / `starred` 已读 / 星标状态） | `entries:read` 或 `entries:full` |
+| `krss.entries.setRead(entryId, read)` | `entryId` 非空；`read` 布尔 | `Promise<true>`（复用宿主 `/host/entries/:id/read`） | `entries:write` |
+| `krss.entries.setStarred(entryId, starred)` | `entryId` 非空；`starred` 布尔 | `Promise<true>`（复用宿主 `/host/entries/:id/starred`） | `entries:write` |
 | `krss.feeds.list()` | — | `Promise<feed[]>`（只含身份与展示字段，不含凭证/代理配置） | `feeds:read` 或 `feeds:write` |
 | `krss.panels.list({entryId})` | `entryId` 非空字符串 | `Promise<panel[]>`：`{plugin, id, title, icon, page, order}`，按 `order` 升序 | `entries:read` 或 `entries:full` |
 
-`entries.get` 的正文裁剪：只有 `entries:full` 才给 `content` / `readableContent`；仅有 `entries:read` 时这两个字段被抹掉，其余元信息照给。`entries.query` 的投影字段固定为 `{id, title, url, feedId?, contentType?, date?, author?, summary?, thumbnailUrl?}`，正文要拿必须再按 `entries:full` 走 `entries.get`。
+`entries.get` 的正文裁剪：只有 `entries:full` 才给 `content` / `readableContent`；仅有 `entries:read` 时这两个字段被抹掉，其余元信息照给。`entries.query` 的投影字段固定为 `{id, title, url, read, starred, feedId?, contentType?, date?, author?, summary?, thumbnailUrl?}`，正文要拿必须再按 `entries:full` 走 `entries.get`。
 
 `entries.query` 的过滤条件（宽进严出：认不出的键/值丢弃，不报错）：
 
@@ -248,7 +369,12 @@
 | --- | --- | --- | --- |
 | `krss.toast(message)` | `message` 任意值，转字符串 | — | 无 |
 | `krss.confirm(title, body?)` | `title`, `body` 转字符串 | `Promise<boolean>`（宿主没接确认能力时一律回 `false`） | 无 |
-| `krss.navigate({viewId?, entryId?})` | 二选一，均转字符串 | — | 无；只允许「切视图 / 打开条目」，其余键丢掉（沙箱不能揣任意 URL 进宿主路由） |
+| `krss.navigate({viewId?, entryId?, settings?})` | `viewId` / `entryId` / `settings:true` 三选一，均转字符串；bridge 通道优先级 viewId → entryId → settings | — | 无；只允许「切视图 / 打开条目 / 打开宿主设置弹窗插件标签页」，其余键丢掉（沙箱不能揣任意 URL 进宿主路由）。custom 视图、`PluginPanel` 富面板、`pageModal` 页面模态框均已透传导航；设置页插件面板（`PluginsSettings`）、订阅编辑弹窗（`EditFeedDialog`）内嵌沙箱也接入 `onNavigate`（`createPluginNavigate({})`，仅 `settings:true` 生效，`entryId` / `viewId` 在无列表 / 视图上下文时静默忽略）。原生声明式 `modal` 弹框无 iframe，不走 bridge 导航。 |
+
+导航有两条通道，形状同为 `{viewId, entryId, settings}`：
+
+- **bridge 沙箱通道**（上表 `krss.navigate`，postMessage `plugin:navigate`）：iframe 页面调用，优先级 viewId → entryId → settings。
+- **声明式动作回执通道**（`InvokeResult.navigate`，无 iframe）：声明式动作 / 面板结果直接带 `navigate`，不经 bridge 报文；优先级 entryId → settings → viewId。`viewId` 按贡献归属插件补 owner 前缀（`<plugin>:<viewId>`），并在已注册视图清单里校验归属，越权 / 未知视图不进宿主路由；`entryId` 不做归属校验，按存在性回落；`settings: true` 打开设置弹窗插件标签页；三类都空视同没带导航。形状与后端归属校验见 [protocol.md](protocol.md) 的「动作」。
 | `krss.copyText(text)` | `text` 转字符串，上限 1 MiB | `Promise<true>` | 无；宿主优先 `navigator.clipboard.writeText`，被拒时用 `execCommand("copy")` 回退（并恢复原焦点），失败 reject |
 | `krss.openExternal(url)` | 仅绝对 `http://` / `https://` | `Promise<true>` | 无；宿主以 `window.open(url, "_blank", "noopener,noreferrer")` 打开，非法 scheme 或调用抛异常时 reject；浏览器拦截弹窗不报错 |
 | `krss.saveFile(filename, content, mime?)` | 文件名宿主清洗（去路径/控制字符、限长 200），内容上限 10 MiB，mime 缺省 `text/plain;charset=utf-8` | `Promise<true>` | 无；宿主用 Blob 触发下载，超限 reject |
@@ -273,6 +399,7 @@ bridge 每条消息对应的权限门（宿主 `frontend/src/plugins/bridge.ts`�
 | `loginVerify.createSession/resume` | `plugin:loginVerify.*` | `credentials` | `permission denied: credentials` |
 | `entries.get` | `plugin:entries.get` | `entries:read` 或 `entries:full` | `permission denied: entries:read` |
 | `entries.query` | `plugin:entries.query` | `entries:read` 或 `entries:full` | `permission denied: entries:read` |
+| `entries.setRead` / `entries.setStarred` | `plugin:entries.setRead` / `plugin:entries.setStarred` | `entries:write` | `permission denied: entries:write` |
 | `panels.list` | `plugin:panels.list` | `entries:read` 或 `entries:full` | `permission denied: entries:read` |
 | `feeds.list` | `plugin:feeds.list` | `feeds:read` 或 `feeds:write` | `permission denied` |
 | `net.get` | `plugin:net.get` | `network` | `permission denied: network` |
@@ -298,6 +425,8 @@ plugin:loginVerify.createSession      {id, descriptor}
 plugin:loginVerify.resume             {id, token}
 plugin:entries.get                   {id, entryId}
 plugin:entries.query                 {id, filter?, limit?, offset?}
+plugin:entries.setRead              {id, entryId, read}
+plugin:entries.setStarred            {id, entryId, starred}
 plugin:feeds.list                    {id}
 plugin:panels.list                   {id, entryId}
 plugin:actions.invoke                {id, actionId, params?}
@@ -311,7 +440,7 @@ plugin:net.get                       {id, url, method?, headers?, body?}
 plugin:ui.toast                      {message}
 plugin:ui.confirm                    {id, title, body}
 plugin:ui.close                      {}（请求宿主关闭承载页面模态框）
-plugin:navigate                      {viewId? | entryId?}
+plugin:navigate                      {viewId? | entryId? | settings:boolean}
 plugin:clipboard.write               {id, text}
 plugin:external.open                 {id, url}
 plugin:file.save                     {id, filename, content, mime?}

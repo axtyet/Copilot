@@ -59,6 +59,8 @@ internal sealed class BarFace
     private readonly Canvas _launchpad = new() { IsHitTestVisible = false, Width = 1, Height = 1 },
                             _spotlight = new() { IsHitTestVisible = false, Width = 1, Height = 1 },
                             _music = new() { IsHitTestVisible = false };
+    private readonly Rectangle _taskBack = new() { IsHitTestVisible = false, Opacity = 0.45 };
+    private readonly Rectangle _taskFront = new() { IsHitTestVisible = false };
     private readonly Rectangle[] _bars = new Rectangle[5];
     private readonly Path _folder = Folder(FrontFolder), _folderBack = Folder(BackFolder);
     private readonly Path _apps = new() { IsHitTestVisible = false };
@@ -412,6 +414,7 @@ internal sealed class BarFace
     private void AddExtras(Canvas canvas)
     {
         _launchpad.RenderTransform = _launchpadScale;
+        _taskBack.Fill = _taskFront.Fill = _extrasInkBrush;
         _spotlight.RenderTransform = _spotlightScale;
         _folder.RenderTransform = _folderScale;
         _folderBack.RenderTransform = _folderBackScale;
@@ -429,7 +432,7 @@ internal sealed class BarFace
         }
         _folder.Stroke = _folderBrush;
         _folderBack.Stroke = _folderBackBrush;
-        foreach (var e in new UIElement[] { _launchpad, _spotlight, _music, _folderBack, _folder })
+        foreach (var e in new UIElement[] { _launchpad, _taskBack, _taskFront, _spotlight, _music, _folderBack, _folder })
         {
             e.Visibility = Visibility.Collapsed;
             canvas.Children.Add(e);
@@ -460,6 +463,23 @@ internal sealed class BarFace
                 Canvas.SetLeft(_launchpad, x + (size - s) / 2);
                 Canvas.SetTop(_launchpad, y + (size - s) / 2);
             }
+        }
+
+        _taskBack.Visibility = _taskFront.Visibility = l.TaskViewX < 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (l.TaskViewX >= 0)
+        {
+            var (x, y, size) = item(l.TaskViewX);
+            double side = size * 0.80;
+            void Pane(Rectangle pane, double dx, double dy)
+            {
+                pane.Width = side * 0.72;
+                pane.Height = side * 0.55;
+                pane.RadiusX = pane.RadiusY = side * 0.09;
+                Canvas.SetLeft(pane, x + (size - side) / 2 + dx * side);
+                Canvas.SetTop(pane, y + (size - side) / 2 + dy * side);
+            }
+            Pane(_taskBack, 0.28, 0.10);
+            Pane(_taskFront, 0, 0.35);
         }
 
         _spotlight.Visibility = Visibility.Collapsed;

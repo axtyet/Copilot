@@ -104,8 +104,11 @@ final class TTSProfileStore: ObservableObject {
     private var didBackupUnreadableStoredProfiles = false
     /// 初始化期间抑制 @Published didSet 的自动写盘，统一由 init 末尾显式持久化。
     private var isInitializing = true
+    /// 从 UserDefaults 同步/重置内存态期间抑制 didSet 反向写盘（避免删键重置后又把默认值写回磁盘）。
+    private var isSyncingFromDefaults = false
     /// 本次启动的旧版语音迁移是否完成；成功写盘后据此置位迁移标记。
     private var pendingLegacySpeechMigrationCompleted = false
+    private nonisolated(unsafe) var configTransferObservers: [Any] = []
 
     @Published var profiles: [TTSProviderProfile] {
         didSet {
@@ -116,7 +119,9 @@ final class TTSProfileStore: ObservableObject {
     @Published var activeProfileID: UUID {
         didSet {
             quickStartRuntimeProfile = nil
-            defaults.set(activeProfileID.uuidString, forKey: Key.activeProfileID)
+            if !isSyncingFromDefaults {
+                defaults.set(activeProfileID.uuidString, forKey: Key.activeProfileID)
+            }
             if !suppressSessionSync {
                 syncActiveProfileToSession()
             }
@@ -125,15 +130,23 @@ final class TTSProfileStore: ObservableObject {
 
     @Published var maxCacheSizeBytes: Int64 {
         didSet {
-            defaults.set(maxCacheSizeBytes, forKey: Key.maxCacheSize)
-            TTSAudioCache.shared.maxCacheSizeBytes = maxCacheSizeBytes
-            TTSAudioCache.shared.enforceQuota(maxSizeBytes: maxCacheSizeBytes)
+            if !isSyncingFromDefaults {
+                defaults.set(maxCacheSizeBytes, forKey: Key.maxCacheSize)
+            }
+            if defaults === UserDefaults.standard {
+                TTSAudioCache.shared.maxCacheSizeBytes = maxCacheSizeBytes
+                if !isSyncingFromDefaults {
+                    TTSAudioCache.shared.enforceQuota(maxSizeBytes: maxCacheSizeBytes)
+                }
+            }
         }
     }
 
     @Published var enablePrefetch: Bool {
         didSet {
-            defaults.set(enablePrefetch, forKey: Key.enablePrefetch)
+            if !isSyncingFromDefaults {
+                defaults.set(enablePrefetch, forKey: Key.enablePrefetch)
+            }
         }
     }
 
@@ -361,10 +374,12 @@ final class TTSProfileStore: ObservableObject {
             self.activeProfileID = fallback.id
         }
 
-        let savedQuota = defaults.object(forKey: Key.maxCacheSize) as? Int64
+        let savedQuota = (defaults.object(forKey: Key.maxCacheSize) as? NSNumber)?.int64Value
         let initialQuota = savedQuota ?? (1024 * 1024 * 1024) // 1 GB default
         self.maxCacheSizeBytes = initialQuota
-        TTSAudioCache.shared.maxCacheSizeBytes = initialQuota
+        if defaults === UserDefaults.standard {
+            TTSAudioCache.shared.maxCacheSizeBytes = initialQuota
+        }
 
         if defaults.object(forKey: Key.enablePrefetch) != nil {
             self.enablePrefetch = defaults.bool(forKey: Key.enablePrefetch)
@@ -383,7 +398,95 @@ final class TTSProfileStore: ObservableObject {
             pendingMigratedPlaybackRate = migratedRate
             pendingMigratedPlaybackRateOverridesExisting = false
         }
+        installConfigTransferObservers()
         syncActiveProfileToSession()
+    }
+
+    deinit {
+        for observer in configTransferObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    private func installConfigTransferObservers() {
+        let importObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("mtsk.configuration.didImport"),
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let targetDefaults = notification.userInfo?["defaults"] as? UserDefaults
+            let writtenKeys = notification.userInfo?["writtenKeys"] as? Set<String>
+            MainActor.assumeIsolated {
+                guard let self, targetDefaults == nil || targetDefaults === self.defaults else { return }
+                self.reloadPreferencesFromDefaults()
+                if let writtenKeys {
+                    var legacySpeechKeys = Set(writtenKeys.filter { $0.hasPrefix("tr_speech") })
+                    if writtenKeys.contains(Key.readAloudPlaybackRate) {
+                        legacySpeechKeys.remove(Key.legacySpeechRate)
+                    }
+                    if !legacySpeechKeys.isEmpty {
+                        self.restoreLegacySpeechSettings(keys: legacySpeechKeys)
+                    }
+                }
+            }
+        }
+        let resetObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("mtsk.configuration.didReset"),
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let targetDefaults = notification.userInfo?["defaults"] as? UserDefaults
+            MainActor.assumeIsolated {
+                guard let self, targetDefaults == nil || targetDefaults === self.defaults else { return }
+                self.reloadPreferencesFromDefaults()
+            }
+        }
+        configTransferObservers = [importObserver, resetObserver]
+    }
+
+    /// 配置导入 / 撤销 / 重置后从 `defaults` 重载通用偏好（不反向写盘，保持缺键语义）。
+    func reloadPreferencesFromDefaults() {
+        isSyncingFromDefaults = true
+        defer { isSyncingFromDefaults = false }
+        let savedQuota = (defaults.object(forKey: Key.maxCacheSize) as? NSNumber)?.int64Value
+        let nextQuota = savedQuota ?? (1024 * 1024 * 1024)
+        if maxCacheSizeBytes != nextQuota {
+            maxCacheSizeBytes = nextQuota
+        }
+        let nextPrefetch = defaults.object(forKey: Key.enablePrefetch) != nil
+            ? defaults.bool(forKey: Key.enablePrefetch)
+            : true
+        if enablePrefetch != nextPrefetch {
+            enablePrefetch = nextPrefetch
+        }
+    }
+
+    /// 全量重置清空磁盘后刷新存活单例内存态（不重新写回 UserDefaults）。
+    func resetInMemoryStateAfterAppReset() {
+        isSyncingFromDefaults = true
+        suppressSessionSync = true
+        defer {
+            suppressSessionSync = false
+            isSyncingFromDefaults = false
+        }
+        quickStartRuntimeProfile = nil
+        unrecognizedProfileEntries.removeAll()
+        unreadableStoredProfilesData = nil
+        didBackupUnreadableStoredProfiles = false
+        pendingMigratedPlaybackRate = nil
+        pendingMigratedPlaybackRateOverridesExisting = false
+        var fresh = Self.builtInSeedProfiles
+        Self.installOfficialProfile(into: &fresh)
+        profiles = fresh
+        let fallback = Self.fallbackProfileWhenOfficialUnavailable(
+            in: fresh,
+            allowsCustomThirdParty: SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()),
+            secureStore: secureStore,
+            isConsentGranted: { consentStore.isGranted(for: $0) }
+        )
+        activeProfileID = fallback.id
+        maxCacheSizeBytes = 1024 * 1024 * 1024
+        enablePrefetch = true
     }
 
     func restoreLegacySpeechSettings(keys: Set<String>) {
@@ -1123,7 +1226,7 @@ final class TTSProfileStore: ObservableObject {
 
     @discardableResult
     private func saveProfilesToDisk() -> Bool {
-        guard !isInitializing else { return false }
+        guard !isInitializing, !isSyncingFromDefaults else { return false }
         // 整份原文不可读时，第一次覆盖前先备份原始字节，保证损坏数据可恢复。
         if let raw = unreadableStoredProfilesData, !didBackupUnreadableStoredProfiles {
             defaults.set(raw, forKey: Key.profilesUnreadableBackup)

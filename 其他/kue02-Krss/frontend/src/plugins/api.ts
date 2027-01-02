@@ -569,6 +569,36 @@ export function deletePluginData(
 }
 
 /**
+ * 写条目已读 / 未读状态（沙箱 bridge 通道，后端按 `entries:write` 权限门禁）。
+ *
+ * 复用宿主既有的插件 token 域写接口（`/host/entries/:id/read`），bridge 只做会话态转发；
+ * 后端再查一次插件存在、已启用、`entries:write` 已授权，未授权回 403。
+ * 路径参数 encodeURIComponent：条目 id 是 19 位数字串，与既有 data 助手同口径。
+ */
+export function setPluginEntryRead(
+  pluginId: string,
+  entryId: string,
+  read: boolean,
+): Promise<void> {
+  return request<void>(
+    `/api/plugins/${encodeURIComponent(pluginId)}/host/entries/${encodeURIComponent(entryId)}/read`,
+    { method: "POST", body: JSON.stringify({ read }) },
+  ).then(() => undefined);
+}
+
+/** 写条目星标 / 取消星标（与 setPluginEntryRead 同一道 `entries:write` 门禁）。 */
+export function setPluginEntryStarred(
+  pluginId: string,
+  entryId: string,
+  starred: boolean,
+): Promise<void> {
+  return request<void>(
+    `/api/plugins/${encodeURIComponent(pluginId)}/host/entries/${encodeURIComponent(entryId)}/starred`,
+    { method: "POST", body: JSON.stringify({ starred }) },
+  ).then(() => undefined);
+}
+
+/**
  * 某条目身上的正文装饰（56-22）：`{ decorations: [...] }`。
  *
  * 偏移是纯文本的 rune 下标，落到 DOM 上的活由 `components/reader/decorations.ts` 干。
@@ -879,6 +909,17 @@ export function selectProvider(
     { method: "PUT", body: JSON.stringify({ pluginId, id }) },
   );
 }
+
+/** 清除某一类生效的 Provider（DELETE /api/plugins/providers/:kind）。 */
+export function clearPluginProvider(kind: string): Promise<{ cleared: boolean }> {
+  return request<{ cleared: boolean }>(
+    `/api/plugins/providers/${encodeURIComponent(kind)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** 外部记忆 Provider 的 kind 约定值（与设计 §3 一致）。 */
+export const MEMORY_PROVIDER_KIND = "memory";
 
 // ---- 同步源状态（总计划 §2.3 / §2.4） ----
 

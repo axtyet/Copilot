@@ -76,6 +76,11 @@ jobs:
           xcodebuild -project "$PROJECT" -scheme "$SCHEME" -resolvePackageDependencies \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" | xcbeautify
 
+      # 给 MPVKit 的 MoltenVK 后端补上 VOCTRL_CHECK_EVENTS / VO_EVENT_RESIZE，
+      # 让 CAMetalLayer.drawableSize 变化时 mpv 视口实时跟随（不再靠重建 VO）。
+      - name: Patch MPVKit MoltenVK viewport resize
+        run: python3 ios/Scripts/patch-moltenvk-resize.py "$RUNNER_TEMP/spm"
+
       - name: Build (no codesign)
         env:
           DANDAN_APP_ID: ${{ secrets.DANDANAPI_APPID }}
@@ -165,6 +170,10 @@ jobs:
           set -o pipefail
           xcodebuild -project "$PROJECT" -scheme "$SCHEME" -resolvePackageDependencies \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm-catalyst" | xcbeautify
+
+      # 必须在重排 Catalyst 深包之前打补丁：补丁脚本按二进制真实路径原子替换。
+      - name: Patch MPVKit MoltenVK viewport resize
+        run: python3 ios/Scripts/patch-moltenvk-resize.py "$RUNNER_TEMP/spm-catalyst"
 
       - name: Restructure Catalyst frameworks to deep bundles
         run: |

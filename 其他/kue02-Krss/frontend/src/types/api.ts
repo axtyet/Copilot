@@ -12,8 +12,11 @@ export type ContentType =
 /** 推荐视图（混排全类型，不是订阅/文件夹类型）；不进订阅类型、规则范围选项 */
 export type RecommendedType = "recommended";
 
-/** 列表/切换器/路由层的视图标识：普通内容类型 + 推荐视图 */
-export type ListViewType = ContentType | RecommendedType;
+/** 全部视图（混排全类型聚合视图，不是订阅/文件夹类型）；同样不进订阅类型、规则范围选项 */
+export type AllViewType = "allview";
+
+/** 列表/切换器/路由层的视图标识：普通内容类型 + 推荐视图 + 全部视图 */
+export type ListViewType = ContentType | RecommendedType | AllViewType;
 
 /** 推荐理由（后端模板生成，≤3 条，不带数字分数；时间/新鲜度只参与打分，不生成理由） */
 export interface RecommendationReason {
@@ -110,8 +113,6 @@ export interface Feed {
   articleMode?: FeedArticleMode | null;
   /** 旧布尔字段（兼容旧备份/旧客户端）：readerMode=true 等价 articleMode=reader；读新字段优先 */
   readerMode?: boolean | null;
-  /** R18 内容标记：该订阅的条目在列表/预览里会被整卡模糊（详情仍清晰） */
-  isR18?: boolean;
   /** 代理覆盖（14 批）：inherit = 跟随文件夹链 → 全局 / proxy = 走代理 / direct = 直连 */
   proxyMode?: ProxyMode;
   /** 订阅单独指定的一套代理（密码是掩码）；缺省 = 用全局那套 */
@@ -346,10 +347,14 @@ export interface Entry {
   updatedAt: string;
   /** 搜索命中片段：纯文本上下文（约 140 字符）；标题命中或片段为空时可能没有 */
   snippet?: string;
+  /** 语义检索 / 找相似命中时的余弦相似度（0–1）；关键词搜索为空 */
+  similarity?: number;
   /** 阅读反馈：感兴趣（可撤销；置真同时标已读，正信号参与画像与来源分） */
   interested?: boolean;
   /** 阅读反馈：不感兴趣（可撤销；置真同时标已读，仅从推荐未读候选剔除，普通视图与推荐「全部」仍显示） */
   notInterested?: boolean;
+  /** 阅读反馈：多看这类（显式正向信号，置真同时标已读，进入画像正例；与 interested/starred 不重复加权） */
+  moreLike?: boolean;
   /** 阅读反馈：读完（滚动到 ≥90% / 播客播放 ≥90% 后落库） */
   readCompleted?: boolean;
   /** 最近一次打开详情的时间（RFC3339）；未打开过为空 */
@@ -367,6 +372,12 @@ export interface EntryListResponse {
   total?: number;
   /** 推荐视图元信息（仅 `contentType=recommended` 列表返回） */
   recommendation?: RecommendationMeta;
+  /** 搜索实际生效的模式（仅搜索 / 找相似接口返回）：semantic=语义，keyword=关键词 */
+  mode?: "semantic" | "keyword";
+  /** 请求语义搜索但不可用、已回退关键词时为 true */
+  degraded?: boolean;
+  degradedCode?: string;
+  degradedReason?: string;
 }
 
 export interface EntryCountResponse {
@@ -390,8 +401,136 @@ export interface EntryListParams {
   mutedOnly?: boolean;
   /** 只看被规则折叠的条目（列表底部「查看折叠」） */
   foldedOnly?: boolean;
+  /** 推荐视图显式刷新：跳过 30 分钟会话排序快照，按当前信号立即重排 */
+  refresh?: boolean;
   limit?: number;
   offset?: number;
+}
+
+/** 探索程度预设：少 / 标准 / 多（推荐设置唯一可调的排序档）。 */
+export type ExplorationLevel = "less" | "standard" | "more";
+
+/** 推荐设置（GET/PUT /api/settings/recommend）：极简化后只剩探索程度预设。 */
+export interface RecommendationPreferences {
+  explorationLevel: ExplorationLevel;
+}
+
+/** 少看约束维度：作者 / 订阅 / 标签。 */
+export type RecommendConstraintDimension = "author" | "feed" | "tag";
+
+/** 一条少看约束（GET /api/recommend/constraints；DELETE /api/recommend/constraints/:id）。 */
+export interface RecommendConstraint {
+  /** 后端主键可能是数字，前端按 number|string 归一化处理。 */
+  id: number | string;
+  dimension: RecommendConstraintDimension;
+  /** 规范值（tag_id 字符串 / 作者规范键 / feed_id）；展示名用 label */
+  value: string;
+  /** 展示名（标签名 / 作者 / 订阅标题） */
+  label: string;
+  createdAt?: string;
+  expiresAt?: string;
+}
+
+/** 某篇条目负反馈选项里的标签（GET /api/recommend/entries/:entryId/feedback-options）。 */
+export interface FeedbackOptionTag {
+  id: string;
+  name: string;
+  slug?: string;
+}
+
+/** 负反馈选项里的作者（无作者时 key/label 均为空串）。 */
+export interface FeedbackOptionAuthor {
+  key: string;
+  label: string;
+}
+
+/** 某篇条目可用于「调整」负反馈的选项（标签多选 + 少看作者 + 少看订阅）。 */
+export interface FeedbackOptions {
+  entryId: string;
+  feed: { id: string; title: string };
+  author: FeedbackOptionAuthor;
+  tags: FeedbackOptionTag[];
+  notInterested: boolean;
+  moreLike: boolean;
+}
+
+/** 外部记忆当前选中的 Provider 引用（GET /api/recommend/memory/status）。 */
+export interface MemoryProviderRef {
+  kind: string;
+  pluginId: string;
+  id: string;
+  label: string;
+  selected: boolean;
+}
+
+/** 外部记忆 Provider 状态（GET /api/recommend/memory/status）。 */
+export interface MemoryStatus {
+  configured: boolean;
+  provider: MemoryProviderRef | null;
+  connected: boolean;
+  /** 上次召回时间（RFC3339；空串 = 未召回过） */
+  lastRecallAt: string;
+  /** 缓存到期时间（RFC3339；空串 = 无有效缓存） */
+  cacheExpiresAt: string;
+  /** 缓存的记忆条目数 */
+  itemCount: number;
+  /** 最近一次错误；空串 = 无错误 */
+  lastError: string;
+}
+
+export interface RecommendScoreTraceItem {
+  key: string;
+  label: string;
+  delta?: number;
+  multiplier?: number;
+}
+
+export interface RecommendReasonItem {
+  type: string;
+  label: string;
+  impact: string;
+}
+
+/** 诊断里命中的少看约束。 */
+export interface RecommendDiagnosisConstraintHit {
+  dimension: RecommendConstraintDimension;
+  value: string;
+  label: string;
+}
+
+/** 诊断里外部记忆命中片段。 */
+export interface RecommendDiagnosisMemoryHit {
+  id: string;
+  title: string;
+  source?: string;
+  bonus: number;
+}
+
+/** 条目推荐诊断：与列表同一套拆解、跳过原因、少看约束与外部记忆命中。 */
+export interface RecommendDiagnosis {
+  entryId: string;
+  entryTitle?: string;
+  entryAuthor?: string;
+  entryTags?: string[];
+  recommended: boolean;
+  position?: number;
+  score?: number;
+  source?: number;
+  interestBucket?: string;
+  slot?: string;
+  reasons?: RecommendReasonItem[];
+  trace?: RecommendScoreTraceItem[];
+  skipReasons?: string[];
+  /** 命中的少看约束 */
+  constraintHits?: RecommendDiagnosisConstraintHit[];
+  /** 少看约束乘数（无命中省略，命中时为 0.5） */
+  constraintMultiplier?: number;
+  /** 外部记忆命中片段 */
+  externalMemory?: RecommendDiagnosisMemoryHit[];
+  /** 外部记忆加分合计 */
+  memoryBonus?: number;
+  /** 打分链路拆解（兼容旧字段名 breakdown） */
+  breakdown?: RecommendScoreTraceItem[];
 }
 
 /** 订阅条目统计（GET /api/feeds/:id/stats，编辑订阅弹窗顶部统计条）。 */

@@ -327,6 +327,7 @@ struct ConfigTransferImportResult: Sendable {
 /// 无状态的服务：所有方法都接受 `UserDefaults`，方便单元测试注入。
 enum ConfigTransferService {
     static let defaultsUserInfoKey = "defaults"
+    static let writtenKeysUserInfoKey = "writtenKeys"
 
     /// 读取本机当前配置，只包含已经存在（用户真正设过）的键。
     static func collectCurrent(
@@ -610,6 +611,7 @@ enum ConfigTransferService {
         }
 
         var undo: [String: ConfigTransferValue?] = [:]
+        var writtenKeys: Set<String> = []
         var written = 0
         var skipped = 0
 
@@ -681,6 +683,7 @@ enum ConfigTransferService {
             }
             undo[entry.item.key] = current
             entry.value.write(to: defaults, forKey: entry.item.key)
+            writtenKeys.insert(entry.item.key)
             if entry.item.key == ICloudBackupController.includeBooksKey,
                case .bool(let includeBooks) = entry.value,
                let previousSelected = ICloudBackupController.applyLegacyIncludeLocalBooks(includeBooks, in: defaults),
@@ -699,7 +702,10 @@ enum ConfigTransferService {
             NotificationCenter.default.post(
                 name: .appConfigurationDidImport,
                 object: nil,
-                userInfo: [defaultsUserInfoKey: defaults]
+                userInfo: [
+                    defaultsUserInfoKey: defaults,
+                    writtenKeysUserInfoKey: writtenKeys
+                ]
             )
         }
         return ConfigTransferImportResult(writtenCount: written, skippedCount: skipped, undoSnapshot: undo)

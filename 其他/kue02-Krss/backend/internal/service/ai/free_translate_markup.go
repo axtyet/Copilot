@@ -1,17 +1,15 @@
 package ai
 
 import (
-	"context"
 	"fmt"
 	stdhtml "html"
-	"net/http"
 	"strings"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 )
 
-// 免费通道（Google / 有道）只接受纯文本，喂进去的 HTML 会被抹平：
+// 插件翻译通道只接受纯文本，喂进去的 HTML 会被抹平：
 // 段落标签、链接、加粗、图片全丢 —— 这就是「翻译破坏原文结构」的根因。
 //
 // 所以这里立两条规矩：
@@ -140,29 +138,6 @@ func ApplySegmentedTranslation(blockHTML string, translated []string) (string, b
 		}
 	}
 	return b.String(), true
-}
-
-// TranslateSegmentsIndividually 逐段单独翻译再按原树回填。
-// 用于免费通道吞掉 [[KRSS_SEP]] 分隔符的退化路径：不依赖分隔符，<br>/<b>/<a> 等结构原样保留，
-// 避免「整段塞回最外层」把 <br> 折行压成一行、并在页面留下字面分隔符（需求2.1 的 <br> 残留）。
-func TranslateSegmentsIndividually(ctx context.Context, client *http.Client, channels []string, blockHTML string, segments []string, targetLang string) (string, bool) {
-	if len(segments) == 0 {
-		return "", false
-	}
-	parts := make([]string, len(segments))
-	for i, seg := range segments {
-		text := strings.TrimSpace(seg)
-		if text == "" {
-			parts[i] = ""
-			continue
-		}
-		out, err := TranslateFreeTextChannels(ctx, client, channels, text, targetLang)
-		if err != nil {
-			return "", false
-		}
-		parts[i] = strings.TrimSpace(out)
-	}
-	return ApplySegmentedTranslation(blockHTML, parts)
 }
 
 // StripSegmentSeparators 清掉译文里可能残留的分隔符（连同两侧换行），供最后兜底使用。

@@ -2,8 +2,8 @@ import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import gsap from "gsap";
 import { ArticleContent } from "@/components/ui/article-content";
-import { useIsR18 } from "@/hooks/useIsR18";
-import { R18Blur } from "@/components/r18/R18Blur";
+
+import { EntryCardBlur } from "@/components/entry-card/EntryCardBlur";
 import { useTranslationStore } from "@/stores/translation-store";
 import { MachineTranslatedBadge } from "./machine-translated-badge";
 import type { Entry, Feed } from "@/types/api";
@@ -124,7 +124,6 @@ export function NotificationBodyPreview({
   interactive?: boolean;
 }) {
   const { t } = useTranslation();
-  const r18 = useIsR18(entry?.feedId);
   const floatRef = useRef<HTMLDivElement | null>(null);
   // 与卡片同一口径（reviewer P3-2）：直接读 store，不再按 autoTranslate 现算门。
   // getTranslation 在 disabled 时已返回 undefined，手动译文/失败态也能正常显示。
@@ -300,7 +299,7 @@ export function NotificationBodyPreview({
         pointerEvents: visible && interactive ? "auto" : "none",
       }}
     >
-      <R18Blur active={r18} className="max-h-[inherit]">
+      <EntryCardBlur entryId={entry?.id} className="max-h-[inherit]">
       <div className="flex max-h-[inherit] flex-col p-3">
         <div className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-muted-foreground">
           <span>{feedName}</span>
@@ -338,7 +337,7 @@ export function NotificationBodyPreview({
           </div>
         ) : null}
       </div>
-      </R18Blur>
+      </EntryCardBlur>
       {!interactive && (
         /* 33-1：不吃指针 ⇒ 正文到底部会「截断」，给渐隐 + 一行说明，告诉用户点卡片去读 */
         <div className="pointer-events-none absolute inset-x-0 bottom-0 rounded-b-[10px] bg-gradient-to-t from-card via-card/95 to-transparent px-3 pb-2 pt-6 text-center text-[11.5px] text-muted-foreground">

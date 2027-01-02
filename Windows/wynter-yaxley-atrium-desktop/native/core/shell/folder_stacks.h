@@ -39,6 +39,13 @@ std::wstring FormatExplorerFolderArg(const std::wstring& path);
 // first occurrence, and truncates to maxCount.
 std::vector<std::wstring> DedupeFolders(std::vector<std::wstring> paths, size_t maxCount);
 
+// No folder window means no possible match. Avoid the shell responsiveness probe,
+// path parsing and ShellWindows COM server in that common case.
+inline bool ShouldProbeStackExplorer(bool forceNewWindow, bool remote, const auto& findWindow)
+{
+    return !forceNewWindow && !remote && (findWindow(L"CabinetWClass") || findWindow(L"ExploreWClass"));
+}
+
 class FolderStackModel {
 public:
     FolderStackModel(HWND notify, UINT msg);
@@ -58,6 +65,7 @@ private:
     };
 
     void Worker();
+    void DrainOpenJobs(std::unique_lock<std::mutex>& lock);
     void ResolveBatch(const std::vector<std::wstring>& folders, const std::vector<std::wstring>& files, int iconPx, uint64_t gen);
 
     HWND notify_;

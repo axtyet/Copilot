@@ -22,6 +22,17 @@ namespace atrium {
 
 namespace {
 
+auto LeftEntries(const Settings& s)
+{
+    return std::array<std::pair<const wchar_t*, bool>, 4>{
+        {{kStartKey, s.showStart}, {kTaskViewKey, s.showTaskView}, {kLaunchpadKey, s.LaunchpadOnTaskbar()}, {kSpotlightKey, s.SpotlightOnTaskbar()}}};
+}
+
+int LeftCount(const Settings& s)
+{
+    return int(std::ranges::count_if(LeftEntries(s), [](const auto& entry) { return entry.second; }));
+}
+
 std::vector<int> BuildDragOrder(int n, bool& dragging, std::wstring& dragKey, int& dragInsert, const std::vector<TaskItem>& items, int& dragIndex)
 {
     std::vector<int> order(size_t(std::max(n, 0)));
@@ -189,7 +200,7 @@ void Bar::FitAppStrip(LayoutMetrics& m, float scale, int screenW, int maxW, int 
     auto padFor = [&](int p) { return (m.barH - p) / 2 + Px(4, scale); }; // ends: plate gap plus a little air
     auto contentWidth = [&](int count, int p, int g, bool overflow) {
         int slots = count + (overflow ? 1 : 0);
-        const int leftCount = int(st.showStart) + int(st.LaunchpadOnTaskbar()) + int(st.SpotlightOnTaskbar());
+        const int leftCount = LeftCount(st);
         const int prefix = leftCount > 0 ? leftCount * p + (leftCount + 1) * g : 0;
         int w = 2 * padFor(p) + prefix;                                    // logo / Launchpad and the air after
         w += slots ? slots * p + (slots - 1) * g : 0;                      // apps
@@ -468,15 +479,14 @@ void Bar::BuildLayoutScene(const RelayoutTarget& target, const LayoutMetrics& m)
     for (auto& e : right)
         e.left = rightSlot(e.width, e.shown);
     const int rightLeft = m.rightCount ? cursor + m.gap : m.insetX + m.barW - m.pad;
-    const int leftCount = int(settings_.showStart) + int(settings_.LaunchpadOnTaskbar()) + int(settings_.SpotlightOnTaskbar());
+    const int leftCount = LeftCount(settings_);
     const int appsMin = leftCount > 0 ? startLeft + leftCount * m.plate + (leftCount + 1) * m.gap : startLeft;
     const int slots = m.shownApps + (m.overflow ? 1 : 0);
     const int appsW = slots ? slots * m.plate + (slots - 1) * m.gap : 0;
     // Apps are centred in the space between the logo and the separator (matters when autoWidth is off).
     const int appsLeft = appsMin + std::max(0, (rightLeft - 2 * m.groupGap - appsMin - appsW) / 2);
     int leftIdx = 0;
-    for (auto [key, enabled] : {std::pair{kStartKey, settings_.showStart}, std::pair{kLaunchpadKey, settings_.LaunchpadOnTaskbar()},
-                                std::pair{kSpotlightKey, settings_.SpotlightOnTaskbar()}}) {
+    for (auto [key, enabled] : LeftEntries(settings_)) {
         if (!enabled)
             continue;
         const int left = startLeft + leftIdx * (m.plate + m.gap);

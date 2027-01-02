@@ -2022,6 +2022,13 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.url?.path, "/x/v2/reply/add")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Referer"), "https://t.bilibili.com/")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "https://t.bilibili.com")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), BiliAPIClient.webUserAgent)
+            XCTAssertNil(request.value(forHTTPHeaderField: "env"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "app-key"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "x-bili-aurora-zone"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "x-bili-mid"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "x-bili-aurora-eid"))
             XCTAssertEqual(
                 request.value(forHTTPHeaderField: "Content-Type"), "application/x-www-form-urlencoded; charset=UTF-8")
         }
@@ -2034,6 +2041,122 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
                 "oid": "987654321", "type": "17", "message": "回复内容", "plat": "1", "csrf": "csrf-value", "root": "101",
                 "parent": "202",
             ])
+    }
+    @MainActor func testDynamicCommentAddUsesSceneMatchedRefererOriginAndWebUserAgent() async throws {
+        await BiliAPIResponseMemoryCache.shared.clear()
+        let recorder = RequestContractRecorder()
+        let requestExpectation = expectation(description: "scene comment requests captured")
+        requestExpectation.expectedFulfillmentCount = 6
+        RequestContractURLProtocol.install { request in
+            recorder.record(request)
+            requestExpectation.fulfill()
+            if request.url?.path == "/x/dynamic/feed/draw/upload_bfs" {
+                return Self.response(
+                    for: request,
+                    body: #"{"code":0,"data":{"image_url":"https://i0.hdslb.com/bfs/new_dyn/a.jpg","image_width":10,"image_height":10}}"#)
+            }
+            return Self.response(for: request, body: #"{"code":0,"data":{}}"#)
+        }
+        defer { RequestContractURLProtocol.reset() }
+        let api = try makeAPI(cookieHeader: "SESSDATA=session-value; bili_jct=csrf-value; DedeUserID=1001")
+        _ = try await api.addDynamicComment(oid: "12345", type: 1, message: "视频默认referer")
+        _ = try await api.addDynamicComment(
+            oid: "12345", type: 1, message: "视频显式referer",
+            referer: "https://www.bilibili.com/video/BV1xx411c7mD/")
+        _ = try await api.addDynamicComment(oid: "67890", type: 33, message: "番剧默认referer")
+        _ = try await api.addDynamicComment(
+            oid: "55555", type: 1, message: "音乐referer",
+            referer: "https://music.bilibili.com/h5/music-detail?music_id=MA123")
+        _ = try await api.addDynamicComment(oid: "12345", type: 1, message: "空白referer兜底", referer: "   ")
+        _ = try await api.uploadDynamicCommentImage(
+            Data([0xFF, 0xD8, 0xFF, 0xD9]), referer: "https://music.bilibili.com/h5/music-detail?music_id=MA123")
+        await fulfillment(of: [requestExpectation], timeout: 2)
+        XCTAssertEqual(recorder.requests.count, 6)
+        let expected: [(path: String, referer: String, origin: String)] = [
+            ("/x/v2/reply/add", "https://www.bilibili.com/video/av12345/", "https://www.bilibili.com"),
+            ("/x/v2/reply/add", "https://www.bilibili.com/video/BV1xx411c7mD/", "https://www.bilibili.com"),
+            ("/x/v2/reply/add", "https://www.bilibili.com/bangumi/play/ep67890", "https://www.bilibili.com"),
+            (
+                "/x/v2/reply/add", "https://music.bilibili.com/h5/music-detail?music_id=MA123",
+                "https://music.bilibili.com"
+            ),
+            ("/x/v2/reply/add", "https://www.bilibili.com/video/av12345/", "https://www.bilibili.com"),
+            (
+                "/x/dynamic/feed/draw/upload_bfs", "https://music.bilibili.com/h5/music-detail?music_id=MA123",
+                "https://music.bilibili.com"
+            ),
+        ]
+        for (request, item) in zip(recorder.requests, expected) {
+            XCTAssertEqual(request.url?.path, item.path)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Referer"), item.referer)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), item.origin)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), BiliAPIClient.webUserAgent)
+            if item.path == "/x/v2/reply/add" {
+                XCTAssertNil(request.value(forHTTPHeaderField: "env"))
+                XCTAssertNil(request.value(forHTTPHeaderField: "app-key"))
+                XCTAssertNil(request.value(forHTTPHeaderField: "x-bili-aurora-zone"))
+                XCTAssertNil(request.value(forHTTPHeaderField: "x-bili-mid"))
+                XCTAssertNil(request.value(forHTTPHeaderField: "x-bili-aurora-eid"))
+            }
+        }
+    }
+    @MainActor func testDynamicCommentAddUsesSignedAppChannelWhenAccessKeyIsPresent() async throws {
+        await BiliAPIResponseMemoryCache.shared.clear()
+        let recorder = RequestContractRecorder()
+        let requestExpectation = expectation(description: "app comment request captured")
+        RequestContractURLProtocol.install { request in
+            recorder.record(request)
+            requestExpectation.fulfill()
+            return Self.response(for: request, body: #"{"code":0,"data":{}}"#)
+        }
+        defer { RequestContractURLProtocol.reset() }
+        let api = try makeAPI(
+            cookieHeader: "SESSDATA=session-value; bili_jct=csrf-value; DedeUserID=209513198",
+            accessKey: "app-access-key")
+        _ = try await api.addDynamicComment(
+            oid: "1706703200", type: 1, message: "App通道评论", root: 11, parent: 22,
+            referer: "https://www.bilibili.com/video/BV11T421z7e7/")
+        await fulfillment(of: [requestExpectation], timeout: 2)
+        let request = try XCTUnwrap(recorder.requests.first)
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.host, "api.bilibili.com")
+        XCTAssertEqual(request.url?.path, "/x/v2/reply/add")
+        XCTAssertEqual(
+            request.value(forHTTPHeaderField: "Content-Type"), "application/x-www-form-urlencoded; charset=utf-8")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), BiliAppSigner.Profile.androidHD.userAgent)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "env"), "prod")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "app-key"), BiliAppSigner.Profile.androidHD.mobiApp)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "x-bili-aurora-zone"), "sh001")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "x-bili-mid"), "209513198")
+        XCTAssertEqual(
+            request.value(forHTTPHeaderField: "x-bili-aurora-eid"),
+            BiliRiskControlIdentity.auroraEid(for: "209513198"))
+        XCTAssertEqual(request.value(forHTTPHeaderField: "bili-http-engine"), "cronet")
+        XCTAssertNotNil(request.value(forHTTPHeaderField: "x-bili-trace-id"))
+        let buvid = try XCTUnwrap(request.value(forHTTPHeaderField: "buvid"))
+        XCTAssertTrue(BiliRiskControlIdentity.isValidAppBuvid(buvid), "unexpected buvid=\(buvid)")
+        XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "Referer"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "Origin"))
+        let form = formValues(in: request)
+        XCTAssertEqual(form["access_key"], "app-access-key")
+        XCTAssertEqual(form["oid"], "1706703200")
+        XCTAssertEqual(form["type"], "1")
+        XCTAssertEqual(form["message"], "App通道评论")
+        XCTAssertEqual(form["plat"], "2")
+        XCTAssertEqual(form["root"], "11")
+        XCTAssertEqual(form["parent"], "22")
+        XCTAssertEqual(form["build"], BiliAppSigner.Profile.androidHD.build)
+        XCTAssertEqual(form["mobi_app"], BiliAppSigner.Profile.androidHD.mobiApp)
+        XCTAssertEqual(form["platform"], BiliAppSigner.Profile.androidHD.platform)
+        XCTAssertEqual(form["channel"], BiliAppSigner.Profile.androidHD.channel)
+        XCTAssertEqual(form["c_locale"], "zh_CN")
+        XCTAssertEqual(form["s_locale"], "zh_CN")
+        XCTAssertEqual(form["statistics"], BiliAppSigner.Profile.androidHD.statistics)
+        XCTAssertEqual(form["appkey"], BiliAppSigner.Profile.androidHD.appKey)
+        XCTAssertNotNil(form["ts"])
+        XCTAssertNotNil(form["sign"])
+        XCTAssertNil(form["csrf"])
     }
     @MainActor func testDynamicCommentAddReturnsDecodedReplyForOptimisticInsertion() async throws {
         await BiliAPIResponseMemoryCache.shared.clear()
@@ -2890,8 +3013,12 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(
             request.value(forHTTPHeaderField: "Content-Type"), "application/x-www-form-urlencoded; charset=utf-8")
-        let requestBuvid = cookieValues(in: request.value(forHTTPHeaderField: "Cookie"))["buvid3"]
-        XCTAssertFalse((requestBuvid ?? "").isEmpty)
+        XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "Referer"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "Origin"))
+        XCTAssertEqual(request.value(forHTTPHeaderField: "app-key"), "android_hd")
+        let requestBuvid = try XCTUnwrap(request.value(forHTTPHeaderField: "buvid"))
+        XCTAssertTrue(BiliRiskControlIdentity.isValidAppBuvid(requestBuvid), "Expected XY App buvid, got \(requestBuvid)")
         let values = formValues(in: request)
         XCTAssertEqual(values["appkey"], "dfca71928277209b")
         XCTAssertEqual(values["buvid"], requestBuvid)
@@ -4063,11 +4190,23 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         for request in appRequests {
             let query = Self.queryValues(for: request)
             XCTAssertEqual(query["idx"], "4")
-            XCTAssertEqual(query["ps"], "3")
-            XCTAssertEqual(query["page_size"], "3")
-            XCTAssertEqual(query["login_event"], "0")
+            XCTAssertNil(query["ps"])
+            XCTAssertNil(query["page_size"])
+            XCTAssertNil(query["login_event"])
             XCTAssertNil(query["access_key"])
+            XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "Origin"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "Referer"))
+            XCTAssertTrue(BiliRiskControlIdentity.isValidAppBuvid(request.value(forHTTPHeaderField: "buvid") ?? ""))
         }
+        let primaryQuery = Self.queryValues(for: try XCTUnwrap(appRequests.first))
+        XCTAssertEqual(primaryQuery["mobi_app"], "android_i")
+        XCTAssertEqual(primaryQuery["build"], "8430300")
+        XCTAssertEqual(primaryQuery["device"], "phone")
+        XCTAssertEqual(primaryQuery["column"], "2")
+        XCTAssertEqual(primaryQuery["flush"], "8")
+        XCTAssertEqual(primaryQuery["guidance"], "1")
+        XCTAssertEqual(primaryQuery["https_url_req"], "1")
         XCTAssertNotNil(recorder.requests.first(where: { $0.url?.path == "/x/web-interface/wbi/index/top/feed/rcmd" }))
     }
     @MainActor func testHomeRecommendAppReturnsPrimaryProfileResultWithoutWebFallback() async throws {
@@ -4088,8 +4227,50 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         XCTAssertEqual(videos.map(\.bvid), ["BV1HomeFeedTest"])
         let appRequests = recorder.requests.filter { $0.url?.path == "/x/v2/feed/index" }
         XCTAssertEqual(appRequests.count, 1)
-        XCTAssertEqual(Self.queryValues(for: try XCTUnwrap(appRequests.first))["access_key"], "app-access-key")
+        let appRequest = try XCTUnwrap(appRequests.first)
+        let appQuery = Self.queryValues(for: appRequest)
+        XCTAssertEqual(appQuery["access_key"], "app-access-key")
+        XCTAssertEqual(appQuery["mobi_app"], "android_i")
+        XCTAssertEqual(appQuery["build"], "8430300")
+        XCTAssertNil(appQuery["login_event"])
+        XCTAssertNil(appQuery["ps"])
+        XCTAssertNil(appRequest.value(forHTTPHeaderField: "Cookie"))
+        XCTAssertNil(appRequest.value(forHTTPHeaderField: "Origin"))
+        XCTAssertNil(appRequest.value(forHTTPHeaderField: "Referer"))
+        XCTAssertEqual(appRequest.value(forHTTPHeaderField: "x-bili-mid"), "1001")
+        XCTAssertEqual(appRequest.value(forHTTPHeaderField: "x-bili-aurora-zone"), "sh001")
+        XCTAssertTrue(BiliRiskControlIdentity.isValidAppBuvid(appRequest.value(forHTTPHeaderField: "buvid") ?? ""))
         XCTAssertNil(recorder.requests.first(where: { $0.url?.path == "/x/web-interface/wbi/index/top/feed/rcmd" }))
+    }
+    @MainActor func testHomeRecommendAppLoggedInWithoutAccessKeyAutomaticallyFallsBackToWeb() async throws {
+        await BiliAPIResponseMemoryCache.shared.clear()
+        let recorder = RequestContractRecorder()
+        RequestContractURLProtocol.install { request in
+            recorder.record(request)
+            if request.url?.path == "/x/web-interface/nav" {
+                return Self.response(
+                    for: request,
+                    body:
+                        #"{"code":0,"data":{"wbi_img":{"img_url":"https://i.example.com/abc.png","sub_url":"https://i.example.com/def.png"}}}"#
+                )
+            }
+            return Self.response(
+                for: request,
+                body:
+                    #"{"code":0,"data":{"item":[{"id":789,"bvid":"BV1WebAccountFallback","title":"网页账号推荐","goto":"av"}]}}"#
+            )
+        }
+        defer { RequestContractURLProtocol.reset() }
+        let api = try makeAPI(
+            cookieHeader: "SESSDATA=session-value; DedeUserID=1001", accessKey: nil, recommendSource: .app)
+        let videos = try await api.fetchRecommendFeed(freshIndex: 0, limit: 1)
+        XCTAssertEqual(videos.map(\.bvid), ["BV1WebAccountFallback"])
+        XCTAssertTrue(recorder.requests.filter { $0.url?.path == "/x/v2/feed/index" }.isEmpty)
+        let webRequest = try XCTUnwrap(
+            recorder.requests.first(where: { $0.url?.path == "/x/web-interface/wbi/index/top/feed/rcmd" }))
+        XCTAssertEqual(cookieValues(in: webRequest.value(forHTTPHeaderField: "Cookie"))["SESSDATA"], "session-value")
+        XCTAssertEqual(HomeRecommendDiagnosticsStore.shared.snapshot.fallbackFromSource, .app)
+        XCTAssertEqual(HomeRecommendDiagnosticsStore.shared.snapshot.fallbackReason, "missing-access-key")
     }
     @MainActor func testHomeRecommendAppAPIErrorsFallBackToWeb() async throws {
         await BiliAPIResponseMemoryCache.shared.clear()
@@ -4462,8 +4643,24 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
                 XCTAssertNil(query[kind == .dislike ? "feedback_id" : "reason_id"])
                 XCTAssertEqual(query["access_key"], "main-access-key")
                 XCTAssertEqual(query["appkey"], BiliAppSigner.Profile.androidHD.appKey)
-                XCTAssertEqual(query["build"], "1")
-                XCTAssertEqual(query["mobi_app"], "android")
+                XCTAssertEqual(query["build"], BiliAppSigner.Profile.androidLogin.build)
+                XCTAssertEqual(query["mobi_app"], "android_i")
+                XCTAssertEqual(query["platform"], "android")
+                XCTAssertEqual(query["device"], "phone")
+                XCTAssertEqual(query["mid"], "123")
+                XCTAssertEqual(query["rid"], "21")
+                XCTAssertEqual(query["tag_id"], "12345")
+                XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+                XCTAssertNil(request.value(forHTTPHeaderField: "Origin"))
+                XCTAssertNil(request.value(forHTTPHeaderField: "Referer"))
+                XCTAssertEqual(request.value(forHTTPHeaderField: "env"), "prod")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "app-key"), "android64")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "x-bili-mid"), "1001")
+                XCTAssertEqual(
+                    request.value(forHTTPHeaderField: "x-bili-aurora-eid"),
+                    BiliRiskControlIdentity.auroraEid(for: "1001"))
+                XCTAssertEqual(request.value(forHTTPHeaderField: "x-bili-aurora-zone"), "sh001")
+                XCTAssertTrue(BiliRiskControlIdentity.isValidAppBuvid(request.value(forHTTPHeaderField: "buvid") ?? ""))
                 var unsigned = query
                 unsigned.removeValue(forKey: "sign")
                 let timestamp = try XCTUnwrap(query["ts"].flatMap(Int.init))
@@ -4664,6 +4861,9 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         model.updateFeed(videos)  // Response started before feedback completed.
         XCTAssertEqual(model.videos.map(\.id), ["BV2", "BV3"])
         XCTAssertFalse(model.isSubmittingRecommendationFeedback)
+        let relaunchedModel = HomeViewModel(api: api, libraryStore: api.libraryStore, sessionStore: api.sessionStore)
+        relaunchedModel.updateFeed(videos)
+        XCTAssertEqual(relaunchedModel.videos.map(\.id), ["BV2", "BV3"])
     }
     @MainActor func testHomeFeedbackAndRemoteBlockFailureDoNotMutateFeedOrBlocks() async throws {
         RequestContractURLProtocol.install { request in
@@ -4786,6 +4986,298 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
         XCTAssertEqual(model.retainedRecommendVideos.map(\.id), ["BV1", "BV2", "BV3"])
         XCTAssertEqual(model.lastSeenMarkerIndex, 2)
         XCTAssertEqual(model.retainedRecommendLastSeenMarkerIndex, 2)
+        let relaunchedAfterUndo = HomeViewModel(
+            api: api, libraryStore: api.libraryStore, sessionStore: api.sessionStore)
+        relaunchedAfterUndo.updateFeed(videos)
+        XCTAssertEqual(relaunchedAfterUndo.videos.map(\.id), ["BV1", "BV2", "BV3"])
+    }
+    @MainActor func testFallbackVideoDislikeUsesPureAppSignedPostAndSupportsUndo() async throws {
+        let recorder = RequestContractRecorder()
+        RequestContractURLProtocol.install { request in
+            recorder.record(request)
+            return Self.response(for: request, body: #"{"code":0,"data":null}"#)
+        }
+        defer { RequestContractURLProtocol.reset() }
+        let api = try makeAPI(cookieHeader: "SESSDATA=main; DedeUserID=1001", accessKey: "main-access-key")
+        let model = HomeViewModel(api: api, libraryStore: api.libraryStore, sessionStore: api.sessionStore)
+        let webVideo = try XCTUnwrap(
+            JSONDecoder.bili.decode(
+                RecommendFeedItem.self,
+                from: Data(#"{"id":5555,"bvid":"BV1WebDislike","title":"网页视频","owner":{"mid":321,"name":"WebUP"}}"#.utf8)
+            ).asVideoItem())
+        let otherVideo = try HomeFeedbackTestData.video(id: 2, mid: 456)
+        model.updateFeed([webVideo, otherVideo])
+
+        await model.performFallbackVideoDislike(video: webVideo)
+        XCTAssertEqual(model.videos.map(\.id), ["BV2"])
+        XCTAssertTrue(model.canUndoRecommendationFeedback)
+        let dislikeReq = try XCTUnwrap(recorder.requests.last)
+        XCTAssertEqual(dislikeReq.httpMethod, "POST")
+        XCTAssertEqual(dislikeReq.url?.host, "app.bilibili.com")
+        XCTAssertEqual(dislikeReq.url?.path, "/x/v2/view/dislike")
+        let dislikeForm = formValues(in: dislikeReq)
+        XCTAssertEqual(dislikeForm["aid"], "5555")
+        XCTAssertEqual(dislikeForm["dislike"], "0")
+        XCTAssertEqual(dislikeForm["access_key"], "main-access-key")
+        XCTAssertEqual(dislikeForm["appkey"], BiliAppSigner.Profile.androidHD.appKey)
+        XCTAssertNotNil(dislikeForm["sign"])
+        XCTAssertNil(dislikeReq.value(forHTTPHeaderField: "Cookie"))
+        XCTAssertNil(dislikeReq.value(forHTTPHeaderField: "Origin"))
+        XCTAssertNil(dislikeReq.value(forHTTPHeaderField: "Referer"))
+        XCTAssertEqual(dislikeReq.value(forHTTPHeaderField: "app-key"), "android64")
+        XCTAssertEqual(dislikeReq.value(forHTTPHeaderField: "x-bili-mid"), "1001")
+        XCTAssertTrue(BiliRiskControlIdentity.isValidAppBuvid(dislikeReq.value(forHTTPHeaderField: "buvid") ?? ""))
+
+        let relaunched = HomeViewModel(api: api, libraryStore: api.libraryStore, sessionStore: api.sessionStore)
+        relaunched.updateFeed([webVideo, otherVideo])
+        XCTAssertEqual(relaunched.videos.map(\.id), ["BV2"])
+
+        await model.undoLastRecommendationFeedback()
+        let cancelReq = try XCTUnwrap(recorder.requests.last)
+        XCTAssertEqual(cancelReq.url?.path, "/x/v2/view/dislike")
+        XCTAssertEqual(formValues(in: cancelReq)["dislike"], "1")
+        XCTAssertEqual(model.videos.map(\.id), ["BV1WebDislike", "BV2"])
+    }
+    @MainActor func testLocalHideWithoutAccessKeyPersistsAndShowsLoginHintWithUndo() async throws {
+        let recorder = RequestContractRecorder()
+        RequestContractURLProtocol.install { request in
+            recorder.record(request)
+            return Self.response(for: request, body: #"{"code":0}"#)
+        }
+        defer { RequestContractURLProtocol.reset() }
+        let api = try makeAPI(cookieHeader: "SESSDATA=main; DedeUserID=1001", accessKey: nil)
+        let model = HomeViewModel(api: api, libraryStore: api.libraryStore, sessionStore: api.sessionStore)
+        let videos = try [HomeFeedbackTestData.video(id: 1), HomeFeedbackTestData.video(id: 2, mid: 456)]
+        model.updateFeed(videos)
+        model.hideRecommendationLocally(video: videos[0])
+        XCTAssertTrue(recorder.requests.isEmpty)
+        XCTAssertEqual(model.videos.map(\.id), ["BV2"])
+        XCTAssertTrue(model.recommendationFeedbackNotice?.message.contains("短信/扫码登录") == true)
+        let relaunched = HomeViewModel(api: api, libraryStore: api.libraryStore, sessionStore: api.sessionStore)
+        relaunched.updateFeed(videos)
+        XCTAssertEqual(relaunched.videos.map(\.id), ["BV2"])
+        await model.undoLastRecommendationFeedback()
+        XCTAssertEqual(model.videos.map(\.id), ["BV1", "BV2"])
+    }
+    @MainActor func testUploaderAndRegionDislikeReasonsApplySoftFiltersAndRestoreAllOnUndo() async throws {
+        let recorder = RequestContractRecorder()
+        RequestContractURLProtocol.install { request in
+            recorder.record(request)
+            return Self.response(for: request, body: #"{"code":0,"data":null}"#)
+        }
+        defer { RequestContractURLProtocol.reset() }
+        let api = try makeAPI(cookieHeader: "SESSDATA=main; DedeUserID=1001", accessKey: "main-access-key")
+        let model = HomeViewModel(api: api, libraryStore: api.libraryStore, sessionStore: api.sessionStore)
+        let json1 = """
+            {"id":9001,"param":"1001","bvid":"BV1","card_goto":"av","goto":"av","title":"视频1","owner":{"mid":123,"name":"UP123"},
+             "args":{"up_id":123,"up_name":"UP123","rid":21,"rname":"日常","tid":888},
+             "three_point_v2":[{"type":"dislike","reasons":[{"id":4,"name":"UP主:UP123","toast":"将减少该UP推荐"},{"id":12,"name":"分区:日常","toast":"将减少日常推荐"}]}]}
+            """
+        let v1 = try XCTUnwrap(JSONDecoder.bili.decode(RecommendFeedItem.self, from: Data(json1.utf8)).asVideoItem())
+        let v2 = try HomeFeedbackTestData.video(id: 2, mid: 123, rid: 99, tid: 777)
+        let v3 = try HomeFeedbackTestData.video(id: 3, mid: 456, rid: 21, tid: 666)
+        let v4 = try HomeFeedbackTestData.video(id: 4, mid: 789, rid: 88, tid: 555)
+        let all = [v1, v2, v3, v4]
+        model.updateFeed(all)
+
+        let upReason = try XCTUnwrap(v1.recommendationFeedback?.reasons(for: .dislike).first(where: { $0.id == 4 }))
+        await model.performRecommendationFeedback(video: v1, kind: .dislike, reason: upReason)
+        XCTAssertEqual(model.videos.map(\.id), ["BV3", "BV4"])
+        XCTAssertTrue(api.libraryStore.blockedHomeRecommendationUPMIDs.isEmpty)
+        let relaunchedAfterUP = HomeViewModel(api: api, libraryStore: api.libraryStore, sessionStore: api.sessionStore)
+        relaunchedAfterUP.updateFeed(all)
+        XCTAssertEqual(relaunchedAfterUP.videos.map(\.id), ["BV3", "BV4"])
+        await model.undoLastRecommendationFeedback()
+        XCTAssertEqual(model.videos.map(\.id), ["BV1", "BV2", "BV3", "BV4"])
+
+        let regionReason = try XCTUnwrap(v1.recommendationFeedback?.reasons(for: .dislike).first(where: { $0.id == 12 }))
+        await model.performRecommendationFeedback(video: v1, kind: .dislike, reason: regionReason)
+        XCTAssertEqual(model.videos.map(\.id), ["BV2", "BV4"])
+        await model.undoLastRecommendationFeedback()
+        XCTAssertEqual(model.videos.map(\.id), ["BV1", "BV2", "BV3", "BV4"])
+    }
+    @MainActor func testAppAccessKeyRefreshFlowChecksOAuthRefreshesConfirmsAndPersistsNewSession() async throws {
+        let recorder = RequestContractRecorder()
+        RequestContractURLProtocol.install { request in
+            recorder.record(request)
+            switch request.url?.path {
+            case "/x/passport-login/oauth2/info":
+                return Self.response(
+                    for: request,
+                    body: #"{"code":0,"data":{"mid":1001,"access_token":"old-ak","expires_in":259200}}"#)
+            case "/x/passport-login/oauth2/refresh_token":
+                return Self.response(
+                    for: request,
+                    body: """
+                        {"code":0,"data":{"status":0,"token_info":{"access_token":"new-ak","refresh_token":"new-rt","expires_in":2592000},
+                        "cookie_info":{"cookies":[{"name":"SESSDATA","value":"new-sess"},{"name":"bili_jct","value":"new-csrf"},{"name":"DedeUserID","value":"1001"}]}}}
+                        """)
+            case "/x/passport-login/confirm/refresh":
+                return Self.response(for: request, body: #"{"code":0,"data":{}}"#)
+            default:
+                return Self.response(for: request, body: #"{"code":0,"data":{}}"#)
+            }
+        }
+        defer { RequestContractURLProtocol.reset() }
+        let api = try makeAPI(cookieHeader: "SESSDATA=old-sess; DedeUserID=1001; bili_jct=old-csrf", accessKey: "old-ak")
+        try api.sessionStore.saveLoginCookies(
+            [
+                "SESSDATA": "old-sess", "DedeUserID": "1001", "bili_jct": "old-csrf",
+                "access_key": "old-ak", "refresh_token": "old-rt",
+            ],
+            credentialKind: .appSMS)
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        await api.ensureAppAccessKeyFreshIfNeeded(now: now)
+        XCTAssertEqual(
+            recorder.requests.compactMap { $0.url?.path },
+            [
+                "/x/passport-login/oauth2/info",
+                "/x/passport-login/oauth2/refresh_token",
+                "/x/passport-login/confirm/refresh",
+            ])
+        for req in recorder.requests {
+            XCTAssertEqual(req.url?.host, "passport.bilibili.com")
+            XCTAssertNil(req.value(forHTTPHeaderField: "Cookie"))
+            XCTAssertNil(req.value(forHTTPHeaderField: "Origin"))
+            XCTAssertNil(req.value(forHTTPHeaderField: "Referer"))
+            XCTAssertTrue(BiliRiskControlIdentity.isValidAppBuvid(req.value(forHTTPHeaderField: "buvid") ?? ""))
+        }
+        XCTAssertEqual(api.sessionStore.accessKey, "new-ak")
+        XCTAssertEqual(api.sessionStore.sessdata, "new-sess")
+        let meta = try XCTUnwrap(api.sessionStore.appTokenMetadata())
+        XCTAssertEqual(meta.refreshToken, "new-rt")
+        XCTAssertEqual(meta.expiresAt, Int(now.timeIntervalSince1970) + 2_592_000)
+    }
+    @MainActor func testAppAccessKeyInvalidatedWithoutRefreshTokenClearsDeadKeyAndRoutesRecommendToWeb() async throws {
+        await BiliAPIResponseMemoryCache.shared.clear()
+        let recorder = RequestContractRecorder()
+        RequestContractURLProtocol.install { request in
+            recorder.record(request)
+            switch request.url?.path {
+            case "/x/passport-login/oauth2/info":
+                return Self.response(for: request, body: #"{"code":-101,"message":"账号未登录"}"#)
+            case "/x/web-interface/nav":
+                return Self.response(
+                    for: request,
+                    body:
+                        #"{"code":0,"data":{"wbi_img":{"img_url":"https://i.example.com/abc.png","sub_url":"https://i.example.com/def.png"}}}"#
+                )
+            default:
+                return Self.response(
+                    for: request,
+                    body: #"{"code":0,"data":{"item":[{"id":999,"bvid":"BV1WebAfterDeadKey","title":"网页回退","goto":"av"}]}}"#)
+            }
+        }
+        defer { RequestContractURLProtocol.reset() }
+        let api = try makeAPI(
+            cookieHeader: "SESSDATA=valid-web-sess; DedeUserID=1001", accessKey: "dead-ak", recommendSource: .app)
+        await api.ensureAppAccessKeyFreshIfNeeded()
+        XCTAssertNil(api.sessionStore.accessKey)
+        XCTAssertTrue(api.sessionStore.isLoggedIn)
+
+        let videos = try await api.fetchRecommendFeed(freshIndex: 0, limit: 1)
+        XCTAssertEqual(videos.map(\.bvid), ["BV1WebAfterDeadKey"])
+        XCTAssertTrue(recorder.requests.filter { $0.url?.path == "/x/v2/feed/index" }.isEmpty)
+        XCTAssertEqual(recorder.requests.filter { $0.url?.path == "/x/web-interface/wbi/index/top/feed/rcmd" }.count, 1)
+    }
+    @MainActor func testDesktopRecommendSourceUsesOfficialWindowsClientV1WBIParams() async throws {
+        await BiliAPIResponseMemoryCache.shared.clear()
+        let recorder = RequestContractRecorder()
+        RequestContractURLProtocol.install { request in
+            recorder.record(request)
+            if request.url?.path == "/x/web-interface/nav" {
+                return Self.response(
+                    for: request,
+                    body:
+                        #"{"code":0,"data":{"wbi_img":{"img_url":"https://i.example.com/abc.png","sub_url":"https://i.example.com/def.png"}}}"#
+                )
+            }
+            return Self.response(
+                for: request,
+                body: #"{"code":0,"data":{"item":[{"id":301,"bvid":"BV1DesktopTest","title":"桌面端推荐","goto":"av"}]}}"#)
+        }
+        defer { RequestContractURLProtocol.reset() }
+        let api = try makeAPI(
+            cookieHeader: "SESSDATA=desktop-sess; DedeUserID=1001", accessKey: nil, recommendSource: .desktop)
+        _ = try await api.fetchRecommendFeed(freshIndex: 0, limit: nil, isPullRefresh: true)
+        _ = try await api.fetchRecommendFeed(freshIndex: 1, limit: nil, isPullRefresh: true)
+        _ = try await api.fetchRecommendFeed(freshIndex: 2, limit: nil, isPullRefresh: false)
+        let rcmdRequests = recorder.requests.filter { $0.url?.path == "/x/web-interface/wbi/index/top/feed/rcmd" }
+        XCTAssertEqual(rcmdRequests.count, 3)
+        let q0 = Self.queryValues(for: rcmdRequests[0])
+        let q1 = Self.queryValues(for: rcmdRequests[1])
+        let q2 = Self.queryValues(for: rcmdRequests[2])
+        XCTAssertEqual(q0["plat"], "1")
+        XCTAssertEqual(q0["feed_version"], "V1")
+        XCTAssertEqual(q0["ps"], "30")
+        XCTAssertEqual(q0["fresh_type"], "0")
+        XCTAssertEqual(q0["x_num"], "3")
+        XCTAssertEqual(q0["y_num"], "4")
+        XCTAssertEqual(q0["pc_wx_install"], "0")
+        XCTAssertEqual(q0["pc_wx_gm_install"], "0")
+        XCTAssertNotNil(q0["w_rid"])
+        XCTAssertEqual(q1["fresh_type"], "3")
+        XCTAssertEqual(q2["fresh_type"], "4")
+        XCTAssertEqual(HomeRecommendDiagnosticsStore.shared.snapshot.source, .desktop)
+        XCTAssertEqual(HomeRecommendDiagnosticsStore.shared.snapshot.profile, "desktop-wbi")
+    }
+    @MainActor func testMultiAccountRecommendPurposeRoutesFeedDislikeAndFeedbackToSelectedAccount() async throws {
+        await BiliAPIResponseMemoryCache.shared.clear()
+        let recorder = RequestContractRecorder()
+        RequestContractURLProtocol.install { request in
+            recorder.record(request)
+            switch request.url?.path {
+            case "/x/web-interface/nav":
+                return Self.response(
+                    for: request,
+                    body:
+                        #"{"code":0,"data":{"wbi_img":{"img_url":"https://i.example.com/abc.png","sub_url":"https://i.example.com/def.png"}}}"#
+                )
+            case "/x/v2/feed/index", "/x/web-interface/wbi/index/top/feed/rcmd":
+                return Self.response(
+                    for: request,
+                    body: #"{"code":0,"data":{"item":[{"id":501,"bvid":"BV1MultiRcmd","title":"多账号推荐","goto":"av","idx":50}]}}"#)
+            default:
+                return Self.response(for: request, body: #"{"code":0,"data":null}"#)
+            }
+        }
+        defer { RequestContractURLProtocol.reset() }
+        let api = try makeAPI(
+            cookieHeader: "SESSDATA=main-sess; DedeUserID=1001", accessKey: "main-ak", recommendSource: .app)
+        _ = try api.sessionStore.saveAdditionalAccount(
+            [
+                HTTPCookie(properties: [.domain: ".bilibili.com", .path: "/", .name: "SESSDATA", .value: "rcmd-sess"])!,
+                HTTPCookie(properties: [.domain: ".bilibili.com", .path: "/", .name: "DedeUserID", .value: "2002"])!,
+                HTTPCookie(properties: [.domain: ".bilibili.com", .path: "/", .name: "access_key", .value: "rcmd-ak"])!,
+            ], credentialKind: .appSMS)
+        try api.sessionStore.selectRecommendAccount(mid: 2002)
+
+        _ = try await api.fetchRecommendFeed(freshIndex: 0, limit: 1)
+        let appReq = try XCTUnwrap(recorder.requests.last(where: { $0.url?.path == "/x/v2/feed/index" }))
+        XCTAssertEqual(Self.queryValues(for: appReq)["access_key"], "rcmd-ak")
+        XCTAssertEqual(appReq.value(forHTTPHeaderField: "x-bili-mid"), "2002")
+
+        let video = try HomeFeedbackTestData.video()
+        let metadata = try XCTUnwrap(video.recommendationFeedback)
+        let reason = try XCTUnwrap(metadata.reasons(for: .dislike).first)
+        try await api.submitRecommendationFeedback(metadata: metadata, kind: .dislike, reason: reason)
+        let dislikeReq = try XCTUnwrap(recorder.requests.last(where: { $0.url?.path == "/x/feed/dislike" }))
+        XCTAssertEqual(Self.queryValues(for: dislikeReq)["access_key"], "rcmd-ak")
+        XCTAssertEqual(dislikeReq.value(forHTTPHeaderField: "x-bili-mid"), "2002")
+
+        api.libraryStore.setHomeRecommendFeedSourcePreference(.desktop)
+        _ = try await api.fetchRecommendFeed(freshIndex: 0, limit: 1)
+        let desktopReq = try XCTUnwrap(
+            recorder.requests.last(where: { $0.url?.path == "/x/web-interface/wbi/index/top/feed/rcmd" }))
+        XCTAssertEqual(cookieValues(in: desktopReq.value(forHTTPHeaderField: "Cookie"))["SESSDATA"], "rcmd-sess")
+
+        api.libraryStore.setHomeRecommendFeedSourcePreference(.app)
+        try api.sessionStore.selectRecommendAccount(mid: 1001)
+        _ = try await api.fetchRecommendFeed(freshIndex: 0, limit: 1)
+        let mainAppReq = try XCTUnwrap(recorder.requests.last(where: { $0.url?.path == "/x/v2/feed/index" }))
+        XCTAssertEqual(Self.queryValues(for: mainAppReq)["access_key"], "main-ak")
+        XCTAssertEqual(mainAppReq.value(forHTTPHeaderField: "x-bili-mid"), "1001")
     }
     @MainActor func testHomeBlockUPUndoSupportsLocalAndRemoteUnblockWithExactMarker() async throws {
         let recorder = RequestContractRecorder()
@@ -5864,7 +6356,8 @@ final class BiliAPIClientRequestContractTests: H264PlaybackTestCase {
     }
 
     @MainActor func testSessionStorePrecomputedSnapshotsMatchMainActorResolution() throws {
-        let store = SessionStore(keychain: KeychainStore(service: "SessionStorePrecomputedTests.\(UUID().uuidString)"))
+        let store = SessionStore(
+            keychain: KeychainStore.inMemory(service: "SessionStorePrecomputedTests.\(UUID().uuidString)"))
         func assertSnapshotsConsistent() {
             for multiAccount in [false, true] {
                 for purpose in BiliAccountPurpose.allCases {

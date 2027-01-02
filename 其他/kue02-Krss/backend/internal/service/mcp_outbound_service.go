@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -148,6 +149,8 @@ type mcpOutboundService struct {
 	refresh    RefreshService
 	filter     FilterService
 	ai         AIService
+	// embedding 语义检索（issue #23）：search_semantic 工具；可空（nil → 回退关键词并标 fallback）。
+	embedding EmbeddingService
 }
 
 func NewMCPOutboundService(settings repository.SettingsRepository, entries EntryService, feeds repository.FeedRepository, folders repository.FolderRepository) MCPOutboundService {
@@ -156,6 +159,12 @@ func NewMCPOutboundService(settings repository.SettingsRepository, entries Entry
 
 // WithWriteDependencies 接上写工具所需的服务依赖（issue #20）。
 // 选 builder 形状是为了不动既有构造签名与既有调用点；main.go 一行接上。
+// WithEmbedding 接上语义检索服务（issue #23）。
+func (s *mcpOutboundService) WithEmbedding(embedding EmbeddingService) MCPOutboundService {
+	s.embedding = embedding
+	return s
+}
+
 func (s *mcpOutboundService) WithWriteDependencies(feeds FeedService, refresh RefreshService, filters FilterService, ai AIService) MCPOutboundService {
 	s.writeFeeds = feeds
 	s.refresh = refresh
@@ -458,6 +467,14 @@ func (s *mcpOutboundService) Tools(ctx context.Context) []MCPToolDescriptor {
 			Annotations:  readOnly,
 		},
 		{
+			Name:         "search_semantic",
+			Title:        "语义搜索条目",
+			Description:  "按意思（向量相似度）检索库里的条目，适合找「讲过某话题但没用这些词」的内容。语义索引未配置 / 不可用时自动回退关键词并标记 fallback=keyword；结果条目带 score（0–1 相似度）。",
+			InputSchema:  toolSchema(`{"type":"object","properties":{"query":{"type":"string","description":"想找的内容（自然语言）"},"limit":{"type":"integer","description":"条数，默认 20，上限 100"},"days":{"type":"integer","description":"只看最近 N 天（可省略 = 不限）"},"feedId":{"type":"string","description":"限定订阅 id（可省略）"}},"required":["query"],"additionalProperties":false}`),
+			OutputSchema: toolSchema(`{"type":"object","properties":{"query":{"type":"string"},"mode":{"type":"string"},"fallback":{"type":"string"},"reason":{"type":"string"},"count":{"type":"integer"},"entries":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"feedId":{"type":"string"},"title":{"type":"string"},"url":{"type":"string"},"publishedAt":{"type":"string"},"summary":{"type":"string"},"score":{"type":"number"}}}}},"required":["entries"]}`),
+			Annotations:  readOnly,
+		},
+		{
 			Name:         "get_entry",
 			Title:        "取单条正文",
 			Description:  "取一条条目的完整正文（含已提取的阅读模式正文，如果有）。",
@@ -488,7 +505,7 @@ func (s *mcpOutboundService) Tools(ctx context.Context) []MCPToolDescriptor {
 				Name:        "add_feed",
 				Title:       "新增订阅",
 				Description: "按 URL 新增一个订阅（复用阅读器的发现/抓取入库管道）。写操作，需要在设置里显式开启。",
-				InputSchema: toolSchema(`{"type":"object","properties":{"url":{"type":"string","description":"订阅地址 URL"},"folderId":{"type":"string","description":"归入的文件夹 id（可省略）"},"title":{"type":"string","description":"覆盖标题（可省略）"},"feedType":{"type":"string","description":"内容类型：article/picture/video/notification/social/podcast，默认 article"},"isR18":{"type":"boolean","description":"是否标记 R18，默认 false"}},"required":["url"],"additionalProperties":false}`),
+				InputSchema: toolSchema(`{"type":"object","properties":{"url":{"type":"string","description":"订阅地址 URL"},"folderId":{"type":"string","description":"归入的文件夹 id（可省略）"},"title":{"type":"string","description":"覆盖标题（可省略）"},"feedType":{"type":"string","description":"内容类型：article/picture/video/notification/social/podcast，默认 article"}},"required":["url"],"additionalProperties":false}`),
 				Annotations: writeHint,
 			},
 			MCPToolDescriptor{
@@ -571,6 +588,8 @@ func (s *mcpOutboundService) CallTool(ctx context.Context, name string, args map
 		}
 		payload := map[string]any{"query": query, "count": len(entries), "entries": entrySummaries(entries)}
 		return structuredResult(payload, fmt.Sprintf("关键词 %q 命中 %d 条", query, len(entries)))
+	case "search_semantic":
+		return s.callSearchSemantic(ctx, args)
 	case "get_entry":
 		id, err := idArg(args, "id")
 		if err != nil {
@@ -705,6 +724,109 @@ func (s *mcpOutboundService) listEntries(ctx context.Context, args map[string]an
 		return nil, err
 	}
 	return map[string]any{"count": len(entries), "entries": entrySummaries(entries)}, nil
+}
+
+// callSearchSemantic MCP search_semantic：语义检索优先，任何不可用 / 失败都回退关键词并标 fallback=keyword。
+func (s *mcpOutboundService) callSearchSemantic(ctx context.Context, args map[string]any) (mcp.CallToolResult, error) {
+	query, _ := args["query"].(string)
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return mcp.CallToolResult{}, fmt.Errorf("query 不能为空")
+	}
+	limit := clampLimit(intArg(args, "limit", 20), 20, 100)
+	days := intArg(args, "days", 0)
+	var cutoff time.Time
+	if days > 0 {
+		cutoff = time.Now().AddDate(0, 0, -days)
+	}
+	var feedID *int64
+	if raw := strings.TrimSpace(stringArg(args, "feedId")); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed <= 0 {
+			return mcp.CallToolResult{}, fmt.Errorf("feedId 无效: %q", raw)
+		}
+		feedID = &parsed
+	}
+	withinDays := func(entry model.Entry) bool {
+		if cutoff.IsZero() {
+			return true
+		}
+		ts := entry.CreatedAt
+		if entry.PublishedAt != nil && !entry.PublishedAt.IsZero() {
+			ts = *entry.PublishedAt
+		}
+		return !ts.Before(cutoff)
+	}
+	fallbackReason := ""
+	if s.embedding != nil {
+		params := SemanticSearchParams{
+			Query:  query,
+			Limit:  limit,
+			Offset: 0,
+			FeedID: feedID,
+		}
+		if days > 0 {
+			// days 下推到 vec0 元数据过滤：出范围条目不占 KNN 名额（P2-1）。
+			params.PublishedAfter = &cutoff
+		}
+		result, err := s.embedding.Search(ctx, params)
+		if err == nil {
+			entries := make([]model.Entry, 0, len(result.Hits))
+			items := make([]map[string]any, 0, len(result.Hits))
+			for _, hit := range result.Hits {
+				if !withinDays(hit.Entry) {
+					continue
+				}
+				entries = append(entries, hit.Entry)
+				item := entrySummary(hit.Entry)
+				score := math.Round(hit.Score*1000) / 1000
+				// 设计 §3.5 契约为 score；similarity 保留为兼容别名（与 /api/entries/search 同名）。
+				item["score"] = score
+				item["similarity"] = score
+				items = append(items, item)
+			}
+			payload := map[string]any{
+				"query":   query,
+				"mode":    "semantic",
+				"count":   len(entries),
+				"entries": items,
+			}
+			return structuredResult(payload, fmt.Sprintf("语义搜索 %q 命中 %d 条", query, len(entries)))
+		}
+		fallbackReason = EmbeddingErrorReason(err)
+		if fallbackReason == "" {
+			fallbackReason = "unavailable"
+		}
+	} else {
+		fallbackReason = "not_configured"
+	}
+	// 多取一些候选，抵消 feedId / days 过滤造成的损耗后再截断到 limit。
+	entries, err := s.entries.Search(ctx, query, limit+50)
+	if err != nil {
+		return mcp.CallToolResult{}, err
+	}
+	filtered := make([]model.Entry, 0, len(entries))
+	for _, entry := range entries {
+		if feedID != nil && entry.FeedID != *feedID {
+			continue
+		}
+		if !withinDays(entry) {
+			continue
+		}
+		filtered = append(filtered, entry)
+		if len(filtered) >= limit {
+			break
+		}
+	}
+	payload := map[string]any{
+		"query":    query,
+		"mode":     "keyword",
+		"fallback": "keyword",
+		"reason":   fallbackReason,
+		"count":    len(filtered),
+		"entries":  entrySummaries(filtered),
+	}
+	return structuredResult(payload, fmt.Sprintf("语义检索不可用，已回退关键词：%q 命中 %d 条", query, len(filtered)))
 }
 
 func entrySummaries(entries []model.Entry) []map[string]any {

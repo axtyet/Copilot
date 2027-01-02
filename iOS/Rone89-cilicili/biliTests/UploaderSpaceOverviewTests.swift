@@ -131,6 +131,7 @@ final class UploaderSpaceOverviewTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         for oldValue in [false, true] {
+            defaults.removeObject(forKey: LibraryStore.coldLaunchMigrationVersionKey)
             defaults.set(oldValue, forKey: "cc.bili.experimental.personalSpaceEnhancement.v1")
             defaults.set(false, forKey: "cc.bili.appearance.followsSystemFontSize.v1")
             defaults.set("preserved", forKey: "unrelated.user.data")
@@ -200,10 +201,14 @@ final class UploaderSpaceOverviewTests: XCTestCase {
     @MainActor
     func testBottomToolbarSegmentedPickerRendersWithoutOverflowAcrossIPhoneWidths() async throws {
         final class HorizontalContainerVC: UIViewController {
-            @available(iOS 27.1, *) override var preferredVerticalBarBehavior: UIVerticalBarBehavior { .disabled }
+            #if compiler(>=6.4)
+                @available(iOS 27.1, *) override var preferredVerticalBarBehavior: UIVerticalBarBehavior { .disabled }
+            #endif
         }
         final class HorizontalHostingVC<Content: View>: UIHostingController<Content> {
-            @available(iOS 27.1, *) override var preferredVerticalBarBehavior: UIVerticalBarBehavior { .disabled }
+            #if compiler(>=6.4)
+                @available(iOS 27.1, *) override var preferredVerticalBarBehavior: UIVerticalBarBehavior { .disabled }
+            #endif
         }
         struct HostView: View {
             let sections: [UploaderSpaceSection]

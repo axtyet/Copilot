@@ -238,7 +238,7 @@ void DesktopLyrics::Paint(Canvas& c)
     if (moving || next == 0)
         c.Continue();
     else if (next > 0)
-        SetTimer(surface_.Hwnd(), kWakeTimer, UINT(std::min(next, 60000.0)), nullptr);
+        SetTimer(surface_.Hwnd(), kWakeTimer, clock_.WakeDelayMs(next), nullptr);
 }
 
 void DesktopLyrics::PaintBand(Canvas& c, float w, float h, double dt)

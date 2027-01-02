@@ -31,7 +31,13 @@ ProxyDomainMemoryItem,
   SyncSourceAddPolicy,
   FeedArticleMode,
   FeedIconBadgeOverrides,
+  RecommendationPreferences,
+  RecommendDiagnosis,
+  RecommendConstraint,
+  FeedbackOptions,
+  MemoryStatus,
 } from "@/types/api";
+import type { RecommendConstraintDimension } from "@/types/api";
 import {
   LS_KEYS,
   readLocalValue,
@@ -50,6 +56,8 @@ import {
 } from "@/lib/offline-cache";
 import { readOfflineCacheSettings } from "@/lib/offline-cache-settings";
 import type {
+  EmbeddingStatus,
+  EmbeddingRebuildResult,
   AISettings,
   AITestRequest,
   AITestResponse,
@@ -100,6 +108,7 @@ import type {
   MCPToolsResponse,
 } from "@/types/mcp";
 import type {
+  FavoriteAIState,
   FavoriteContent,
   FavoriteCountResponse,
   FavoriteItem,
@@ -647,7 +656,6 @@ export async function createFeed(payload: {
   folderId?: string;
   title?: string;
   type?: ContentType;
-  isR18?: boolean;
   /** 同步源额外字段（contexts 含 create 的声明字段；后端暂未消费时忽略） */
   syncFields?: Record<string, string>;
 }): Promise<Feed> {
@@ -721,7 +729,6 @@ export async function updateFeedAI(
     qualityAutoScore?: boolean | null;
     articleMode?: FeedArticleMode | null;
     readerMode?: boolean | null;
-    isR18?: boolean | null;
   },
 ): Promise<Feed> {
   return request<Feed>(`/api/feeds/${id}/ai`, {
@@ -961,6 +968,8 @@ export interface SearchEntriesOptions {
   feedId?: string;
   unreadOnly?: boolean;
   starredOnly?: boolean;
+  /** 搜索模式：semantic=语义（不可用时后端自动回退关键词并标 degraded）；缺省 = 关键词 */
+  mode?: "keyword" | "semantic";
 }
 
 export async function searchEntries(
@@ -975,7 +984,40 @@ export async function searchEntries(
   if (options.feedId) params.set("feedId", options.feedId);
   if (options.unreadOnly) params.set("unreadOnly", "true");
   if (options.starredOnly) params.set("starredOnly", "true");
+  if (options.mode === "semantic") params.set("mode", "semantic");
   return request<EntryListResponse>(`/api/entries/search?${params.toString()}`);
+}
+
+/** 找与某条相似的条目（issue #23，语义 KNN）。失败时抛 ApiError，code 为机器可读原因。 */
+export async function getSimilarEntries(
+  entryId: string,
+  limit = 10,
+): Promise<EntryListResponse> {
+  return request<EntryListResponse>(
+    `/api/entries/${encodeURIComponent(entryId)}/similar?limit=${limit}`,
+  );
+}
+
+/** 语义检索索引状态（设置页状态卡轮询）。 */
+export async function getEmbeddingStatus(): Promise<EmbeddingStatus> {
+  return request<EmbeddingStatus>("/api/ai/embedding/status");
+}
+
+/** 重建语义索引（换模型 / 维度变化 / 手工修复；异步，先探测再重建）。 */
+export async function rebuildEmbeddingIndex(): Promise<EmbeddingRebuildResult> {
+  return request<EmbeddingRebuildResult>("/api/ai/embedding/rebuild", {
+    method: "POST",
+  });
+}
+
+/** 补全范围内缺失条目的向量（days 缺省用设置里的范围；retryFailed 同时重试失败项）。 */
+export async function backfillEmbeddingIndex(
+  options: { days?: number; retryFailed?: boolean } = {},
+): Promise<{ queued: number }> {
+  return request<{ queued: number }>("/api/ai/embedding/backfill", {
+    method: "POST",
+    body: JSON.stringify(options),
+  });
 }
 
 export async function previewFeed(url: string): Promise<FeedPreview> {
@@ -1018,6 +1060,9 @@ export async function listEntries(
   }
   if (params.foldedOnly) {
     searchParams.set("foldedOnly", "true");
+  }
+  if (params.refresh) {
+    searchParams.set("refresh", "true");
   }
   if (params.limit !== undefined) {
     searchParams.set("limit", String(params.limit));
@@ -1187,7 +1232,13 @@ export async function flushPendingOfflineOps(): Promise<number> {
 export async function getViewCounts(
   contentType?: ListViewType,
 ): Promise<ViewCountsResponse> {
-  const query = contentType ? `?contentType=${encodeURIComponent(contentType)}` : "";
+  // 「推荐」是一级混排视图，不是后端内容类型（后端对未知 contentType 返回 400）；
+  // 这不是内容类型过滤，按不传处理，避免把字面量 recommended 发给接口。
+  const effectiveContentType =
+    contentType && contentType !== "recommended" ? contentType : undefined;
+  const query = effectiveContentType
+    ? `?contentType=${encodeURIComponent(effectiveContentType)}`
+    : "";
   return request<ViewCountsResponse>(`/api/filters/view-counts${query}`);
 }
 
@@ -1406,6 +1457,9 @@ export interface ReadingProfile {
   learned?: string;
   /** 学习画像最近更新时间（RFC3339）；空 = 尚未学习 */
   learnedAt?: string;
+  /** 近期 7 天窗口的短期变化（≤100 字），不写进稳定画像 */
+  shortTerm?: string;
+  shortTermAt?: string;
 }
 
 /** 单条条目的阅读判定结果（只读；未判定的条目不出现在返回里）。 */
@@ -1434,6 +1488,111 @@ export async function openEntry(
     `/api/entries/${id}/open`,
     { method: "POST" },
   );
+}
+
+/**
+ * 推荐列表曝光上报（迁移 95）：一屏一次批量上报，后端累加 shown_count / last_shown_at。
+ * 失败静默；调用方按会话对同一屏去重，避免重复累加触发「展示衰减」。
+ */
+export async function recordRecommendationImpressions(
+  entryIds: string[],
+): Promise<{ recorded: number }> {
+  return request<{ recorded: number }>("/api/entries/impressions", {
+    method: "POST",
+    body: JSON.stringify({ entryIds }),
+  });
+}
+
+/** 详情停留时长上报（毫秒）：页面可见且 30s 内有过操作才累计，单次上限由后端限制 10 分钟。 */
+export async function recordEntryDwell(
+  entryId: string,
+  dwellMs: number,
+): Promise<{ recorded: boolean }> {
+  return request<{ recorded: boolean }>(
+    `/api/entries/${encodeURIComponent(entryId)}/dwell`,
+    {
+      method: "POST",
+      body: JSON.stringify({ dwellMs }),
+      keepalive: true,
+    },
+  );
+}
+
+/** 读推荐设置（极简化后只剩探索程度预设）。 */
+export async function getRecommendPreferences(): Promise<RecommendationPreferences> {
+  return request<RecommendationPreferences>("/api/settings/recommend");
+}
+
+/** 保存推荐设置（PUT 局部合并，未传字段保留已存值；调用方可只传需要变更的字段）。 */
+export async function updateRecommendPreferences(
+  prefs: Partial<RecommendationPreferences>,
+): Promise<RecommendationPreferences> {
+  return request<RecommendationPreferences>("/api/settings/recommend", {
+    method: "PUT",
+    body: JSON.stringify(prefs),
+  });
+}
+
+/** 条目推荐诊断：为什么进 / 没进推荐 + 打分拆解、少看约束与外部记忆命中。 */
+export async function diagnoseRecommendEntry(entryId: string): Promise<RecommendDiagnosis> {
+  return request<RecommendDiagnosis>(
+    `/api/recommend/diagnose?entryId=${encodeURIComponent(entryId)}`,
+  );
+}
+
+/** 读取当前生效的少看约束列表（只返回生效中，按 created_at DESC）。 */
+export async function listRecommendConstraints(): Promise<{ items: RecommendConstraint[] }> {
+  return request<{ items: RecommendConstraint[] }>("/api/recommend/constraints");
+}
+
+/** 新增一条少看约束（维度 + 值；展示名 label 可选）。 */
+export async function createRecommendConstraint(input: {
+  dimension: RecommendConstraintDimension;
+  value: string;
+  label?: string;
+}): Promise<RecommendConstraint> {
+  return request<RecommendConstraint>("/api/recommend/constraints", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+/** 撤销一条少看约束（后端主键可能为数字，前端归一化为字符串再拼路径）。 */
+export async function deleteRecommendConstraint(
+  id: number | string,
+): Promise<{ revoked: boolean }> {
+  return request<{ revoked: boolean }>(
+    `/api/recommend/constraints/${encodeURIComponent(String(id))}`,
+    { method: "DELETE" },
+  );
+}
+
+/** 读取某篇条目可用的负反馈选项（标签多选 + 少看作者 / 订阅）。 */
+export async function getRecommendFeedbackOptions(entryId: string): Promise<FeedbackOptions> {
+  return request<FeedbackOptions>(
+    `/api/recommend/entries/${encodeURIComponent(entryId)}/feedback-options`,
+  );
+}
+
+/** 多看这类：显式正向信号（正例，不写约束）；置假只清自身。 */
+export async function setEntryMoreLike(
+  id: string,
+  value: boolean,
+): Promise<{ entryId: string; moreLike: boolean }> {
+  return request<{ entryId: string; moreLike: boolean }>(
+    `/api/entries/${encodeURIComponent(id)}/more-like`,
+    { method: "POST", body: JSON.stringify({ value }) },
+  );
+}
+
+/** 读取外部记忆 Provider 状态（未配置 / 已连接 / 上次召回 / 缓存 / 错误）。 */
+export async function getRecommendMemoryStatus(): Promise<MemoryStatus> {
+  return request<MemoryStatus>("/api/recommend/memory/status");
+}
+
+/** 强制重新召回外部记忆并返回最新状态（失败仍 200，不 500）。 */
+export async function refreshRecommendMemory(): Promise<MemoryStatus> {
+  return request<MemoryStatus>("/api/recommend/memory/refresh", { method: "POST" });
 }
 
 /** 读完埋点：`read_completed=1` 且 `read=1`（幂等）；失败静默。 */
@@ -1472,14 +1631,20 @@ export async function setEntryInterested(
 export async function learnReadingProfile(): Promise<{
   learned: string;
   learnedAt: string;
+  shortTerm?: string;
+  shortTermAt?: string;
   positive: number;
   negative: number;
+  trigger?: string;
 }> {
   return request<{
     learned: string;
     learnedAt: string;
+    shortTerm?: string;
+    shortTermAt?: string;
     positive: number;
     negative: number;
+    trigger?: string;
   }>("/api/ai/reading-profile/learn", { method: "POST" });
 }
 
@@ -2215,7 +2380,7 @@ export async function listFilterMatches(
  */
 export async function getViewMatchedFeeds(
   viewId: string,
-  contentType?: ContentType,
+  contentType?: ListViewType,
 ): Promise<ViewMatchedFeedsResponse> {
   const params = new URLSearchParams();
   if (contentType) params.set("contentType", contentType);
@@ -2750,6 +2915,33 @@ export async function getFavoriteContent(
   );
 }
 
+/** 读取收藏已有的 AI 翻译 / 总结缓存（不触发生成）。 */
+export async function getFavoriteAI(id: string): Promise<FavoriteAIState> {
+  return request<FavoriteAIState>(`/api/favorites/${encodeURIComponent(id)}/ai`);
+}
+
+/** 翻译收藏：force=true 跳过缓存重新生成；返回译文标题 / 摘要 / 正文。 */
+export async function translateFavorite(
+  id: string,
+  force = false,
+): Promise<FavoriteAIState> {
+  return request<FavoriteAIState>(
+    `/api/favorites/${encodeURIComponent(id)}/translate`,
+    { method: "POST", body: JSON.stringify({ force }) },
+  );
+}
+
+/** 总结收藏：force=true 跳过缓存重新生成；返回摘要文本。 */
+export async function summarizeFavorite(
+  id: string,
+  force = false,
+): Promise<{ summary: string }> {
+  return request<{ summary: string }>(
+    `/api/favorites/${encodeURIComponent(id)}/summarize`,
+    { method: "POST", body: JSON.stringify({ force }) },
+  );
+}
+
 /** 侧栏收藏图标角标用的总数。 */
 export async function getFavoriteCount(): Promise<FavoriteCountResponse> {
   return request<FavoriteCountResponse>("/api/favorites/count");
@@ -2820,6 +3012,21 @@ export async function saveSiteCredential(
   return request<SiteCredential>(`/api/site-credentials/${site}`, {
     method: "PUT",
     body: JSON.stringify({ cookie, label: label ?? "" }),
+  });
+}
+
+/**
+ * 按字段表保存站点凭证：fields 非空时写入对应字段（token / apiKey …）；
+ * 旧 Cookie 路径仍走 saveSiteCredential，后端保留未被本次覆盖的其它字段。
+ */
+export async function saveSiteCredentialFields(
+  site: FavoriteSource,
+  fields: Record<string, string>,
+  label?: string,
+): Promise<SiteCredential> {
+  return request<SiteCredential>(`/api/site-credentials/${site}`, {
+    method: "PUT",
+    body: JSON.stringify({ fields, label: label ?? "" }),
   });
 }
 

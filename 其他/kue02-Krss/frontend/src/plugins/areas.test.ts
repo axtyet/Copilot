@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   areaEntryKind,
@@ -10,9 +13,12 @@ import {
   parseDataPayload,
   parseModalSpec,
   pluginLang,
+  QUERY_FILTER_TYPES,
   resolveDeep,
   resolveText,
+  SORT_DIRECTIONS,
   stateRows,
+  UNIFIED_AREAS,
   type TextContext,
 } from "./areas";
 
@@ -280,6 +286,98 @@ describe("parseModalSpec / parseDataPayload", () => {
     expect(payload?.total).toBe(7);
     expect(parseDataPayload({ items: [] })?.total).toBe(0);
   });
+
+  it("游标分页：nextCursor / hasMore 原样读出", () => {
+    const payload = parseDataPayload({
+      items: [{ key: "a" }],
+      total: 9,
+      nextCursor: "eyJpIjo3fQ",
+      hasMore: true,
+    });
+    expect(payload?.nextCursor).toBe("eyJpIjo3fQ");
+    expect(payload?.hasMore).toBe(true);
+    const plain = parseDataPayload({ items: [{ key: "a" }] });
+    expect(plain?.nextCursor).toBeUndefined();
+    expect(plain?.hasMore).toBeUndefined();
+  });
+});
+
+describe("查询筛选 / 排序 / 详情声明", () => {
+  const normalizeQuery = (query: unknown) =>
+    normalizeArea({
+      id: "x",
+      plugin: "p",
+      area: "sidebar",
+      query,
+    })?.query;
+
+  it("filters / sortOptions / pageSize / detail 原样解析，未知取值只清自己", () => {
+    const query = normalizeQuery({
+      action: "q",
+      item: { component: "list-item" },
+      filters: [
+        {
+          key: "status",
+          label: "状态",
+          type: "select",
+          default: "active",
+          options: [
+            { value: "active", label: "进行中" },
+            { value: "done" },
+          ],
+        },
+        { key: "free-text", type: "slider" },
+      ],
+      sortOptions: [
+        { key: "updated", label: "最新", direction: "desc", default: true },
+        { key: "views", direction: "sideways" },
+      ],
+      pageSize: 60,
+      detail: { action: "detail", label: "详情" },
+    });
+    expect(query?.filters).toHaveLength(2);
+    expect(query?.filters?.[0]).toMatchObject({
+      key: "status",
+      type: "select",
+      default: "active",
+    });
+    expect(query?.filters?.[0]?.options).toEqual([
+      { value: "active", label: "进行中" },
+      { value: "done" },
+    ]);
+    expect(query?.filters?.[1]?.type).toBeUndefined();
+    expect(query?.sortOptions?.[0]).toMatchObject({ key: "updated", direction: "desc", default: true });
+    expect(query?.sortOptions?.[1]?.direction).toBeUndefined();
+    expect(query?.pageSize).toBe(60);
+    expect(query?.detail).toEqual({ action: "detail", label: "详情" });
+  });
+
+  it("filter 缺 key / option 缺 value / sort 缺 key 丢弃该项", () => {
+    const query = normalizeQuery({
+      action: "q",
+      item: { component: "list-item" },
+      filters: [
+        { label: "没 key" },
+        { key: "k", options: [{ label: "没 value" }, { value: "ok", label: "好" }] },
+      ],
+      sortOptions: [{ label: "没 key" }, { key: "views" }],
+    });
+    expect(query?.filters).toEqual([
+      { key: "k", default: "ok", options: [{ value: "ok", label: "好" }] },
+    ]);
+    expect(query?.sortOptions).toEqual([{ key: "views" }]);
+  });
+
+  it("pageSize 越界夹到 100；detail 缺 action 丢弃", () => {
+    const query = normalizeQuery({
+      action: "q",
+      item: { component: "list-item" },
+      pageSize: 200,
+      detail: { label: "没 action" },
+    });
+    expect(query?.pageSize).toBe(100);
+    expect(query?.detail).toBeUndefined();
+  });
 });
 
 describe("isSafeImageSrc", () => {
@@ -320,5 +418,97 @@ describe("isSafeHref", () => {
     expect(isSafeHref(undefined)).toBe(false);
     expect(isSafeHref(null)).toBe(false);
     expect(isSafeHref(42)).toBe(false);
+  });
+});
+
+/**
+ * 跨语言同源：SDK `sdk/plugin/area.go` 的 `Areas` 全集与 `unifiedAreas` 名单必须与前端
+ * `UNIFIED_AREAS` 一致。新增 area 漏改前端会在这里红；旧轨挂点（views / settings.section）
+ * 必须明确不被统一形状渲染。
+ *
+ * 解析方式：读 Go 源码，先收 `AreaX Area = "value"` 常量表，再按括号块取出 `Areas` 列表与
+ * `unifiedAreas` 表里的常量名，映射回字符串值；块匹配失败直接抛清晰错误，不做脆弱切分。
+ */
+function readSdkAreaSource(): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const sdkPath = resolve(here, "..", "..", "..", "sdk", "plugin", "area.go");
+  if (!existsSync(sdkPath)) throw new Error(`SDK area.go 不存在: ${sdkPath}`);
+  return readFileSync(sdkPath, "utf-8");
+}
+
+function sdkAreaConstants(): Map<string, string> {
+  const source = readSdkAreaSource();
+  const constants = new Map<string, string>();
+  for (const match of source.matchAll(/\b(Area\w+)\s+Area\s*=\s*"([^"]+)"/g)) {
+    constants.set(match[1] as string, match[2] as string);
+  }
+  return constants;
+}
+
+function sdkIdentifiers(block: string, constants: Map<string, string>): string[] {
+  return [...block.matchAll(/\b(Area\w+)\b/g)].map((match) => {
+    const identifier = match[1] as string;
+    const value = constants.get(identifier);
+    if (!value) throw new Error(`SDK 常量 ${identifier} 没有取值`);
+    return value;
+  });
+}
+
+function sdkAreas(): { all: string[]; unified: string[] } {
+  const source = readSdkAreaSource();
+  const constants = sdkAreaConstants();
+  const allBlock = source.match(/var\s+Areas\s*=\s*\[\]Area\{([\s\S]*?)\n\}/);
+  if (!allBlock) throw new Error("SDK Areas 名单不存在");
+  const unifiedBlock = source.match(/unifiedAreas\s*=\s*map\[Area\]bool\{([\s\S]*?)\}/);
+  if (!unifiedBlock) throw new Error("SDK unifiedAreas 表不存在");
+  return {
+    all: sdkIdentifiers(allBlock[1] ?? "", constants),
+    unified: sdkIdentifiers(unifiedBlock[1] ?? "", constants),
+  };
+}
+
+describe("areas 跨语言同源", () => {
+  it("前端 UNIFIED_AREAS 与 SDK unifiedAreas 完全一致（取值、集合相等）", () => {
+    const { unified } = sdkAreas();
+    expect([...UNIFIED_AREAS].sort()).toEqual([...unified].sort());
+  });
+
+  it("SDK Areas 全集覆盖 unified 名单，且非 unified 项不被当作统一渲染", () => {
+    const { all, unified } = sdkAreas();
+    const allSet = new Set(all);
+    const unifiedSet = new Set(unified);
+    expect(unified.every((area) => allSet.has(area))).toBe(true);
+    for (const area of all) {
+      expect(isUnifiedArea(area)).toBe(unifiedSet.has(area));
+    }
+  });
+
+  it("旧轨挂点 views / settings.section 属于 Areas 但不被统一形状渲染", () => {
+    const { all } = sdkAreas();
+    expect(all).toContain("views");
+    expect(all).toContain("settings.section");
+    expect(isUnifiedArea("views")).toBe(false);
+    expect(isUnifiedArea("settings.section")).toBe(false);
+  });
+});
+
+/**
+ * 查询枚举跨语言同源：筛选控件形态 / 排序方向白名单与 SDK `area.go` 的
+ * `filterTypes` / `sortDirections` 必须一致；新增枚举漏改前端会在这里红。
+ */
+function readSdkStringList(name: string): string[] {
+  const source = readSdkAreaSource();
+  const block = source.match(new RegExp(`${name}\\s*=\\s*\\[\\]string\\{([^}]*)\\}`));
+  if (!block) throw new Error(`SDK ${name} 名单不存在`);
+  return [...(block[1] ?? "").matchAll(/"([^"]+)"/g)].map((match) => match[1] as string);
+}
+
+describe("查询枚举跨语言同源", () => {
+  it("筛选控件形态与 SDK filterTypes 一致", () => {
+    expect([...QUERY_FILTER_TYPES].sort()).toEqual(readSdkStringList("filterTypes").sort());
+  });
+
+  it("排序方向与 SDK sortDirections 一致", () => {
+    expect([...SORT_DIRECTIONS].sort()).toEqual(readSdkStringList("sortDirections").sort());
   });
 });

@@ -655,7 +655,8 @@ func (s *siteCredentialService) ClearAccounts(ctx context.Context, site string) 
 			return err
 		}
 	}
-	if err := s.setCanonicalCookieMirror(ctx, site, ""); err != nil {
+	// 清掉这些账号管辖过的全部字段（cookie / token 等），站点级历史非账号字段原样保留。
+	if err := s.mirrorPrimaryAccount(ctx, site, all, kept); err != nil {
 		return err
 	}
 	s.notifyAccountsChanged(ctx, site)
@@ -693,22 +694,6 @@ func (s *siteCredentialService) mirrorPrimaryAccount(ctx context.Context, site s
 			fields[k] = v
 		}
 		cookie = primary.Cookie
-	}
-	if err := s.writeCanonicalFields(ctx, site, fields); err != nil {
-		return err
-	}
-	s.mirrorCookieToPlugin(ctx, site, cookie)
-	return nil
-}
-
-// setCanonicalCookieMirror 只改规范字段表里的 cookie 字段并镜像旧插件（不碰账号列表，避免递归）。
-func (s *siteCredentialService) setCanonicalCookieMirror(ctx context.Context, site, cookie string) error {
-	fields := s.loadCanonicalFields(ctx, site)
-	cookie = normalizeCookie(cookie)
-	if cookie == "" {
-		delete(fields, "cookie")
-	} else {
-		fields["cookie"] = cookie
 	}
 	if err := s.writeCanonicalFields(ctx, site, fields); err != nil {
 		return err

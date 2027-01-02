@@ -1,4 +1,4 @@
-//! What the iOS fork adds to a run: what scripts post, and the mode a shortcut chose.
+//! What the iOS fork adds to a run.
 
 use std::fs;
 use std::path::PathBuf;
@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::json;
-use serde_json::value::RawValue;
 use tokio::time::sleep;
 
 use crate::error::Result;
@@ -21,16 +20,34 @@ const MODES: [&str; 3] = ["rule", "global", "direct"];
 struct Told<'a> {
     #[serde(rename = "type")]
     kind: &'a str,
+    #[serde(borrow)]
+    change: Option<Change<'a>>,
 }
 
-/// Hands on what scripts post, for as long as the Core has the session.
-pub(crate) async fn follow_notices(session: Rc<Session>, asks: Rc<Asks>) {
+#[derive(Deserialize)]
+struct Change<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
+}
+
+pub(crate) async fn follow_events(session: Rc<Session>, asks: Rc<Asks>) {
     let follow = async {
         loop {
-            if let Ok(mut events) = session.watch("events.watch", json!({})).await {
+            let params = json!({ "state": true });
+            if let Ok(mut events) = session.watch("events.watch", params).await {
+                read_ipv6(&session, &asks).await;
                 while let Some(event) = events.recv().await {
-                    if is_notice(&event) {
-                        asks.tell(Ask::Notice { notice: &event });
+                    match serde_json::from_str::<Told>(event.get()) {
+                        Ok(told) if told.kind == "scriptNotification" => {
+                            asks.tell(Ask::Notice { notice: &event });
+                        }
+                        Ok(Told {
+                            change: Some(change),
+                            ..
+                        }) if ["general", "applied"].contains(&change.kind) => {
+                            read_ipv6(&session, &asks).await;
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -43,8 +60,13 @@ pub(crate) async fn follow_notices(session: Rc<Session>, asks: Rc<Asks>) {
     }
 }
 
-fn is_notice(event: &RawValue) -> bool {
-    serde_json::from_str(event.get()).is_ok_and(|told: Told| told.kind == "scriptNotification")
+async fn read_ipv6(session: &Session, asks: &Asks) {
+    match session.general().await {
+        Ok(general) => asks.tell(Ask::CoreIpv6 {
+            on: general.ipv6 != Some(false),
+        }),
+        Err(error) => asks.log(&format!("Following IPv6: {}", error.message)),
+    }
 }
 
 /// Takes the mode `ModeWish.swift` left, if there is one.

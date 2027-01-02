@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -60,9 +61,9 @@ func TestOutbound_StatusDefaultsReadOnly(t *testing.T) {
 	require.False(t, status.TokenSet, "没生成过 token 就不该有 token")
 	require.Equal(t, "/mcp", status.Endpoint)
 
-	// 默认只读：只有 4 个只读工具，没有 mark_read / star_entry
+	// 默认只读：只有 5 个只读工具（含 issue #23 的 search_semantic），没有 mark_read / star_entry
 	names := toolNames(outbound.Tools(context.Background()))
-	require.ElementsMatch(t, []string{"list_feeds", "list_entries", "search_entries", "get_entry"}, names)
+	require.ElementsMatch(t, []string{"list_feeds", "list_entries", "search_entries", "search_semantic", "get_entry"}, names)
 }
 
 func TestOutbound_TokenLifecycle(t *testing.T) {
@@ -294,3 +295,96 @@ func toolNames(tools []service.MCPToolDescriptor) []string {
 func idString(id int64) string {
 	return strconv.FormatInt(id, 10)
 }
+
+func attachEmbedding(t *testing.T, outbound service.MCPOutboundService, emb service.EmbeddingService) service.MCPOutboundService {
+	t.Helper()
+	with, ok := outbound.(interface {
+		WithEmbedding(service.EmbeddingService) service.MCPOutboundService
+	})
+	require.True(t, ok, "MCPOutboundService 应支持 WithEmbedding")
+	return with.WithEmbedding(emb)
+}
+
+func TestOutbound_SearchSemanticContractAndFallback(t *testing.T) {
+	ctx := context.Background()
+	outbound, fixture := newOutboundFixture(t)
+
+	stub := &hostEmbeddingStub{
+		searchFn: func(_ context.Context, p service.SemanticSearchParams) (service.SemanticSearchResult, error) {
+			require.Equal(t, "三件小事", p.Query)
+			require.Nil(t, p.PublishedAfter)
+			return service.SemanticSearchResult{
+				Total: 1,
+				Hits: []service.SemanticSearchHit{{
+					Entry: model.Entry{ID: fixture.entryID, FeedID: fixture.feedID, Title: stringPtr("今天的三件小事")},
+					Score: 0.8766,
+				}},
+			}, nil
+		},
+	}
+	outbound = attachEmbedding(t, outbound, stub)
+	res, err := outbound.CallTool(ctx, "search_semantic", map[string]any{"query": "三件小事", "limit": float64(5)})
+	require.NoError(t, err)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(res.StructuredContent, &payload))
+	require.Equal(t, "semantic", payload["mode"])
+	_, hasFallback := payload["fallback"]
+	require.False(t, hasFallback, "语义正常时不应带 fallback 字段")
+	entries, ok := payload["entries"].([]any)
+	require.True(t, ok)
+	require.Len(t, entries, 1)
+	first := entries[0].(map[string]any)
+	require.InDelta(t, 0.877, first["score"].(float64), 1e-9)
+	require.InDelta(t, 0.877, first["similarity"].(float64), 1e-9)
+
+	// 带 days 时下推到语义检索参数，而不是只做事后过滤。
+	var gotAfter *time.Time
+	cutoffStub := &hostEmbeddingStub{
+		searchFn: func(_ context.Context, p service.SemanticSearchParams) (service.SemanticSearchResult, error) {
+			gotAfter = p.PublishedAfter
+			return service.SemanticSearchResult{Hits: []service.SemanticSearchHit{{
+				Entry: model.Entry{ID: fixture.entryID, FeedID: fixture.feedID, Title: stringPtr("今天的三件小事"), PublishedAt: ptrTime(time.Now().Add(-time.Hour))},
+				Score: 0.7,
+			}}}, nil
+		},
+	}
+	outWithDays, _ := newOutboundFixture(t)
+	outWithDays = attachEmbedding(t, outWithDays, cutoffStub)
+	res, err = outWithDays.CallTool(ctx, "search_semantic", map[string]any{"query": "三件小事", "days": float64(3)})
+	require.NoError(t, err)
+	require.NotNil(t, gotAfter)
+	require.WithinDuration(t, time.Now().AddDate(0, 0, -3), *gotAfter, 2*time.Second)
+	require.Contains(t, string(res.StructuredContent), `"mode":"semantic"`)
+
+	// 语义失败：回退关键词，fallback="keyword"，reason 用原因码而非上游原始错误。
+	failStub := &hostEmbeddingStub{
+		searchFn: func(context.Context, service.SemanticSearchParams) (service.SemanticSearchResult, error) {
+			return service.SemanticSearchResult{}, errors.New("secret upstream 502 body")
+		},
+	}
+	outbound2, fixture2 := newOutboundFixture(t)
+	outbound2 = attachEmbedding(t, outbound2, failStub)
+	res, err = outbound2.CallTool(ctx, "search_semantic", map[string]any{"query": "三件小事"})
+	require.NoError(t, err)
+	payload = nil
+	require.NoError(t, json.Unmarshal(res.StructuredContent, &payload))
+	require.Equal(t, "keyword", payload["mode"])
+	require.Equal(t, "keyword", payload["fallback"])
+	require.Equal(t, "unavailable", payload["reason"])
+	require.NotContains(t, string(res.StructuredContent), "secret upstream")
+	entries, ok = payload["entries"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, entries, "关键词回退应命中种子条目")
+	require.Equal(t, strconv.FormatInt(fixture2.entryID, 10), entries[0].(map[string]any)["id"])
+
+	// 未接入 embedding：同样回退关键词，reason=not_configured。
+	outbound3, _ := newOutboundFixture(t)
+	res, err = outbound3.CallTool(ctx, "search_semantic", map[string]any{"query": "三件小事"})
+	require.NoError(t, err)
+	payload = nil
+	require.NoError(t, json.Unmarshal(res.StructuredContent, &payload))
+	require.Equal(t, "keyword", payload["fallback"])
+	require.Equal(t, "not_configured", payload["reason"])
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }

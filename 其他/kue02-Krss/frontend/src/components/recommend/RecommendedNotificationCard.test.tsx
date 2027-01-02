@@ -37,8 +37,11 @@ vi.mock("m3-ripple", () => ({
   Ripple: () => null,
 }));
 
-vi.mock("@/hooks/useIsR18", () => ({
-  useIsR18: () => false,
+vi.mock("@/plugins/entry-card-decorations", () => ({
+  useEntryCardDecoration: () => "clear",
+  getEntryCardDecorationState: () => "clear",
+  invalidateEntryCardDecorations: vi.fn(),
+  resetEntryCardDecorations: vi.fn(),
 }));
 
 vi.mock("@/hooks/useFeedMenuActions", () => ({
@@ -143,10 +146,6 @@ vi.mock("@/components/entry-list/quality-badges", () => ({
 
 vi.mock("@/components/entry-list/machine-translated-badge", () => ({
   MachineTranslatedBadge: () => null,
-}));
-
-vi.mock("@/components/r18/R18Blur", () => ({
-  R18Blur: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
 }));
 
 vi.mock("@/stores/translation-store", () => ({
@@ -678,6 +677,36 @@ describe("RecommendedNotificationCard —— 复用原生通知卡片 embedded �
     renderCard();
     fireEvent.click(document.querySelector("[data-entry-id='n1']")!);
     expect(markAsReadMutate).not.toHaveBeenCalled();
+  });
+
+  it("全部视图使用自己的已读判定： recommended=clickOnly 而 allview=manual 时点开不标已读", () => {
+    uiState.readDecisionByView = {
+      recommended: "clickOnly",
+      allview: "manual",
+    };
+    renderCard({ view: "allview" });
+    fireEvent.click(document.querySelector("[data-entry-id='n1']")!);
+    expect(markAsReadMutate).not.toHaveBeenCalled();
+  });
+
+  it("全部视图选跟随所属视图：内嵌通知按通知视图口径标已读", () => {
+    const restore = stubClippedBody();
+    try {
+      uiState.readDecisionByView = {
+        recommended: "manual",
+        allview: "followEntryView",
+        notification: "clickOnly",
+      };
+      renderCard({ view: "allview" });
+      fireEvent.click(document.querySelector("[data-entry-id='n1']")!);
+      expect(markAsReadMutate).toHaveBeenCalledWith({
+        id: "n1",
+        read: true,
+        skipInvalidate: true,
+      });
+    } finally {
+      restore();
+    }
   });
 });
 

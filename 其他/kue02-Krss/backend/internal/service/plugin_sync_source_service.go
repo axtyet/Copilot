@@ -164,6 +164,8 @@ type SyncSourceDeps struct {
 	Refresh   RefreshService
 	// Icons 可选：同步源远端图标落盘（统一走 IconService 存储与校验）。
 	Icons IconService
+	// Embedding 语义索引入队器（issue #23）；nil = 不投递。
+	Embedding EntryEmbeddingEnqueuer
 }
 
 // SyncSourceOption 可调参数（主要给测试缩短去抖 / 冷却 / 超时）。
@@ -821,6 +823,8 @@ func (s *syncSourceService) runSync(ctx context.Context, pluginID string) (SyncR
 	nextCursor, pullErr := s.pullLoop(ctx, pluginID, invoker, state.Cursor, iconHashes, warn, acc, priorLink)
 	// 已入库的条目无论本轮最终成败都要走完后处理（记录刷新结果、规则、质量、图标）。
 	s.postProcessTouched(ctx, touched, &summary)
+	// 批量入库汇总：本轮触及的条目在 postProcessTouched 之前已落库；部分失败也要把已入库条数报出。
+	s.publishSyncSourceBulkChanged(touched)
 	if pullErr != nil {
 		state.LastError = pullErr.Error()
 		state.LastWarning = strings.Join(warnings, "；")
@@ -1071,12 +1075,17 @@ func (s *syncSourceService) ingestEntries(
 		}
 
 		accum := acc(feed.ID)
+		contentChanged := oldEntry == nil || !entryContentEqual(*oldEntry, entry)
 		if oldEntry == nil {
 			accum.newCount++
 			entry.ID = targetEntryID
 			accum.newEntries = append(accum.newEntries, entry)
-		} else if !entryContentEqual(*oldEntry, entry) {
+		} else if contentChanged {
 			accum.updatedCnt++
+		}
+		// 仅新增或内容变化时入队；远端状态未变的老条目每轮同步不再重复投递（worker 本身也有 queued 去重）。
+		if s.deps.Embedding != nil && entry.Hash != "" && contentChanged {
+			s.deps.Embedding.EnqueueEntries(ctx, feed.ID, []string{entry.Hash})
 		}
 
 		if idx, ok := stateIndex[targetEntryID]; ok {
@@ -1159,6 +1168,20 @@ func (s *syncSourceService) ingestEntries(
 		}
 	}
 	return nil
+}
+
+// publishSyncSourceBulkChanged 一轮同步拉取结束后发一次 entries.bulk_changed 汇总事件：
+// Count = 本轮新增 + 更新的条目数；本轮未触及任何条目时不发（周期自动同步的空轮不产生噪音）。
+// 本路径沿用既有语义：不逐条投递 entry.created / entry.updated，仅靠本汇总事件告知订阅者。
+func (s *syncSourceService) publishSyncSourceBulkChanged(touched map[int64]*syncFeedAccum) {
+	var total int
+	for _, accum := range touched {
+		total += accum.newCount + accum.updatedCnt
+	}
+	if total <= 0 {
+		return
+	}
+	publishEntriesBulkChanged("sync_source_pull", total, "sync_source")
 }
 
 // postProcessTouched 对本次同步触及的本地订阅走完既有后处理管道（刷新结果、规则、质量、图标）。

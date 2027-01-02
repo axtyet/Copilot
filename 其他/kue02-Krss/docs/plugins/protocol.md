@@ -39,6 +39,8 @@
 
 `/feed-icon`、`/feed-badges`、`/readability/*`、`/original-site/*`、`/public`、`/api`、`/remote-access` 等扩展点端点是**按能力门控**的：`/meta` 的 `capabilities` 没声明对应项，宿主根本不会发这些 RPC（`remote.go` 先查自报能力 / `CapabilityReporter` 再连 socket），所以没实现这些接口的插件不受影响。`/decorate` 与 `/ui/` 不走这套门控：前者未实现时回空数组，后者由 `ui:custom` 权限和 `UIAssets` 接口共同决定。
 
+`entries.bulk_changed` 汇总事件载荷 `{op, count, source?}`：`op` ∈ `opml_import`（OPML 导入）/ `backup_restore`（备份恢复）/ `sync_source_pull`（同步源拉取，`source=sync_source`，`count` 为本轮新增 + 更新条目数）；同步源拉取路径不逐条投递 `entry.created` / `entry.updated`，仅靠本汇总事件告知订阅者。
+
 SDK `sdk.Serve(ctx, p)` 已实现上述全部路由，插件作者只需要实现 Go 接口。下面给出协议报文，便于非 Go 实现或调试。
 
 ## GET /meta
@@ -69,7 +71,7 @@ SDK `sdk.Serve(ctx, p)` 已实现上述全部路由，插件作者只需要实�
 }
 ```
 
-`capabilities` 由 SDK 按插件实际实现的接口自动推导，取值有 `ui`（`UIAssets`）、`decorator`（`RenderDecorator`）、`feed-icon`（`FeedIconProvider`）、`feed-badges`（`FeedBadgeProvider`）、`readability`（`ReadabilityExtractor`）、`original-site`（`OriginalSiteRenderer`）、`remote-access`（`RemoteAccessProvider`）、`public-http`（`PublicHTTPProvider`）、`api-http`（`APIHTTPProvider`）、`comments-provider`（`CommentProvider`）等，插件不用手写。
+`capabilities` 由 SDK 按插件实际实现的接口自动推导，取值有 `ui`（`UIAssets`）、`decorator`（`RenderDecorator`）、`feed-icon`（`FeedIconProvider`）、`feed-badges`（`FeedBadgeProvider`）、`readability`（`ReadabilityExtractor`）、`original-site`（`OriginalSiteRenderer`）、`remote-access`（`RemoteAccessProvider`）、`public-http`（`PublicHTTPProvider`）、`api-http`（`APIHTTPProvider`）、`comments-provider`（`CommentProvider`）、`favorite-source`（`FavoriteSourceProvider`）等，插件不用手写。
 
 订阅图标角标在 manifest 的 `badges` 段声明，每项为 `{id,label,description,icon?,lifecycle?}`：`label` 与 `description` 必填（悬浮提示的标题与解释，上限 64 / 280 字符）；`lifecycle` 取 `persistent`（默认，持续显示、不消费）或 `oneshot`（一次性：悬浮看过说明后沉底，有新变化再置顶），非法值会被宿主拒绝。动态内容通过 `FeedBadgeProvider.FeedBadges` 返回的 `[]FeedBadgeHit{id,label?,description?,revision?}` 覆盖，宿主按 `label`/`description`/`revision` 或新出现判定新变化并刷新 `badges[].changedAt` 排序；`sync` 角标固定 `oneshot`，`icon`/`view` 固定 `persistent`。
 
@@ -79,8 +81,14 @@ SDK `sdk.Serve(ctx, p)` 已实现上述全部路由，插件作者只需要实�
 
 | 能力 key | 权限 | `op` | 载荷 | 响应 |
 | --- | --- | --- | --- | --- |
-| `favorites.sync` | `favorites.sync` | `pull` | `{op:"pull", sourceId, cursor}` | `{items:[{id,title,url,author,feedTitle,publishedAt,summary,imageUrl}], nextCursor, done}` |
-| `favorites.write` | `favorites.write` | `remove` | `{op:"remove", sourceId, ref:{itemId,url}}` | `{error}`（空 = 成功） |
+| `favorites.sync` | `favorites.sync` | `pull` | `{op:"pull", sourceId, accountId?, cursor?}` | `{items:[{id,title,url,author,authorUrl,feedTitle,publishedAt,summary,imageUrl,content,meta,stats}], nextCursor, done, truncated?, warnings?}`；失败 `{error:{code,message,retryAfterSeconds}}` |
+| `favorites.sync` | `favorites.sync` | `scopes` | `{op:"scopes", sourceId, accountId?}` | `{scopes:[{scopeKey,kind,folder,title,total,hasMore,nextCursor,meta}], complete, warnings?}` |
+| `favorites.sync` | `favorites.sync` | `scope_page` | `{op:"scope_page", sourceId, accountId?, scopeKey, cursor?, meta?}` | `{items, nextCursor, hasMore, total, folder, title, meta, warnings?}` |
+| `favorites.sync` | `favorites.sync` | `content` | `{op:"content", sourceId, accountId?, itemId, url?}` | `{content, audioUrl, durationSeconds, audioReferer}` |
+| `favorites.sync` | `favorites.sync` | `refresh_public_account` | `{op:"refresh_public_account", sourceId, account}` | `{account:{id,source,input,label,name,avatar,uid,routes}}` |
+| `favorites.sync` | `favorites.sync` | `fetch_public_account` | `{op:"fetch_public_account", sourceId, account}` | `{items, nextCursor, done, truncated?, warnings?}` |
+| `favorites.write` | `favorites.write` | `remove` | `{op:"remove", sourceId, ref:{itemId,url,accountId?,meta?}}` | `{error?}`（空 = 成功） |
+| `favorites.write` | `favorites.write` | `parse_public_account` | `{op:"parse_public_account", sourceId, input, label?}` | `{account:{...}}` |
 | `mcp.tool` | `mcp.tool` | `call` | `{op:"call", toolId, args}` | `{content:[...], error}` |
 | `search.provider` | `search.provider` | `search` | `{op:"search", query}` | `{hits:[{id,title,url,summary,author,sourceLabel}]}` |
 | `comments.provider` | `comments.provider` | `list` | `{op:"list", list:{providerId,target:{entryId,url,title,feedId,contentType},sort,cursor,limit}}` | `{page:{items:[{id,rootId,author:{id,name,avatarUrl,profileUrl},content,createdAt,createdAtText,likeCount,likeText,replyCount,repliesCursor}],total,nextCursor,hasMore,sort}}` |
@@ -88,9 +96,32 @@ SDK `sdk.Serve(ctx, p)` 已实现上述全部路由，插件作者只需要实�
 
 宿主在调用前先校验插件已启用且已授权对应权限；停用 / 卸载插件后其清单条目不再下发。MCP 工具名在宿主侧加 `<pluginId>.<toolId>` 前缀；搜索命中在条目搜索响应 `providerHits` 字段返回，单个插件失败 / 超时只跳过。
 
-评论来源（`comments.provider`）的失败不另起 RPC 错误：能力 handler 一律回 `Go error=nil`，失败归类写进 `payload.error`（`kind` / `message` / `retryable`）；成功 `payload.page` 的 `items` 恒非 null。
+评论来源（`comments.provider`）与收藏来源（`favorites.sync` / `favorites.write`）的失败同样不另起 RPC 错误：能力 handler 一律回 `Go error=nil`，失败归类写进 `payload.error`（评论 `kind` / `message` / `retryable`；收藏 `code` / `message` / `retryAfterSeconds`）；成功 `items` 恒非 null。收藏来源的能力 handler 由 SDK 按实现的接口自动生成（`FavoriteSourceProvider` 必须，`FavoriteScopeProvider` / `FavoriteContentProvider` / `FavoritePublicAccountProvider` 可选），插件无需手写 `CapabilityProvider`。
 
 宿主校验 `apiVersion`；不匹配时拒绝启动该插件（不进入崩溃重启循环）。
+
+### 插件间互调（`/host/invoke`）
+
+通用派发入口 `POST /api/plugins/:id/capabilities/:key` 除内置能力词外，也接受插件自定义命名空间 key，形如 `<pluginId>.<localName>`（两段均匹配 `[A-Za-z0-9][A-Za-z0-9._-]*`，总长 ≤ 64，拒绝冒号 / 斜杠 / 空白 / 控制字符；规则见 [manifest.md](manifest.md#provides-与自定义能力-key)）。插件在 manifest `provides` 声明对外 key，加载期校验自定义 key 必须归属本插件命名空间。
+
+插件 A 调插件 B 的能力走独立通道：
+
+```
+POST /api/plugins/<self>/host/invoke
+← {"target": "<目标插件 id>", "key": "<目标能力 key>", "payload": <不透明 JSON>,
+   "chain"?: {"depth": <已走跳数>, "seen": [<插件 id>, ...]}}
+→ {"result": <CapabilityResult>}
+```
+
+- **门禁**：调用方必须声明并授权 `plugin.invoke`（未授权 403）；目标插件必须存在且已启用；目标 key 必须在目标 `provides`（兜底 `/meta` 自报）内；宿主再按目标 key 复用目标自己的声明 / 授权门禁。
+- **链状态跨跳传递**：互调链状态随每跳请求体 `chain` 传递（SDK `plugin.InteropChain`；宿主 → 插件进程的 socket 派发随 `CapabilityRequest.Chain` 同构透传），深度上限与成环检测在整条链上累积，而不是每跳重新归零。
+  - **校验**（宿主 handler `InteropChainContext`）：`depth` 取值 0–5；`seen` 每项 trim 后非空、≤64 字符且匹配 `^[A-Za-z0-9][A-Za-z0-9._-]*$`，去重后 ≤6 条；伪造 / 非法链按 400 拒绝。
+  - 旧插件不带 `chain`：按零值（单跳）处理，向后兼容。
+- **调用链限制**：链最多 5 跳（第 6 跳 `ErrPluginInteropDepthExceeded`，409）；链路上已出现过的插件再被调判成环（`ErrPluginInteropCycle`，含 A 调 A 自调用，409）；单跳超时 15s；错误链原样保留回传调用方；目标不可达 / 超时 502。
+- **SDK**：外部插件经 `Host.InvokePluginCapability(ctx, targetPluginID, key, payload)` 发起（见 [go-api.md](go-api.md#宿主只读数据--凭证--写操作sdkhost)）；链状态从 ctx 读取并随请求体带上；内置插件不走本通道，直接调宿主 service 层同名方法。
+- **审计**：每跳互调记一条审计，字段 `time` / `caller` / `target` / `key` / `depth` / `outcome`（`ok` / `rejected` / `error`）/ `reason?` / `payloadBytes?` / `elapsedMs`；内存环缓冲最近 200 条（重启清空）+ 结构化 slog 落 stdout，不进 DB 表。审计不落 payload 内容、headers、token、设置值；错误摘要只取稳定原因码（哨兵归类，不读插件原始错误消息文本）。
+- **查询端点**：`GET /api/plugins/:id/interop/audit`（登录态 JWT，鉴权同 `/net/audit`）。可选查询参数：`caller`（缺省取路径 `:id`，即本插件作为调用方）、`target`、`limit`（默认 50，最大 200，与环形缓冲容量一致）。响应 `200 {"entries": [InteropAuditEntry...]}`，空集为 `[]`；未知插件返回空数组；service 不支持审计查询时 503。只回结构化元数据，仍不落 payload / headers / token / 设置值。
+- **边界**：旧插件零改动，不实现 `plugin.invoke` 就与该通道完全无关。
 
 ## 设置
 
@@ -208,16 +239,19 @@ POST /api
 
 ## 宿主只读数据 API（插件 token 域）
 
-插件进程用 `X-Krss-Plugin-Token` 回调宿主的通用只读数据端点，路径形如 `/api/plugins/<自己>/host/*`；中间件只放行自己的插件 id，首段为 `feeds` / `folders` / `filters` / `entries` / `credentials` 的路径及其子路径（只读端点用固定尾段，写操作走子路径），其余路径仍要登录态 JWT。每个端点都校验插件已启用且用户已授予对应权限：
+插件进程用 `X-Krss-Plugin-Token` 回调宿主的通用只读数据端点，路径形如 `/api/plugins/<自己>/host/*`；中间件只放行自己的插件 id，首段为 `feeds` / `folders` / `filters` / `entries` / `credentials` / `themes` / `semantic-search` / `embedding-status` 的路径及其子路径（只读端点用固定尾段，写操作走子路径），其余路径仍要登录态 JWT。每个端点都校验插件已启用且用户已授予对应权限：
 
 | 方法 | 路径 | 所需权限 | 返回 |
 | --- | --- | --- | --- |
 | GET | `/api/plugins/:id/host/feeds` | `feeds:read` | `{"feeds":[{"id","title","url","siteUrl","folderId","type","sourceType","iconPath?","lastFetchedAt?"}]}` |
 | GET | `/api/plugins/:id/host/folders` | `feeds:read` | `{"folders":[{"id","name","parentId"}]}` |
 | GET | `/api/plugins/:id/host/filters` | `filters:read` | `{"filters":[{"id","name","kind","enabled"}]}`（`kind`: `view` 智能文件夹 / `rule` 规则） |
-| GET | `/api/plugins/:id/host/entries` | `entries:read`（`content` / `fullContent` 需 `entries:full`） | `{"entries":[{"id","feedId","feedTitle","title","url","author","publishedAt","createdAt","updatedAt","summary","content?"}],"total":123}` |
+| GET | `/api/plugins/:id/host/entries` | `entries:read`（`content` / `fullContent` 需 `entries:full`） | `{"entries":[{"id","feedId","feedTitle","title","url","author","read","starred","publishedAt","createdAt","updatedAt","summary","content?"}],"total":123}` |
 | GET | `/api/plugins/:id/host/stats` | `entries:read` | `{"totalUnread":123,"feedUnread":{"<feedId>":1},"folderUnread":{"<folderId>":2},"starred":4}`（文件夹含子孙子树递归计数） |
 | GET | `/api/plugins/:id/host/entry-ids?unread=true|false&starred=true` | `entries:read` | `{"ids":["1","2"]}`，按条目 ID 升序；`unread` 缺省不限已读状态，`starred=true` 仅星标 |
+| GET | `/api/plugins/:id/host/semantic-search?q=&limit=20&offset=&feedId=&unreadOnly=true&starredOnly=true` | `entries:read` | `{"query","mode":"semantic|keyword","fallback?":"keyword","fallbackReason?","total","hits":[{"entry":{宿主条目字段},"score"}]}`；未配置 / 未就绪 / 失败自动回退关键词，`fallbackReason` 为原因码（`not_configured` / `empty` / `stale` / `invalid_config` / `error` / `unavailable`），关键词命中 `score` 省略 |
+| GET | `/api/plugins/:id/host/entries/:entryId/similar?limit=10` | `entries:read` | `{"entryId","hits":[{"entry","score"}]}`（不含自身）；语义检索未配置 / 不可用返回 503（错误信息含「语义检索不可用」） |
+| GET | `/api/plugins/:id/host/embedding-status` | `entries:read` | `{"configured","ready","source?","providerName?","model?","dim","embedded","failed","pending","limitReached","needsRebuild","running","scopeDays","maxEntries","reason?","message?"}`；只读，不暴露重建 / 回填 |
 | GET | `/api/plugins/:id/host/themes` | `theme:read` | `{"themes":[{"id","name","mode","builtin"}]}` |
 | GET | `/api/plugins/:id/host/themes/:themeId` | `theme:read` | 主题详情 `{id,name,mode,builtin,detail}` |
 | DELETE | `/api/plugins/:id/host/themes/:themeId` | `theme.write` | 204；内置主题删除 403 |
@@ -247,7 +281,7 @@ POST /api
 - `offset=<n>`：分页偏移，缺省 0。
 - `limit`：默认 50，上限 100；必须是正整数。
 
-响应字段：`summary` 为纯文本（HTML 去标签后截断 300 字符，超出加 `…`）；`content` 仅在已授予 `entries:full` 时下发（优先可读正文，否则原始正文，不截断）；`publishedAt` 为 UTC RFC3339。不返回任何凭证、代理配置、正文以外的订阅私有字段。
+响应字段：`summary` 为纯文本（HTML 去标签后截断 300 字符，超出加 `…`）；`read` / `starred` 为条目已读 / 星标状态；`content` 仅在已授予 `entries:full` 时下发（优先可读正文，否则原始正文，不截断）；`publishedAt` 为 UTC RFC3339。不返回任何凭证、代理配置、正文以外的订阅私有字段。
 
 错误：插件不存在 404；停用 / 未授权对应权限 403；目标文件夹 / 视图不存在 404；参数非法（目标缺失/冲突、未知视图、非法 id、超 100 个订阅、关键词范围受限）400；推荐/数据服务不可用 503。SDK `sdk.Host` 提供 `HostFeeds/HostFolders/HostFilters/HostEntries` 客户端 helper。
 
@@ -332,6 +366,25 @@ PUT body：`{"capabilities": [], "hosts": [], "replaces": []}`。只能给 manif
   ]}
 ```
 
+`InvokeResult` 字段：`kind` / `payload` / `message` / `level` / `refresh` / `files` 之外，新增可选 `errorCode`（`json:"errorCode,omitempty"`），SDK 常量 `plugin.ErrorCode*`、集合 `plugin.ErrorCodes` 与校验 `plugin.ValidErrorCode`：
+
+| `errorCode` | 含义 | 前端恢复引导 |
+| --- | --- | --- |
+| `not_configured` | 插件缺配置（缺地址 / Token 等） | 引导去设置补齐 |
+| `auth_expired` | 授权 / 凭证过期 | 引导去授权 / 站点凭证 |
+| `rate_limited` | 上游限流 | 提示稍后重试 |
+| `upstream_error` | 上游出错 / 网络错误 | 提示可重试 |
+
+- `errorCode` 与 `message` 并存：`message` 仍是兜底展示文案，前端按 code 决定是否给直达入口。
+- **兼容**：旧插件不带 `errorCode`，行为完全不变；未知 code 前端忽略、保持原 `message` 展示，不报错。
+
+**`navigate`（可选宿主跳转）**：`InvokeResult` 另带可选 `navigate`（`json:"navigate,omitempty"`），形状 `{viewId?, entryId?, settings?}`（SDK `plugin.NavigateTarget`，归一化 `plugin.NormalizeNavigateTarget`：去空白、截长 200 字符、丢弃空目标，三类都空 ⇒ nil）：
+
+- `viewId`：切到本插件自己注册的视图。宿主先做归属校验：`viewId` 必须是本插件在注册表里声明过的视图（后端 `registryOwnsView`），越权 / 未知视图丢弃该项；`entryId` 不做归属校验，宿主按存在性回落。
+- `entryId`：打开指定条目。
+- `settings`：`true` 时打开宿主设置弹窗的插件标签页。
+- 声明式动作 / 面板结果不带沙箱 iframe，导航直接走本回执通道（不经 bridge `plugin:navigate` 报文）；bridge 沙箱页的导航仍是既有 `krss.navigate` 通道，见 [ui.md](ui.md#界面与导航ui--navigate)。
+
 注意：条目/订阅 id 是 19 位整数，宿主一律用 **JSON 字符串**传，避免 JavaScript 精度丢失；SDK 的 `Selection.UnmarshalJSON` 也兼容数字形式。`selection` 字段可含 `entryIds`、`feedIds`、`filterId`、`folderId`、`viewId`、`textRange`（`folder.contextmenu` 填 `folderId`，`filter.contextmenu` 填 `filterId`）。
 
 `baseUrl` 是当前请求推导出的对外 origin（宿主按 Host / 代理头注入，无尾斜杠；推导不出为空串），插件用它拼完整公开链接，不是用户输入。`InvokeResult` 的 `kind: "dialog"` 结果载荷（`payload`）支持可选 `copy` 字符串：有值时宿主在对话框渲染「复制」按钮（复制该文本），无值时与旧行为一致。
@@ -405,7 +458,7 @@ PUT body：`{"capabilities": [], "hosts": [], "replaces": []}`。只能给 manif
 - 每条 `label` + `url` 由宿主渲染成只读输入框 + 复制按钮（`copyToClipboard`，带已复制反馈）；`open: true` 时仅在 URL 是绝对 `http://` / `https://` 才额外显示打开按钮（`window.open(..., "_blank", "noopener,noreferrer")`）。
 - URL 白名单：仅 `http://` / `https://` 或宿主相对路径（单 `/` 开头，禁止 `//host`、`\`、控制字符、超长），不合法时整份 `linkResult` 判非法、宿主回落通用结果提示。
 
-**`kind: "panel"`**：设置卡片内嵌的 host 渲染面板，需配合 `settings.section` 贡献项声明 `"panel": true` + `"action"`（`panel` 与 `page` 互斥，且只有 `settings.section` 接受 `panel`）；宿主在授权区下方的插件设置卡片里直接渲染（无 iframe、无独立滚动容器，整页只走设置抽屉一层滚动），按贡献 `order` 排序。`payload` 为 `PanelSpec`：
+**`kind: "panel"`**：宿主声明式内嵌面板，需配合 `settings.section`、`feed.edit` 或 `folder.edit` 贡献项声明 `"panel": true` + `"action"`（`panel` 与 `page` 互斥；`folder.edit` 只接受 `panel`）；在设置卡片 / 订阅编辑 / 文件夹编辑的「来自插件」区里由宿主直接渲染 HeroUI 原生控件（无 iframe；设置页整页只走设置抽屉一层滚动），按贡献 `order` 排序；面板动作结果可带 `refresh: ["decorations"]` 通知宿主失效条目装饰缓存。`payload` 为 `PanelSpec`：
 
 ```json
 {
@@ -506,7 +559,7 @@ PUT body：`{"capabilities": [], "hosts": [], "replaces": []}`。只能给 manif
 ```
 
 - 面板首次挂载调贡献的 `action` 拉 `PanelSpec`（`kind` 必须为 `panel`）；加载中显示骨架，失败给行内错误 + 重试；`refresh` 缺省回退贡献 `action`，表单提交成功 / 行内动作成功 / 点刷新都按 `refresh` 重拉面板并刷新表单初值。`refresh.params` 可带固定参数。
-- `linkList.rows` 的 `badges[].tone` 仅 `neutral` / `info` / `success` / `warning` / `danger`；`links` 与 `linkResult.items` 同 URL 校验/复制/打开规则；`actions` 走同一 `invoke` 门禁，声明 `confirm` 时宿主先显示两段式确认条（取消/确认），失败保留列表并给行内错误。
+- `linkList.rows` 的 `badges[].tone` 仅 `neutral` / `info` / `success` / `warning` / `danger`；`links` 与 `linkResult.items` 同 URL 校验/复制/打开规则；`actions` 走同一 `invoke` 门禁，声明 `confirm` 时宿主先显示两段式确认条（取消/确认），失败保留列表并给行内错误；`disabled: true` 渲染成不可点、不调插件动作。
 - `info` 段用于连接地址、凭据、运行状态等只读信息：`groups` 最多 16 组、每组 `items` 最多 24 条，`value` ≤ 4096 字符（纯文本，不解析 HTML / 链接）、`hint` ≤ 512 字符，`key` 整段全局唯一；`mono` 用等宽数字排版，`copyable` 显示复制按钮并带已复制反馈；组级 `badges` 复用 `linkList.rows.badges` 的 tone；组级 `toggle`（`key`、`checked`、`action`、可选 `label`）在分组标题行右侧渲染开关，切换时调用 `action` 并把 `{ [toggle.key]: 新状态 }` 合并进 `action.params`（开关 `key` 同样占用整段唯一 `key`）；`checked=false` 时该组只渲染标题与开关，其下描述、`items` 与动作全部折叠隐藏。组级 `actions` 与段级 `actions` 各自最多 4 条，走与 `linkList.rows.actions` 相同的 invoke 门禁与两段式确认，可带 `confirm` / `confirmLabel` / `cancelLabel`，组级动作只在分组展开时显示。文本禁止 C0/C1 控制字符。
 - `tabs` 段渲染为设置页风格的分段切换式标签页（HeroUI Tabs，受控选中第一个标签）：`tabs` 最多 8 个，`key` 在段内唯一、`title` 必填，每个标签的自有 `sections` 非空且最多 16 段；标签内允许 `form` / `linkList` / `info`，**不允许再嵌套 `tabs`**。未选中的标签面板用 `inert` + `hidden` 隐藏但保持挂载（切换标签不丢未保存输入）；字段 `key` 在同一 `info` 段内唯一，宿主表单控件 DOM `id` 按 `DeclarativeFields` 实例命名空间生成，跨标签复用相同 `field.key` 也不会撞 id / label 关联。
 - `info` 分组的 `fields` + `submit` 用于在分组内直接编辑并保存字段：`fields` 复用 `FormSpec.fields` 的校验/控件/互斥规则（1–64 个、必须与 `submit` 成对出现），`submit` 是保存动作（`params` 同样由 `submit.params` 打底 + 字段值还原，`surface` 缺省沿用当前挂点），渲染在分组 `items` 下方、随组级 `toggle` 一起折叠；保存成功按面板 `refresh` 重拉，字段默认值变化后表单重挂并回填新值。`Field` 的 `copyable: true` 仅允许 `text` / `textarea` / `url`，在输入框旁显示复制按钮（复制当前输入值，含未保存修改，带已复制反馈）；分组至少要有 `items` 或 `fields` 之一。
@@ -557,11 +610,24 @@ PUT body：`{"capabilities": [], "hosts": [], "replaces": []}`。只能给 manif
 
 ## 流水线阶段与扩展 Provider
 
-流水线阶段（`fetch.request` / `fetch.response` / `extract` / `rank`）与扩展 Provider（`summary` / `quality` / `classify` / `asr` / `theme` / `notify`）都走通用能力派发入口 `POST /capabilities/<key>`：请求体 `CapabilityRequest{payload}`，响应 `CapabilityResult{payload}`。
+流水线阶段（`fetch.request` / `fetch.response` / `extract` / `rank`）与扩展 Provider（`summary` / `quality` / `classify` / `asr` / `theme` / `notify`）都走通用能力派发入口 `POST /capabilities/<key>`：请求体 `CapabilityRequest{payload}`，响应 `CapabilityResult{payload, errorCode?}`。
 
 - 流水线阶段 key 为 `pipeline.<stage>`；请求 / 响应载荷是 `PipelineContext`（`feed` / `entry` / `payload` 及阶段回填字段）。宿主逐阶段调度，超时 / 错误隔离。
 - Provider 类别 key 与权限词同名（`summary.generate` / `quality.judge` / `classify.tag` / `asr.transcribe` / `theme.write` / `notify.send`）；请求载荷是对应 `*Request` JSON，响应反序列化 `*Response`。宿主只调用当前选中且已授权的 Provider，未选中 / 失败回落内置逻辑。
+- `CapabilityResult.errorCode` 是派发链上的附加引导码，只取四码名单（`plugin.ValidErrorCode`）；它不替代契约自身的错误对象（`TranslateResponse` 无错误码字段，`FavoriteError` / `SyncError` 自带 Code）。
 
 ## 界面资源
 
 `GET /ui/<path>` 返回插件目录里的静态文件。宿主会套 CSP 并放进 `sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"` iframe；`bridge.js` 由宿主/SDK 提供，插件页面用 `<script src="./bridge.js">` 引入即可。详见 [ui.md](ui.md)。
+
+## conformance 契约校验
+
+SDK conformance（开发期契约自检）对声明做严格校验，运行期归一化则按下列口径优雅降级：
+
+- **refresh**：贡献 / 动作结果里的 `refresh` 必须命中五个语义名 `entries` / `feeds` / `filters` / `views` / `decorations`（`plugin.RefreshTargets` / `plugin.ValidRefreshTarget`）；未知值 conformance 报错，运行期被前端静默忽略。
+- **图标**：`icon` 写法必须是合法内置图标名或包内资产相对路径（`plugin.IsBuiltinIconNameSyntax` / `plugin.IsIconAssetPath`）；conformance 可选传 `PluginDir` 时校验资产文件存在。运行期未知名 / 缺失 / 读取失败静默回退，不拒装、不阻塞其余贡献。
+- **组件树**：conformance 仍用严格 `ValidateComponentTree` 对未知组件、超 8 层、超 200 节点报错；运行期归一化改为清洗降级——未知组件节点跳过（保留其余合法节点）、超深度 / 超节点截断并记 warn，area 贡献不再因组件树问题整条丢弃。
+- **capabilities**：manifest 声明标签与进程 `/meta.capabilities` 自报不一致只列诊断 issue（`capability.mismatch`，区分 `missing` / `extra`，两侧都空不记；插件未运行 / 无自报列表时跳过比对），不构成 conformance 硬失败，旧插件不受影响。
+- **provides / 自定义 key**：`provides` 内自定义 key 必须格式合法且归属本插件命名空间；内置词与内部时机 key 走内置轨。
+- **cli-json**：`transport=cli-json` 必须带合法 `cli` 段（`plugin.NormalizeCliJSONSpec`：contract 已知、command 目录内相对路径、限额在区间内、`interpreter` 命中白名单），并声明契约所需权限词：`translate` → `translate.text`；`favorite` → `favorites.sync` + `favorites.write`；`sync` → `sync.source`。
+- **权限词 / 事件 / replaces**：逐条命中 SDK 词表；`plugin.invoke` 为互调专用权限词。

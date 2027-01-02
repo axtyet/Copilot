@@ -121,6 +121,7 @@ struct Event {
 pub(crate) struct General {
     pub mixed_port: u32,
     pub fell_back: Option<bool>,
+    pub ipv6: Option<bool>,
 }
 
 #[derive(Deserialize)]

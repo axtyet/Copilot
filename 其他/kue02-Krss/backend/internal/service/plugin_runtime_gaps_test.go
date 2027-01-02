@@ -302,6 +302,7 @@ func (f *gapProviderService) SelectedProvider(_ context.Context, _ string) (*plu
 	}
 	return f.ref, nil
 }
+func (f *gapProviderService) ClearProviderByKind(_ context.Context, _ string) error { return nil }
 
 func TestProviderInvoker_选中派发与回落(t *testing.T) {
 	var (

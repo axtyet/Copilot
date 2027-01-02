@@ -104,6 +104,15 @@ the source device with **Include credentials** selected, or resolve the missing
 resources and preview again. Empty strings or `***` are never installed as
 replacement credentials.
 
+A backup may name lines that no longer exist, because a subscription dropped
+or renamed them since. That does not block the restore: the preview names each
+rule and group (warning codes `gone_rule`, `gone_member`, `gone_place`,
+`gone_loop`, and `gone_more` with the number of places left out after the
+first 20), and they behave as when a line goes away on a running computer: a
+rule uses the main group, or is blocked when that has no line. A line chosen
+in a group that no longer exists is not restored as that group's choice
+(`gone_choice`).
+
 **Confirm and apply** requires the exact preview, which expires after ten
 minutes. A profile or personal group-choice change invalidates it. The daemon
 revalidates, durably saves a full recovery point, and only then saves the
@@ -117,6 +126,10 @@ The current network's policies continue to apply over your restored personal
 settings. If the enabled system proxy's configured listener changes, its
 address follows that listener; the switch is not toggled. Browser-local
 appearance and language preferences are also outside this configuration file.
+
+If a restore cannot be applied, the error gives the cause (with its own reason
+code, else `backup.not_applied` with `detail`) and the current configuration
+stays as it was; the copy saved just before is in the recovery history.
 
 If the configuration was saved but a core reload failed, the result explicitly
 reports that partial outcome and retains the recovery point. Use the recovery

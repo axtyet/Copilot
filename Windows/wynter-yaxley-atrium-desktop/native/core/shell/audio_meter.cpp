@@ -142,7 +142,7 @@ struct AudioPeakMeter::Impl {
     std::wstring cachedAppId;
     uint64_t lastRefreshMs = 0;
     uint64_t nextRetryMs = 0;
-    std::optional<uint64_t> zeroSinceMs;
+    AudioMeterFallback fallback;
 
     Impl() = default;
     Impl(const Impl&) = delete;
@@ -165,6 +165,7 @@ void AudioPeakMeter::Impl::ClearDevices()
 {
     endpoints.clear();
     lastRefreshMs = 0;
+    fallback = {};
 }
 
 bool AudioPeakMeter::Impl::EnsureDevices()
@@ -273,7 +274,7 @@ AudioPeakMeter& AudioPeakMeter::operator=(AudioPeakMeter&&) noexcept = default;
 void AudioPeakMeter::ResetSilence()
 {
     if (impl_)
-        impl_->zeroSinceMs.reset();
+        impl_->fallback = {};
 }
 
 void AudioPeakMeter::Reset()
@@ -287,7 +288,6 @@ void AudioPeakMeter::Reset()
     impl_->enumerator = nullptr;
     impl_->cachedAppId.clear();
     impl_->nextRetryMs = 0;
-    impl_->zeroSinceMs.reset();
     impl_->deviceDirty->store(false, std::memory_order_release);
 }
 
@@ -296,10 +296,10 @@ float AudioPeakMeter::Sample(const std::wstring& appIdOrExe, bool activePlaying)
     if (!impl_)
         return 0.0f;
     if (appIdOrExe != impl_->cachedAppId)
-        impl_->zeroSinceMs.reset();
+        impl_->fallback = {};
     if (!impl_->EnsureDevices()) {
         if (!activePlaying)
-            impl_->zeroSinceMs.reset();
+            impl_->fallback = {};
         return 0.0f;
     }
 
@@ -353,7 +353,7 @@ float AudioPeakMeter::Sample(const std::wstring& appIdOrExe, bool activePlaying)
         }
     }
 
-    return EvaluateAsioFallback(activePlaying, hasActiveAppSession, maxPeak, now, impl_->zeroSinceMs);
+    return impl_->fallback.Evaluate(activePlaying, hasActiveAppSession, maxPeak, now);
 }
 
 } // namespace atrium

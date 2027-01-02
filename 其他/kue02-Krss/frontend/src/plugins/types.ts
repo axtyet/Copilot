@@ -65,6 +65,24 @@ export interface PluginDependencyStatus {
   code: string;
 }
 
+/**
+ * 诊断清单里的一条结构化问题（「为什么没显示 / 没生效」）。
+ * 后端按固定 code 下发，params 随 code 带占位参数；前端把 code+params 映射成本地文案，
+ * 认不出的 code 回退展示 code 与 params 摘要，不让界面崩。
+ */
+export interface PluginDiagnosticIssue {
+  /** area | permission | replaces | compatibility | dependency | capability | icon | 其它 */
+  scope: string;
+  /** 次级对象（如挂点名 / 权限词 / 依赖 id），仅作辅助展示 */
+  subject?: string;
+  /** 固定问题码，如 area.unsupported / permission.missing */
+  code: string;
+  /** error | warning | info | 其它；展示用克制文字 / 细线表达，不堆彩色徽章 */
+  severity: "error" | "warning" | "info" | string;
+  /** code 占位参数（如 { area: "entry.detail.footer" }） */
+  params?: Record<string, string>;
+}
+
 /** GET /api/plugins/:id/diagnostics 的返回（与后端 service.PluginDiagnostics 对齐；不含设置值与凭证）。 */
 export interface PluginDiagnostics {
   generatedAt: string;
@@ -114,6 +132,11 @@ export interface PluginDiagnostics {
   lifecycleVersion?: string;
   logTail: string;
   logTruncated: boolean;
+  /**
+   * 结构化问题清单（后端并行下发；旧后端可能缺省）。
+   * 前端一律按 `issues ?? []` 容错，缺省不等于「有问题」。
+   */
+  issues?: PluginDiagnosticIssue[];
 }
 
 /** 插件徽标的生命周期：persistent = 持续动态；oneshot = 一次性动态（被看过消费后沉底，有新变化再置顶） */
@@ -484,6 +507,19 @@ export type PluginView = {
   detail?: PluginDetailSpec;
 };
 
+/**
+ * 插件请求宿主跳转的目标（与沙箱 bridge `plugin:navigate` 同一套形状）。
+ * 三类目标：切插件自己的视图 / 打开条目 / 打开宿主设置弹窗插件标签页；其余键宿主丢弃。
+ */
+export type PluginNavigateTarget = {
+  /** 插件自己注册的视图 id（宿主补 owner 前缀；越权 / 未知视图被忽略） */
+  viewId?: string;
+  /** 要打开的条目 id */
+  entryId?: string;
+  /** 为 true 时打开宿主设置弹窗的插件标签页 */
+  settings?: boolean;
+};
+
 /** 插件动作的返回：给一句提示 + 要刷新哪些 caches */
 export type PluginInvokeResult = {
   message?: string;
@@ -498,6 +534,16 @@ export type PluginInvokeResult = {
   kind?: string;
   /** 契约 v2 §4.1：对应 kind 的结构化载荷（结构见 ActionResponse 各分支） */
   payload?: unknown;
+  /**
+   * 结构化错误码（not_configured / auth_expired / rate_limited / upstream_error）。
+   * 缺省 = 旧插件，行为完全不变；认不出的 code 宿主忽略，仍按原 message 展示。
+   */
+  errorCode?: string;
+  /**
+   * 可选的宿主跳转目标：声明式动作无需沙箱 iframe，凭回执请求宿主跳转。
+   * 形状后端已校过；前端只在共享 navigate 工厂里按既有优先级分流执行。
+   */
+  navigate?: PluginNavigateTarget;
 };
 
 /*
@@ -777,7 +823,8 @@ export type HostOp =
   | { op: "feed.merge"; sourceFeedId: string; targetFeedId: string };
 
 /** 动作结果联合（§4.2）：宿主按 kind 分派渲染 */
-export type ActionResponse =
+export type ActionResponse = ActionResponseBase &
+  (
   | { kind: "toast"; message: string; level?: "success" | "error" | "info" }
   | { kind: "inline"; message: string; level?: "success" | "error" | "info" }
   | { kind: "dialog"; title: string; body: string; danger?: boolean; copy?: string }
@@ -813,7 +860,11 @@ export type ActionResponse =
    * 内部结构原样摊给用户看（也可能很长 / 很怪）。现在宿主只说人话：
    * 「插件返回了宿主不认识的结果类型 <kind>」，**不渲染任何插件内容**。
    */
-  | { kind: "unknown"; kindName: string };
+  | { kind: "unknown"; kindName: string }
+  );
+
+/** 动作结果各分支共享的可选字段：结构化错误码（认不出 / 缺省 = 不展示引导条）。 */
+type ActionResponseBase = { errorCode?: string };
 
 /** 异步任务状态（P4-3）：与后端 sdk/plugin/task.go 状态机一致。 */
 export type PluginTaskStatus =

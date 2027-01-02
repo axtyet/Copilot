@@ -698,6 +698,9 @@
                             </StackPanel>
                             <StackPanel x:Name="DockContent">
                                 <TextBlock Text="Show on the bar" Style="{StaticResource SectionStyle}" />
+                                <local:ToggleTile x:Name="TaskViewSwitch" Title="Task View" SwitchName="Show Task View button"
+                                                  Toggled="OnTaskViewToggled" Flat="True"
+                                                  Note="Open Windows Task View (Win+Tab) to switch between virtual desktops." />
                                 <local:ToggleTile x:Name="RunningSwitch" Title="Running apps" SwitchName="Show running apps" Toggled="OnRunningToggled"
                                                   Flat="True" Note="After pinned apps, other running apps appear with a small dot below." />
                                 <local:ToggleTile x:Name="CombineSwitch" Title="Combine an app's windows" SwitchName="Combine an app's windows"

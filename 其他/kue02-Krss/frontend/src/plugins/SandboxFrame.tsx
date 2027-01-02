@@ -53,8 +53,12 @@ export type SandboxFrameProps = {
   onRequestClose?: () => void;
   /** 语言，缺省 `zh`（与 i18n 一致时由调用方传 `i18n.language`） */
   locale?: string;
-  /** 插件请求切视图 / 打开条目时回调；不传 = 忽略这类请求 */
-  onNavigate?: (target: { viewId?: string; entryId?: string }) => void;
+  /** 插件请求切视图 / 打开条目 / 打开宿主设置时回调；不传 = 忽略这类请求 */
+  onNavigate?: (target: {
+    viewId?: string;
+    entryId?: string;
+    settings?: boolean;
+  }) => void;
   className?: string;
 };
 

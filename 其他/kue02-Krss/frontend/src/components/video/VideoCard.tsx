@@ -16,8 +16,8 @@ import { useFeedMenuActions } from "@/hooks/useFeedMenuActions";
 import { EntryContextMenuContent } from "@/components/entry-list/EntryListItem";
 import { useEntrySourceJump } from "@/components/entry-list/entry-source-jump";
 import { useFeedBadgeViewInStack } from "@/hooks/useFeedBadgeViewInStack";
-import { useIsR18 } from "@/hooks/useIsR18";
-import { R18Blur } from "@/components/r18/R18Blur";
+import { useEntryCardDecoration } from "@/plugins/entry-card-decorations";
+import { EntryCardBlur } from "@/components/entry-card/EntryCardBlur";
 import { useMobileLongPress } from "@/hooks/useMobileLongPress";
 import { useTranslationStore } from "@/stores/translation-store";
 import { MachineTranslatedBadge } from "@/components/entry-list/machine-translated-badge";
@@ -67,6 +67,8 @@ interface VideoCardProps {
   mediaInlineHeader?: boolean;
   /** 推荐视图头像未读数（「未读数」未读样式用） */
   feedUnreadCount?: number;
+  /** 是否显示「感兴趣 / 不感兴趣」反馈按钮；默认显示（推荐流可整体关闭） */
+  showFeedback?: boolean;
 }
 
 /**
@@ -94,6 +96,7 @@ export const VideoCard = memo(function VideoCard({
   avatarAside = false,
   mediaInlineHeader = false,
   feedUnreadCount,
+  showFeedback = true,
 }: VideoCardProps) {
   const { t } = useTranslation();
   const isList = layout === "list";
@@ -130,9 +133,9 @@ export const VideoCard = memo(function VideoCard({
 
   // 设备能力只在首次渲染判定一次（matchMedia 结果在同一次会话内稳定）。
   const [hoverEnabled] = useState(() => canHoverPreview());
-  // R18 保护：命中则整卡视觉内容模糊，并停用悬停预览（模糊下没意义且会泄露）。
-  const r18 = useIsR18(entry.feedId);
-  const previewEnabled = hoverEnabled && isDirect && Boolean(directSrc) && !r18;
+  // 卡片装饰：只有明确 clear 才允许悬停预览；unknown（状态未取回）与 blur 都停用，避免提前加载/播放。
+  const decor = useEntryCardDecoration(entry.id);
+  const previewEnabled = hoverEnabled && isDirect && Boolean(directSrc) && decor === "clear";
   const [previewing, setPreviewing] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const timerRef = useRef<number | null>(null);
@@ -333,12 +336,10 @@ export const VideoCard = memo(function VideoCard({
             onSelectFeedFromEntry={onSelectFeedFromEntry}
             timeLabel={publishedAt}
             showContentTypeBadge={showContentTypeBadge}
+            showFeedback={showFeedback}
+            showPluginActions
             inlineHeader={mediaInlineHeader}
-            mediaSlot={
-              mediaInlineHeader ? (
-                <R18Blur active={r18}>{thumbnail}</R18Blur>
-              ) : undefined
-            }
+            mediaSlot={mediaInlineHeader ? thumbnail : undefined}
             rootProps={{
               ...longPress.touchHandlers,
               "data-entry-card": "",
@@ -352,18 +353,14 @@ export const VideoCard = memo(function VideoCard({
             }}
           >
             {mediaInlineHeader ? (
-              <div className="mt-1.5 min-w-0">
-                <R18Blur active={r18}>{titleRow}</R18Blur>
-              </div>
+              <div className="mt-1.5 min-w-0">{titleRow}</div>
             ) : (
-              <R18Blur active={r18}>
-                <div className="mt-1.5 flex items-start gap-3">
-                  {thumbnail}
-                  <div className="flex min-w-0 flex-1 flex-col gap-1 justify-center">
-                    {titleRow}
-                  </div>
+              <div className="mt-1.5 flex items-start gap-3">
+                {thumbnail}
+                <div className="flex min-w-0 flex-1 flex-col gap-1 justify-center">
+                  {titleRow}
                 </div>
-              </R18Blur>
+              </div>
             )}
           </RecommendAvatarCard>
         </ContextMenuTrigger>
@@ -400,10 +397,10 @@ export const VideoCard = memo(function VideoCard({
           onMouseLeave={handleLeave}
           data-testid="video-card"
         >
-          <R18Blur
-            active={r18}
+          <EntryCardBlur
+            entryId={entry.id}
             className={cn(
-              isList ? "flex flex-1 flex-row gap-3" : "flex flex-1 flex-col",
+              isList ? "flex flex-1 flex-row gap-3 p-2" : "flex flex-1 flex-col",
             )}
           >
           {thumbnail}
@@ -454,10 +451,12 @@ export const VideoCard = memo(function VideoCard({
                   <span className="shrink-0">{publishedAt}</span>
                 </>
               )}
-              <EntryFeedbackButtons
-                entry={entry}
-                className={cn("ml-1", entryFeedbackHoverClass)}
-              />
+              {showFeedback && (
+                <EntryFeedbackButtons
+                  entry={entry}
+                  className={cn("ml-1", entryFeedbackHoverClass)}
+                />
+              )}
             </div>
             <EntryBriefLine entryId={entry.id} dimmed={entry.read} />
             {/* 推荐视图混排：视图标签 + 推荐理由标签（画像行）；普通视图 reasons 为空、不渲染 */}
@@ -476,7 +475,7 @@ export const VideoCard = memo(function VideoCard({
               </div>
             )}
           </div>
-          </R18Blur>
+          </EntryCardBlur>
         </div>
       </ContextMenuTrigger>
       <EntryContextMenuContent

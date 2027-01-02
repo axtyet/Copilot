@@ -2,7 +2,7 @@
 
 ![Screenshot of macOS on iPad](source/resources/screenshots/macOS_on_iPad.png)
 
-For the first time ever, run macOS Golden Gate 27 natively (bare metal) on iPad Pro (A12Z, A12X). Requires [Waveshare RP2350-USB-A](https://www.amazon.com/waveshare-Development-Raspberry-Dual-Architecture-Microcontroller/dp/B0DXF4WPRV/), [short USB-C to USB-A data cable](https://www.amazon.com/dp/B0CP29QP99), [fast USB-C to USB-C data cable](https://www.amazon.com/ZeroneTeck-Data-Cable-20Gbps-Video/dp/B0C9MGJM78), and Mac with Apple silicon for tethered boot. [Join our Discord server for discussions](https://discord.gg/sSZjc9rWem).
+For the first time ever, run macOS Golden Gate 27 natively (bare metal) on iPad Pro (A12Z, A12X) and iPad Air 3 (A12). Requires [Waveshare RP2350-USB-A](https://www.amazon.com/waveshare-Development-Raspberry-Dual-Architecture-Microcontroller/dp/B0DXF4WPRV/), [short USB-C to USB-A data cable](https://www.amazon.com/dp/B0CP29QP99), [fast USB-C to USB-C data cable](https://www.amazon.com/ZeroneTeck-Data-Cable-20Gbps-Video/dp/B0C9MGJM78), and Mac with Apple silicon for tethered boot. [Join our Discord server for discussions](https://discord.gg/sSZjc9rWem).
 
 To get started, run:
 ```
@@ -14,13 +14,13 @@ git pull
 
 If you run into issues or need help with setup, point a coding agent such as [Antigravity](https://antigravity.google) at this page and ask it to diagnose live and fix the issue. Because many issues can be specific to your setup, this is usually the fastest way to troubleshoot. If you find a fix, please [open a pull request](https://github.com/nfzerox/macOSOniPad/pulls). If you don't have access to a frontier coding agent, [create a new issue on GitHub](https://github.com/nfzerox/macOSOniPad/issues).
 
-[See macOS on iPad in action with this video from luuu不叫噜噜噜](https://www.bilibili.com/video/BV1kVSLzpEn4/). Also seen on: [WinCentral](https://thewincentral.com/2020-ipad-pro-can-now-run-macos-27-natively-with-touch-apple-pencil-and-magic-keyboard-support/), [IT Home](https://www.ithome.com/1/047/996.htm), [KOCPC](https://en.kocpc.com.tw/archives/29935), [すまほん!!](https://smhn.info/202612-macos-on-ipad-pro-2020-a12z-bare-metal), [OneDigital](https://onedigital.mx/2026/12/29/macosenipad-macos-golden-gate-nativo-ipad-pro/), [iThinkDifferent](https://www.ithinkdiff.com/macos-golden-gate-on-ipad-pro-native-boot/), [italiamac](https://www.italiamac.it/mac/2026/12/macos-golden-gate-ipad-pro/). macOS on iPad is a community project and not affiliated with Apple. Contributions are welcome!
+[See macOS on iPad in action with this video from luuu不叫噜噜噜](https://www.bilibili.com/video/BV1kVSLzpEn4/). Also seen on: [WinCentral](https://thewincentral.com/2020-ipad-pro-can-now-run-macos-27-natively-with-touch-apple-pencil-and-magic-keyboard-support/), [IT Home](https://www.ithome.com/1/047/996.htm), [KOCPC](https://en.kocpc.com.tw/archives/29935), [すまほん!!](https://smhn.info/202612-macos-on-ipad-pro-2020-a12z-bare-metal), [OneDigital](https://onedigital.mx/2026/12/29/macosenipad-macos-golden-gate-nativo-ipad-pro/), [iThinkDifferent](https://www.ithinkdiff.com/macos-golden-gate-on-ipad-pro-native-boot/), [italiamac](https://www.italiamac.it/mac/2026/12/macos-golden-gate-ipad-pro/), [Gillespite (video)](https://www.bilibili.com/video/BV1J32izeETP). macOS on iPad is a community project and not affiliated with Apple. Contributions are welcome!
 
 ## Frequently Asked Questions
 
 ### Which iPad model does this support?
 
-As of right now, this project supports running macOS Golden Gate 27.3.1 on iPad Pro (A12Z, A12X). With a frontier coding agent such as [Antigravity](https://antigravity.google) and some patience, this project can be ported to any other iPad with A12 and A13 chip. If you've successfully ported macOS to another iPad, please [open a pull request](https://github.com/nfzerox/macOSOniPad/pulls). Contributions are welcome!
+As of right now, this project supports running macOS Golden Gate 27.3.1 on iPad Pro (A12Z, A12X) and iPad Air 3 (A12). With a frontier coding agent such as [Antigravity](https://antigravity.google) and some patience, this project can be ported to any other iPad with A12 and A13 chip. To run macOS on devices with A7 up to A11 chip, see [Refract](https://github.com/CelestialSayuki/refract) instead. If you've successfully ported macOS to another iPad, please [open a pull request](https://github.com/nfzerox/macOSOniPad/pulls). Contributions are welcome!
 
 ### How well do apps and peripherals work?
 

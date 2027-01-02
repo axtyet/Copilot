@@ -9,6 +9,7 @@ struct TunnelAskMessage: Decodable, Sendable {
   let code: String?
   let message: String?
   let notice: ScriptNotice?
+  let on: Bool?
 }
 
 enum Tunnel {

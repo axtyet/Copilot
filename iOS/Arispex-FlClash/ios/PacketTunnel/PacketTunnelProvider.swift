@@ -15,6 +15,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
   /// Answered by the run, after a second at most, or as the tunnel ends.
   @MainActor private var sleepRequests: [@Sendable () -> Void] = []
   @MainActor private let paths = NWPathMonitor()
+  @MainActor private lazy var ipv6 = IPv6Offer { [weak self] network, port in
+    if let self, !self.isStopped {
+      try await self.setTunnelNetworkSettings(network.settings(proxyPort: port))
+    }
+  }
   @MainActor private let pressure = DispatchSource.makeMemoryPressureSource(
     eventMask: .all, queue: .main)
 
@@ -108,6 +113,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     case "slept": answerSleep()
     case "leave": leave(ask.code.map { RunError(code: $0, message: ask.message ?? "") })
     case "notice": ask.notice?.post()
+    case "coreIpv6": ipv6.coreHasIPv6 = ask.on ?? true
     case "log": log.error("\(ask.message ?? "", privacy: .public)")
     default: break
     }
@@ -125,7 +131,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         return
       }
       do {
-        try await setTunnelNetworkSettings(network.settings(proxyPort: ask.port ?? 0))
+        try await ipv6.setUp(network, port: ask.port ?? 0)
         if !isStopped {
           Tunnel.answer(ask.id, ok: given())
         }

@@ -18,12 +18,14 @@ import { create } from "zustand";
 
 export type EntryViewOptionsView =
   | "recommended"
+  | "allview"
   | "article"
   | "picture"
   | "notification"
   | "social"
   | "video"
-  | "podcast";
+  | "podcast"
+  | "favorites";
 
 /** 浮层固定宽度（px）：既是 inline width，也是打开时把浮层夹在视口内的计算基准 */
 export const ENTRY_VIEW_OPTIONS_PANEL_WIDTH = 300;

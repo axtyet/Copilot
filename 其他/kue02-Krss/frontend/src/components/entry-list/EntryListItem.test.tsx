@@ -47,8 +47,15 @@ vi.mock("@/lib/image-dimensions-db", () => ({
   saveDimension: vi.fn(() => Promise.resolve()),
 }));
 
-const r18State = vi.hoisted(() => ({ value: false }));
-vi.mock("@/hooks/useIsR18", () => ({ useIsR18: () => r18State.value }));
+const decorState = vi.hoisted(() => ({
+  value: "clear" as "clear" | "blur",
+}));
+vi.mock("@/plugins/entry-card-decorations", () => ({
+  useEntryCardDecoration: () => decorState.value,
+  getEntryCardDecorationState: () => decorState.value,
+  invalidateEntryCardDecorations: vi.fn(),
+  resetEntryCardDecorations: vi.fn(),
+}));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) => {
@@ -80,6 +87,7 @@ vi.mock("@/plugins/useContributions", () => ({
 vi.mock("@/hooks/useEntries", () => ({
     useSetNotInterested: () => ({ mutate: vi.fn() }),
     useSetInterested: () => ({ mutate: vi.fn() }),
+    useMoreLikeEntry: () => ({ mutate: vi.fn(), isPending: false }),
     useRecommendedCount: () => ({ data: { count: 0 } }),
   useMarkAsRead: () => ({ mutate: markAsRead }),
   useMarkAsStarred: () => ({ mutate: markAsStarred }),
@@ -161,7 +169,7 @@ describe("EntryListItem", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2024-01-01T12:00:00.000Z"));
-    r18State.value = false;
+    decorState.value = "clear";
   });
 
   afterEach(() => {
@@ -169,8 +177,8 @@ describe("EntryListItem", () => {
     inViewState.value = true;
   });
 
-  it("R18 订阅命中时整卡模糊且不显示文字标识", () => {
-    r18State.value = true;
+  it("命中卡片装饰时整卡模糊且不显示文字标识", () => {
+    decorState.value = "blur";
     const { container } = render(
       <EntryListItem
         entry={entry}
@@ -179,8 +187,7 @@ describe("EntryListItem", () => {
         onClick={vi.fn()}
       />,
     );
-    expect(container.querySelector('[style*="blur(20px)"]')).not.toBeNull();
-    expect(screen.queryByText("entry.r18_badge")).toBeNull();
+    expect(container.querySelector("[data-entry-card-blur]")).not.toBeNull();
   });
 
   it("非社交视图也渲染推荐理由 chip", () => {

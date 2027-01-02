@@ -101,7 +101,7 @@ func TestFeedService_Integration_AddAndList(t *testing.T) {
 
 	// Add one feed
 	testFeed := testFeeds[0]
-	created, err := svc.Add(ctx, testFeed.url, nil, "", "article", false)
+	created, err := svc.Add(ctx, testFeed.url, nil, "", "article")
 	require.NoError(t, err, "failed to add feed")
 	require.NotZero(t, created.ID)
 	require.NotEmpty(t, created.Title)
@@ -155,7 +155,7 @@ func TestFeedService_Integration_FetchMultipleFeeds(t *testing.T) {
 	// Add multiple feeds
 	for _, feed := range testFeeds[:3] { // Only test first 3 for speed
 		t.Run(feed.name, func(t *testing.T) {
-			created, err := svc.Add(ctx, feed.url, nil, "", "article", false)
+			created, err := svc.Add(ctx, feed.url, nil, "", "article")
 			require.NoError(t, err, "failed to add feed: %s", feed.url)
 			require.NotZero(t, created.ID)
 			t.Logf("Added: %s (ID: %d)", created.Title, created.ID)

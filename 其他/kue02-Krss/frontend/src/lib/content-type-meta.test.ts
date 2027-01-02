@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { CONTENT_TYPE_ORDER, contentTypeMeta, recommendedMeta } from "./content-type-meta";
+import {
+  CONTENT_TYPE_ORDER,
+  allViewMeta,
+  contentTypeMeta,
+  recommendedMeta,
+} from "./content-type-meta";
 
 /**
  * 用户第十一批 11-6：订阅右键的「更改类型」要显示视图图标。
@@ -44,5 +49,17 @@ describe("recommendedMeta", () => {
     expect(recommendedMeta.type).toBe("recommended");
     expect(typeof recommendedMeta.icon).not.toBe("undefined");
     expect(recommendedMeta.labelKey).toBe("content_type.recommended");
+  });
+});
+
+describe("allViewMeta", () => {
+  it("全部视图不是订阅类型：不在 CONTENT_TYPE_ORDER 内", () => {
+    expect(CONTENT_TYPE_ORDER).not.toContain("allview");
+  });
+
+  it("有独立图标与文案键", () => {
+    expect(allViewMeta.type).toBe("allview");
+    expect(typeof allViewMeta.icon).not.toBe("undefined");
+    expect(allViewMeta.labelKey).toBe("content_type.allview");
   });
 });

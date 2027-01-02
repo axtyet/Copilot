@@ -518,22 +518,13 @@ final class MPVEngine {
         }
     }
 
+    /// 回前台 / 视图上窗 / 画中画等突变时刷新一次 drawable 尺寸。
+    /// MPVMetalLayer 写入新尺寸后会通知 MoltenVK 上下文在 VO 线程里原生重配视口
+    /// （VOCTRL_CHECK_EVENTS / VO_EVENT_RESIZE），不再切 options/vo 重建视频输出。
     func requestRender() {
         guard !renderingLocked else { return }
         metalView?.setNeedsLayout()
         metalView?.updateDrawableSize()
-        reconfigureVideoOutputForSurfaceResize()
-    }
-
-    private var usesFallbackVideoOutputList = false
-
-    func reconfigureVideoOutputForSurfaceResize() {
-        guard handle != nil, lastSnapshot.hasVideo, reportedFirstFrame, !renderingLocked else { return }
-        usesFallbackVideoOutputList.toggle()
-        setOptionForPlayback(
-            "options/vo",
-            usesFallbackVideoOutputList ? "gpu-next,null" : "gpu-next"
-        )
     }
 
     func setSpeed(_ rate: Float) {

@@ -206,12 +206,20 @@ struct UserTasteProfile: Codable, Equatable, Sendable {
     var genreWeights: [String: Double] = [:]
     /// 一级频道权重（可选字段兼容旧 JSON）。
     var channelWeights: [String: Double]? = nil
+    /// 细粒度 21 大类（`StandardGenre.rawValue`）偏好权重（可选字段兼容旧 JSON，替代旧 11 桶混桶打分）。
+    var standardGenreWeights: [String: Double]? = nil
     /// 三级细分流派权重（可选字段兼容旧 JSON）。
     var subtagWeights: [String: Double]? = nil
+    /// 独立性向 / CP 取向权重（可选字段兼容旧 JSON，防纯爱/百合/女尊与普通言情串推）。
+    var orientationWeights: [String: Double]? = nil
     var authorWeights: [String: Double] = [:]
     var mediaWeights: [String: Double] = [:]
     /// 用于生成「因为你常读《X》」这类可解释理由，最多 6 本。
     var representativeTitles: [String] = []
+    /// 按题材（含 21 类与旧 11 桶键）记录权重最高的真实已读书名，避免拿玄幻书给悬疑书背书（可选兼容旧 JSON）。
+    var genreRepresentativeTitles: [String: String]? = nil
+    /// 按常读作者记录权重最高的真实已读书名（可选兼容旧 JSON）。
+    var authorRepresentativeTitles: [String: String]? = nil
     /// 最近消费过的书名（最多 40 本），用于候选池反查题材与去重，不保存正文或逐条轨迹。
     var recentBookTitles: [String] = []
     var updatedAt: Date = Date()
@@ -221,11 +229,23 @@ struct UserTasteProfile: Codable, Equatable, Sendable {
     var fingerprint: String? = nil
 
     var isEmpty: Bool {
-        genreWeights.isEmpty && authorWeights.isEmpty && mediaWeights.isEmpty && recentBookTitles.isEmpty
+        genreWeights.isEmpty
+            && (standardGenreWeights?.isEmpty ?? true)
+            && authorWeights.isEmpty
+            && mediaWeights.isEmpty
+            && recentBookTitles.isEmpty
     }
 
     var topGenres: [String] {
         genreWeights.sorted { $0.value > $1.value }.map(\.key)
+    }
+
+    /// 优先返回 21 类细粒度 Top 题材；旧画像缺该字段时自动回退旧 11 桶 `topGenres`。
+    var preferredGenres: [String] {
+        if let standardGenreWeights, !standardGenreWeights.isEmpty {
+            return standardGenreWeights.sorted { $0.value > $1.value }.map(\.key)
+        }
+        return topGenres
     }
 }
 

@@ -2,6 +2,7 @@
 
 #include "bar_edge.h"
 #include "icon_image.h"
+#include "render/bar_extras_painter.h"
 #include "render/bar_painter.h"
 #include "render/bar_text.h"
 #include "render/continuous_corners.h"
@@ -666,6 +667,28 @@ TEST_F(BarPainterRenderTest, EdgeCasesEmptySceneAndTinyTarget)
     EXPECT_EQ(tinyImg.width, 16);
     EXPECT_EQ(tinyImg.height, 16);
     EXPECT_TRUE(tinyImg.AllPremultipliedValid());
+}
+
+TEST_F(BarPainterRenderTest, TaskViewDrawsTwoPanesInsideTheIcon)
+{
+    BarExtrasPainter extras;
+    auto* d2d = surface_.d2d.get();
+    winrt::com_ptr<ID2D1SolidColorBrush> brush;
+    const auto ink = D2D1::ColorF(D2D1::ColorF::White);
+    winrt::check_hresult(d2d->CreateSolidColorBrush(ink, brush.put()));
+    d2d->SetTarget(surface_.target.get());
+    d2d->BeginDraw();
+    d2d->Clear(D2D1::ColorF(0, 0, 0, 0));
+    EXPECT_TRUE(extras.Draw(L"#taskView", d2d, D2D1::RectF(20, 20, 70, 70), brush.get(), ink, 0.8f, {}));
+    winrt::check_hresult(d2d->EndDraw());
+    d2d->SetTarget(nullptr);
+    const auto image = ReadbackBgra(gpu_, surface_.texture.get());
+    EXPECT_TRUE(image.AllPremultipliedValid());
+    const auto front = image.At(33, 53).a, back = image.At(56, 34).a;
+    EXPECT_GT(back, 0);
+    EXPECT_GT(front, back);
+    EXPECT_LT(front, 255);
+    EXPECT_EQ(CountNonZeroAlpha(image, FullRect(image)), CountNonZeroAlpha(image, {20, 20, 70, 70}));
 }
 
 TEST_F(BarPainterRenderTest, DrawsSpotlightExtraMagnifier)

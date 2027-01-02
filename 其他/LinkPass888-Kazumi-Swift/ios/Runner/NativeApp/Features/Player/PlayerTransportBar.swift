@@ -103,9 +103,9 @@ struct PlayerTransportBar<DanmakuFieldContent: View>: View {
                 if showsDesktopVolume {
                     desktopVolumeControl
                 }
-                PlayerDanmakuButton(danmaku: danmaku, toolbarHitSize: toolbarHitSize, l2SymbolSize: l2SymbolSize, onTap: onDanmakuButtonTap)
+                PlayerDanmakuButton(danmaku: danmaku, toolbarHitSize: toolbarHitSize, onTap: onDanmakuButtonTap)
                 if isFullscreen {
-                    PlayerDanmakuSettingsButton(toolbarHitSize: toolbarHitSize, l2SymbolSize: l2SymbolSize, colorScheme: colorScheme, onTap: onDanmakuSettingsTap)
+                    PlayerDanmakuSettingsButton(toolbarHitSize: toolbarHitSize, onTap: onDanmakuSettingsTap)
                 }
                 danmakuField()
                     .frame(maxWidth: .infinity)

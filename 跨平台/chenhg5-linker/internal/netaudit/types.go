@@ -53,7 +53,7 @@ type Snapshot struct {
 type DNSEntry struct {
 	Before    []string `json:"before"`
 	Installed []string `json:"installed"`
-	Status    string   `json:"status"` // pending, applied, restored, external_change, failed
+	Status    string   `json:"status"` // pending, applied, restored, external_change, failed, removed
 	Error     string   `json:"error,omitempty"`
 }
 type DNSChanges struct {

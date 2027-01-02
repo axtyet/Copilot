@@ -58,6 +58,16 @@ func publishFilterEvent(name string, filter model.Filter) {
 	emitPluginEvent(name, plugin.EventFilterPayload{Filter: sanitizeFilterForEvent(filter)})
 }
 
+// publishEntriesBulkChanged 批量入库完成后发一次汇总事件（OPML 导入 / 备份恢复等），
+// 不逐条 entry.created；Count 是本路径入库的记录条数，Source 是不含路径与敏感信息的最小标识。
+func publishEntriesBulkChanged(op string, count int, source string) {
+	emitPluginEvent(plugin.EventEntriesBulkChanged, plugin.EventEntriesBulkChangedPayload{
+		Op:     op,
+		Count:  count,
+		Source: source,
+	})
+}
+
 // sanitizeFeedForEvent 事件载荷只保留公开安全字段：订阅里的代理密码/用户名、MCP 连接配置、
 // 同步源插件额外字段（可能含远端密钥）与抓取错误详情（可能带鉴权 URL）一律剥离，不外发给订阅者。
 // 代理的类型/主机/端口保留，便于插件知道订阅配置变了，但不含凭证。

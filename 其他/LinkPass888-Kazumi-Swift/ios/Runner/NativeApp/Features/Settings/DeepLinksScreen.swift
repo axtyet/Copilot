@@ -63,8 +63,7 @@ struct DeepLinksScreen: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .background(KazumiPalette.groupedBackground(for: colorScheme).ignoresSafeArea())
-        .navigationTitle("深链")
-        .navigationBarTitleDisplayMode(.inline)
+        .settingsDetailNavigationTitle("深链", .inline)
     }
 
     private func row(_ format: LinkFormat) -> some View {

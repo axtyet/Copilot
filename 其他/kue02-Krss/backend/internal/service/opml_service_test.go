@@ -280,7 +280,7 @@ type updateTypeCall struct {
 	feedType string
 }
 
-func (s *feedServiceStub) Add(ctx context.Context, feedURL string, folderID *int64, titleOverride string, feedType string, isR18 bool) (model.Feed, error) {
+func (s *feedServiceStub) Add(ctx context.Context, feedURL string, folderID *int64, titleOverride string, feedType string) (model.Feed, error) {
 	return model.Feed{}, nil
 }
 
@@ -510,7 +510,7 @@ func strPtr(value string) *string {
 
 // Ensure we satisfy the io.Reader interface import when not used in build tags.
 
-func (s *feedServiceStub) UpdateAIOverrides(ctx context.Context, id int64, autoTranslate, autoSummary service.TriStateBool, articleMode service.TriStateString, isR18, qualityAutoScore service.TriStateBool) (model.Feed, error) {
+func (s *feedServiceStub) UpdateAIOverrides(ctx context.Context, id int64, autoTranslate, autoSummary service.TriStateBool, articleMode service.TriStateString, qualityAutoScore service.TriStateBool) (model.Feed, error) {
 	return model.Feed{}, nil
 }
 

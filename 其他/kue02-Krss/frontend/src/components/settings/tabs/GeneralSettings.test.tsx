@@ -7,7 +7,6 @@ const settingsState = vi.hoisted(() => ({
   isLoading: false,
 }));
 const dirtyRegister = vi.hoisted(() => vi.fn());
-const setUISettingMock = vi.hoisted(() => vi.fn());
 const setUILangMock = vi.hoisted(() => vi.fn());
 
 vi.mock("react-i18next", () => ({
@@ -34,11 +33,6 @@ vi.mock("@/stores/settings-dirty-store", () => ({
   useSettingsDirty: dirtyRegister,
 }));
 
-vi.mock("@/hooks/useUISettings", () => ({
-  useUISettingKey: () => false,
-  setUISetting: setUISettingMock,
-}));
-
 vi.mock("@/lib/ui-lang", () => ({
   setUILang: setUILangMock,
 }));
@@ -53,7 +47,6 @@ describe("GeneralSettings · 高级分区折叠（第四批 E）", () => {
   beforeEach(() => {
     updateGeneralSettings.mockReset();
     dirtyRegister.mockClear();
-    setUISettingMock.mockReset();
     setUILangMock.mockReset();
     settingsState.isLoading = false;
     settingsState.data = {
@@ -173,15 +166,14 @@ describe("GeneralSettings · 高级分区折叠（第四批 E）", () => {
     );
   });
 
-  it("基础分组：一张卡内聚合语言 / 自动阅读模式 / R18 三行，标题与标签可见", () => {
+  it("基础分组：一张卡内聚合语言 / 自动阅读模式两行，标题与标签可见", () => {
     render(<GeneralSettings />);
     expect(screen.getByText("settings.basic")).toBeTruthy();
     expect(screen.getByText("language.label")).toBeTruthy();
     expect(screen.getByText("settings.auto_readability")).toBeTruthy();
-    expect(screen.getByText("settings.r18_protection")).toBeTruthy();
-    // 一行语言分段控件 + 两个开关
+    // 一行语言分段控件 + 一个开关
     expect(screen.getByRole("tablist")).toBeTruthy();
-    expect(document.querySelectorAll('[role="switch"]')).toHaveLength(2);
+    expect(document.querySelectorAll('[role="switch"]')).toHaveLength(1);
   });
 
   it("切换语言：点击 English 选项写入 setUILang", () => {
@@ -219,22 +211,12 @@ describe("GeneralSettings · 高级分区折叠（第四批 E）", () => {
     );
   });
 
-  it("R18 保护：切换写入 setUISetting", () => {
-    render(<GeneralSettings />);
-    const switches = document.querySelectorAll(
-      '[role="switch"]',
-    ) as NodeListOf<HTMLButtonElement>;
-    fireEvent.click(switches[1]!);
-    expect(setUISettingMock).toHaveBeenCalledWith("r18Protection", true);
-  });
-
-  it("加载中：自动阅读模式开关禁用，R18 开关保持可操作", () => {
+  it("加载中：自动阅读模式开关禁用", () => {
     settingsState.isLoading = true;
     render(<GeneralSettings />);
     const switches = document.querySelectorAll(
       '[role="switch"]',
     ) as NodeListOf<HTMLButtonElement>;
     expect(switches[0]!.disabled).toBe(true);
-    expect(switches[1]!.disabled).toBe(false);
   });
 });

@@ -73,9 +73,36 @@ enum PlayerControlsMode { click, dynamic }
 
 enum PlayerDoubleTapAction { playPause, toggleFullscreen }
 
+enum FeaturedOverlayMode {
+  shown('默认显示'),
+  hidden('默认隐藏'),
+  followControls('跟随播放控件');
+
+  const FeaturedOverlayMode(this.label);
+  final String label;
+
+  static final choices = Map<FeaturedOverlayMode, String>.unmodifiable({
+    for (final mode in values) mode: mode.label,
+  });
+}
+
+enum SubtitlePreference {
+  off('默认不显示字幕'),
+  preferNonAi('优先选择非 AI 字幕'),
+  skipAi('跳过 AI 字幕'),
+  allowAiWhenMuted('静音下允许 AI 字幕');
+
+  const SubtitlePreference(this.label);
+  final String label;
+
+  static final choices = Map<SubtitlePreference, String>.unmodifiable({
+    for (final preference in values) preference: preference.label,
+  });
+}
+
 enum SwipeVolumeTarget { system, player }
 
-enum AppFontPreference { douyinSans, harmonyOsSans, system, installed }
+enum AppFontPreference { douyinSans, system, installed }
 
 enum InterfaceScalePreference {
   automatic(null),
@@ -97,12 +124,11 @@ enum InterfaceScalePreference {
       values.where((item) => item.percent == value).firstOrNull ?? automatic;
 }
 
-enum DanmakuFontPreference { system, harmonyOsSans, installed, douyinSans }
+enum DanmakuFontPreference { system, installed, douyinSans }
 
 enum SubtitleFontPreference {
   interface(null),
   system(AppFontPreference.system),
-  harmonyOsSans(AppFontPreference.harmonyOsSans),
   douyinSans(AppFontPreference.douyinSans),
   installed(AppFontPreference.installed);
 
@@ -113,7 +139,6 @@ enum SubtitleFontPreference {
 extension AppFontFamily on AppFontPreference {
   String? resolveFamily(String installedFamily) => switch (this) {
     AppFontPreference.douyinSans => 'Douyin Sans',
-    AppFontPreference.harmonyOsSans => 'HarmonyOS Sans',
     AppFontPreference.system => null,
     AppFontPreference.installed =>
       installedFamily.isEmpty ? null : installedFamily,
@@ -123,7 +148,6 @@ extension AppFontFamily on AppFontPreference {
 extension DanmakuFontFamily on DanmakuFontPreference {
   String? resolveFamily(String installedFamily) => switch (this) {
     DanmakuFontPreference.douyinSans => 'Douyin Sans',
-    DanmakuFontPreference.harmonyOsSans => 'HarmonyOS Sans',
     DanmakuFontPreference.system => null,
     DanmakuFontPreference.installed =>
       installedFamily.isEmpty ? null : installedFamily,
@@ -191,6 +215,7 @@ final class AppSettings {
     this.tvResourceMode = TvResourceMode.automatic,
     this.tvSafeInsetPercent = defaultTvSafeInsetPercent,
     this.predictiveBackEnabled = true,
+    this.recognizeClipboardLinks = true,
     this.transitionAnimations = true,
     this.closeTabOnMiddleClick = false,
     this.closeTabOnRightClick = false,
@@ -249,6 +274,7 @@ final class AppSettings {
     this.highEnergyProgressEnabled = false,
     this.playerControlsMode = PlayerControlsMode.click,
     this.playerDoubleTapAction = PlayerDoubleTapAction.toggleFullscreen,
+    this.featuredOverlayMode = FeaturedOverlayMode.shown,
     this.featuredOverlayBackgroundOpacity =
         defaultFeaturedOverlayBackgroundOpacity,
     this.fullscreenSwipeControls = true,
@@ -290,7 +316,7 @@ final class AppSettings {
     this.danmakuScrollEnabled = true,
     this.danmakuTopEnabled = true,
     this.danmakuBottomEnabled = true,
-    this.danmakuFont = DanmakuFontPreference.harmonyOsSans,
+    this.danmakuFont = DanmakuFontPreference.douyinSans,
     this.danmakuSystemFontFamily = '',
     this.danmakuBold = false,
     this.danmakuStyle = DanmakuStylePreference.shadow,
@@ -300,7 +326,7 @@ final class AppSettings {
     this.danmakuMinimumWeight = 0,
     this.danmakuOffset = Duration.zero,
     List<String> danmakuBlockedWords = const [],
-    this.subtitlesEnabled = false,
+    this.subtitlePreference = SubtitlePreference.off,
     this.subtitleFont = SubtitleFontPreference.interface,
     this.subtitleSystemFontFamily = '',
     this.subtitleFontScale = 1.0,
@@ -344,6 +370,7 @@ final class AppSettings {
     this.tvResourceMode = TvResourceMode.automatic,
     this.tvSafeInsetPercent = defaultTvSafeInsetPercent,
     this.predictiveBackEnabled = true,
+    this.recognizeClipboardLinks = true,
     this.transitionAnimations = true,
     this.closeTabOnMiddleClick = false,
     this.closeTabOnRightClick = false,
@@ -368,6 +395,7 @@ final class AppSettings {
     this.androidDanmakuDefaults,
     this.playerControlsMode = PlayerControlsMode.click,
     this.playerDoubleTapAction = PlayerDoubleTapAction.toggleFullscreen,
+    this.featuredOverlayMode = FeaturedOverlayMode.shown,
     this.featuredOverlayBackgroundOpacity =
         defaultFeaturedOverlayBackgroundOpacity,
     this.fullscreenSwipeControls = true,
@@ -442,7 +470,7 @@ final class AppSettings {
        danmakuScrollEnabled = true,
        danmakuTopEnabled = true,
        danmakuBottomEnabled = true,
-       danmakuFont = DanmakuFontPreference.harmonyOsSans,
+       danmakuFont = DanmakuFontPreference.douyinSans,
        danmakuSystemFontFamily = '',
        danmakuBold = false,
        danmakuStyle = DanmakuStylePreference.shadow,
@@ -451,7 +479,7 @@ final class AppSettings {
        danmakuBlockColored = false,
        danmakuMinimumWeight = 0,
        danmakuOffset = Duration.zero,
-       subtitlesEnabled = false,
+       subtitlePreference = SubtitlePreference.off,
        subtitleFont = SubtitleFontPreference.interface,
        subtitleSystemFontFamily = '',
        subtitleFontScale = 1.0,
@@ -477,6 +505,7 @@ final class AppSettings {
   final TvResourceMode tvResourceMode;
   final int tvSafeInsetPercent;
   final bool predictiveBackEnabled;
+  final bool recognizeClipboardLinks;
   final bool transitionAnimations;
   final bool closeTabOnMiddleClick;
   final bool closeTabOnRightClick;
@@ -555,6 +584,7 @@ final class AppSettings {
   final bool highEnergyProgressEnabled;
   final PlayerControlsMode playerControlsMode;
   final PlayerDoubleTapAction playerDoubleTapAction;
+  final FeaturedOverlayMode featuredOverlayMode;
   final double featuredOverlayBackgroundOpacity;
   final bool fullscreenSwipeControls;
   final SwipeVolumeTarget swipeVolumeTarget;
@@ -643,7 +673,8 @@ final class AppSettings {
   final Duration danmakuOffset;
   final List<String> _danmakuBlockedWords;
   List<String> get danmakuBlockedWords => _danmakuBlockedWords;
-  final bool subtitlesEnabled;
+  final SubtitlePreference subtitlePreference;
+  bool get subtitlesEnabled => subtitlePreference != SubtitlePreference.off;
   final SubtitleFontPreference subtitleFont;
   final String subtitleSystemFontFamily;
   String? get subtitleFontFamily =>
@@ -680,6 +711,7 @@ final class AppSettings {
     TvResourceMode? tvResourceMode,
     int? tvSafeInsetPercent,
     bool? predictiveBackEnabled,
+    bool? recognizeClipboardLinks,
     bool? transitionAnimations,
     bool? closeTabOnMiddleClick,
     bool? closeTabOnRightClick,
@@ -736,6 +768,7 @@ final class AppSettings {
     bool? highEnergyProgressEnabled,
     PlayerControlsMode? playerControlsMode,
     PlayerDoubleTapAction? playerDoubleTapAction,
+    FeaturedOverlayMode? featuredOverlayMode,
     double? featuredOverlayBackgroundOpacity,
     bool? fullscreenSwipeControls,
     SwipeVolumeTarget? swipeVolumeTarget,
@@ -786,7 +819,7 @@ final class AppSettings {
     int? danmakuMinimumWeight,
     Duration? danmakuOffset,
     List<String>? danmakuBlockedWords,
-    bool? subtitlesEnabled,
+    SubtitlePreference? subtitlePreference,
     SubtitleFontPreference? subtitleFont,
     String? subtitleSystemFontFamily,
     double? subtitleFontScale,
@@ -811,6 +844,8 @@ final class AppSettings {
     tvResourceMode: tvResourceMode ?? this.tvResourceMode,
     tvSafeInsetPercent: tvSafeInsetPercent ?? this.tvSafeInsetPercent,
     predictiveBackEnabled: predictiveBackEnabled ?? this.predictiveBackEnabled,
+    recognizeClipboardLinks:
+        recognizeClipboardLinks ?? this.recognizeClipboardLinks,
     transitionAnimations: transitionAnimations ?? this.transitionAnimations,
     closeTabOnMiddleClick: closeTabOnMiddleClick ?? this.closeTabOnMiddleClick,
     closeTabOnRightClick: closeTabOnRightClick ?? this.closeTabOnRightClick,
@@ -897,6 +932,7 @@ final class AppSettings {
         highEnergyProgressEnabled ?? this.highEnergyProgressEnabled,
     playerControlsMode: playerControlsMode ?? this.playerControlsMode,
     playerDoubleTapAction: playerDoubleTapAction ?? this.playerDoubleTapAction,
+    featuredOverlayMode: featuredOverlayMode ?? this.featuredOverlayMode,
     featuredOverlayBackgroundOpacity:
         featuredOverlayBackgroundOpacity ??
         this.featuredOverlayBackgroundOpacity,
@@ -962,7 +998,7 @@ final class AppSettings {
     danmakuBlockedWords: List.unmodifiable(
       danmakuBlockedWords ?? this.danmakuBlockedWords,
     ),
-    subtitlesEnabled: subtitlesEnabled ?? this.subtitlesEnabled,
+    subtitlePreference: subtitlePreference ?? this.subtitlePreference,
     subtitleFont: subtitleFont ?? this.subtitleFont,
     subtitleSystemFontFamily:
         subtitleSystemFontFamily ?? this.subtitleSystemFontFamily,

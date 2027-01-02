@@ -26,8 +26,8 @@ import { useMarkAsRead } from "@/hooks/useEntries";
 import { useReadDecisionSetting } from "@/hooks/useReadDecisionSetting";
 import { deferEntryRemoval } from "./deferred-removal";
 import { useUISettingKey } from "@/hooks/useUISettings";
-import { useIsR18 } from "@/hooks/useIsR18";
-import { R18Blur } from "@/components/r18/R18Blur";
+
+import { EntryCardBlur } from "@/components/entry-card/EntryCardBlur";
 import { useTranslationStore } from "@/stores/translation-store";
 import { resolveEntryAutoTranslate } from "@/lib/auto-translate";
 import {
@@ -223,7 +223,7 @@ const TimelineCard = memo(function TimelineCard({
   );
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const unreadStyle = useUISettingKey("unreadStyle");
-  const r18 = useIsR18(entry.feedId);
+  
   const isUnread = !entry.read;
 
   const translation = useTranslationStore((state) =>
@@ -285,7 +285,7 @@ const TimelineCard = memo(function TimelineCard({
         >
           <Ripple hoverOpacity={0} pressedOpacity={0.05} duration={100} />
 
-          <R18Blur active={r18}>
+          <EntryCardBlur entryId={entry.id} className="p-3">
           {/* 来源行：favicon + 源名 + 计数（同桶多条时）+ 静音/星标 */}
           <div className="relative flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
             <UnreadIndicator unread={isUnread} count={feedUnreadCount}>
@@ -416,7 +416,7 @@ const TimelineCard = memo(function TimelineCard({
               )}
             </>
           )}
-          </R18Blur>
+          </EntryCardBlur>
         </div>
       </ContextMenuTrigger>
       <EntryContextMenuContent

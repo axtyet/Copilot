@@ -159,7 +159,7 @@ function setupOfflineIntegration(): () => void {
 
 /**
  * 29：渲染前先把 IndexedDB 里的缓存恢复进 queryClient，让首帧就拿到上次的条目
- * （stale-but-instant），随后组件挂载靠既有 staleTime=30s 自动后台重拉。
+ * （stale-but-instant），随后组件挂载靠各查询自己的 staleTime 自动后台重拉。
  * `bootstrapQueryCache` 内部带超时兜底，IndexedDB 异常也不会卡住启动；
  * 非浏览器环境（测试）里整体 no-op。
  */

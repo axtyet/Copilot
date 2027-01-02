@@ -11,6 +11,7 @@ struct TunnelNetwork: Decodable, Equatable {
   let routes: [String]
   let mtu: Int
   let httpProxy: HTTPProxy?
+  var refuseIpv6: Bool?
 }
 
 struct RunError: LocalizedError, Equatable {

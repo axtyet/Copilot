@@ -9,14 +9,14 @@ import {
 } from "@/components/ui/context-menu";
 import { useFeedMenuActions } from "@/hooks/useFeedMenuActions";
 import { useUISettingKey } from "@/hooks/useUISettings";
-import { useIsR18 } from "@/hooks/useIsR18";
-import { R18Blur } from "@/components/r18/R18Blur";
+import { EntryCardBlur } from "@/components/entry-card/EntryCardBlur";
 import { useTranslationStore } from "@/stores/translation-store";
 import { getEntryImages } from "@/lib/extract-images";
 import { formatRelativeTime } from "@/lib/date-utils";
 import { cn } from "@/lib/utils";
 import type { Entry, Feed } from "@/types/api";
 import { EntryContextMenuContent } from "./EntryListItem";
+import { EntryListPluginActions } from "./EntryListPluginActions";
 import { RowQuickActions } from "./RowQuickActions";
 import {
   EntryFeedbackButtons,
@@ -64,7 +64,6 @@ export function ArticleRowsListRow({
   const { t } = useTranslation();
   const unreadStyle = useUISettingKey("unreadStyle");
   const feedMenu = useFeedMenuActions();
-  const r18 = useIsR18(entry.feedId);
   const feedMenuFolders = useMemo(
     () =>
       feed
@@ -122,9 +121,12 @@ export function ArticleRowsListRow({
             unreadRowClass(isUnread, !!entry.starred, selected, unreadStyle),
           )}
         >
+      <EntryCardBlur
+        entryId={entry.id}
+        className="flex min-w-0 flex-1 items-stretch gap-3 p-2"
+      >
       <RowQuickActions entry={entry} className="self-center" />
       <UnreadIndicator unread={isUnread} count={feedUnreadCount} className="shrink-0">
-      <R18Blur active={r18}>
       <div className="relative size-16 shrink-0 overflow-hidden rounded-md bg-muted">
         {thumbnail ? (
           <AuthedImage
@@ -140,10 +142,8 @@ export function ArticleRowsListRow({
           </div>
         )}
       </div>
-      </R18Blur>
       </UnreadIndicator>
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-1">
-        <R18Blur active={r18}>
         {/* 标题 + 译文徽章：徽章不能放进 line-clamp 的标题块内（长标题占满两行时
             会被裁掉）；用 flex 让它贴标题行右端、始终可见。 */}
         <div className="flex items-start gap-1">
@@ -155,7 +155,6 @@ export function ArticleRowsListRow({
           )}
         </div>
         <EntryBriefLine entryId={entry.id} dimmed={!isUnread} className="mt-0.5" />
-        </R18Blur>
         <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           {feed && (
             <FeedIconBadges
@@ -169,11 +168,14 @@ export function ArticleRowsListRow({
           {feedName && time && <span aria-hidden="true">·</span>}
           {time && <span className="shrink-0">{time}</span>}
         </div>
-        </div>
+      </div>
         <EntryFeedbackButtons
           entry={entry}
           className={cn("self-center", entryFeedbackHoverClass)}
         />
+        {/* 插件行内动作挂点；无贡献时零残留 */}
+        <EntryListPluginActions entry={entry} className="self-center" />
+      </EntryCardBlur>
         </div>
       </ContextMenuTrigger>
       <EntryContextMenuContent

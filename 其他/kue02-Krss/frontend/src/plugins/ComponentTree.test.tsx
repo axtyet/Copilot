@@ -424,3 +424,27 @@ describe("K1 通用 knob：卡片行 / 简介 / 首字母块 / 行内动作两�
     expect(root.firstElementChild?.tagName).not.toBe("SPAN");
   });
 });
+
+describe("ComponentTree · 资产路径图标", () => {
+  it("empty 节点的包内资产图标渲染为 img，pluginId 取自 ctx", () => {
+    render(
+      <ComponentTree
+        ctx={ctx}
+        nodes={[node("empty", { title: "没有结果", icon: "icons/empty.svg" })]}
+      />,
+    );
+    expect(document.querySelector("img")?.getAttribute("src")).toBe(
+      "/api/plugin-icons/demo/assets/icons/empty.svg",
+    );
+  });
+
+  it("ListItemView 动作的包内资产图标渲染为 img", () => {
+    const assetActions: ResolvedRowAction[] = [
+      { id: "probe", label: "探测", icon: "icons/action.svg", style: "default" },
+    ];
+    render(<ListItemView title="订阅源 A" actions={assetActions} pluginId="demo" />);
+    expect(document.querySelector("img")?.getAttribute("src")).toBe(
+      "/api/plugin-icons/demo/assets/icons/action.svg",
+    );
+  });
+});

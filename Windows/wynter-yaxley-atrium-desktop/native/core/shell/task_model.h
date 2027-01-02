@@ -77,6 +77,8 @@ public:
     // order they first appeared. Unpinned groups are omitted if !showRunning,
     // unless `all` (Stage Manager sees every app).
     std::vector<TaskItem> Snapshot(bool all = false) const;
+    // First observed among live windows, before any per-display filtering.
+    uint64_t WindowOrder(HWND window) const;
 
     void SetPins(const std::vector<PinnedApp>& pins);
     void SetShowRunning(bool show);

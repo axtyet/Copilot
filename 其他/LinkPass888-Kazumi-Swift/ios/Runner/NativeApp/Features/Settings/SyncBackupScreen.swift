@@ -10,6 +10,7 @@ struct SyncBackupScreen: View {
 
     @Environment(SettingsStore.self) private var settings
     @Environment(AppEnvironment.self) private var environment
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var backupMessage: String?
@@ -24,24 +25,58 @@ struct SyncBackupScreen: View {
         Form {
             Section {
                 Group {
-                    NavigationLink {
-                        BangumiSyncScreen()
-                    } label: {
-                        serviceRow(
-                            title: "追番同步",
-                            subtitle: String(localized: "与 Bangumi 保持相同的追番状态"),
-                            status: bangumiStatusText
-                        )
+                    if let settingsDetailPush {
+                        Button {
+                            settingsDetailPush.push(SettingsDetailPage.bangumiSync)
+                        } label: {
+                            HStack(spacing: 8) {
+                                serviceRow(
+                                    title: "追番同步",
+                                    subtitle: String(localized: "与 Bangumi 保持相同的追番状态"),
+                                    status: bangumiStatusText
+                                )
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    } else {
+                        NavigationLink {
+                            BangumiSyncScreen()
+                        } label: {
+                            serviceRow(
+                                title: "追番同步",
+                                subtitle: String(localized: "与 Bangumi 保持相同的追番状态"),
+                                status: bangumiStatusText
+                            )
+                        }
                     }
 
-                    NavigationLink {
-                        WebDAVScreen()
-                    } label: {
-                        serviceRow(
-                            title: "多设备同步",
-                            subtitle: String(localized: "通过自己的云盘，在其他设备接着看"),
-                            status: webDAVStatusText
-                        )
+                    if let settingsDetailPush {
+                        Button {
+                            settingsDetailPush.push(SettingsDetailPage.webDAV)
+                        } label: {
+                            HStack(spacing: 8) {
+                                serviceRow(
+                                    title: "多设备同步",
+                                    subtitle: String(localized: "通过自己的云盘，在其他设备接着看"),
+                                    status: webDAVStatusText
+                                )
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    } else {
+                        NavigationLink {
+                            WebDAVScreen()
+                        } label: {
+                            serviceRow(
+                                title: "多设备同步",
+                                subtitle: String(localized: "通过自己的云盘，在其他设备接着看"),
+                                status: webDAVStatusText
+                            )
+                        }
                     }
                 }
                 .listRowBackground(KazumiPalette.groupedRow(for: colorScheme))
@@ -88,8 +123,7 @@ struct SyncBackupScreen: View {
         .frame(maxWidth: 700)
         .frame(maxWidth: .infinity)
         .scrollEdgeEffectStyle(.soft, for: .top)
-        .navigationTitle("同步设置")
-        .navigationBarTitleDisplayMode(.large)
+        .settingsDetailNavigationTitle("同步设置", .large)
         .overlay(alignment: .bottom) {
             if let backupMessage {
                 backupBanner(backupMessage, isError: backupMessageIsError)

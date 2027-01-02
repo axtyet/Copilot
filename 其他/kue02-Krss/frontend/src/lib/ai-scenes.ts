@@ -9,7 +9,8 @@ export type AISceneKey =
   | "automation"
   | "quality"
   | "recommendProfile"
-  | "recommendJudge";
+  | "recommendJudge"
+  | "embedding";
 
 /** 场景当前实际生效的提供商与模型（给设置页 / 推荐视图的文本提示用）。 */
 export interface EffectiveAIScene {
@@ -29,12 +30,13 @@ export interface EffectiveAIScene {
   provider?: string;
   providerName?: string;
   model?: string;
-  /** 未就绪原因：unconfigured=没配；missing-model=所选提供商没配模型；need-typesafe=该场景只接受 TypeSafe；typesafe-not-allowed=该场景不允许 TypeSafe */
+  /** 未就绪原因：unconfigured=没配；missing-model=所选提供商没配模型；need-typesafe=该场景只接受 TypeSafe；typesafe-not-allowed=该场景不允许 TypeSafe；embedding-provider-not-allowed=语义检索只接受 OpenAI / 兼容提供商 */
   reason?:
     | "unconfigured"
     | "missing-model"
     | "need-typesafe"
-    | "typesafe-not-allowed";
+    | "typesafe-not-allowed"
+    | "embedding-provider-not-allowed";
 }
 
 const SCENE_FIELD: Record<AISceneKey, keyof AISettings> = {
@@ -44,6 +46,7 @@ const SCENE_FIELD: Record<AISceneKey, keyof AISettings> = {
   quality: "sceneQuality",
   recommendProfile: "sceneRecommendProfile",
   recommendJudge: "sceneRecommendJudge",
+  embedding: "sceneEmbedding",
 };
 
 function splitSceneValue(value: string): { id: string; model: string } | null {
@@ -113,6 +116,25 @@ export function resolveEffectiveAIScene(
   const raw = settings[SCENE_FIELD[scene]];
   const value = typeof raw === "string" ? raw.trim() : "";
   const providers = (settings.providers ?? []).filter((item) => !item.placeholder);
+
+  // 语义检索 · 向量化：留空 = 不启用（不跟随当前使用）；只接受 openai / compatible（/v1/embeddings）。
+  if (scene === "embedding") {
+    if (!value) return { ready: false, source: "none", reason: "unconfigured" };
+    const parsed = splitSceneValue(value);
+    if (!parsed || !parsed.id) return { ready: false, source: "none", reason: "unconfigured" };
+    const card = providers.find((item) => item.id === parsed.id);
+    if (!card) return { ready: false, source: "none", reason: "unconfigured" };
+    if (card.provider !== "openai" && card.provider !== "compatible") {
+      return {
+        ready: false,
+        source: "scene",
+        provider: card.provider,
+        providerName: cardName(card),
+        reason: "embedding-provider-not-allowed",
+      };
+    }
+    return fromCard(card, parsed.model, "scene", false);
+  }
 
   if (scene === "recommendJudge") {
     if (!value) return { ready: false, source: "none", reason: "unconfigured" };
@@ -230,6 +252,8 @@ export function describeEffectiveAIScene(
       return t("ai_settings.effective_not_typesafe");
     case "typesafe-not-allowed":
       return t("ai_settings.effective_forbids_typesafe");
+    case "embedding-provider-not-allowed":
+      return t("ai_settings.effective_embedding_provider");
     case "missing-model":
       return t("ai_settings.effective_missing_model");
     default:

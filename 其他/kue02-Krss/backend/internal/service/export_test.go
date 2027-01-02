@@ -154,7 +154,13 @@ func WriteSandboxProfileForTest(pluginDir, dataDir string, remoteAccess bool, ap
 	if len(apiBase) > 0 {
 		h.apiBase = apiBase[0]
 	}
-	return h.writeSandboxProfile(pluginDir, remoteAccess)
+	return h.writeSandboxProfile(pluginDir, remoteAccess, false)
+}
+
+// WriteSandboxProfileLocalNetworkForTest 生成带 local.network 放行的沙箱 profile（测试 seam）。
+func WriteSandboxProfileLocalNetworkForTest(pluginDir, dataDir string, localNetwork bool) (string, error) {
+	h := &PluginHost{dataDir: dataDir}
+	return h.writeSandboxProfile(pluginDir, false, localNetwork)
 }
 
 // RemoteAccessCallTimeoutForTest 读当前远程访问状态调用超时（测试用）。

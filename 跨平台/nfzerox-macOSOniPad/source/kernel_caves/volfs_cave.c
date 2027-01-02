@@ -26,6 +26,29 @@
 #define APFS_IOCTL_STACK_IMM 0x50
 #endif
 
+/* struct nameidata fields. Defaults are the A12Z/A12X layout used by upstream;
+ * the patcher overrides them from _nameidone for kernels with a different layout
+ * (A12 23H250: cn_flags 0x154, cn_pnbuf 0x168, cn_pnlen 0x170, cn_nameptr 0x178,
+ * cn_context 0x158, ni_pathlen 0x38). */
+#ifndef ND_NI_PATHLEN
+#define ND_NI_PATHLEN 0x148
+#endif
+#ifndef ND_CN_FLAGS
+#define ND_CN_FLAGS 0x15c
+#endif
+#ifndef ND_CN_CONTEXT
+#define ND_CN_CONTEXT 0x160
+#endif
+#ifndef ND_CN_PNBUF
+#define ND_CN_PNBUF 0x170
+#endif
+#ifndef ND_CN_PNLEN
+#define ND_CN_PNLEN 0x178
+#endif
+#ifndef ND_CN_NAMEPTR
+#define ND_CN_NAMEPTR 0x180
+#endif
+
 #define VOLFS_STR2(x) #x
 #define VOLFS_STR(x)  VOLFS_STR2(x)
 
@@ -61,8 +84,8 @@ static uint64_t volfs_number(const char **p) {
  * A path which does not name a file by its number stays as it is.
  */
 int fl_volfs_lookup_c(uint8_t *ndp) {
-    char *pn = *(char *const *)(ndp + 0x170);                   /* cn_pnbuf */
-    if (!pn || *(char *const *)(ndp + 0x180) != pn + 1 ||       /* cn_nameptr: first name of the path */
+    char *pn = *(char *const *)(ndp + ND_CN_PNBUF);              /* cn_pnbuf */
+    if (!pn || *(char *const *)(ndp + ND_CN_NAMEPTR) != pn + 1 || /* cn_nameptr: first name of the path */
         pn[0] != '/' || pn[1] != '.' || pn[2] != 'v' || pn[3] != 'o' || pn[4] != 'l' || pn[5] != '/')
         return orig_lookup(ndp);
 
@@ -80,7 +103,7 @@ int fl_volfs_lookup_c(uint8_t *ndp) {
         return orig_lookup(ndp);
 
     int32_t fsid[2] = {(int32_t)dev, 0};
-    void *ctx = *(void *const *)(ndp + 0x160);
+    void *ctx = *(void *const *)(ndp + ND_CN_CONTEXT);
     void *vp = 0;
     if (k_vget_with_fsid(fsid, ino, &vp, ctx) != 0 || !vp)
         return orig_lookup(ndp);
@@ -110,15 +133,15 @@ int fl_volfs_lookup_c(uint8_t *ndp) {
     for (uint32_t i = 0; i < rest; i++)
         buf[n + i] = s[i];
     n += rest;
-    uint32_t cn_flags = *(uint32_t *)(ndp + 0x15c);
+    uint32_t cn_flags = *(uint32_t *)(ndp + ND_CN_FLAGS);
     if (cn_flags & 0x400u)                                      /* HASBUF: nameidone() frees the new one */
-        k_kfree_ext(k_kheap_namei, pn, (uint64_t)(int64_t)*(int32_t *)(ndp + 0x178));
-    *(uint32_t *)(ndp + 0x15c) = cn_flags | 0x400u;
-    *(char **)(ndp + 0x170) = buf;                              /* cn_pnbuf */
-    *(uint32_t *)(ndp + 0x178) = size;                          /* cn_pnlen */
+        k_kfree_ext(k_kheap_namei, pn, (uint64_t)(int64_t)*(int32_t *)(ndp + ND_CN_PNLEN));
+    *(uint32_t *)(ndp + ND_CN_FLAGS) = cn_flags | 0x400u;
+    *(char **)(ndp + ND_CN_PNBUF) = buf;                         /* cn_pnbuf */
+    *(uint32_t *)(ndp + ND_CN_PNLEN) = size;                     /* cn_pnlen */
     while (*buf == '/') buf++, n--;
-    *(char **)(ndp + 0x180) = buf;                              /* cn_nameptr */
-    *(uint32_t *)(ndp + 0x148) = n;                             /* ni_pathlen, with the NUL */
+    *(char **)(ndp + ND_CN_NAMEPTR) = buf;                       /* cn_nameptr */
+    *(uint32_t *)(ndp + ND_NI_PATHLEN) = n;                      /* ni_pathlen, with the NUL */
     return orig_lookup(ndp);
 }
 

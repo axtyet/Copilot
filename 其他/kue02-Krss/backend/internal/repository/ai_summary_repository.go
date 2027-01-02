@@ -12,6 +12,8 @@ import (
 
 type AISummaryRepository interface {
 	Get(ctx context.Context, entryID int64, isReadability bool, language string) (*model.AISummary, error)
+	// LatestSummary 取该条目最近一条非空 AI 摘要正文（语言 / 是否阅读模式正文不限；语义检索嵌入文本用）。
+	LatestSummary(ctx context.Context, entryID int64) (string, error)
 	Save(ctx context.Context, entryID int64, isReadability bool, language, summary string) error
 	// UpsertStatus 记录摘要生成状态与所用模型提供商（迁移 37）。
 	UpsertStatus(ctx context.Context, entryID int64, isReadability bool, language, status, errMsg, provider, model string) error
@@ -58,6 +60,22 @@ func (r *aiSummaryRepository) Get(ctx context.Context, entryID int64, isReadabil
 	s.CreatedAt, _ = parseTime(createdAt)
 
 	return &s, nil
+}
+
+func (r *aiSummaryRepository) LatestSummary(ctx context.Context, entryID int64) (string, error) {
+	var summary string
+	err := r.db.QueryRowContext(
+		ctx,
+		`SELECT summary FROM ai_summaries WHERE entry_id = ? AND TRIM(summary) <> '' ORDER BY created_at DESC, id DESC LIMIT 1`,
+		entryID,
+	).Scan(&summary)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return summary, nil
 }
 
 func (r *aiSummaryRepository) Save(ctx context.Context, entryID int64, isReadability bool, language, summary string) error {

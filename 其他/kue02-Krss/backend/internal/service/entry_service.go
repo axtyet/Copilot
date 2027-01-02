@@ -102,7 +102,7 @@ type EntryService interface {
 	MarkAsStarred(ctx context.Context, id int64, starred bool) error
 	// MarkManyAsStarred 批量置/清星标（同步源 outbox 正常入队）。
 	MarkManyAsStarred(ctx context.Context, ids []int64, starred bool) error
-	// MarkOpened 记录一次详情打开：open_count 累加、opened_at 刷新；返回最新计数与时间。
+	// MarkOpened 记录一次详情打开：同一自然日内重复打开只计一次，跨天再次打开才 +1。
 	MarkOpened(ctx context.Context, id int64) (openCount int, openedAt time.Time, err error)
 	// MarkReadComplete 标记读完（同时标已读，幂等）。
 	MarkReadComplete(ctx context.Context, id int64) error
@@ -110,6 +110,8 @@ type EntryService interface {
 	MarkInterested(ctx context.Context, id int64, value bool) error
 	// MarkNotInterested 置/清「不感兴趣」（true 同时标已读、清感兴趣；false 仅撤销）。
 	MarkNotInterested(ctx context.Context, id int64, value bool) error
+	// MarkMoreLike 「多看这类」：true 置 more_like=1、已读，清感兴趣/不感兴趣；false 仅撤销 more_like。返回最终 moreLike 状态。
+	MarkMoreLike(ctx context.Context, id int64, value bool) (bool, error)
 	// Unmute 取消单条条目的静音（规则写上去的标记由用户手动反悔）：清 muted/filter_id 并退回未读。
 	Unmute(ctx context.Context, id int64) error
 	MarkAllAsRead(ctx context.Context, feedID *int64, folderID *int64, contentType *string) error
@@ -275,6 +277,23 @@ func (s *entryService) runEntryProcessors(ctx context.Context, entry model.Entry
 		entry = s.pipeline.RunEntry(ctx, plugin.StageEntryEnrich, feed, entry)
 	}
 	return entry
+}
+
+// SearchProviderHits 只取插件搜索扩展来源（search.provider）的补充命中，不跑本地 FTS。
+// 供语义搜索分支使用，让语义档也保留插件来源补充（P2-5）。
+func (s *entryService) SearchProviderHits(ctx context.Context, keyword string) []plugin.SearchHit {
+	if strings.TrimSpace(keyword) == "" {
+		return nil
+	}
+	bridge := pluginExtBridge()
+	if bridge == nil {
+		return nil
+	}
+	hits, err := bridge.SearchQuery(ctx, keyword)
+	if err != nil {
+		return nil
+	}
+	return hits
 }
 
 // Search 关键词检索（FTS5）。
@@ -961,7 +980,7 @@ func (s *entryService) MarkAsStarred(ctx context.Context, id int64, starred bool
 	return nil
 }
 
-// MarkOpened 记录一次详情打开（幂等语义：每次调用累加计数）。
+// MarkOpened 记录一次详情打开：同一自然日内重复打开只计一次，跨天再次打开才 +1。
 func (s *entryService) MarkOpened(ctx context.Context, id int64) (int, time.Time, error) {
 	if _, err := s.entries.GetByID(ctx, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1030,6 +1049,24 @@ func (s *entryService) MarkNotInterested(ctx context.Context, id int64, value bo
 		s.syncOutbox.EnqueueEntryAction(ctx, id, plugin.SyncActionRead)
 	}
 	return nil
+}
+
+// MarkMoreLike 「多看这类」：true 置 more_like=1、已读，清感兴趣/不感兴趣；false 仅撤销 more_like。
+func (s *entryService) MarkMoreLike(ctx context.Context, id int64, value bool) (bool, error) {
+	if _, err := s.entries.GetByID(ctx, id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, ErrNotFound
+		}
+		return false, err
+	}
+	if err := s.entries.SetMoreLike(ctx, id, value); err != nil {
+		logger.Error("entry mark more-like failed", "module", "service", "action", "update", "resource", "entry", "result", "failed", "entry_id", id, "error", err)
+		return false, err
+	}
+	if value && s.syncOutbox != nil {
+		s.syncOutbox.EnqueueEntryAction(ctx, id, plugin.SyncActionRead)
+	}
+	return value, nil
 }
 
 func (s *entryService) GetStarredCount(ctx context.Context, contentType string) (int, error) {

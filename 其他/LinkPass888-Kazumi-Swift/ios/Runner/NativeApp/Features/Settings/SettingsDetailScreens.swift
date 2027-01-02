@@ -22,8 +22,7 @@ private struct KazumiSettingsDetailStyle: ViewModifier {
             .scrollEdgeEffectStyle(.soft, for: .top)
             .frame(maxWidth: 700)
             .frame(maxWidth: .infinity)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.large)
+            .settingsDetailNavigationTitle(title, .large)
             .scrollContentBackground(.hidden)
             .background {
                 if !onGlass {
@@ -398,6 +397,7 @@ struct DanmakuSettingsScreen: View {
     }
     @Environment(SettingsStore.self) private var settings
     @Environment(AppRouter.self) private var router
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
     @Environment(\.colorScheme) private var colorScheme
     @State private var isConfirmingRestore = false
     @State private var showRestoredToast = false
@@ -436,6 +436,19 @@ struct DanmakuSettingsScreen: View {
                 Group {
                     if inPlayerPanel {
                         DanmakuShieldEditor(onGlass: isSlim)
+                    } else if let settingsDetailPush {
+                        Button {
+                            settingsDetailPush.push(.danmakuShield)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Label("关键词屏蔽", systemImage: "eye.slash")
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
                     } else {
                         NavigationLink {
                             DanmakuShieldScreen()
@@ -899,6 +912,7 @@ struct DanmakuSettingsScreen: View {
 
 struct DownloadSettingsScreen: View {
     @Environment(AppRouter.self) private var router
+    @Environment(\.settingsDetailPush) private var settingsDetailPush
     @Environment(DownloadDirectoryStore.self) private var downloadDirectory
     @Environment(SettingsStore.self) private var settings
     @Environment(\.colorScheme) private var colorScheme
@@ -909,7 +923,7 @@ struct DownloadSettingsScreen: View {
             Section {
                 Group {
                     Button {
-                        router.push(.download)
+                        openDownloadManager()
                     } label: {
                         Label("下载管理", systemImage: "arrow.down.circle")
                     }
@@ -982,6 +996,14 @@ struct DownloadSettingsScreen: View {
             }
         }
         .kazumiSettingsDetail("下载设置")
+    }
+
+    private func openDownloadManager() {
+        if let settingsDetailPush {
+            settingsDetailPush.push(.download)
+        } else {
+            router.push(.download)
+        }
     }
 
     private func chooseDirectory() {
@@ -1309,7 +1331,9 @@ struct ThemeSettingsScreen: View {
                 Group {
                     Toggle("OLED优化", isOn: oledBinding)
                     Toggle("触感反馈", isOn: hapticBinding)
+                    #if !targetEnvironment(macCatalyst)
                     Toggle("上滑时缩小底部标签栏", isOn: tabBarBinding)
+                    #endif
                     Toggle(isOn: searchNSFWBinding) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("搜索结果显示 NSFW")

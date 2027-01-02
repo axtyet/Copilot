@@ -18,14 +18,22 @@ const (
 	decisionCallTimeout   = 30 * time.Second
 )
 
+// DecisionTagOption 判定受控标签池的一项（active 标签 + 描述）；Jev 只能从池中选，不自由造词。
+type DecisionTagOption struct {
+	Name        string
+	Description string
+}
+
 // ReadingDecisionScore 一次阅读判定的归一结果：want 阅读价值 0..1；skipProb 命中「不想看」概率 0..1；
-// Confidence 两次答案里有值的那个；Model 判定所用模型；Topic 命中画像 interests 的主题原文（none/越界存空串）。
+// Confidence 两次答案里有值的那个；Model 判定所用模型；Topic 命中画像 interests 的主题原文（none/越界存空串）；
+// Tag 命中的受控 active 标签名（仅当传入标签池时由 choice 给出，未命中为空串）。
 type ReadingDecisionScore struct {
 	Want       float64 `json:"want"`
 	SkipProb   float64 `json:"skipProb"`
 	Confidence float64 `json:"confidence"`
 	Model      string  `json:"model"`
 	Topic      string  `json:"topic"`
+	Tag        string  `json:"tag,omitempty"`
 }
 
 // readingDecisionConfig 取「推荐 · 阅读判定」场景配置：场景键为空、值无效或指向已删除的提供商
@@ -73,6 +81,16 @@ func (s *aiService) readingDecisionConfig(ctx context.Context) (cfg ai.Config, c
 // JudgeReadingDecision 见接口注释。自动画像 learned 为空、场景未配置或非 TypeSafe 都按 fail open 返回 (nil, nil)，
 // 不写表、不报错；只有真正出请求 / 解析响应失败才返回 error。
 func (s *aiService) JudgeReadingDecision(ctx context.Context, title, content, learned string) (*ReadingDecisionScore, error) {
+	return s.judgeReadingDecisionWithCatalog(ctx, title, content, learned, nil)
+}
+
+// JudgeReadingDecisionWithTagCatalog 带受控 active 标签池的判定：标签池非空时多问一个 tag choice，
+// Jev 只能从池内选；不挂自由造新词（新标签来自画像 / 手动创建）。
+func (s *aiService) JudgeReadingDecisionWithTagCatalog(ctx context.Context, title, content, learned string, tags []DecisionTagOption) (*ReadingDecisionScore, error) {
+	return s.judgeReadingDecisionWithCatalog(ctx, title, content, learned, tags)
+}
+
+func (s *aiService) judgeReadingDecisionWithCatalog(ctx context.Context, title, content, learned string, tags []DecisionTagOption) (*ReadingDecisionScore, error) {
 	learned = strings.TrimSpace(learned)
 	if learned == "" {
 		return nil, nil
@@ -106,7 +124,7 @@ func (s *aiService) JudgeReadingDecision(ctx context.Context, title, content, le
 		"learned": learned,
 	}
 	topics := SplitInterestTopics(learned)
-	questions := buildDecisionTypeSafeQuestions(learned, topics)
+	questions := buildDecisionTypeSafeQuestionsWithCatalog(learned, topics, tags)
 	resp, err := provider.Ask(reqCtx, state, questions)
 	if err != nil {
 		return nil, err
@@ -114,7 +132,7 @@ func (s *aiService) JudgeReadingDecision(ctx context.Context, title, content, le
 	if resp == nil {
 		return nil, fmt.Errorf("TypeSafe 返回空响应")
 	}
-	return composeReadingDecision(resp.Answers, cfg.Model, topics), nil
+	return composeReadingDecisionWithCatalog(resp.Answers, cfg.Model, topics, tags), nil
 }
 
 // ReadingDecisionSceneReady 阅读判定场景是否解析得到 TypeSafe 提供商（场景为空视为未就绪，不判定）。
@@ -165,11 +183,7 @@ func SplitInterestTopics(learned string) []string {
 	return topics
 }
 
-// buildDecisionTypeSafeQuestions 阅读判定的类型化问题（唯一画像来源 = 自动画像 learned）：
-//   - want：score，4 档有序 criteria（不想看 / 可有可无 / 想读 / 必读）；
-//   - skip：noul，是否命中画像「不想看」里描述的内容；
-//   - topic：choice，仅当「想看」部分拆出 ≥2 条主题时多问一个，命中哪一条（none = 都不是）。
-func buildDecisionTypeSafeQuestions(learned string, topics []string) map[string]ai.SystemOneQuestion {
+func buildDecisionTypeSafeQuestionsWithCatalog(learned string, topics []string, tags []DecisionTagOption) map[string]ai.SystemOneQuestion {
 	profileBlock := strings.TrimSpace(learned)
 	questions := map[string]ai.SystemOneQuestion{
 		"want": {
@@ -195,21 +209,60 @@ func buildDecisionTypeSafeQuestions(learned string, topics []string) map[string]
 			Criteria:     criteria,
 		}
 	}
+	if len(tags) > 0 {
+		criteria := make(map[string]string, len(tags)+1)
+		for i, tag := range tags {
+			label := tag.Name
+			if desc := strings.TrimSpace(tag.Description); desc != "" {
+				label += "：" + desc
+			}
+			criteria[fmt.Sprintf("g%d", i)] = truncateRunes(label, 80)
+		}
+		criteria["none"] = "都不匹配 / 不确定（不要造新标签）"
+		questions["tag"] = ai.SystemOneQuestion{
+			Type: "choice",
+			Instructions: "若文章主题明确匹配以下已有受控标签中的一个，选最贴切的一个；都不贴切选 none。" +
+				"只能从给定标签里选，不要创造新标签。",
+			Criteria: criteria,
+		}
+	}
 	return questions
 }
 
-// composeReadingDecision 从 System One 答案归一出 want / skipProb / confidence / model / topic。
+// composeReadingDecision 从 System One 答案归一出 want / skipProb / confidence / model / topic（旧签名，无标签池）。
 func composeReadingDecision(answers map[string]ai.SystemOneAnswer, model string, topics []string) *ReadingDecisionScore {
+	return composeReadingDecisionWithCatalog(answers, model, topics, nil)
+}
+
+func composeReadingDecisionWithCatalog(answers map[string]ai.SystemOneAnswer, model string, topics []string, tags []DecisionTagOption) *ReadingDecisionScore {
 	wantAns := answers["want"]
 	skipAns := answers["skip"]
 	topicAns := answers["topic"]
+	tagAns := answers["tag"]
+	tagName := ""
+	if len(tags) > 0 {
+		tagName = parseTagChoice(tags, tagAns.Choice)
+	}
 	return &ReadingDecisionScore{
 		Want:       clamp01(wantFromAnswer(wantAns)),
 		SkipProb:   clamp01(noulOf(skipAns)),
 		Confidence: decisionConfidence(wantAns, skipAns),
 		Model:      model,
 		Topic:      parseTopicChoice(topics, topicAns.Choice),
+		Tag:        tagName,
 	}
+}
+
+func parseTagChoice(tags []DecisionTagOption, choice string) string {
+	choice = strings.TrimSpace(choice)
+	if choice == "" || choice == "none" || !strings.HasPrefix(choice, "g") {
+		return ""
+	}
+	idx, err := strconv.Atoi(strings.TrimPrefix(choice, "g"))
+	if err != nil || idx < 0 || idx >= len(tags) {
+		return ""
+	}
+	return strings.TrimSpace(tags[idx].Name)
 }
 
 // parseTopicChoice 解析 topic choice 答案：none / 越界 / 非法 key 都返回空串。

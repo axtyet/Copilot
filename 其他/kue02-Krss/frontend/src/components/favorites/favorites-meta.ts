@@ -3,7 +3,12 @@ import { contentTypeMeta } from "@/lib/content-type-meta";
 import { BookmarkIcon } from "@/components/ui/icons";
 import type { FavoriteKind, FavoriteSource } from "@/types/favorites";
 
-export const FAVORITE_SOURCE_ORDER: FavoriteSource[] = ["bilibili", "zhihu", "x"];
+/** 旧内置来源键（仅用于展示元信息兜底；内置来源已迁插件，前端不再用它判断内置/插件）。 */
+const LEGACY_SOURCE_KEYS: ReadonlySet<FavoriteSource> = new Set([
+  "bilibili",
+  "zhihu",
+  "x",
+]);
 
 export const FAVORITE_KIND_ORDER: FavoriteKind[] = [
   "video",
@@ -76,7 +81,7 @@ export function getFavoriteSourceMeta(source: string, fallbackLabel?: string): F
 /** 是否为插件收藏来源：优先使用后端下发的 pluginId；旧响应回退识别 `<pluginId>.<sourceId>`（至少含一个点）。 */
 export function isPluginFavoriteSource(source: string, pluginId?: string): boolean {
   if (pluginId) return true;
-  if (FAVORITE_SOURCE_ORDER.includes(source)) return false;
+  if (LEGACY_SOURCE_KEYS.has(source)) return false;
   const dot = source.lastIndexOf(".");
   return dot > 0 && dot < source.length - 1;
 }
@@ -84,7 +89,7 @@ export function isPluginFavoriteSource(source: string, pluginId?: string): boole
 /** 从插件来源取 pluginId：后端下发的值最可靠（pluginId 自身允许含点号）。 */
 export function pluginFavoriteSourceId(source: string, pluginId?: string): string {
   if (pluginId) return pluginId;
-  if (FAVORITE_SOURCE_ORDER.includes(source)) return source;
+  if (LEGACY_SOURCE_KEYS.has(source)) return source;
   const dot = source.lastIndexOf(".");
   return dot > 0 ? source.slice(0, dot) : source;
 }

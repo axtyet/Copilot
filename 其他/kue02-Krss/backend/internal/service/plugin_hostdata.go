@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,7 +44,16 @@ type PluginHostDataDeps struct {
 	Feeds     repository.FeedRepository
 	Filters   repository.FilterRepository
 	Recommend RecommendService
+	// Embedding 语义检索（issue #23）：插件宿主数据 API 的语义搜索 / 找相似；nil = 语义搜索回退关键词、找相似返回不可用。
+	Embedding EmbeddingService
+	// Tags Jev 受控标签库（迁移 95）：插件只读标签与本条目标签；nil = 返回空列表。
+	Tags repository.TagRepository
+	// Settings 插件读推荐设置快照；nil = 返回默认偏好。
+	Settings SettingsService
 }
+
+// ErrPluginHostDataSemanticUnavailable 插件调宿主找相似时语义检索未配置 / 不可用（503）。
+var ErrPluginHostDataSemanticUnavailable = errors.New("语义检索不可用")
 
 // WithPluginHostData 挂上宿主只读数据 API 的依赖。
 func WithPluginHostData(deps PluginHostDataDeps) PluginServiceOption {
@@ -711,4 +721,353 @@ func plainHostSummary(readable, content *string) string {
 		plain = string(runes[:pluginHostSummaryMaxRunes]) + "…"
 	}
 	return plain
+}
+
+// hostSemanticHits 把语义命中转成插件宿主数据的 HostSemanticHit 列表（含订阅标题，不带全文）。
+func (s *pluginService) hostSemanticHits(ctx context.Context, deps *PluginHostDataDeps, hits []SemanticSearchHit) []plugin.HostSemanticHit {
+	out := make([]plugin.HostSemanticHit, 0, len(hits))
+	if len(hits) == 0 {
+		return out
+	}
+	feedIDs := make([]int64, 0, len(hits))
+	seen := make(map[int64]struct{}, len(hits))
+	for _, hit := range hits {
+		if _, ok := seen[hit.Entry.FeedID]; !ok {
+			seen[hit.Entry.FeedID] = struct{}{}
+			feedIDs = append(feedIDs, hit.Entry.FeedID)
+		}
+	}
+	titles := make(map[int64]string, len(feedIDs))
+	if feeds, err := deps.Feeds.GetByIDs(ctx, feedIDs); err == nil {
+		for _, feed := range feeds {
+			titles[feed.ID] = feed.Title
+		}
+	}
+	for _, hit := range hits {
+		entry := hit.Entry
+		item := plugin.HostEntry{
+			ID:           strconv.FormatInt(entry.ID, 10),
+			FeedID:       strconv.FormatInt(entry.FeedID, 10),
+			FeedTitle:    titles[entry.FeedID],
+			Title:        derefString(entry.Title),
+			URL:          derefString(entry.URL),
+			Author:       derefString(entry.Author),
+			Summary:      plainHostSummary(entry.ReadableContent, entry.Content),
+			Read:         entry.Read,
+			Starred:      entry.Starred,
+			ThumbnailURL: derefString(entry.ThumbnailURL),
+		}
+		if entry.PublishedAt != nil {
+			item.PublishedAt = entry.PublishedAt.UTC().Format(time.RFC3339)
+		}
+		if !entry.CreatedAt.IsZero() {
+			item.CreatedAt = entry.CreatedAt.UTC().Format(time.RFC3339)
+		}
+		if !entry.UpdatedAt.IsZero() {
+			item.UpdatedAt = entry.UpdatedAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, plugin.HostSemanticHit{Entry: item, Similarity: math.Round(hit.Score*1000) / 1000})
+	}
+	return out
+}
+
+// PluginHostSemanticSearch 语义搜索宿主条目（entries:read）。
+// 语义索引未配置 / 不可用时回退关键词（deps.Entries.Search），响应里 Fallback=true + FallbackReason。
+func (s *pluginService) PluginHostSemanticSearch(ctx context.Context, pluginID string, q plugin.HostSemanticSearchQuery) (plugin.HostSemanticSearchResponse, error) {
+	if _, _, err := s.hostPermission(ctx, pluginID, permEntriesRead); err != nil {
+		return plugin.HostSemanticSearchResponse{}, err
+	}
+	deps, err := s.hostDataDeps()
+	if err != nil {
+		return plugin.HostSemanticSearchResponse{}, err
+	}
+	query := strings.TrimSpace(q.Query)
+	if query == "" {
+		return plugin.HostSemanticSearchResponse{}, fmt.Errorf("%w: query 不能为空", ErrInvalid)
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > pluginHostEntriesMaxLimit {
+		limit = pluginHostEntriesMaxLimit
+	}
+	offset := q.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	var feedID *int64
+	if raw := strings.TrimSpace(q.FeedID); raw != "" {
+		parsed, err := parseHostPositiveID(raw, "feedId")
+		if err != nil {
+			return plugin.HostSemanticSearchResponse{}, err
+		}
+		feedID = &parsed
+	}
+
+	fallbackReason := ""
+	if deps.Embedding != nil {
+		result, searchErr := deps.Embedding.Search(ctx, SemanticSearchParams{
+			Query:       query,
+			Limit:       limit,
+			Offset:      offset,
+			FeedID:      feedID,
+			UnreadOnly:  q.UnreadOnly,
+			StarredOnly: q.StarredOnly,
+		})
+		if searchErr == nil {
+			return plugin.HostSemanticSearchResponse{
+				Query: query,
+				Mode:  "semantic",
+				Total: result.Total,
+				Hits:  s.hostSemanticHits(ctx, deps, result.Hits),
+			}, nil
+		}
+		fallbackReason = EmbeddingErrorReason(searchErr)
+		if fallbackReason == "" {
+			fallbackReason = "unavailable"
+		}
+	} else {
+		fallbackReason = "not_configured"
+	}
+
+	// 回退关键词：用 EntryService.Search（与阅读器搜索同口径），再按 feedId / 已读星标过滤。
+	entries, err := deps.Entries.Search(ctx, query, limit+offset+20)
+	if err != nil {
+		return plugin.HostSemanticSearchResponse{}, err
+	}
+	filtered := make([]SemanticSearchHit, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Muted {
+			continue
+		}
+		if feedID != nil && entry.FeedID != *feedID {
+			continue
+		}
+		if q.UnreadOnly && entry.Read {
+			continue
+		}
+		if q.StarredOnly && !entry.Starred {
+			continue
+		}
+		filtered = append(filtered, SemanticSearchHit{Entry: entry})
+	}
+	total := len(filtered)
+	if offset >= total {
+		filtered = nil
+	} else {
+		end := min(offset+limit, total)
+		filtered = filtered[offset:end]
+	}
+	return plugin.HostSemanticSearchResponse{
+		Query:          query,
+		Mode:           "keyword",
+		Fallback:       "keyword",
+		FallbackReason: fallbackReason,
+		Total:          total,
+		Hits:           s.hostSemanticHits(ctx, deps, filtered),
+	}, nil
+}
+
+// PluginHostEmbeddingStatus 语义检索索引状态（entries:read；只读，不暴露 rebuild/backfill 写操作）。
+func (s *pluginService) PluginHostEmbeddingStatus(ctx context.Context, pluginID string) (plugin.HostEmbeddingStatus, error) {
+	if _, _, err := s.hostPermission(ctx, pluginID, permEntriesRead); err != nil {
+		return plugin.HostEmbeddingStatus{}, err
+	}
+	deps, err := s.hostDataDeps()
+	if err != nil {
+		return plugin.HostEmbeddingStatus{}, err
+	}
+	if deps.Embedding == nil {
+		return plugin.HostEmbeddingStatus{
+			Configured: false,
+			Ready:      false,
+			Reason:     "not_configured",
+			Message:    "语义检索服务未启用",
+		}, nil
+	}
+	st := deps.Embedding.Status(ctx)
+	return plugin.HostEmbeddingStatus{
+		Configured:   st.Configured,
+		Ready:        st.Ready,
+		Source:       st.Source,
+		ProviderName: st.ProviderName,
+		Model:        st.Model,
+		Dim:          st.Dim,
+		Embedded:     st.Embedded,
+		Failed:       st.Failed,
+		Pending:      st.Pending,
+		LimitReached: st.LimitReached,
+		NeedsRebuild: st.NeedsRebuild,
+		Running:      st.Running,
+		ScopeDays:    st.ScopeDays,
+		MaxEntries:   st.MaxEntries,
+		Reason:       st.Reason,
+		Message:      st.Message,
+	}, nil
+}
+
+// PluginHostSimilar 找与某条相似的条目（entries:read；语义检索不可用返回 ErrPluginHostDataSemanticUnavailable）。
+func (s *pluginService) PluginHostSimilar(ctx context.Context, pluginID string, q plugin.HostSimilarQuery) (plugin.HostSimilarResponse, error) {
+	if _, _, err := s.hostPermission(ctx, pluginID, permEntriesRead); err != nil {
+		return plugin.HostSimilarResponse{}, err
+	}
+	deps, err := s.hostDataDeps()
+	if err != nil {
+		return plugin.HostSimilarResponse{}, err
+	}
+	entryID, err := parseHostPositiveID(q.EntryID, "entryId")
+	if err != nil {
+		return plugin.HostSimilarResponse{}, err
+	}
+	if deps.Embedding == nil {
+		return plugin.HostSimilarResponse{}, fmt.Errorf("%w：语义检索服务未启用", ErrPluginHostDataSemanticUnavailable)
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	result, err := deps.Embedding.Similar(ctx, entryID, limit)
+	if err != nil {
+		return plugin.HostSimilarResponse{}, fmt.Errorf("%w：%s", ErrPluginHostDataSemanticUnavailable, err.Error())
+	}
+	return plugin.HostSimilarResponse{
+		EntryID: strconv.FormatInt(entryID, 10),
+		Hits:    s.hostSemanticHits(ctx, deps, result.Hits),
+	}, nil
+}
+
+// PluginHostTags 列出 Jev 受控标签库（entries:read）。
+func (s *pluginService) PluginHostTags(ctx context.Context, pluginID string, includeCandidates bool) ([]plugin.HostTag, error) {
+	if _, _, err := s.hostPermission(ctx, pluginID, permEntriesRead); err != nil {
+		return nil, err
+	}
+	deps, err := s.hostDataDeps()
+	if err != nil {
+		return nil, err
+	}
+	if deps.Tags == nil {
+		return []plugin.HostTag{}, nil
+	}
+	tags, err := deps.Tags.ListTags(ctx, includeCandidates)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]plugin.HostTag, 0, len(tags))
+	for _, tag := range tags {
+		out = append(out, hostTagFromRepo(tag))
+	}
+	return out, nil
+}
+
+// PluginHostEntryTags 读取条目标签（entries:read）。
+func (s *pluginService) PluginHostEntryTags(ctx context.Context, pluginID, entryID string) ([]plugin.HostEntryTag, error) {
+	if _, _, err := s.hostPermission(ctx, pluginID, permEntriesRead); err != nil {
+		return nil, err
+	}
+	deps, err := s.hostDataDeps()
+	if err != nil {
+		return nil, err
+	}
+	id, err := parseHostID(entryID)
+	if err != nil {
+		return nil, err
+	}
+	if deps.Tags == nil {
+		return []plugin.HostEntryTag{}, nil
+	}
+	grouped, err := deps.Tags.ListEntryTags(ctx, []int64{id})
+	if err != nil {
+		return nil, err
+	}
+	items := grouped[id]
+	out := make([]plugin.HostEntryTag, 0, len(items))
+	for _, item := range items {
+		out = append(out, plugin.HostEntryTag{
+			Tag:        hostTagFromRepo(item.Tag),
+			Source:     item.Source,
+			Confidence: math.Round(item.Confidence*1000) / 1000,
+		})
+	}
+	return out, nil
+}
+
+func hostTagFromRepo(tag repository.Tag) plugin.HostTag {
+	aliases := tag.Aliases
+	if aliases == nil {
+		aliases = []string{}
+	}
+	out := plugin.HostTag{
+		ID:          strconv.FormatInt(tag.ID, 10),
+		Name:        tag.Name,
+		Slug:        tag.Slug,
+		Type:        tag.Type,
+		Aliases:     aliases,
+		Description: tag.Description,
+		RefCount:    tag.RefCount,
+		Status:      tag.Status,
+		Preference:  tag.Preference,
+	}
+	if tag.MergedInto != nil {
+		out.MergedInto = strconv.FormatInt(*tag.MergedInto, 10)
+	}
+	if !tag.FirstSeenAt.IsZero() {
+		out.FirstSeenAt = tag.FirstSeenAt.UTC().Format(time.RFC3339)
+	}
+	if !tag.CreatedAt.IsZero() {
+		out.CreatedAt = tag.CreatedAt.UTC().Format(time.RFC3339)
+	}
+	if !tag.UpdatedAt.IsZero() {
+		out.UpdatedAt = tag.UpdatedAt.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
+// PluginHostRecommendPreferences 读取推荐设置快照（entries:read；只读）。
+func (s *pluginService) PluginHostRecommendPreferences(ctx context.Context, pluginID string) (plugin.HostRecommendPreferences, error) {
+	if _, _, err := s.hostPermission(ctx, pluginID, permEntriesRead); err != nil {
+		return plugin.HostRecommendPreferences{}, err
+	}
+	deps, err := s.hostDataDeps()
+	if err != nil {
+		return plugin.HostRecommendPreferences{}, err
+	}
+	prefs := &RecommendPreferences{
+		TopicLevels:         map[string]string{},
+		FeedLevels:          map[string]string{},
+		DailySourceCap:      recommendDefaultDailySource,
+		ExplorationEnabled:  true,
+		NewSourceEnabled:    true,
+		RevisitEnabled:      true,
+		SessionStableMinute: recommendSessionStableMinutes,
+	}
+	if deps.Settings != nil {
+		loaded, loadErr := deps.Settings.GetRecommendPreferences(ctx)
+		if loadErr != nil {
+			return plugin.HostRecommendPreferences{}, loadErr
+		}
+		if loaded != nil {
+			prefs = loaded
+		}
+	}
+	topicLevels := prefs.TopicLevels
+	if topicLevels == nil {
+		topicLevels = map[string]string{}
+	}
+	feedLevels := prefs.FeedLevels
+	if feedLevels == nil {
+		feedLevels = map[string]string{}
+	}
+	return plugin.HostRecommendPreferences{
+		TopicLevels:         topicLevels,
+		FeedLevels:          feedLevels,
+		DailySourceCap:      prefs.DailySourceCap,
+		ExplorationEnabled:  prefs.ExplorationEnabled,
+		NewSourceEnabled:    prefs.NewSourceEnabled,
+		RevisitEnabled:      prefs.RevisitEnabled,
+		SessionStableMinute: prefs.SessionStableMinute,
+	}, nil
 }

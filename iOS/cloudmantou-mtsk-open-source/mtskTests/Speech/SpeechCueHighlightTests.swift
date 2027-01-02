@@ -59,4 +59,20 @@ struct SpeechCueHighlightTests {
         transition.update(to: 2, playing: true, reduceMotion: true, at: 5)
         #expect(transition.position(at: 5) == 2)
     }
+
+    @Test func listeningSpeedPresetsFormattingAndSliderRoundTrip() {
+        #expect(ListeningSpeed.presets == [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0])
+        #expect(ListeningSpeed.title(1.0) == "1×")
+        #expect(ListeningSpeed.title(1.25) == "1.25×")
+        #expect(ListeningSpeed.title(0.5) == "0.5×")
+        #expect(ListeningSpeed.nearestPreset(to: 1.3) == 1.25)
+        #expect(ListeningSpeed.nearestPreset(to: .nan) == 1.0)
+        #expect(ListeningSpeed.matches(1.27, 1.25))
+        #expect(!ListeningSpeed.matches(1.35, 1.25))
+        for preset in ListeningSpeed.presets {
+            let fraction = ListeningSpeed.sliderFraction(for: preset)
+            #expect(ListeningSpeed.rate(forSliderFraction: fraction) == preset)
+        }
+        #expect(ListeningSpeed.rate(forSliderFraction: .infinity) == 1.0)
+    }
 }

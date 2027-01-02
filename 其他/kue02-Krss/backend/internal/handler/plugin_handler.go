@@ -145,14 +145,25 @@ func (h *PluginHandler) RegisterRoutes(g *echo.Group) {
 	g.GET("/plugins/:id/host/entries", h.PluginHostEntries)
 	g.GET("/plugins/:id/host/stats", h.PluginHostStats)
 	g.GET("/plugins/:id/host/entry-ids", h.PluginHostEntryIDs)
+	g.GET("/plugins/:id/host/semantic-search", h.PluginHostSemanticSearch)
+	g.GET("/plugins/:id/host/embedding-status", h.PluginHostEmbeddingStatus)
+	g.GET("/plugins/:id/host/entries/:entryId/similar", h.PluginHostSimilar)
+	g.GET("/plugins/:id/host/entries/:entryId/tags", h.PluginHostEntryTags)
+	g.GET("/plugins/:id/host/tags", h.PluginHostTags)
+	g.GET("/plugins/:id/host/recommend-preferences", h.PluginHostRecommendPreferences)
 	// 站点凭证（插件 token 域，复用站点共享凭证层）：GET 读声明站点字段，PUT 写字段。
 	g.GET("/plugins/:id/host/credentials", h.PluginHostCredentials)
+	g.GET("/plugins/:id/host/credentials/accounts", h.PluginHostCredentialAccounts)
 	g.PUT("/plugins/:id/host/credentials", h.PluginHostSaveCredentials)
+	// 宿主 RSSHub 实例配置（baseUrl / accessKey）。
+	g.GET("/plugins/:id/host/rsshub", h.PluginHostRSSHub)
 	// 通用宿主写 API（插件 token 域）：条目状态 / 订阅 / 文件夹 / 规则，按权限门执行。
 	g.POST("/plugins/:id/host/entries/state", h.PluginHostEntryBulkState)
 	g.POST("/plugins/:id/host/entries/mark-all-read", h.PluginHostEntryMarkAllRead)
 	g.POST("/plugins/:id/host/entries/:entryId/read", h.PluginHostEntryMarkRead)
 	g.POST("/plugins/:id/host/entries/:entryId/starred", h.PluginHostEntryMarkStarred)
+	g.POST("/plugins/:id/host/entries/impressions", h.PluginHostRecordImpressions)
+	g.POST("/plugins/:id/host/entries/:entryId/dwell", h.PluginHostRecordDwell)
 	g.POST("/plugins/:id/host/feeds", h.PluginHostCreateFeed)
 	g.PUT("/plugins/:id/host/feeds/:feedId", h.PluginHostUpdateFeed)
 	g.POST("/plugins/:id/host/feeds/:feedId/move", h.PluginHostMoveFeed)
@@ -174,6 +185,8 @@ func (h *PluginHandler) RegisterRoutes(g *echo.Group) {
 	g.POST("/plugins/:id/net", h.PluginNet)
 	// K0 · F2 代抓审计（最近的记录，给插件页排障用）。
 	g.GET("/plugins/:id/net/audit", h.PluginNetAudit)
+	// 插件间互调审计（最近的记录，给插件页排障用；口径同代抓审计）。
+	g.GET("/plugins/:id/interop/audit", h.PluginInteropAudit)
 	// 受控私网：用户显式新增的放行主机（完整 origin）。GET 读声明 + 用户主机；POST 新增；DELETE 删除。
 	g.GET("/plugins/:id/net/hosts", h.NetHosts)
 	g.POST("/plugins/:id/net/hosts", h.AddNetHost)
@@ -182,6 +195,7 @@ func (h *PluginHandler) RegisterRoutes(g *echo.Group) {
 	g.GET("/plugins/:id/grants", h.GetPluginGrants)
 	g.PUT("/plugins/:id/grants", h.PutPluginGrants)
 	g.POST("/plugins/:id/capabilities/:key", h.InvokePluginCapability)
+	g.POST("/plugins/:id/host/invoke", h.InvokePluginInterop)
 	// 异步任务（P4-3）：提交 / 列表 / 状态 / 取消。归属校验在任务服务内（只认属于该插件的任务）。
 	g.GET("/plugins/:id/tasks", h.ListPluginTasks)
 	g.POST("/plugins/:id/tasks", h.SubmitPluginTask)
@@ -198,6 +212,8 @@ func (h *PluginHandler) RegisterRoutes(g *echo.Group) {
 	// 聚合逻辑却属插件域（要注册表 + 各插件），所以由 PluginHandler 注册 ——
 	// 为它把 PluginService 塞进 EntryHandler 要动 NewEntryHandler/NewRouter 的签名与既有测试，不值当。
 	g.GET("/entries/:id/decorations", h.ListEntryDecorations)
+	// 条目卡片装饰批量聚合（整卡模糊等）：静态段排在 :id 之前，避免被参数路由抢匹配。
+	g.GET("/entries/card-decorations", h.ListEntryCardDecorations)
 	// 沙箱界面资源（56-24）：插件自带 HTML/JS，宿主按同源路径服务（iframe 侧是 opaque origin）。
 	// 两条路由：`/ui` 与 `/ui/*` —— 前者让 `<iframe src="…/ui">` 少一次 301（FileServer 的目录重定向），
 	// 两条都走同一个 handler；`*` 拿到的是不带前导斜杠的相对路径（空串 = 目录根）。
@@ -210,6 +226,7 @@ func (h *PluginHandler) RegisterRoutes(g *echo.Group) {
 func (h *PluginHandler) RegisterPublicRoutes(g *echo.Group) {
 	g.GET("/plugin-icons/:id", h.GetPluginIcon)
 	g.GET("/plugin-icons/:id/badges/:badge", h.GetPluginBadgeIcon)
+	g.GET("/plugin-icons/:id/assets/*path", h.GetPluginIconAsset)
 }
 
 type pluginIconAssetProvider interface {
@@ -231,6 +248,10 @@ type pluginBadgeIconFileProvider interface {
 	PluginBadgeIconFile(id, badgeID string) (string, error)
 }
 
+type pluginIconAssetFileProvider interface {
+	PluginIconAssetFile(id, relPath string) (string, error)
+}
+
 var pluginIconTypes = map[string]string{
 	".svg":  "image/svg+xml",
 	".png":  "image/png",
@@ -250,6 +271,23 @@ func (h *PluginHandler) GetPluginBadgeIcon(c echo.Context) error {
 	}
 	return servePluginIconFile(c, func() (string, error) {
 		return provider.PluginBadgeIconFile(c.Param("id"), c.Param("badge"))
+	})
+}
+
+// GetPluginIconAsset 插件包内图标资产（贡献引用的相对路径图片）的公开只读资源。
+// 路径穿越 / symlink / 坏扩展名 / 缺失 / 超限统一 404，响应体不泄漏文件系统路径。
+func (h *PluginHandler) GetPluginIconAsset(c echo.Context) error {
+	provider, ok := h.service.(pluginIconAssetFileProvider)
+	if !ok {
+		return c.JSON(http.StatusNotFound, errorResponse{Error: "plugin icon not found"})
+	}
+	// Echo 通配段经 Param("*") 取出且不解码；先解码，解码失败按非法路径 404。
+	rel, err := url.PathUnescape(strings.TrimPrefix(c.Param("*"), "/"))
+	if err != nil {
+		return c.JSON(http.StatusNotFound, errorResponse{Error: "plugin icon not found"})
+	}
+	return servePluginIconFile(c, func() (string, error) {
+		return provider.PluginIconAssetFile(c.Param("id"), rel)
 	})
 }
 
@@ -1207,7 +1245,7 @@ type pluginNetAuditResponse struct {
 // @Tags plugins
 // @Produce json
 // @Param id path string true "插件 id"
-// @Param limit query int false "最多几条（默认 50）"
+// @Param limit query int false "最多几条（默认 50，最大 200）"
 // @Success 200 {object} pluginNetAuditResponse
 // @Failure 503 {object} errorResponse
 // @Router /api/plugins/{id}/net/audit [get]
@@ -1216,10 +1254,11 @@ func (h *PluginHandler) PluginNetAudit(c echo.Context) error {
 	if !ok {
 		return c.JSON(http.StatusServiceUnavailable, errorResponse{Error: "plugin net audit is not available"})
 	}
+	const maxPluginAuditLimit = 200 // 与 service 审计环形缓冲容量一致
 	limit := 50
 	if raw := strings.TrimSpace(c.QueryParam("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			limit = n
+			limit = min(n, maxPluginAuditLimit)
 		}
 	}
 	entries := auditor.PluginNetAudit(c.Param("id"), limit)
@@ -1227,6 +1266,52 @@ func (h *PluginHandler) PluginNetAudit(c echo.Context) error {
 		entries = []service.PluginNetAuditEntry{}
 	}
 	return c.JSON(http.StatusOK, pluginNetAuditResponse{Entries: entries})
+}
+
+// pluginInteropAuditor 互调审计。类型断言取，不往 PluginService 接口加方法（同 pluginNetAuditor）。
+type pluginInteropAuditor interface {
+	InteropAudit(callerID, targetID string, limit int) []service.InteropAuditEntry
+}
+
+type pluginInteropAuditResponse struct {
+	Entries []service.InteropAuditEntry `json:"entries"`
+}
+
+// PluginInteropAudit godoc
+// @Summary 某插件最近的互调审计记录
+// @Description 内存里最近 200 条（新的在前）；outcome = ok | rejected | error。路径 :id 默认按调用方过滤，
+// @Description caller 查询参数可覆盖路径 id，target 查询参数按目标插件收窄。只回结构化元数据，不含载荷内容。
+// @Tags plugins
+// @Produce json
+// @Param id path string true "插件 id（默认按调用方过滤）"
+// @Param caller query string false "按调用方插件 id 过滤（覆盖路径 id）"
+// @Param target query string false "按目标插件 id 过滤"
+// @Param limit query int false "最多几条（默认 50，最大 200）"
+// @Success 200 {object} pluginInteropAuditResponse
+// @Failure 503 {object} errorResponse
+// @Router /api/plugins/{id}/interop/audit [get]
+func (h *PluginHandler) PluginInteropAudit(c echo.Context) error {
+	auditor, ok := h.service.(pluginInteropAuditor)
+	if !ok {
+		return c.JSON(http.StatusServiceUnavailable, errorResponse{Error: "plugin interop audit is not available"})
+	}
+	const maxPluginAuditLimit = 200 // 与 service 审计环形缓冲容量一致
+	limit := 50
+	if raw := strings.TrimSpace(c.QueryParam("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = min(n, maxPluginAuditLimit)
+		}
+	}
+	caller := strings.TrimSpace(c.QueryParam("caller"))
+	if caller == "" {
+		caller = c.Param("id")
+	}
+	target := strings.TrimSpace(c.QueryParam("target"))
+	entries := auditor.InteropAudit(caller, target, limit)
+	if entries == nil {
+		entries = []service.InteropAuditEntry{}
+	}
+	return c.JSON(http.StatusOK, pluginInteropAuditResponse{Entries: entries})
 }
 
 // pluginNetHostsService 受控私网用户主机读写能力。类型断言取（同 PluginNet / PluginNetAudit），
@@ -1331,6 +1416,7 @@ type pluginGrantsService interface {
 	PluginGrants(ctx context.Context, pluginID string) (service.PluginGrants, error)
 	SetPluginGrants(ctx context.Context, pluginID string, capabilities, hosts, replaces []string, grantedBy string) (service.PluginGrants, error)
 	InvokeCapability(ctx context.Context, pluginID, key string, payload json.RawMessage) (plugin.CapabilityResult, error)
+	InvokePluginCapabilityFrom(ctx context.Context, callerID, targetID, key string, payload json.RawMessage) (plugin.CapabilityResult, error)
 	AreaContributions(ctx context.Context) service.PluginAreasResult
 }
 
@@ -1446,16 +1532,15 @@ type putPluginGrantsRequest struct {
 
 // PutPluginGrants godoc
 // @Summary 写一个插件的逐条授权（能力词 + 出网域名 + 替换设施）
-// @Description 只能授予 manifest 声明过的项（含 replaces 声明的核心设施）：越出声明一律 400；内置插件不接受逐条授权（409）。
+// @Description 只能授予 manifest 声明过的项（含 replaces 声明的核心设施）：越出声明 / 内置插件逐条授权一律 400。
 // @Tags plugins
 // @Accept json
 // @Produce json
 // @Param id path string true "插件 id"
 // @Param body body putPluginGrantsRequest true "要授权的能力词与域名"
 // @Success 200 {object} service.PluginGrants
-// @Failure 400 {object} errorResponse "越出 manifest 声明"
+// @Failure 400 {object} errorResponse "越出 manifest 声明 / 内置插件"
 // @Failure 404 {object} errorResponse
-// @Failure 409 {object} errorResponse "内置插件 / 已停用"
 // @Failure 503 {object} errorResponse
 // @Router /api/plugins/{id}/grants [put]
 func (h *PluginHandler) PutPluginGrants(c echo.Context) error {
@@ -1513,6 +1598,67 @@ func (h *PluginHandler) InvokePluginCapability(c echo.Context) error {
 	return c.JSON(http.StatusOK, result)
 }
 
+// pluginInvokeInteropRequest 插件间互调请求：caller（路径 id）调 target 的能力 key。
+type pluginInvokeInteropRequest struct {
+	Target  string               `json:"target"`
+	Key     string               `json:"key"`
+	Payload json.RawMessage      `json:"payload,omitempty"`
+	Chain   *plugin.InteropChain `json:"chain,omitempty"`
+}
+
+// InvokePluginInterop godoc
+// @Summary 跨插件调用（插件 A 调插件 B 的能力）
+// @Description 调用方须声明 plugin.invoke；目标启用 / 声明 / 授权 / 命名空间门禁、深度与成环守卫、超时由宿主 service 统一校验。
+// @Tags plugins
+// @Accept json
+// @Produce json
+// @Param id path string true "调用方插件 id"
+// @Param body body pluginInvokeInteropRequest true "目标插件 id、能力 key、载荷"
+// @Success 200 {object} plugin.CapabilityResult
+// @Failure 400 {object} errorResponse
+// @Failure 403 {object} errorResponse "调用方未授权 / 目标未授权"
+// @Failure 404 {object} errorResponse "插件 / 能力不存在"
+// @Failure 409 {object} errorResponse "停用 / 成环 / 深度超限"
+// @Failure 502 {object} errorResponse "目标不可达 / 超时"
+// @Router /api/plugins/{id}/host/invoke [post]
+func (h *PluginHandler) InvokePluginInterop(c echo.Context) error {
+	svc, ok := h.service.(pluginGrantsService)
+	if !ok {
+		return c.JSON(http.StatusServiceUnavailable, errorResponse{Error: "plugin interop is not available"})
+	}
+	var req pluginInvokeInteropRequest
+	if c.Request().Body != nil {
+		body, err := io.ReadAll(http.MaxBytesReader(c.Response(), c.Request().Body, pluginNetMaxRequestBytes))
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid request"})
+		}
+		if len(strings.TrimSpace(string(body))) > 0 {
+			if err := json.Unmarshal(body, &req); err != nil {
+				return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid request"})
+			}
+		}
+	}
+	req.Target = strings.TrimSpace(req.Target)
+	req.Key = strings.TrimSpace(req.Key)
+	if req.Target == "" || req.Key == "" {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "target and key are required"})
+	}
+	ctx := c.Request().Context()
+	if req.Chain != nil {
+		// 校验上游链防伪造（深度 / 插件 id 字符集 / 条数上限），通过后重建进 ctx 继续累积调用链。
+		rebuilt, err := service.InteropChainContext(ctx, *req.Chain)
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid interop chain: " + err.Error()})
+		}
+		ctx = rebuilt
+	}
+	result, err := svc.InvokePluginCapabilityFrom(ctx, c.Param("id"), req.Target, req.Key, req.Payload)
+	if err != nil {
+		return writeServiceError(c, err)
+	}
+	return c.JSON(http.StatusOK, result)
+}
+
 // entryDecorationsResponse 一条条目的正文装饰。空时是 []（不是 null）—— 阅读器直接遍历，不必判空。
 type entryDecorationsResponse struct {
 	Decorations []plugin.Decoration `json:"decorations"`
@@ -1542,6 +1688,63 @@ func (h *PluginHandler) ListEntryDecorations(c echo.Context) error {
 		items = []plugin.Decoration{}
 	}
 	return c.JSON(http.StatusOK, entryDecorationsResponse{Decorations: items})
+}
+
+// entryCardDecorationsResponse 批量条目卡片装饰：键是条目 id 的十进制字符串，没列出的条目 = 不装饰。
+type entryCardDecorationsResponse struct {
+	Decorations map[string]plugin.EntryCardDecoration `json:"decorations"`
+}
+
+// ListEntryCardDecorations godoc
+// @Summary 批量条目卡片装饰（整卡模糊等）
+// @Description 按 ids 批量询问各启用且已授权的 entry.card.decorate 插件；单个插件 2s 超时，
+// @Description 出错/超时/报文坏/未知 kind 一律跳过，返回的永远只是能画的那些。空 ids 返回空集合。
+// @Tags entries
+// @Produce json
+// @Param ids query string true "逗号分隔的条目 id（≤200，超出由宿主截断）"
+// @Success 200 {object} entryCardDecorationsResponse
+// @Failure 400 {object} errorResponse
+// @Router /api/entries/card-decorations [get]
+func (h *PluginHandler) ListEntryCardDecorations(c echo.Context) error {
+	raw := strings.TrimSpace(c.QueryParam("ids"))
+	ids, err := parseEntryCardIDList(raw)
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, errorResponse{Error: "invalid ids"})
+	}
+	if len(ids) == 0 {
+		return c.JSON(http.StatusOK, entryCardDecorationsResponse{Decorations: map[string]plugin.EntryCardDecoration{}})
+	}
+
+	dec, err := h.service.EntryCardDecorations(c.Request().Context(), ids)
+	if err != nil {
+		logger.Error("entry card decorations failed", "module", "handler", "action", "entry_card_decorate", "resource", "entry", "result", "failed", "error", err)
+		return writeServiceError(c, err)
+	}
+	out := make(map[string]plugin.EntryCardDecoration, len(dec))
+	for id, decoration := range dec {
+		out[strconv.FormatInt(id, 10)] = decoration
+	}
+	return c.JSON(http.StatusOK, entryCardDecorationsResponse{Decorations: out})
+}
+
+// parseEntryCardIDList 解析逗号分隔的条目 id；空白段跳过，非法段（非数字 / ≤0）直接报错。
+func parseEntryCardIDList(raw string) ([]int64, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	ids := make([]int64, 0)
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		id, err := strconv.ParseInt(part, 10, 64)
+		if err != nil || id <= 0 {
+			return nil, errors.New("invalid entry id: " + part)
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 // uiIndexFile 目录访问的默认文件（访问 /ui/ 或 /ui 时补上）。

@@ -65,6 +65,30 @@ TEST(ImeStatusTest, Watch)
     EXPECT_FALSE(watch.Update(b, stalled)) << "a stalled read announces nothing";
 }
 
+TEST(ImeStatusTest, SettledModifiersResyncWithoutAnnouncingShift)
+{
+    ImeWatch watch;
+    const HWND window = reinterpret_cast<HWND>(1);
+    auto status = Status(0x08040804, true, true, false);
+    status.SetModifiers(true, false);
+    EXPECT_FALSE(watch.Update(window, status));
+    EXPECT_EQ(ImeGlyph(watch.State()), L"A");
+    status.SetModifiers(true, true);
+    EXPECT_FALSE(watch.Update(window, status));
+    EXPECT_EQ(ImeGlyph(watch.State()), L"a");
+    // A missed key-up or hook reinstall must not invert the next sample.
+    status.SetModifiers(false, false);
+    EXPECT_TRUE(watch.Update(window, status));
+    EXPECT_EQ(ImeGlyph(watch.State()), L"a");
+    status.SetModifiers(false, true);
+    EXPECT_FALSE(watch.Update(window, status));
+    EXPECT_EQ(ImeGlyph(watch.State()), L"A");
+    status.native = true;
+    status.SetModifiers(false, false);
+    EXPECT_TRUE(watch.Update(window, status));
+    EXPECT_EQ(ImeGlyph(watch.State()), L"中");
+}
+
 TEST(ImeStatusTest, CarryForward)
 {
     const ImeStatus last = Status(0x08040804, true, true, true);

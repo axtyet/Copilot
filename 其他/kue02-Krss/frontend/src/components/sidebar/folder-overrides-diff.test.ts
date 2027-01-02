@@ -24,7 +24,6 @@ const keepAll: FolderOverrideSelection = {
   autoSummary: "keep",
   qualityAutoScore: "keep",
   articleMode: "keep",
-  isR18: undefined,
   proxyMode: undefined,
 };
 
@@ -32,7 +31,7 @@ describe("folder-overrides-diff", () => {
   it("全不修改时 hasOverrideSelection=false，diff 为空", () => {
     expect(hasOverrideSelection(keepAll)).toBe(false);
     const diff = computeFolderOverridesDiff(
-      [feed({ autoTranslate: true, isR18: true })],
+      [feed({ autoTranslate: true })],
       keepAll,
     );
     expect(diff.changed).toEqual([]);
@@ -128,38 +127,6 @@ describe("folder-overrides-diff", () => {
     }
   });
 
-  it("R18：undefined 与 false 都算关；开→关才变化并标已有自定义，关→开不算已有自定义", () => {
-    const diffOff = computeFolderOverridesDiff(
-      [
-        feed({ id: "u" }),
-        feed({ id: "f", isR18: false }),
-        feed({ id: "t", isR18: true }),
-      ],
-      { ...keepAll, isR18: false },
-    );
-    expect(diffOff.changedIds).toEqual(["t"]);
-    expect(diffOff.changed[0]!.diffs[0]).toEqual({
-      field: "isR18",
-      labelKey: "feeds.r18_content",
-      beforeKey: "feeds.on",
-      afterKey: "feeds.off",
-    });
-    expect(diffOff.changed[0]!.hasCustom).toBe(true);
-
-    const diffOn = computeFolderOverridesDiff(
-      [feed({ id: "u" }), feed({ id: "t", isR18: true })],
-      { ...keepAll, isR18: true },
-    );
-    expect(diffOn.changedIds).toEqual(["u"]);
-    expect(diffOn.changed[0]!.diffs[0]).toEqual({
-      field: "isR18",
-      labelKey: "feeds.r18_content",
-      beforeKey: "feeds.off",
-      afterKey: "feeds.on",
-    });
-    expect(diffOn.changed[0]!.hasCustom).toBe(false);
-  });
-
   it("代理：undefined 与 inherit 语义相等；smart 等非默认值能正确显示旧值并标已有自定义", () => {
     const feeds = [
       feed({ id: "inherit", proxyMode: "inherit" }),
@@ -184,7 +151,7 @@ describe("folder-overrides-diff", () => {
     expect(diff.changed[2]!.hasCustom).toBe(true);
   });
 
-  it("全部选字段但无变化时 changed 为 0；多个字段按 AI→阅读→R18→代理顺序", () => {
+  it("全部选字段但无变化时 changed 为 0；多个字段按 AI→阅读→代理顺序", () => {
     const same = computeFolderOverridesDiff(
       [feed({ autoTranslate: true, autoSummary: true, qualityAutoScore: true })],
       {
@@ -192,7 +159,6 @@ describe("folder-overrides-diff", () => {
         autoSummary: "on",
         qualityAutoScore: "on",
         articleMode: "global",
-        isR18: false,
         proxyMode: "inherit",
       },
     );
@@ -200,13 +166,12 @@ describe("folder-overrides-diff", () => {
     expect(same.changedIds).toEqual([]);
 
     const multiple = computeFolderOverridesDiff(
-      [feed({ id: "x", isR18: false, proxyMode: "smart" })],
+      [feed({ id: "x", proxyMode: "smart" })],
       {
         autoTranslate: "on",
         autoSummary: "off",
         qualityAutoScore: "global",
         articleMode: "reader",
-        isR18: true,
         proxyMode: "direct",
       },
     );
@@ -214,7 +179,6 @@ describe("folder-overrides-diff", () => {
       "autoTranslate",
       "autoSummary",
       "articleMode",
-      "isR18",
       "proxyMode",
     ]);
     expect(multiple.changed[0]!.hasCustom).toBe(true);

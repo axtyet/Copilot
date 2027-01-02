@@ -96,6 +96,7 @@ var providerKindRequiredPermission = map[string]string{
 	plugin.ProviderKindASR:       plugin.PermissionASRTranscribe,
 	plugin.ProviderKindTheme:     plugin.PermissionThemeWrite,
 	plugin.ProviderKindNotify:    plugin.PermissionNotifySend,
+	plugin.ProviderKindEmbedding: plugin.PermissionEmbeddingGenerate,
 }
 
 // providerAuthorized 判断一个 Provider 当前是否满足授权前提（通用规则，不给任何插件开特例）。

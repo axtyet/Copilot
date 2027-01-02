@@ -253,7 +253,8 @@ struct ReaderThemePanel: View {
                     width: 30,
                     height: 38,
                     cornerRadius: 8,
-                    fontSize: 13
+                    fontSize: 13,
+                    frameBorderColor: usesFormSurface ? nil : ReadingChromeStyle.onChrome(isInk ? 0.24 : 0.28)
                 )
 
                 VStack(alignment: .leading, spacing: 2) {

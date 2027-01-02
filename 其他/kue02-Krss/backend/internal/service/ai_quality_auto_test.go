@@ -104,7 +104,7 @@ func TestQualityAutoScorer_ScoresAfterFeedAdd(t *testing.T) {
 		nil, nil, network.NewClientFactoryForTest(client), nil, nil,
 	).WithQualityAutoScorer(scorer)
 
-	feed, err := feedSvc.Add(ctx, "https://example.com/rss", nil, "", "article", false)
+	feed, err := feedSvc.Add(ctx, "https://example.com/rss", nil, "", "article")
 	require.NoError(t, err)
 
 	entries, err := fixture.entries.List(ctx, repository.EntryListFilter{FeedID: &feed.ID, Limit: 10, IncludeMuted: true})
@@ -358,7 +358,7 @@ func TestQualityAutoScorer_ReappliesQualityRulesAfterScoring(t *testing.T) {
 		nil, nil, network.NewClientFactoryForTest(client), nil, fixture.service,
 	).WithQualityAutoScorer(scorer)
 
-	feed, err := feedSvc.Add(ctx, "https://example.com/rss", nil, "", "article", false)
+	feed, err := feedSvc.Add(ctx, "https://example.com/rss", nil, "", "article")
 	require.NoError(t, err)
 	entries, err := fixture.entries.List(ctx, repository.EntryListFilter{FeedID: &feed.ID, Limit: 10, IncludeMuted: true})
 	require.NoError(t, err)

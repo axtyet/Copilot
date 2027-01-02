@@ -823,6 +823,8 @@
 "reason.backup.encrypted.hint" = "Введите парольную фразу, с которой она была зашифрована.";
 "reason.backup.no_passphrase" = "Парольная фраза для резервных копий не сохранена";
 "reason.backup.no_passphrase.hint" = "Введите парольную фразу или сохраните её в разделе WebDAV.";
+"reason.backup.not_applied" = "Резервная копия не восстановлена: {detail}";
+"reason.backup.not_applied.hint" = "Текущая конфигурация не изменилась, её копия была сохранена заранее.";
 "reason.backup.passphrase" = "Неверная парольная фраза";
 "reason.backup.passphrase.hint" = "Нужна парольная фраза, заданная при создании копии.";
 "reason.backup.passphrase_short" = "Минимальная длина парольной фразы в символах: {min}";

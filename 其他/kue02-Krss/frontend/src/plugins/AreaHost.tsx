@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, EmptyState, Input, SearchField, Skeleton, Spinner } from "@heroui/react";
 import { ArrowRight } from "lucide-react";
 import { ContextMenuItem } from "@/components/ui/context-menu";
+import { MobileActionSheetItem } from "@/components/mobile/MobileActionSheet";
 import { showToast } from "@/stores/toast-store";
 import { cn } from "@/lib/utils";
 import { invokePluginAction } from "./api";
@@ -15,7 +16,8 @@ import {
   type ResolvedRowAction,
 } from "./ComponentTree";
 import { PluginFieldControl } from "./fields";
-import { PluginIcon } from "./icons";
+import { HostSelect } from "./HostSelect";
+import { PluginIcon, PluginIconProvider } from "./icons";
 import { PluginModal } from "./PluginModal";
 import { PluginRadixModal } from "./PluginRadixModal";
 import { SandboxFrame } from "./SandboxFrame";
@@ -64,6 +66,8 @@ import {
   useAreaHostStore,
   type AreaView,
 } from "./areaHostStore";
+import { createPluginNavigate } from "./plugin-navigate";
+import { dispatchPluginResultNavigate } from "./plugin-navigate-host";
 import {
   REFRESH_QUERY_KEYS,
   writeOrDownload,
@@ -100,7 +104,9 @@ export type AreaEntryVariant =
   /** 设置页里的一行：标题 + 说明 + 右侧按钮 */
   | "settings"
   /** 详情页脚的一块：标题 + 说明 + 按钮 */
-  | "block";
+  | "block"
+  /** 移动端长按操作面板里的一行（52px 触控行） */
+  | "sheet";
 
 export interface AreaEntryProps {
   contribution: AreaContribution;
@@ -125,6 +131,7 @@ interface AreaRunner {
   /**
    * 分派一次结果。`hostEffects` 分支返回执行宿主效果的 Promise：行内动作要等它跑完才收 pending
    * （否则写库还没完成按钮就恢复可点，连点会重复打外网）；其余分支同步返回 `undefined`。
+   * navigate 由 invoke 收口派发一次，present 只负责视觉分派，不碰跳转。
    */
   present: (outcome: AreaOutcome) => void | Promise<void>;
   /** 执行一批宿主效果（结果 kind = `hostEffects`）：注册表 → 授权门 → 执行器 → toast → 写后偏好 */
@@ -302,9 +309,12 @@ function useAreaRunner(contribution: AreaContribution, selection: PluginSelectio
         payload: input.payload,
         lang,
       });
-      // 副作用（与结果怎么画无关）：文件落盘 / 失效缓存
+      // 副作用（与结果怎么画无关）：文件落盘 / 失效缓存 / 宿主跳转。
+      // navigate 在这里收口派发一次：无论结果画成 toast / 模态框 / 数据 / 空态，都只跳一次，
+      // 下游 present 不再重复派发。owner 取贡献归属插件，由宿主处理器补前缀 / 校验归属。
       if (result.files && result.files.length > 0) void writeOrDownload(result.files);
       applyRefresh(result.refresh ?? contribution.refresh ?? []);
+      dispatchPluginResultNavigate(result, contribution.plugin);
       return { result, outcome: classifyAreaResult(result) };
     },
     [applyRefresh, contribution.area, contribution.plugin, contribution.refresh, lang, selection],
@@ -312,12 +322,15 @@ function useAreaRunner(contribution: AreaContribution, selection: PluginSelectio
 
   const present = useCallback(
     (outcome: AreaOutcome) =>
-      presentOutcome(outcome, {
-        surface: contribution.area,
-        selection,
-        action: contribution.action,
-        permissions: contribution.permissions,
-      }),
+      presentOutcome(
+        outcome,
+        {
+          surface: contribution.area,
+          selection,
+          action: contribution.action,
+          permissions: contribution.permissions,
+        },
+      ),
     [contribution.action, contribution.area, contribution.permissions, presentOutcome, selection],
   );
 
@@ -404,7 +417,13 @@ export function AreaEntry({ contribution, selection, variant, className }: AreaE
   if (!fitsAreaSelection(contribution, selection)) return null;
 
   const label = kind === "action" ? t("plugin_area.run") : t("plugin_area.open");
-  const icon = <PluginIcon name={contribution.icon} className="size-4 shrink-0 text-muted-foreground" />;
+  const icon = (
+    <PluginIcon
+      name={contribution.icon}
+      pluginId={contribution.plugin}
+      className="size-4 shrink-0 text-muted-foreground"
+    />
+  );
 
   // 贡献自报「整行入口」（`variant: "entry"`）：虚线整行按钮 = 图标块 + 两行文案 + 右箭头
   if (contribution.variant === "entry" && variant !== "menu" && variant !== "row") {
@@ -421,7 +440,12 @@ export function AreaEntry({ contribution, selection, variant, className }: AreaE
         data-slot="plugin-area-entry"
       >
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-          <PluginIcon name={contribution.icon} className="size-5" strokeWidth={1.75} />
+          <PluginIcon
+            name={contribution.icon}
+            pluginId={contribution.plugin}
+            className="size-5"
+            strokeWidth={1.75}
+          />
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="text-sm font-medium text-foreground">{title}</span>
@@ -440,6 +464,17 @@ export function AreaEntry({ contribution, selection, variant, className }: AreaE
         {icon}
         {title}
       </ContextMenuItem>
+    );
+  }
+
+  if (variant === "sheet") {
+    return (
+      <MobileActionSheetItem
+        icon={icon}
+        label={title}
+        disabled={busy}
+        onClick={open}
+      />
     );
   }
 
@@ -596,6 +631,10 @@ interface QuerySnapshot {
   error: HostErrorState | null;
   searched: boolean;
   queried: string;
+  filterValues: Record<string, string>;
+  sortKey: string | null;
+  cursor: string | null;
+  hasMore: boolean;
 }
 
 const querySnapshots = new Map<string, QuerySnapshot>();
@@ -606,6 +645,23 @@ function querySnapshotKey(contribution: AreaContribution, selection: unknown): s
 
 function isAreaViewOpen(view: AreaView): boolean {
   return useAreaHostStore.getState().stack.includes(view);
+}
+
+/** 筛选字段缺省值：声明的 default 优先，否则回落第一个选项（空 = 不选）。 */
+function defaultFilterValues(source: DataSource): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const filter of source.filters ?? []) {
+    const fallback = filter.default ?? filter.options?.[0]?.value;
+    if (fallback) out[filter.key] = fallback;
+  }
+  return out;
+}
+
+/** 排序缺省键：标记 default 的项优先，否则第一项。 */
+function defaultSortKey(source: DataSource): string | null {
+  const options = source.sortOptions ?? [];
+  if (options.length === 0) return null;
+  return options.find((option) => option.default)?.key ?? options[0]?.key ?? null;
 }
 
 function badgeTone(value: unknown): ChipTone | undefined {
@@ -624,18 +680,22 @@ function StateBlock({
   fallbackTitle,
   fallbackDescription,
   icon,
+  pluginId,
   slot,
   children,
 }: {
   fallbackTitle: string;
   fallbackDescription?: string;
   icon?: string;
+  pluginId?: string;
   slot: string;
   children?: ReactNode;
 }) {
   return (
     <div className="flex flex-col items-center gap-1 py-6 text-center" data-slot={slot}>
-      {icon && <PluginIcon name={icon} className="size-6 text-muted-foreground" />}
+      {icon && (
+        <PluginIcon name={icon} pluginId={pluginId} className="size-6 text-muted-foreground" />
+      )}
       <p className="text-sm font-medium text-foreground">{fallbackTitle}</p>
       {fallbackDescription && <p className="text-xs text-muted-foreground">{fallbackDescription}</p>}
       {children}
@@ -671,6 +731,7 @@ function AreaRow({
         variant={props.variant === "card" ? "card" : undefined}
         actions={actions}
         onAction={onAction}
+        pluginId={ctx.plugin}
       />
     );
   }
@@ -725,8 +786,22 @@ function AreaQueryPanelBody({
   const [typed, setTyped] = useState(false);
   /** 至少成功查过一轮（失败不算）：keep 模式下据此决定画不画空态 */
   const [searched, setSearched] = useState(() => restored?.searched ?? false);
+  /** 声明式筛选当前值；缺省取每个 filter 的 default */
+  const [filterValues, setFilterValues] = useState<Record<string, string>>(
+    () => restored?.filterValues ?? defaultFilterValues(source),
+  );
+  /** 声明式排序当前键；缺省取标记 default 的项，否则第一项 */
+  const [sortKey, setSortKey] = useState<string | null>(
+    () => restored?.sortKey ?? defaultSortKey(source),
+  );
+  /** 游标分页：下一页游标（空 = 没有下一页） */
+  const [cursor, setCursor] = useState<string | null>(() => restored?.cursor ?? null);
+  const [hasMore, setHasMore] = useState(() => restored?.hasMore ?? false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const itemsRef = useRef<DataItem[]>(restored?.items ?? []);
+  const filterValuesRef = useRef(filterValues);
+  const sortKeyRef = useRef<string | null>(sortKey);
   const queriedRef = useRef(restored?.queried ?? "");
   // 接过快照 = 这一轮已经查过了，别再自动探一次
   const autoRanRef = useRef(restored !== null);
@@ -739,8 +814,24 @@ function AreaQueryPanelBody({
     error,
     searched,
     queried: queriedRef.current,
+    filterValues,
+    sortKey,
+    cursor,
+    hasMore,
   });
-  latestRef.current = { input, status, items, total, error, searched, queried: queriedRef.current };
+  latestRef.current = {
+    input,
+    status,
+    items,
+    total,
+    error,
+    searched,
+    queried: queriedRef.current,
+    filterValues,
+    sortKey,
+    cursor,
+    hasMore,
+  };
 
   useEffect(() => {
     if (!snapshotKey || !view) return;
@@ -754,26 +845,66 @@ function AreaQueryPanelBody({
   const placeholder = text(source.placeholder) || t("plugin_area.query.placeholder");
   const states = source.states;
 
+  /** 动作参数：固定 params + 声明式筛选 + 排序 + 游标（仅翻页时带）。 */
+  const buildParams = useCallback(
+    (cursorValue?: string): Record<string, unknown> => {
+      const params: Record<string, unknown> = { ...(source.params ?? {}) };
+      const filters: Record<string, string> = {};
+      for (const filter of source.filters ?? []) {
+        const value = filterValuesRef.current[filter.key];
+        if (value) filters[filter.key] = value;
+      }
+      if (Object.keys(filters).length > 0) params.filters = filters;
+      const sortOption =
+        (source.sortOptions ?? []).find((option) => option.key === sortKeyRef.current) ??
+        source.sortOptions?.[0];
+      if (sortOption) {
+        params.sort = { key: sortOption.key, direction: sortOption.direction ?? "asc" };
+      }
+      if (source.pageSize && source.pageSize > 0) {
+        params.pageSize = source.pageSize;
+      }
+      if (cursorValue) params.cursor = cursorValue;
+      return params;
+    },
+    [source.params, source.filters, source.sortOptions, source.pageSize],
+  );
+
   const runQuery = useCallback(
-    async (query: string) => {
+    async (query: string, options?: { append?: boolean; cursor?: string }) => {
       queriedRef.current = query;
-      setStatus("loading");
-      setError(null);
+      const append = options?.append === true;
+      if (!append) {
+        setStatus("loading");
+        setError(null);
+      }
       setRowError(null);
       try {
-        const { outcome } = await invoke({ action: source.action, params: source.params, query });
+        const { outcome } = await invoke({
+          action: source.action,
+          params: buildParams(options?.cursor),
+          query,
+        });
         if (outcome.type === "data") {
-          setItems(outcome.payload.items);
-          itemsRef.current = outcome.payload.items;
-          setTotal(outcome.payload.total);
+          const payload = outcome.payload;
+          const nextItems = append ? [...itemsRef.current, ...payload.items] : payload.items;
+          itemsRef.current = nextItems;
+          setItems(nextItems);
+          setTotal(payload.total);
+          setCursor(payload.nextCursor ?? null);
+          setHasMore(payload.hasMore === true || Boolean(payload.nextCursor));
           setSearched(true);
-          setStatus(outcome.payload.items.length > 0 ? "ready" : "empty");
+          setStatus(payload.items.length > 0 ? "ready" : "empty");
           return;
         }
         if (outcome.type === "none") {
-          setItems([]);
-          itemsRef.current = [];
-          setTotal(0);
+          if (!append) {
+            itemsRef.current = [];
+            setItems([]);
+            setTotal(0);
+            setCursor(null);
+            setHasMore(false);
+          }
           setSearched(true);
           setStatus("empty");
           return;
@@ -782,12 +913,50 @@ function AreaQueryPanelBody({
         void present(outcome);
         setStatus(itemsRef.current.length > 0 ? "ready" : "empty");
       } catch (caught) {
-        setStatus("error");
-        setError(describeInvokeError(caught, t));
+        if (append) {
+          setRowError(describeInvokeError(caught, t));
+        } else {
+          setStatus("error");
+          setError(describeInvokeError(caught, t));
+        }
       }
     },
-    [invoke, present, source.action, source.params, t],
+    [buildParams, invoke, present, source.action, t],
   );
+
+  /** 切换筛选 / 排序：重置游标后整轮重查。 */
+  const changeFilter = useCallback(
+    (key: string, value: string) => {
+      filterValuesRef.current = { ...filterValuesRef.current, [key]: value };
+      setFilterValues(filterValuesRef.current);
+      setCursor(null);
+      setHasMore(false);
+      void runQuery(queriedRef.current);
+    },
+    [runQuery],
+  );
+
+  const changeSort = useCallback(
+    (key: string) => {
+      sortKeyRef.current = key;
+      setSortKey(key);
+      setCursor(null);
+      setHasMore(false);
+      void runQuery(queriedRef.current);
+    },
+    [runQuery],
+  );
+
+  /** 游标翻页：带上一轮带回的游标追加结果，不清空已有行。 */
+  const loadMore = useCallback(async () => {
+    if (loadingMore || status !== "ready" || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      await runQuery(queriedRef.current, { append: true, cursor: cursor ?? undefined });
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [cursor, hasMore, loadingMore, runQuery, status]);
 
   // 打开即查（缺省 true）
   useEffect(() => {
@@ -895,6 +1064,29 @@ function AreaQueryPanelBody({
     [runRowAction],
   );
 
+  /** 行点击查看详情：声明了 `detail.action` 才调；不点行不请求，避免列表 N+1。 */
+  const openDetail = useCallback(
+    async (item: DataItem) => {
+      const detail = source.detail;
+      if (!detail) return;
+      setRowError(null);
+      try {
+        const { outcome } = await invoke({
+          action: detail.action,
+          // 详情动作同样带上当前筛选与排序（与列表查询同形的 filters / sort，不带游标）；行数据字段留在 payload，不冲突。
+          params: buildParams(),
+          query: input,
+          payload: item.props ? { key: item.key, props: item.props } : { key: item.key },
+        });
+        if (outcome.type === "none") return;
+        await present(outcome);
+      } catch (caught) {
+        setRowError(describeInvokeError(caught, t));
+      }
+    },
+    [buildParams, input, invoke, present, source.detail, t],
+  );
+
   const rows = useMemo(
     () =>
       items.map((item) => ({
@@ -996,6 +1188,67 @@ function AreaQueryPanelBody({
     </div>
   );
 
+  const filterControls = (source.filters ?? []).map((filter) => ({
+    key: filter.key,
+    type: filter.type ?? "select",
+    label: text(filter.label) || filter.key,
+    help: filter.help ? text(filter.help) : undefined,
+    options: (filter.options ?? []).map((option) => ({
+      value: option.value,
+      label: text(option.label) || option.value,
+    })),
+  }));
+  const sortOptions = (source.sortOptions ?? []).map((option) => ({
+    value: option.key,
+    label: text(option.label) || option.key,
+  }));
+  const filtersRow =
+    filterControls.length > 0 || sortOptions.length > 0 ? (
+      <div className="flex flex-wrap items-center gap-2" data-slot="plugin-area-filters">
+        {filterControls.map((filter) => (
+          <div key={filter.key} className="flex max-w-44 flex-col gap-0.5">
+            {filter.type === "radio" ? (
+              <div className="flex flex-wrap gap-1" role="radiogroup" aria-label={filter.label}>
+                {filter.options.map((option) => (
+                  <Button
+                    key={option.value}
+                    size="sm"
+                    className="min-h-11 sm:min-h-0"
+                    variant={filterValues[filter.key] === option.value ? "primary" : "ghost"}
+                    onPress={() => changeFilter(filter.key, option.value)}
+                  >
+                    {option.label}
+                  </Button>
+                ))}
+              </div>
+            ) : (
+              <HostSelect
+                ariaLabel={filter.label}
+                value={filterValues[filter.key] ?? ""}
+                onChange={(next) => changeFilter(filter.key, next)}
+                options={filter.options}
+                placeholder={filter.label}
+                className="w-full"
+              />
+            )}
+            {filter.help && (
+              <span className="px-0.5 text-[11px] text-muted-foreground/70">{filter.help}</span>
+            )}
+          </div>
+        ))}
+        {sortOptions.length > 0 && (
+          <HostSelect
+            ariaLabel={t("plugin_area.query.sort")}
+            value={sortKey ?? ""}
+            onChange={changeSort}
+            options={sortOptions}
+            placeholder={t("plugin_area.query.sort")}
+            className="max-w-44"
+          />
+        )}
+      </div>
+    ) : null;
+
   const idleBlock =
     states?.idle?.variant === "dashed" ? (
       <div
@@ -1003,7 +1256,11 @@ function AreaQueryPanelBody({
         data-slot="plugin-area-idle"
       >
         {states.idle.icon && (
-          <PluginIcon name={states.idle.icon} className="size-6 text-muted-foreground/60" />
+          <PluginIcon
+            name={states.idle.icon}
+            pluginId={contribution.plugin}
+            className="size-6 text-muted-foreground/60"
+          />
         )}
         <p className="text-xs text-muted-foreground">{idleTitle}</p>
         {idleOwnDescription && <p className="text-xs text-muted-foreground">{idleOwnDescription}</p>}
@@ -1012,6 +1269,7 @@ function AreaQueryPanelBody({
       <StateBlock
         slot="plugin-area-idle"
         icon={states?.idle?.icon}
+        pluginId={contribution.plugin}
         fallbackTitle={idleTitle}
         fallbackDescription={idleDescription}
       />
@@ -1048,7 +1306,11 @@ function AreaQueryPanelBody({
     states?.empty?.variant === "inline" ? (
       <div className="flex flex-col items-center gap-2 py-10 text-center" data-slot="plugin-area-empty">
         {states.empty.icon && (
-          <PluginIcon name={states.empty.icon} className="size-6 text-muted-foreground/60" />
+          <PluginIcon
+            name={states.empty.icon}
+            pluginId={contribution.plugin}
+            className="size-6 text-muted-foreground/60"
+          />
         )}
         <p className="text-xs text-muted-foreground">{emptyTitle}</p>
         {emptyOwnDescription && <p className="text-xs text-muted-foreground">{emptyOwnDescription}</p>}
@@ -1058,6 +1320,7 @@ function AreaQueryPanelBody({
         <StateBlock
           slot="plugin-area-empty-state"
           icon={states?.empty?.icon}
+          pluginId={contribution.plugin}
           fallbackTitle={emptyTitle}
           fallbackDescription={emptyDescription}
         />
@@ -1086,6 +1349,15 @@ function AreaQueryPanelBody({
           {text(states?.error?.description) || error.title}
           {error.description ? ` · ${error.description}` : ""}
         </Alert.Description>
+        <Button
+          size="sm"
+          variant="secondary"
+          className="mt-2"
+          onPress={() => void runQuery(queriedRef.current)}
+          isDisabled={status === "loading"}
+        >
+          {t("plugin_area.retry")}
+        </Button>
       </Alert.Content>
     </Alert>
   );
@@ -1099,17 +1371,34 @@ function AreaQueryPanelBody({
 
   const rowNodes = rows.map((row) => {
     const item = items.find((candidate) => candidate.key === row.key);
+    const rowClickable = Boolean(source.detail) && Boolean(item);
     return (
-      <AreaRow
+      <div
         key={row.key}
-        component={source.item.component}
-        props={row.props}
-        ctx={ctx}
-        actions={item ? rowActionsFor(item) : undefined}
-        onAction={(action) => {
-          if (item) onRowAction(item, action);
-        }}
-      />
+        data-slot={rowClickable ? "plugin-area-row-detail" : undefined}
+        className={cn(
+          rowClickable && "cursor-pointer rounded-xl transition-colors hover:bg-muted/40",
+        )}
+        onClick={
+          rowClickable
+            ? (event) => {
+                // 行内动作按钮 / 链接的点击不冒泡到行详情
+                if ((event.target as HTMLElement).closest("button, a, [role='button']")) return;
+                if (item) void openDetail(item);
+              }
+            : undefined
+        }
+      >
+        <AreaRow
+          component={source.item.component}
+          props={row.props}
+          ctx={ctx}
+          actions={item ? rowActionsFor(item) : undefined}
+          onAction={(action) => {
+            if (item) onRowAction(item, action);
+          }}
+        />
+      </div>
     );
   });
 
@@ -1130,6 +1419,23 @@ function AreaQueryPanelBody({
     </div>
   );
 
+  // 游标分页：还有下一页时画「加载更多」，追加到已有行后面
+  const loadMoreBlock =
+    status === "ready" && hasMore ? (
+      <div className="flex justify-center pt-1" data-slot="plugin-area-load-more">
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={() => void loadMore()}
+          isPending={loadingMore}
+          isDisabled={loadingMore}
+        >
+          {loadingMore ? <Spinner size="sm" /> : null}
+          {t("plugin_area.query.load_more")}
+        </Button>
+      </div>
+    ) : null;
+
   const rowErrorBlock = rowError ? (
     <Alert status="danger" data-slot="plugin-area-row-error">
       <Alert.Indicator />
@@ -1147,7 +1453,12 @@ function AreaQueryPanelBody({
       {status === "loading" && loadingBlock}
       {status === "empty" && emptyBlock}
       {status === "error" && errorBlock}
-      {status === "ready" && rowsBlock}
+      {status === "ready" && (
+        <>
+          {rowsBlock}
+          {loadMoreBlock}
+        </>
+      )}
     </>
   );
 
@@ -1157,7 +1468,12 @@ function AreaQueryPanelBody({
       {errorBlock}
       {status === "loading" && items.length === 0 && loadingBlock}
       {status !== "loading" && !searched && items.length === 0 && idleBlock}
-      {items.length > 0 && rowsBlock}
+      {items.length > 0 && (
+        <>
+          {rowsBlock}
+          {loadMoreBlock}
+        </>
+      )}
       {searched && items.length === 0 && status !== "loading" && emptyBlock}
     </>
   );
@@ -1167,7 +1483,10 @@ function AreaQueryPanelBody({
   if (layout === "modal") {
     return (
       <>
-        <div className="shrink-0 px-5 pb-3 pt-4">{searchRow}</div>
+        <div className="shrink-0 space-y-2 px-5 pb-3 pt-4">
+          {searchRow}
+          {filtersRow}
+        </div>
         <div
           className="min-h-0 flex-1 space-y-2 overflow-y-auto px-5 py-3"
           data-slot="plugin-query-results"
@@ -1182,6 +1501,7 @@ function AreaQueryPanelBody({
   return (
     <div className="space-y-3" data-slot="plugin-area-query">
       {searchRow}
+      {filtersRow}
       {body}
       {rowErrorBlock}
     </div>
@@ -1207,6 +1527,7 @@ function AreaModalShell({
   title,
   description,
   icon,
+  pluginId,
   size,
   container = "heroui",
   testId,
@@ -1216,6 +1537,7 @@ function AreaModalShell({
   title: string;
   description?: string;
   icon?: string;
+  pluginId?: string;
   size?: ModalSize;
   container?: ModalContainer;
   testId: string;
@@ -1231,6 +1553,7 @@ function AreaModalShell({
         title={title}
         description={description}
         icon={icon}
+        pluginId={pluginId}
         size={size}
         footer={footer}
         data-testid={testId}
@@ -1245,6 +1568,7 @@ function AreaModalShell({
       onClose={close}
       title={title}
       icon={icon}
+      pluginId={pluginId}
       size={size}
       footer={footer}
       data-testid={testId}
@@ -1264,6 +1588,8 @@ function AreaModalShell({
 function AreaPageModalView({ view }: { view: PageModalView }) {
   const close = useAreaHostStore((state) => state.pop);
   const title = view.spec.title;
+  // 页面模态框没有列表上下文：只接 settings 分支；entryId / viewId 在这层没有对应依赖，静默忽略。
+  const navigate = useMemo(() => createPluginNavigate({}), []);
   return (
     <PluginModal
       isOpen
@@ -1283,6 +1609,7 @@ function AreaPageModalView({ view }: { view: PageModalView }) {
           permissions={view.permissions}
           context={view.spec.context}
           onRequestClose={close}
+          onNavigate={navigate}
           className="h-full w-full"
         />
       </div>
@@ -1303,6 +1630,7 @@ function AreaModalView({ view }: { view: ModalView }) {
       title={text(view.spec.title)}
       description={description}
       icon={view.spec.icon}
+      pluginId={view.plugin}
       size={view.spec.size}
       container={container}
       testId="plugin-area-modal"
@@ -1347,6 +1675,7 @@ function AreaQueryView({ view }: { view: QueryView }) {
       title={text(modal?.title) || text(view.contribution.title)}
       description={text(modal?.description) || undefined}
       icon={modal?.icon ?? view.contribution.icon}
+      pluginId={view.plugin}
       size={modal?.size}
       container={container}
       testId="plugin-area-query-modal"
@@ -1498,6 +1827,7 @@ function AreaFormView({ view }: { view: FormView }) {
     <AreaModalShell
       title={text(view.contribution.title)}
       icon={view.contribution.icon}
+      pluginId={view.plugin}
       testId="plugin-area-form"
       footer={
         <>
@@ -1571,14 +1901,19 @@ function AreaFormModalView({ view }: { view: FormModalView }) {
       if (result.files && result.files.length > 0) void writeOrDownload(result.files);
       presenter.applyRefresh(result.refresh ?? []);
       const outcome = classifyAreaResult(result);
+      // 该路径绕过 runner.invoke，navigate 在此收口派发一次；present 只做视觉分派。
+      dispatchPluginResultNavigate(result, view.plugin);
       setBusy(false);
       close();
-      void presenter.present(outcome, {
-        surface,
-        selection,
-        action: submitSpec.action,
-        permissions: view.permissions,
-      });
+      void presenter.present(
+        outcome,
+        {
+          surface,
+          selection,
+          action: submitSpec.action,
+          permissions: view.permissions,
+        },
+      );
     } catch (error) {
       setBusy(false);
       setSubmitError(
@@ -1611,9 +1946,11 @@ function AreaFormModalView({ view }: { view: FormModalView }) {
         : "primary";
 
   return (
+    <PluginIconProvider pluginId={view.plugin}>
     <AreaModalShell
       title={title}
       icon={view.spec.icon}
+      pluginId={view.plugin}
       size={view.spec.size ?? "md"}
       testId="plugin-area-form-modal"
       footer={
@@ -1659,6 +1996,7 @@ function AreaFormModalView({ view }: { view: FormModalView }) {
         )}
       </div>
     </AreaModalShell>
+    </PluginIconProvider>
   );
 }
 
@@ -1679,6 +2017,7 @@ function AreaLinkResultView({ view }: { view: LinkResultView }) {
     <AreaModalShell
       title={title}
       icon={view.spec.icon}
+      pluginId={view.plugin}
       size={view.spec.size ?? "md"}
       testId="plugin-area-link-result"
       footer={
@@ -1730,6 +2069,7 @@ function AreaPanelView({ view }: { view: PanelView }) {
         params: refresh?.params,
         lang,
       });
+      dispatchPluginResultNavigate(result, view.plugin);
       const parsed = result.kind === "panel" ? parsePanelSpec(result.payload) : null;
       if (!parsed) throw new Error(t("plugin_area.invalid_payload", { kind: "panel" }));
       setSpec(parsed);

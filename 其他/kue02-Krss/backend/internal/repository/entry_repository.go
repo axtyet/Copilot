@@ -141,6 +141,7 @@ type UnreadCount struct {
 type RecommendedCandidate struct {
 	Entry     model.Entry
 	FeedTitle string
+	FeedType  string
 }
 
 // FeedFeedbackStat 近一段时间某订阅的阅读反馈聚合（推荐来源分与「你星标过该订阅」理由用）。
@@ -151,12 +152,16 @@ type FeedFeedbackStat struct {
 	Folded        int
 	Interested    int
 	NotInterested int
+	// MoreLike 近窗内「多看这类」且未被星标/读完/感兴趣重复计入的条目数（显式正例，按篇去重只计一次）。
+	MoreLike int
 	// Opened 近窗内打开过的条目数（opened_at 非空或 open_count > 0）；弱正信号，仅参与来源分，
 	// 单独出现时只给很低置信度（借鉴 Dibao：open 不单独形成强偏好）。
 	Opened int
+	// Engaged 近窗内长停留达标的条目数（与画像同阈值，按篇数而非毫秒累加）；弱正信号。
+	Engaged int
 }
 
-// FeedbackSample 画像学习用的一条阅读样本：标题 + 订阅名（负例附命中规则名）。
+// FeedbackSample 画像学习用的一条阅读样本：标题 + 订阅名 + 信号来源 + 受控标签（负例附命中规则名）。
 type FeedbackSample struct {
 	EntryID    int64
 	FeedID     int64
@@ -164,7 +169,25 @@ type FeedbackSample struct {
 	FeedTitle  string
 	FilterName string
 	Positive   bool
+	// Kind 是样本来源：starred / read_completed / interested / long_dwell /
+	// muted / folded / not_interested / shown_unopened；空值兼容旧调用。
+	Kind       string
+	Tags       []string
+	DwellMs    int64
+	ShownCount int
 }
+
+// 画像样本的信号来源。
+const (
+	FeedbackKindStarred       = "starred"
+	FeedbackKindReadCompleted = "read_completed"
+	FeedbackKindInterested    = "interested"
+	FeedbackKindLongDwell     = "long_dwell"
+	FeedbackKindMuted         = "muted"
+	FeedbackKindFolded        = "folded"
+	FeedbackKindNotInterested = "not_interested"
+	FeedbackKindShownUnopened = "shown_unopened"
+)
 
 type EntryRepository interface {
 	GetByID(ctx context.Context, id int64) (model.Entry, error)
@@ -192,6 +215,8 @@ type EntryRepository interface {
 	SetInterested(ctx context.Context, id int64, value bool) error
 	// SetNotInterested 置/清「不感兴趣」：true 同时标已读并清感兴趣；false 仅撤销。
 	SetNotInterested(ctx context.Context, id int64, value bool) error
+	// SetMoreLike 「多看这类」：true 置 more_like=1、read=1，清 interested/not_interested；false 仅撤销 more_like。
+	SetMoreLike(ctx context.Context, id int64, value bool) error
 	UpdateReadableContent(ctx context.Context, id int64, content string) error
 	MarkAllAsRead(ctx context.Context, feedID *int64, folderID *int64, contentType *string) error
 	// MarkAllAsReadScoped 按列表筛选口径（星标 / 已静音 / 订阅 / 文件夹子树 / 内容类型）把命中的未读标已读。
@@ -246,10 +271,10 @@ type EntryRepository interface {
 	ListRecommendedFoldedCandidates(ctx context.Context, since time.Time, limit int) ([]RecommendedCandidate, error)
 	// FeedFeedbackStats 近一段时间按订阅聚合反馈计数；key = feed_id。
 	FeedFeedbackStats(ctx context.Context, since time.Time) (map[int64]FeedFeedbackStat, error)
-	// ListRecentFeedbackSamples 最近的正例（星标/读完）与负例（静音/折叠/不感兴趣）样本；
-	// 两类各自封顶 positiveLimit / negativeLimit。
+	// ListRecentFeedbackSamples 最近的正例（星标/读完/感兴趣 + 长停留补齐）与负例
+	// （静音/折叠/不感兴趣 + 多次曝光未打开补齐）样本；两类各自封顶，并附条目标签。
 	ListRecentFeedbackSamples(ctx context.Context, positiveLimit, negativeLimit int) ([]FeedbackSample, error)
-	// LatestFeedbackSignalAt 最近一条反馈信号（星标/读完/感兴趣/静音/折叠/不感兴趣）的更新时间；无信号返回 nil。
+	// LatestFeedbackSignalAt 最近一条反馈信号（显式反馈、长停留、多次曝光未打开）的更新时间；无信号返回 nil。
 	LatestFeedbackSignalAt(ctx context.Context) (*time.Time, error)
 }
 
@@ -264,7 +289,7 @@ func NewEntryRepository(db dbtx) EntryRepository {
 func (r *entryRepository) GetByID(ctx context.Context, id int64) (model.Entry, error) {
 	row := r.db.QueryRowContext(
 		ctx,
-		`SELECT id, feed_id, hash, title, url, content, readable_content, thumbnail_url, author, published_at, read, starred, muted, folded, filter_id, auto_translate, auto_summary, created_at, updated_at, enclosure_url, enclosure_type, duration_seconds, interested, not_interested, read_completed, opened_at, open_count
+		`SELECT id, feed_id, hash, title, url, content, readable_content, thumbnail_url, author, published_at, read, starred, muted, folded, filter_id, auto_translate, auto_summary, created_at, updated_at, enclosure_url, enclosure_type, duration_seconds, interested, not_interested, read_completed, opened_at, open_count, more_like
 		 FROM entries WHERE id = ?`,
 		id,
 	)
@@ -294,7 +319,7 @@ func (r *entryRepository) GetByIDs(ctx context.Context, ids []int64) ([]model.En
 		args = append(args, id)
 	}
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, feed_id, hash, title, url, content, readable_content, thumbnail_url, author, published_at, read, starred, muted, folded, filter_id, auto_translate, auto_summary, created_at, updated_at, enclosure_url, enclosure_type, duration_seconds, interested, not_interested, read_completed, opened_at, open_count
+		`SELECT id, feed_id, hash, title, url, content, readable_content, thumbnail_url, author, published_at, read, starred, muted, folded, filter_id, auto_translate, auto_summary, created_at, updated_at, enclosure_url, enclosure_type, duration_seconds, interested, not_interested, read_completed, opened_at, open_count, more_like
 		 FROM entries WHERE id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil, err
@@ -395,7 +420,7 @@ func (r *entryRepository) SearchEntries(ctx context.Context, p SearchParams) (Se
 	query := `
 		SELECT e.id, e.feed_id, e.hash, e.title, e.url, ` + listContentExpr(ListContentTruncate) + `, NULL, e.thumbnail_url, e.author,
 		       e.published_at, e.read, e.starred, e.muted, e.folded, e.filter_id, e.auto_translate, e.auto_summary, e.created_at, e.updated_at, e.enclosure_url, e.enclosure_type, e.duration_seconds,
-		       e.interested, e.not_interested, e.read_completed, e.opened_at, e.open_count,
+		       e.interested, e.not_interested, e.read_completed, e.opened_at, e.open_count, e.more_like,
 		       CASE WHEN e.search_text <> ''
 		            THEN substr(e.search_text, max(instr(lower(e.search_text), lower(?)) - 40, 1), 140)
 		            ELSE '' END
@@ -449,7 +474,7 @@ func (r *entryRepository) List(ctx context.Context, filter EntryListFilter) ([]m
 	query := `
 		SELECT e.id, e.feed_id, e.hash, e.title, e.url, ` + listContentExpr(filter.ContentTruncate) + `, NULL, e.thumbnail_url, e.author,
 		       e.published_at, e.read, e.starred, e.muted, e.folded, e.filter_id, e.auto_translate, e.auto_summary, e.created_at, e.updated_at, e.enclosure_url, e.enclosure_type, e.duration_seconds,
-		       e.interested, e.not_interested, e.read_completed, e.opened_at, e.open_count,
+		       e.interested, e.not_interested, e.read_completed, e.opened_at, e.open_count, e.more_like,
 		       EXISTS(SELECT 1 FROM podcast_transcript_sources ts WHERE ts.entry_id = e.id) AS has_transcript
 		FROM entries e` + join + where + `
 		ORDER BY ` + entryListOrderBy(filter.Order)
@@ -972,7 +997,7 @@ func scanEntry(s entryScanner) (model.Entry, error) {
 	var publishedAt sql.NullString
 	var createdAt, updatedAt string
 	var readInt, starredInt, mutedInt, foldedInt, autoTranslateInt, autoSummaryInt int
-	var interestedInt, notInterestedInt, readCompletedInt, openCountInt int
+	var interestedInt, notInterestedInt, readCompletedInt, openCountInt, moreLikeInt int
 	var filterID sql.NullInt64
 	var durationSeconds sql.NullInt64
 	var openedAt sql.NullString
@@ -981,7 +1006,7 @@ func scanEntry(s entryScanner) (model.Entry, error) {
 		&e.ID, &e.FeedID, &e.Hash, &e.Title, &e.URL, &e.Content, &e.ReadableContent, &e.ThumbnailURL, &e.Author,
 		&publishedAt, &readInt, &starredInt, &mutedInt, &foldedInt, &filterID, &autoTranslateInt, &autoSummaryInt, &createdAt, &updatedAt,
 		&e.EnclosureURL, &e.EnclosureType, &durationSeconds,
-		&interestedInt, &notInterestedInt, &readCompletedInt, &openedAt, &openCountInt,
+		&interestedInt, &notInterestedInt, &readCompletedInt, &openedAt, &openCountInt, &moreLikeInt,
 	)
 	if err != nil {
 		return model.Entry{}, err
@@ -997,6 +1022,7 @@ func scanEntry(s entryScanner) (model.Entry, error) {
 	e.NotInterested = notInterestedInt == 1
 	e.ReadCompleted = readCompletedInt == 1
 	e.OpenCount = openCountInt
+	e.MoreLike = moreLikeInt == 1
 	if openedAt.Valid {
 		e.OpenedAt = parseTimePtr(openedAt.String)
 	}
@@ -1298,7 +1324,7 @@ func (r *entryRepository) ExistsByHash(ctx context.Context, feedID int64, hash s
 }
 
 func (r *entryRepository) GetExistingEntry(ctx context.Context, feedID int64, hash string, rawURL string) (*model.Entry, error) {
-	const columns = `SELECT id, feed_id, hash, title, url, content, readable_content, thumbnail_url, author, published_at, read, starred, muted, folded, filter_id, auto_translate, auto_summary, created_at, updated_at, enclosure_url, enclosure_type, duration_seconds, interested, not_interested, read_completed, opened_at, open_count
+	const columns = `SELECT id, feed_id, hash, title, url, content, readable_content, thumbnail_url, author, published_at, read, starred, muted, folded, filter_id, auto_translate, auto_summary, created_at, updated_at, enclosure_url, enclosure_type, duration_seconds, interested, not_interested, read_completed, opened_at, open_count, more_like
 	 FROM entries`
 
 	if hash != "" {
@@ -1461,12 +1487,14 @@ func (r *entryRepository) UpdateStarredStatus(ctx context.Context, id int64, sta
 	return err
 }
 
-// MarkOpened 累加打开次数并刷新最近打开时间；随后回读返回最新 open_count / opened_at。
+// MarkOpened 记录打开：同一自然日内重复打开同一篇只计一次（open_count 不累加），
+// 仅刷新 opened_at；跨天再次打开才 +1。opened_at 始终刷新为当前时间（可测）。
 func (r *entryRepository) MarkOpened(ctx context.Context, id int64) (int, time.Time, error) {
 	now := formatTime(time.Now())
+	// 只有 opened_at 为空或上次打开不在今天（UTC 自然日）时才把 open_count +1。
 	_, err := r.db.ExecContext(
 		ctx,
-		`UPDATE entries SET open_count = open_count + 1, opened_at = ?, updated_at = ? WHERE id = ?`,
+		`UPDATE entries SET open_count = open_count + CASE WHEN opened_at IS NULL OR date(opened_at) <> date('now') THEN 1 ELSE 0 END, opened_at = ?, updated_at = ? WHERE id = ?`,
 		now, now, id,
 	)
 	if err != nil {
@@ -1499,7 +1527,7 @@ func (r *entryRepository) SetInterested(ctx context.Context, id int64, value boo
 	if value {
 		_, err := r.db.ExecContext(
 			ctx,
-			`UPDATE entries SET interested = 1, read = 1, not_interested = 0, updated_at = ? WHERE id = ?`,
+			`UPDATE entries SET interested = 1, read = 1, not_interested = 0, more_like = 0, updated_at = ? WHERE id = ?`,
 			now, id,
 		)
 		return err
@@ -1518,7 +1546,7 @@ func (r *entryRepository) SetNotInterested(ctx context.Context, id int64, value 
 	if value {
 		_, err := r.db.ExecContext(
 			ctx,
-			`UPDATE entries SET not_interested = 1, read = 1, interested = 0, updated_at = ? WHERE id = ?`,
+			`UPDATE entries SET not_interested = 1, read = 1, interested = 0, more_like = 0, updated_at = ? WHERE id = ?`,
 			now, id,
 		)
 		return err
@@ -1531,11 +1559,30 @@ func (r *entryRepository) SetNotInterested(ctx context.Context, id int64, value 
 	return err
 }
 
-// recommendCandidateColumns 推荐候选 SELECT 的条目列（与 scanEntry 对齐，末尾再追加订阅标题一列）。
+// SetMoreLike 「多看这类」：true 置 more_like=1、read=1，清 interested/not_interested；false 仅撤销 more_like。
+func (r *entryRepository) SetMoreLike(ctx context.Context, id int64, value bool) error {
+	now := formatTime(time.Now())
+	if value {
+		_, err := r.db.ExecContext(
+			ctx,
+			`UPDATE entries SET more_like = 1, read = 1, interested = 0, not_interested = 0, updated_at = ? WHERE id = ?`,
+			now, id,
+		)
+		return err
+	}
+	_, err := r.db.ExecContext(
+		ctx,
+		`UPDATE entries SET more_like = 0, updated_at = ? WHERE id = ?`,
+		now, id,
+	)
+	return err
+}
+
+// recommendCandidateColumns 推荐候选 SELECT 的条目列（与 scanEntry 对齐，末尾再追加订阅标题与订阅类型两列）。
 func recommendCandidateColumns() string {
 	return `e.id, e.feed_id, e.hash, e.title, e.url, ` + listContentExpr(0) + `, e.readable_content, e.thumbnail_url, e.author,
        e.published_at, e.read, e.starred, e.muted, e.folded, e.filter_id, e.auto_translate, e.auto_summary, e.created_at, e.updated_at, e.enclosure_url, e.enclosure_type, e.duration_seconds,
-       e.interested, e.not_interested, e.read_completed, e.opened_at, e.open_count`
+       e.interested, e.not_interested, e.read_completed, e.opened_at, e.open_count, e.more_like`
 }
 
 // appendRecommendedScope 把推荐视图第一栏选中的订阅/文件夹过滤下推到 SQL，
@@ -1562,7 +1609,7 @@ func (r *entryRepository) ListRecommendedCandidatesScoped(ctx context.Context, s
 	if limit <= 0 {
 		limit = 500
 	}
-	query := `SELECT ` + recommendCandidateColumns() + `, f.title
+	query := `SELECT ` + recommendCandidateColumns() + `, f.title, f.type
 		   FROM entries e
 		   INNER JOIN feeds f ON e.feed_id = f.id
 		  WHERE e.read = 0 AND e.muted = 0 AND e.folded = 0 AND e.interested = 0 AND e.not_interested = 0
@@ -1581,12 +1628,12 @@ func (r *entryRepository) ListRecommendedCandidatesScoped(ctx context.Context, s
 
 	out := make([]RecommendedCandidate, 0, limit)
 	for rows.Next() {
-		var feedTitle string
-		entry, scanErr := scanEntry(scanWithExtra{s: rows, extra: []interface{}{&feedTitle}})
+		var feedTitle, feedType string
+		entry, scanErr := scanEntry(scanWithExtra{s: rows, extra: []interface{}{&feedTitle, &feedType}})
 		if scanErr != nil {
 			return nil, fmt.Errorf("scan recommended candidate: %w", scanErr)
 		}
-		out = append(out, RecommendedCandidate{Entry: entry, FeedTitle: feedTitle})
+		out = append(out, RecommendedCandidate{Entry: entry, FeedTitle: feedTitle, FeedType: feedType})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1630,7 +1677,7 @@ func (r *entryRepository) ListRecommendedAllScoped(ctx context.Context, since ti
 	if limit <= 0 {
 		limit = 500
 	}
-	query := `SELECT ` + recommendCandidateColumns() + `, f.title
+	query := `SELECT ` + recommendCandidateColumns() + `, f.title, f.type
 		   FROM entries e
 		   INNER JOIN feeds f ON e.feed_id = f.id
 		  WHERE e.muted = 0 AND e.folded = 0
@@ -1649,12 +1696,12 @@ func (r *entryRepository) ListRecommendedAllScoped(ctx context.Context, since ti
 
 	out := make([]RecommendedCandidate, 0, limit)
 	for rows.Next() {
-		var feedTitle string
-		entry, scanErr := scanEntry(scanWithExtra{s: rows, extra: []interface{}{&feedTitle}})
+		var feedTitle, feedType string
+		entry, scanErr := scanEntry(scanWithExtra{s: rows, extra: []interface{}{&feedTitle, &feedType}})
 		if scanErr != nil {
 			return nil, fmt.Errorf("scan recommended all entry: %w", scanErr)
 		}
-		out = append(out, RecommendedCandidate{Entry: entry, FeedTitle: feedTitle})
+		out = append(out, RecommendedCandidate{Entry: entry, FeedTitle: feedTitle, FeedType: feedType})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1670,7 +1717,7 @@ func (r *entryRepository) ListRecommendedFoldedCandidates(ctx context.Context, s
 		limit = 500
 	}
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT `+recommendCandidateColumns()+`, f.title
+		`SELECT `+recommendCandidateColumns()+`, f.title, f.type
 		   FROM entries e
 		   INNER JOIN feeds f ON e.feed_id = f.id
 		  WHERE e.folded = 1 AND e.muted = 0 AND e.interested = 0 AND e.not_interested = 0
@@ -1686,17 +1733,30 @@ func (r *entryRepository) ListRecommendedFoldedCandidates(ctx context.Context, s
 
 	out := make([]RecommendedCandidate, 0, limit)
 	for rows.Next() {
-		var feedTitle string
-		entry, scanErr := scanEntry(scanWithExtra{s: rows, extra: []interface{}{&feedTitle}})
+		var feedTitle, feedType string
+		entry, scanErr := scanEntry(scanWithExtra{s: rows, extra: []interface{}{&feedTitle, &feedType}})
 		if scanErr != nil {
 			return nil, fmt.Errorf("scan recommended folded candidate: %w", scanErr)
 		}
-		out = append(out, RecommendedCandidate{Entry: entry, FeedTitle: feedTitle})
+		out = append(out, RecommendedCandidate{Entry: entry, FeedTitle: feedTitle, FeedType: feedType})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// GetFeedTypeByID 只读订阅类型（诊断打分时补齐候选的 feed.type，不必把整条订阅读出来）。
+func (r *entryRepository) GetFeedTypeByID(ctx context.Context, feedID int64) (string, error) {
+	var feedType string
+	err := r.db.QueryRowContext(ctx, `SELECT type FROM feeds WHERE id = ?`, feedID).Scan(&feedType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return feedType, nil
 }
 
 // FeedFeedbackStats 近一段时间按订阅聚合六类反馈计数（来源分与「星标过该订阅」理由用）。
@@ -1709,7 +1769,8 @@ func (r *entryRepository) FeedFeedbackStats(ctx context.Context, since time.Time
 		        SUM(CASE WHEN folded = 1 THEN 1 ELSE 0 END),
 		        SUM(CASE WHEN interested = 1 THEN 1 ELSE 0 END),
 		        SUM(CASE WHEN not_interested = 1 THEN 1 ELSE 0 END),
-		        SUM(CASE WHEN opened_at IS NOT NULL OR open_count > 0 THEN 1 ELSE 0 END)
+		        SUM(CASE WHEN opened_at IS NOT NULL OR open_count > 0 THEN 1 ELSE 0 END),
+		        SUM(CASE WHEN more_like = 1 AND starred = 0 AND read_completed = 0 AND interested = 0 THEN 1 ELSE 0 END)
 		   FROM entries
 		  WHERE COALESCE(published_at, created_at) >= ?
 		  GROUP BY feed_id`,
@@ -1723,10 +1784,10 @@ func (r *entryRepository) FeedFeedbackStats(ctx context.Context, since time.Time
 	stats := make(map[int64]FeedFeedbackStat)
 	for rows.Next() {
 		var (
-			feedID                                                                   int64
-			starred, readCompleted, muted, folded, interested, notInterested, opened int
+			feedID                                                                                  int64
+			starred, readCompleted, muted, folded, interested, notInterested, opened, moreLikeCount int
 		)
-		if err := rows.Scan(&feedID, &starred, &readCompleted, &muted, &folded, &interested, &notInterested, &opened); err != nil {
+		if err := rows.Scan(&feedID, &starred, &readCompleted, &muted, &folded, &interested, &notInterested, &opened, &moreLikeCount); err != nil {
 			return nil, err
 		}
 		stats[feedID] = FeedFeedbackStat{
@@ -1737,30 +1798,53 @@ func (r *entryRepository) FeedFeedbackStats(ctx context.Context, since time.Time
 			Interested:    interested,
 			NotInterested: notInterested,
 			Opened:        opened,
+			MoreLike:      moreLikeCount,
 		}
 	}
 	return stats, rows.Err()
 }
 
-// feedbackSampleRows 取一类样本（positive=true 正例，false 负例），left join 规则名。
-func (r *entryRepository) feedbackSampleRows(ctx context.Context, positive bool, limit int) ([]FeedbackSample, error) {
+// 画像隐式信号门槛：有 20 条以上 ≥3s 停留样本时取 P75（与推荐分同口径，最小 3s），
+// 样本少时退回 30s，避免冷启动时把 3 秒扫一眼当成「长停留」。
+const (
+	feedbackDwellMinMs         = 3000
+	feedbackDwellFallbackMs    = 30000
+	feedbackDwellP75MinSamples = 20
+	feedbackTagsPerSample      = 4
+)
+
+// feedbackSampleRowsWindow 按 [since, until] 时间窗取显式正/负例；零值表示不限制。
+func (r *entryRepository) feedbackSampleRowsWindow(ctx context.Context, positive bool, limit int, since, until time.Time) ([]FeedbackSample, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
-	where := `(e.starred = 1 OR e.read_completed = 1 OR e.interested = 1)`
+	where := `(e.starred = 1 OR e.read_completed = 1 OR e.interested = 1 OR e.more_like = 1)`
+	kindExpr := `CASE WHEN e.starred = 1 THEN 'starred' WHEN e.read_completed = 1 THEN 'read_completed' WHEN e.more_like = 1 THEN 'more_like' ELSE 'interested' END`
 	if !positive {
-		where = `(e.muted = 1 OR e.folded = 1 OR e.not_interested = 1)`
+		// 负例 = not_interested 且未同时为显式正例；静音/折叠仍按硬过滤口径归入负例。
+		where = `(e.muted = 1 OR e.folded = 1 OR e.not_interested = 1)
+			  AND NOT (e.starred = 1 OR e.read_completed = 1 OR e.interested = 1 OR e.more_like = 1)`
+		kindExpr = `CASE WHEN e.muted = 1 THEN 'muted' WHEN e.folded = 1 THEN 'folded' ELSE 'not_interested' END`
 	}
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT e.id, e.feed_id, COALESCE(e.title, ''), f.title, COALESCE(fl.name, '')
+	query := `SELECT e.id, e.feed_id, COALESCE(e.title, ''), f.title, COALESCE(fl.name, ''), ` + kindExpr + `
 		   FROM entries e
 		   INNER JOIN feeds f ON e.feed_id = f.id
 		   LEFT JOIN filters fl ON fl.id = e.filter_id
-		  WHERE `+where+`
+		  WHERE ` + where
+	args := make([]interface{}, 0, limit+2)
+	if !since.IsZero() {
+		query += ` AND COALESCE(e.updated_at, e.created_at) >= ?`
+		args = append(args, formatTime(since))
+	}
+	if !until.IsZero() {
+		query += ` AND COALESCE(e.updated_at, e.created_at) <= ?`
+		args = append(args, formatTime(until))
+	}
+	query += `
 		  ORDER BY COALESCE(e.updated_at, e.created_at) DESC, e.id DESC
-		  LIMIT ?`,
-		limit,
-	)
+		  LIMIT ?`
+	args = append(args, limit)
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list feedback samples: %w", err)
 	}
@@ -1769,7 +1853,7 @@ func (r *entryRepository) feedbackSampleRows(ctx context.Context, positive bool,
 	out := make([]FeedbackSample, 0, limit)
 	for rows.Next() {
 		var sample FeedbackSample
-		if err := rows.Scan(&sample.EntryID, &sample.FeedID, &sample.Title, &sample.FeedTitle, &sample.FilterName); err != nil {
+		if err := rows.Scan(&sample.EntryID, &sample.FeedID, &sample.Title, &sample.FeedTitle, &sample.FilterName, &sample.Kind); err != nil {
 			return nil, err
 		}
 		sample.Positive = positive
@@ -1778,25 +1862,258 @@ func (r *entryRepository) feedbackSampleRows(ctx context.Context, positive bool,
 	return out, rows.Err()
 }
 
-// ListRecentFeedbackSamples 最近的正例（星标/读完/感兴趣）与负例（静音/折叠/不感兴趣）样本，两类各自封顶。
-func (r *entryRepository) ListRecentFeedbackSamples(ctx context.Context, positiveLimit, negativeLimit int) ([]FeedbackSample, error) {
-	positive, err := r.feedbackSampleRows(ctx, true, positiveLimit)
-	if err != nil {
-		return nil, err
+// feedbackDwellThreshold 计算长停留正例的阈值（ms）：最近秩法直接 SQL 取 P75，
+// 样本 <20 退回 30s；避免把全表 dwell 行读进内存（每次信号门槛检查都会调用）。
+func (r *entryRepository) feedbackDwellThreshold(ctx context.Context) (int64, error) {
+	var n int
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM entry_signals WHERE dwell_ms >= ?`, feedbackDwellMinMs).Scan(&n); err != nil {
+		return 0, fmt.Errorf("feedback dwell count: %w", err)
 	}
-	negative, err := r.feedbackSampleRows(ctx, false, negativeLimit)
-	if err != nil {
-		return nil, err
+	if n < feedbackDwellP75MinSamples {
+		return feedbackDwellFallbackMs, nil
 	}
-	return append(positive, negative...), nil
+	offset := int(float64(n-1) * 0.75)
+	var threshold int64
+	if err := r.db.QueryRowContext(ctx,
+		`SELECT dwell_ms FROM entry_signals WHERE dwell_ms >= ? ORDER BY dwell_ms ASC LIMIT 1 OFFSET ?`,
+		feedbackDwellMinMs, offset,
+	).Scan(&threshold); err != nil {
+		return 0, fmt.Errorf("feedback dwell p75: %w", err)
+	}
+	if threshold < feedbackDwellMinMs {
+		threshold = feedbackDwellMinMs
+	}
+	return threshold, nil
 }
 
-// LatestFeedbackSignalAt 最近一条反馈信号（星标/读完/感兴趣/静音/折叠/不感兴趣）的更新时间；无信号返回 nil。
+func (r *entryRepository) feedbackImplicitPositiveRowsWindow(ctx context.Context, dwellThreshold int64, limit int, since, until time.Time) ([]FeedbackSample, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	query := `SELECT e.id, e.feed_id, COALESCE(e.title, ''), f.title, COALESCE(fl.name, ''), es.dwell_ms
+		   FROM entries e
+		   INNER JOIN entry_signals es ON es.entry_id = e.id
+		   INNER JOIN feeds f ON e.feed_id = f.id
+		   LEFT JOIN filters fl ON fl.id = e.filter_id
+		  WHERE es.dwell_ms >= ?
+		    AND NOT (e.starred = 1 OR e.read_completed = 1 OR e.interested = 1 OR e.more_like = 1)
+		    AND NOT (e.muted = 1 OR e.folded = 1 OR e.not_interested = 1)
+		    AND NOT EXISTS (SELECT 1 FROM entry_tags iet INNER JOIN tags it ON it.id = iet.tag_id WHERE iet.entry_id = e.id AND it.preference = 'ignore')`
+	args := []interface{}{dwellThreshold}
+	if !since.IsZero() {
+		query += ` AND COALESCE(es.last_dwell_at, e.updated_at, e.created_at) >= ?`
+		args = append(args, formatTime(since))
+	}
+	if !until.IsZero() {
+		query += ` AND COALESCE(es.last_dwell_at, e.updated_at, e.created_at) <= ?`
+		args = append(args, formatTime(until))
+	}
+	query += `
+		  ORDER BY COALESCE(es.last_dwell_at, e.updated_at, e.created_at) DESC, es.dwell_ms DESC, e.id DESC
+		  LIMIT ?`
+	args = append(args, limit)
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list implicit positive feedback samples: %w", err)
+	}
+	defer rows.Close()
+	out := make([]FeedbackSample, 0, limit)
+	for rows.Next() {
+		var sample FeedbackSample
+		if err := rows.Scan(&sample.EntryID, &sample.FeedID, &sample.Title, &sample.FeedTitle, &sample.FilterName, &sample.DwellMs); err != nil {
+			return nil, err
+		}
+		sample.Positive = true
+		sample.Kind = FeedbackKindLongDwell
+		out = append(out, sample)
+	}
+	return out, rows.Err()
+}
+
+func (r *entryRepository) feedbackImplicitNegativeRowsWindow(ctx context.Context, dwellThreshold int64, limit int, since, until time.Time) ([]FeedbackSample, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	query := `SELECT e.id, e.feed_id, COALESCE(e.title, ''), f.title, COALESCE(fl.name, ''), es.shown_count, es.dwell_ms
+		   FROM entries e
+		   INNER JOIN entry_signals es ON es.entry_id = e.id
+		   INNER JOIN feeds f ON e.feed_id = f.id
+		   LEFT JOIN filters fl ON fl.id = e.filter_id
+		  WHERE es.shown_count >= 2
+		    AND COALESCE(f.type, '') <> 'social'
+		    AND COALESCE(e.open_count, 0) = 0
+		    AND e.opened_at IS NULL
+		    AND COALESCE(e.read, 0) = 0
+		    AND es.dwell_ms < ?
+		    AND NOT (e.starred = 1 OR e.read_completed = 1 OR e.interested = 1 OR e.more_like = 1)
+		    AND NOT (e.muted = 1 OR e.folded = 1 OR e.not_interested = 1)
+		    AND NOT EXISTS (SELECT 1 FROM entry_tags iet INNER JOIN tags it ON it.id = iet.tag_id WHERE iet.entry_id = e.id AND it.preference = 'ignore')`
+	args := []interface{}{dwellThreshold}
+	if !since.IsZero() {
+		query += ` AND COALESCE(es.last_shown_at, e.created_at) >= ?`
+		args = append(args, formatTime(since))
+	}
+	if !until.IsZero() {
+		query += ` AND COALESCE(es.last_shown_at, e.created_at) <= ?`
+		args = append(args, formatTime(until))
+	}
+	query += `
+		  ORDER BY es.shown_count DESC, COALESCE(es.last_shown_at, e.created_at) DESC, e.id DESC
+		  LIMIT ?`
+	args = append(args, limit)
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list implicit negative feedback samples: %w", err)
+	}
+	defer rows.Close()
+	out := make([]FeedbackSample, 0, limit)
+	for rows.Next() {
+		var sample FeedbackSample
+		if err := rows.Scan(&sample.EntryID, &sample.FeedID, &sample.Title, &sample.FeedTitle, &sample.FilterName, &sample.ShownCount, &sample.DwellMs); err != nil {
+			return nil, err
+		}
+		sample.Positive = false
+		sample.Kind = FeedbackKindShownUnopened
+		out = append(out, sample)
+	}
+	return out, rows.Err()
+}
+
+// attachFeedbackTags 给样本附上条目已挂的受控标签（active 优先，排除归档/已合并），每篇最多 4 个。
+func (r *entryRepository) attachFeedbackTags(ctx context.Context, samples []FeedbackSample) error {
+	if len(samples) == 0 {
+		return nil
+	}
+	seenIDs := make(map[int64]struct{}, len(samples))
+	ids := make([]interface{}, 0, len(samples))
+	for _, sample := range samples {
+		if sample.EntryID <= 0 {
+			continue
+		}
+		if _, ok := seenIDs[sample.EntryID]; ok {
+			continue
+		}
+		seenIDs[sample.EntryID] = struct{}{}
+		ids = append(ids, sample.EntryID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT et.entry_id, t.name
+		   FROM entry_tags et
+		   INNER JOIN tags t ON t.id = et.tag_id
+		  WHERE et.entry_id IN (`+placeholders+`)
+		    AND t.status != 'archived'
+		    AND t.preference != 'ignore'
+		  ORDER BY et.entry_id ASC, CASE t.status WHEN 'active' THEN 0 ELSE 1 END, t.ref_count DESC, t.id ASC`,
+		ids...,
+	)
+	if err != nil {
+		return fmt.Errorf("list feedback sample tags: %w", err)
+	}
+	defer rows.Close()
+	byEntry := make(map[int64][]string, len(ids))
+	for rows.Next() {
+		var entryID int64
+		var name string
+		if err := rows.Scan(&entryID, &name); err != nil {
+			return err
+		}
+		if len(byEntry[entryID]) >= feedbackTagsPerSample {
+			continue
+		}
+		byEntry[entryID] = append(byEntry[entryID], name)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range samples {
+		samples[i].Tags = byEntry[samples[i].EntryID]
+	}
+	return nil
+}
+
+// ListRecentFeedbackSamples 最近的正例（星标/读完/感兴趣，不足时用长停留补齐）与负例
+// （静音/折叠/不感兴趣，不足时用多次曝光未打开补齐）；两类各自封顶，并附条目标签。
+func (r *entryRepository) ListRecentFeedbackSamples(ctx context.Context, positiveLimit, negativeLimit int) ([]FeedbackSample, error) {
+	return r.ListFeedbackSamplesBetween(ctx, positiveLimit, negativeLimit, time.Time{}, time.Time{})
+}
+
+// ListFeedbackSamplesBetween 按 [since, until] 时间窗取正负样本（零值不限制）；画像的长期/近期窗口共用这一条路径。
+func (r *entryRepository) ListFeedbackSamplesBetween(ctx context.Context, positiveLimit, negativeLimit int, since, until time.Time) ([]FeedbackSample, error) {
+	if positiveLimit <= 0 && negativeLimit <= 0 {
+		return nil, nil
+	}
+	positive, err := r.feedbackSampleRowsWindow(ctx, true, positiveLimit, since, until)
+	if err != nil {
+		return nil, err
+	}
+	negative, err := r.feedbackSampleRowsWindow(ctx, false, negativeLimit, since, until)
+	if err != nil {
+		return nil, err
+	}
+	needThreshold := len(positive) < positiveLimit || len(negative) < negativeLimit
+	var threshold int64
+	if needThreshold {
+		threshold, err = r.feedbackDwellThreshold(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(positive) < positiveLimit {
+		extra, err := r.feedbackImplicitPositiveRowsWindow(ctx, threshold, positiveLimit-len(positive), since, until)
+		if err != nil {
+			return nil, err
+		}
+		positive = append(positive, extra...)
+	}
+	if len(negative) < negativeLimit {
+		extra, err := r.feedbackImplicitNegativeRowsWindow(ctx, threshold, negativeLimit-len(negative), since, until)
+		if err != nil {
+			return nil, err
+		}
+		negative = append(negative, extra...)
+	}
+	samples := append(positive, negative...)
+	if err := r.attachFeedbackTags(ctx, samples); err != nil {
+		return nil, err
+	}
+	return samples, nil
+}
+
+// LatestFeedbackSignalAt 最近一条反馈信号（星标/读完/感兴趣/静音/折叠/不感兴趣/长停留/多次曝光未打开）的更新时间；无信号返回 nil。
 func (r *entryRepository) LatestFeedbackSignalAt(ctx context.Context) (*time.Time, error) {
+	threshold, err := r.feedbackDwellThreshold(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var raw sql.NullString
-	err := r.db.QueryRowContext(ctx,
-		`SELECT MAX(COALESCE(updated_at, created_at)) FROM entries
-		  WHERE starred = 1 OR read_completed = 1 OR interested = 1 OR muted = 1 OR folded = 1 OR not_interested = 1`,
+	// 统一归一为固定毫秒宽度的 UTC 文本再取 MAX，避免 RFC3339Nano 小数位长短不一时字典序误判。
+	// 隐式分支与 ListRecentFeedbackSamples 使用同一阈值与排除条件，避免样本没变也触发重学。
+	err = r.db.QueryRowContext(ctx,
+		`SELECT MAX(ts) FROM (
+		   SELECT strftime('%Y-%m-%dT%H:%M:%fZ', COALESCE(updated_at, created_at)) AS ts FROM entries
+		    WHERE starred = 1 OR read_completed = 1 OR interested = 1 OR more_like = 1 OR muted = 1 OR folded = 1 OR not_interested = 1
+		   UNION ALL
+		   SELECT strftime('%Y-%m-%dT%H:%M:%fZ', es.last_dwell_at) AS ts FROM entry_signals es
+		   INNER JOIN entries e ON e.id = es.entry_id
+		    WHERE es.last_dwell_at IS NOT NULL AND es.dwell_ms >= ?
+		      AND NOT (e.starred = 1 OR e.read_completed = 1 OR e.interested = 1 OR e.more_like = 1)
+		      AND NOT (e.muted = 1 OR e.folded = 1 OR e.not_interested = 1)
+		   UNION ALL
+		   SELECT strftime('%Y-%m-%dT%H:%M:%fZ', es.last_shown_at) AS ts FROM entry_signals es
+		   INNER JOIN entries e ON e.id = es.entry_id
+		   INNER JOIN feeds f ON f.id = e.feed_id
+		    WHERE es.shown_count >= 2 AND es.last_shown_at IS NOT NULL
+		      AND COALESCE(f.type, '') <> 'social'
+		      AND COALESCE(e.open_count, 0) = 0 AND e.opened_at IS NULL AND COALESCE(e.read, 0) = 0
+		      AND es.dwell_ms < ?
+		      AND NOT (e.starred = 1 OR e.read_completed = 1 OR e.interested = 1 OR e.more_like = 1)
+		      AND NOT (e.muted = 1 OR e.folded = 1 OR e.not_interested = 1)
+		 )`,
+		threshold, threshold,
 	).Scan(&raw)
 	if err != nil {
 		return nil, err
@@ -1968,6 +2285,9 @@ func deleteReadUnstarred(ctx context.Context, db dbtx, entryBefore *time.Time, t
 	if err != nil {
 		return 0, fmt.Errorf("delete read unstarred entries: %w", err)
 	}
+	if err := recountAllTags(ctx, db); err != nil {
+		return 0, err
+	}
 	return result.RowsAffected()
 }
 
@@ -2000,6 +2320,9 @@ func (r *entryRepository) MoveFeedEntries(ctx context.Context, fromFeedID, toFee
 		return 0, 0, fmt.Errorf("delete duplicate entries: %w", err)
 	}
 	deduped, _ := del.RowsAffected()
+	if err := recountAllTags(ctx, r.db); err != nil {
+		return 0, 0, err
+	}
 
 	upd, err := r.db.ExecContext(ctx,
 		`UPDATE entries SET feed_id = ?, updated_at = ? WHERE feed_id = ?`,

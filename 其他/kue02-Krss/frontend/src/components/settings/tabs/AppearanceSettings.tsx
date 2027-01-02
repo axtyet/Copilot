@@ -103,16 +103,15 @@ import {
   HeadphonesIcon,
   BookmarkIcon,
 } from "@/components/ui/icons";
-import type { ListViewType } from "@/types/api";
 import type { AppearanceViewType } from "@/types/settings";
-import { recommendedMeta } from "@/lib/content-type-meta";
+import { allViewMeta, recommendedMeta } from "@/lib/content-type-meta";
 import { useAppearanceViewOrder } from "./useAppearanceViewOrder";
 
 /** 外观页的三个子标签（设置页精简第二批）：主题 / 阅读 / 视图 */
 type AppearanceSubTab = "theme" | "reading" | "views";
 
 /** 「按视图设置」分段条的固定顺序（与 audit 表一致） */
-const APPEARANCE_VIEW_TAB_ORDER: ListViewType[] = [
+const APPEARANCE_VIEW_TAB_ORDER: AppearanceViewType[] = [
   "recommended",
   "article",
   "picture",
@@ -120,6 +119,8 @@ const APPEARANCE_VIEW_TAB_ORDER: ListViewType[] = [
   "social",
   "video",
   "podcast",
+  "allview",
+  "favorites",
 ];
 
 /** 色块上的骨架条该用深色还是浅色（按底色亮度判断） */
@@ -398,9 +399,9 @@ export function AppearanceSettings() {
   } = useTheme();
   // 第二批：外观拆成三个子标签；按视图设置一次只显示一个视图面板
   const [subTab, setSubTab] = useState<AppearanceSubTab>("theme");
-  const [activeView, setActiveView] = useState<ListViewType>("article");
+  const [activeView, setActiveView] = useState<AppearanceViewType>("article");
   // 「更多细节」只记录当前展开的是哪个视图（切换视图自动收起）
-  const [detailsOpenView, setDetailsOpenView] = useState<ListViewType | null>(
+  const [detailsOpenView, setDetailsOpenView] = useState<AppearanceViewType | null>(
     null,
   );
   // 移动端样式折叠卡默认收起
@@ -519,6 +520,10 @@ export function AppearanceSettings() {
   /* 推荐视图播客 / 视频卡片头部排布：默认 false = 头像左列 + 顶行在封面/缩略图上方 */
   const recommendMediaInlineHeader =
     useUISettingKey("recommendMediaInlineHeader") === true;
+  /* 收藏视图排布：list（默认）/ mixed（混合布局） */
+  const favoritesLayout = (useUISettingKey("favoritesLayout") ?? "list") as
+    | "list"
+    | "mixed";
   const { setArticlePaneFrame } = useUISettingActions();
   const hoverImageSize = useUISettingKey("hoverImageSize");
   const hoverMultiImageSetting = useUISettingKey(
@@ -697,6 +702,7 @@ export function AppearanceSettings() {
 
 
   const RecommendedIcon = recommendedMeta.icon;
+  const AllViewIcon = allViewMeta.icon;
 
   const contentTypeMeta: Record<
     AppearanceViewType,
@@ -735,8 +741,12 @@ export function AppearanceSettings() {
         label: t(recommendedMeta.labelKey),
         icon: <RecommendedIcon className="size-4" />,
       },
+      allview: {
+        label: t(allViewMeta.labelKey),
+        icon: <AllViewIcon className="size-4" />,
+      },
     }),
-    [t, RecommendedIcon],
+    [t, RecommendedIcon, AllViewIcon],
   );
 
   const subtabsBodyRef = useRef<HTMLDivElement>(null);
@@ -1379,7 +1389,7 @@ export function AppearanceSettings() {
               fullWidth
               value={activeView}
               onValueChange={(value) => {
-                setActiveView(value as ListViewType);
+                setActiveView(value as AppearanceViewType);
                 // 切换视图时收起「更多细节」，避免切回来时意外保持展开
                 setDetailsOpenView(null);
               }}
@@ -1620,7 +1630,7 @@ export function AppearanceSettings() {
                 </SettingRow>
               )}
 
-              {activeView === "recommended" && (
+              {(activeView === "recommended" || activeView === "allview") && (
                 <SettingRow
                   label={t("appearance_view.recommend_media_layout")}
                   hint={t("appearance_view.recommend_media_layout_hint")}
@@ -1652,30 +1662,74 @@ export function AppearanceSettings() {
                 </SettingRow>
               )}
 
-              {/* 按视图「已读判定」：所有视图常驻，放各视图常驻行最后 */}
-              <SettingRow
-                label={t("appearance_view.read_decision")}
-                hint={
-                  activeView === "video" || activeView === "podcast"
-                    ? t("appearance_view.read_decision_hint_media")
-                    : activeView === "recommended"
-                      ? t("appearance_view.read_decision_hint_recommended")
-                      : t("appearance_view.read_decision_hint")
-                }
-                controlClassName="min-w-0 max-w-full"
-              >
-                <SegmentedControl
-                  className="max-w-full shrink-0 max-sm:h-auto max-sm:flex-wrap max-sm:justify-end max-sm:rounded-2xl max-sm:[&>button]:h-7"
-                  value={readDecisionFor(activeView)}
-                  onValueChange={(value) =>
-                    setReadDecision(activeView, value as ReadDecision)
+              {/* 推荐 / 全部视图：布局唯一档「混合布局」 */}
+              {(activeView === "recommended" || activeView === "allview") && (
+                <SettingRow label={t("appearance_view.layout")}>
+                  <SegmentedControl
+                    className="shrink-0"
+                    value="mixed"
+                    onValueChange={() => {}}
+                    options={[
+                      {
+                        value: "mixed",
+                        label: t("appearance_view.layout_mixed"),
+                      },
+                    ]}
+                  />
+                </SettingRow>
+              )}
+
+              {/* 收藏视图：布局两档「列表布局 / 混合布局」（无已读判定） */}
+              {activeView === "favorites" && (
+                <SettingRow label={t("appearance_view.layout")}>
+                  <SegmentedControl
+                    className="shrink-0"
+                    value={favoritesLayout}
+                    onValueChange={(value) =>
+                      setUISetting("favoritesLayout", value as "list" | "mixed")
+                    }
+                    options={[
+                      {
+                        value: "list",
+                        label: t("appearance_view.layout_list"),
+                      },
+                      {
+                        value: "mixed",
+                        label: t("appearance_view.layout_mixed"),
+                      },
+                    ]}
+                  />
+                </SettingRow>
+              )}
+
+              {/* 按视图「已读判定」：除收藏（无已读状态）外所有视图常驻，放各视图常驻行最后 */}
+              {activeView !== "favorites" && (
+                <SettingRow
+                  label={t("appearance_view.read_decision")}
+                  hint={
+                    activeView === "video" || activeView === "podcast"
+                      ? t("appearance_view.read_decision_hint_media")
+                      : activeView === "recommended" || activeView === "allview"
+                        ? t("appearance_view.read_decision_hint_recommended")
+                        : t("appearance_view.read_decision_hint")
                   }
-                  options={READ_DECISION_OPTIONS[activeView].map((decision) => ({
-                    value: decision,
-                    label: t(`appearance_view.read_decision_${decision}`),
-                  }))}
-                />
-              </SettingRow>
+                  controlClassName="min-w-0 max-w-full"
+                >
+                  <SegmentedControl
+                    className="max-w-full shrink-0 max-sm:h-auto max-sm:flex-wrap max-sm:justify-end max-sm:rounded-2xl max-sm:[&>button]:h-7"
+                    value={readDecisionFor(activeView)}
+                    onValueChange={(value) =>
+                      setReadDecision(activeView, value as ReadDecision)
+                    }
+                    options={READ_DECISION_OPTIONS[activeView].map(
+                      (decision) => ({
+                        value: decision,
+                        label: t(`appearance_view.read_decision_${decision}`),
+                      }),
+                    )}
+                  />
+                </SettingRow>
+              )}
 
               {/* 「更多细节」折叠：只收当前布局下真实出现的细分项 */}
               {viewDetailsCount > 0 && (

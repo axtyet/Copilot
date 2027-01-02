@@ -30,7 +30,7 @@
 ## 点击分发
 
 1. 工作线程重新读取并匹配。已物化按钮优先核对原 RuntimeId，已有的真实身份和 exe 必须同时一致；不会因记录被重新配到另一个按钮而跳转。未物化记录使用唯一的存活身份；显式程序唤起请求仅允许唯一 exe 候选。PID、进程创建时间、任务栏 HWND 共同限定 shell 实例，跨实例点击拒绝自动分发；跨实例刷新丢弃重读。纯函数 `tray_target.h` 同时供点击和双击手势校验使用。
-2. 左键尝试 UIA Invoke；右键尝试 ShowContextMenu。明确失败后，经典路径发送工具栏消息；左键最后可尝试 MSAA LegacyIAccessible 的 DoDefaultAction。
+2. 左键先尝试 UIA Invoke，明确失败后可尝试经典工具栏消息，最后尝试 MSAA LegacyIAccessible 的 DoDefaultAction。经典工具栏右键优先发送工具栏消息，明确未送达时才尝试 ShowContextMenu。XAML 右键仍使用 ShowContextMenu。
 3. 经典工具栏重新核对类名、shell PID、根窗口、当前按钮矩形及转换后的客户区坐标。顺序为 MOVE、DOWN、UP；双击为 MOVE、LDOWN、LUP、LDBLCLK、LUP。只传整数坐标，无远程结构体或指针。PostMessage 只证明排队成功，不证明程序已响应。若 DOWN 已入队而后续消息失败，返回 S_FALSE、记录 queued/complete/actionQueued/error 并停止其他路径重放；不能把部分发送当成完全没发送。
 4. 每次动作前后，按完整 exe 路径核对程序的可见窗口、前台窗口及菜单状态。新窗口、新菜单，或左键引起前台窗口变化记作 `observed`。这是有限时间窗内的响应证据，不是应用协议回执；自绘无新 HWND 的菜单、不同 exe 的辅助进程、后台状态变化、较慢响应可能无法确认。
 5. `S_OK` 或 UIA 超时但没有证据记为 `accepted-unconfirmed`，不通过下一种 API 重复点击，避免切换类动作反转。其他错误若已经观察到响应，也停止重试。只有明确的 ELEMENTNOTAVAILABLE 且此前确实存在元素时，重新解析一次；不会把所有 E_FAIL 都认定为元素过期。

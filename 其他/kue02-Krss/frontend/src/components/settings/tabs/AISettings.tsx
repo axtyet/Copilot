@@ -4,10 +4,11 @@ import { Reorder } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import {
   Check,
+  ChevronDown,
   ChevronRight,
-  Gauge,
   GripVertical,
   Layers,
+  Pencil,
   Plus,
   Radar,
   SlidersHorizontal,
@@ -16,12 +17,16 @@ import {
   X,
 } from "lucide-react";
 import {
-  AlertDialog,
   Button,
-  Chip,
-  Pagination,
+  Input,
+  Radio,
+  RadioGroup,
   Spinner,
-  Table,
+  ToggleButton,
+  ToggleButtonGroup,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from "@heroui/react";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useSettingsDirty } from "@/stores/settings-dirty-store";
@@ -30,18 +35,10 @@ import {
   updateAISettings,
   testAIConnection,
   listAIModels,
-  scoreRecentQuality,
-  getQualityHistory,
-  getReadingProfile,
-  learnReadingProfile,
-  clearReadingProfileLearned,
-  rescoreDecisions,
   ApiError,
-  type ReadingProfile,
 } from "@/api";
 import { cn } from "@/lib/utils";
 import { AreaMount } from "@/plugins/AreaHost";
-import { formatDateTime } from "@/lib/table-utils";
 import {
   describeEffectiveAIScene,
   resolveEffectiveAIScene,
@@ -58,6 +55,7 @@ import {
   SettingsSubTabsLayout,
 } from "@/components/settings/settings-primitives";
 import { MCPServersSection } from "@/components/settings/tabs/MCPServersSection";
+import { EmbeddingSettingsSection } from "@/components/settings/tabs/EmbeddingSettingsSection";
 import { SpeechSettings } from "@/components/settings/tabs/SpeechSettings";
 import { useUISettingKey } from "@/hooks/useUISettings";
 import { listVoices } from "@/lib/speech/browser-speech-engine";
@@ -65,23 +63,13 @@ import type {
   AIProvider,
   AIProviderConfig,
   AISettings as AISettingsType,
-  EntryQualityItem,
   RequestOptions,
 } from "@/types/settings";
-import type { EntryListParams } from "@/types/api";
 import { showToast } from "@/stores/toast-store";
 import {
   canBeActiveProvider,
   nextActiveAfterProviderSave,
 } from "@/components/settings/tabs/aiProviderRules";
-
-/** 免 key 免费翻译通道（可轮询的顺序由用户配置） */
-const FREE_TRANSLATE_CHANNELS = [
-  "google",
-  "youdao",
-  "microsoft",
-  "bilibili",
-] as const;
 
 /** 自动保存的防抖间隔（行为区整块自动保存，拍板 ~800ms） */
 const AUTO_SAVE_DELAY_MS = 800;
@@ -190,6 +178,22 @@ function isLoopbackBaseUrl(raw: string): boolean {
   );
 }
 
+/** 从 Base URL 里取主机名，列表副行里展示；不是合法地址时返回 null（不显示）。 */
+function providerHost(url: string): string | null {
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  try {
+    return new URL(trimmed).host;
+  } catch {
+    return null;
+  }
+}
+
+/** 提供商头像位里的字母：取展示名首字符，空名回落 A。 */
+function providerGlyph(name: string): string {
+  return Array.from(name.trim())[0]?.toUpperCase() ?? "A";
+}
+
 /** 某份提供商可用的模型库：优先 models，老数据没有就退回默认模型。 */
 function providerModels(entry: AIProviderConfig): string[] {
   if (entry.models && entry.models.length > 0) return entry.models;
@@ -224,19 +228,6 @@ interface ProviderDraft {
   /** 模型库（含默认模型） */
   models: string[];
   requestOptionsText: string;
-}
-
-/** 质量预览表格的一行：entryId + 打分结果 + 历史元信息（所属订阅 / 最近打分时间） */
-/** 质量预览历史记录每页条数（历史会越积越多，分页避免设置弹窗被撑高） */
-const QUALITY_PAGE_SIZE = 10;
-/** 质量历史首次请求条数 / 每次「显示更多」的增量 / 与服务端口径一致的上限 */
-const QUALITY_HISTORY_STEP = 20;
-const QUALITY_HISTORY_MAX = 50;
-
-interface EntryQualityRow extends EntryQualityItem {
-  entryId: string;
-  feed?: string;
-  scoredAt?: string;
 }
 
 function draftOf(entry: AIProviderConfig): ProviderDraft {
@@ -291,7 +282,6 @@ function behaviorSnapshotOf(settings: AISettingsType): string {
     settings.autoTranslate,
     settings.autoSummary,
     settings.entryBriefEnabled !== false,
-    settings.qualityRescoreOnFullText,
     settings.rateLimit,
     settings.sceneTranslate ?? "",
     settings.sceneSummary ?? "",
@@ -299,6 +289,14 @@ function behaviorSnapshotOf(settings: AISettingsType): string {
     settings.sceneQuality ?? "",
     settings.sceneRecommendProfile ?? "",
     settings.sceneRecommendJudge ?? "",
+    settings.sceneEmbedding ?? "",
+    settings.embeddingScopeDays ?? 90,
+    settings.embeddingMaxEntries ?? 20000,
+    settings.embeddingBatchSize ?? 10,
+    settings.embeddingTextChars ?? 3000,
+    settings.embeddingQueryPrefix ?? "",
+    settings.embeddingDocPrefix ?? "",
+    settings.embeddingMinSimilarity ?? 0.3,
   ]);
 }
 
@@ -331,17 +329,28 @@ export function AISettings() {
 
   const queryClient = useQueryClient();
   const [settings, setSettings] = useState<AISettingsType | null>(null);
-  // 插件翻译通道（issue #31）：AI 设置里的「翻译通道」除了内置免 key 通道，
-  // 也列出已启用插件声明的 translate 类型 Provider（如 DeepL）。
+  // 翻译通道候选只来自插件 Provider（`plugin:<pluginId>.<providerId>`）；内置免 key 通道已迁入插件。
   const [translatePluginProviders, setTranslatePluginProviders] = useState<
     Array<{ pluginId: string; id: string; label: string }>
   >([]);
   const [providers, setProviders] = useState<AIProviderConfig[]>([]);
   const [activeProviderId, setActiveProviderId] = useState<string>("");
-  /** 正在编辑的提供商草稿：null = 没有任何表单展开；id=null 表示新建 */
+  /** 正在编辑的提供商草稿：null = 弹窗关闭；id=null 表示新建 */
   const [draft, setDraft] = useState<ProviderDraft | null>(null);
   const [draftBaseline, setDraftBaseline] = useState<string | null>(null);
+  /** 提供商编辑弹窗当前步骤：先填连接信息，再挑模型 */
+  const [providerStep, setProviderStep] = useState<"connection" | "models">(
+    "connection",
+  );
+  /** 请求参数（高级）折叠，默认收起 */
+  const [requestOptionsOpen, setRequestOptionsOpen] = useState(false);
+  /** 待确认删除的提供商 */
+  const [pendingDeleteProvider, setPendingDeleteProvider] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
   const [probeChoices, setProbeChoices] = useState<string[] | null>(null);
+  const [probeError, setProbeError] = useState<string | null>(null);
   const [newModelInput, setNewModelInput] = useState("");
   const [isProbing, setIsProbing] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -354,53 +363,25 @@ export function AISettings() {
     message?: string;
     error?: string;
   } | null>(null);
-  /** 质量预览（已打过分的历史记录，按最近打分时间倒序）状态 */
-  const [qualityRows, setQualityRows] = useState<EntryQualityRow[]>([]);
-  const [qualityLoading, setQualityLoading] = useState(false);
-  const [qualityError, setQualityError] = useState<string | null>(null);
-  const [qualityHistoryLoading, setQualityHistoryLoading] = useState(true);
-  /** 质量历史当前请求的条数（「显示更多」按 +20 递增，上限 50 与接口一致） */
-  const [qualityHistoryLimit, setQualityHistoryLimit] = useState(20);
-  /** 是否还有更多历史可加载（上一页拿满且未到上限才算有） */
-  const [qualityHistoryHasMore, setQualityHistoryHasMore] = useState(false);
-  /** 质量预览历史记录分页（每页 10 条，避免历史越积越多把设置弹窗撑高） */
-  const [qualityPage, setQualityPage] = useState(1);
-  /** 质量预览当前页的行；历史清空/变少导致页码越界时回退到最后一页显示。 */
-  const qualityPageCount = Math.max(
-    1,
-    Math.ceil(qualityRows.length / QUALITY_PAGE_SIZE),
-  );
-  const qualityCurrentPage = Math.min(qualityPage, qualityPageCount);
-  const qualityPageStart = (qualityCurrentPage - 1) * QUALITY_PAGE_SIZE;
-  const qualityPageRows = qualityRows.slice(
-    qualityPageStart,
-    qualityPageStart + QUALITY_PAGE_SIZE,
-  );
   /** 行为区自动保存的状态（行内反馈） */
   const [autoSaveState, setAutoSaveState] = useState<
     "idle" | "saving" | "saved" | "error"
   >("idle");
   const behaviorBaselineRef = useRef<string | null>(null);
   const providerDirtyRef = useRef(false);
-  /** 分场景模型区块：阅读画像卡片里的「去设置场景」滚动定位用 */
+  /** 行内提供商编辑区：打开/切换时滚到可见位置并接管焦点 */
+  const providerEditorRef = useRef<HTMLDivElement | null>(null);
+  /** 行内删除确认条的「取消」按钮：展开后自动聚焦，Esc 可取消 */
+  const deleteCancelRef = useRef<HTMLButtonElement | null>(null);
+  /** 分场景模型区块容器 */
   const sceneSectionRef = useRef<HTMLDivElement | null>(null);
-
-  // 自动阅读画像（只读展示 + 重新生成 / 清空）
-  const [profile, setProfile] = useState<ReadingProfile | null>(null);
-  const [profileLoading, setProfileLoading] = useState(true);
-  const [profileError, setProfileError] = useState<string | null>(null);
-  const [learnPending, setLearnPending] = useState(false);
-  const [clearLearnedOpen, setClearLearnedOpen] = useState(false);
-  const [clearPending, setClearPending] = useState(false);
 
   // AI 设置子标签（模型 / 行为）：切换不卸载本组件，提供商草稿与未保存的行为改动都保留
   const [aiSubTab, setAiSubTab] = useState<"models" | "behavior">("models");
   const aiBodyRef = useRef<HTMLDivElement>(null);
-  // 行为页四个折叠卡，默认收起；展开/收起只切显隐，不卸载控件状态
+  // 行为页折叠卡，默认收起；展开/收起只切显隐，不卸载控件状态
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [speechOpen, setSpeechOpen] = useState(false);
-  const [profileOpen, setProfileOpen] = useState(false);
-  const [qualityOpen, setQualityOpen] = useState(false);
   // 朗读折叠卡摘要：当前引擎 / 语音 / 语速（语音留空 = 系统默认）
   const ttsEngine = useUISettingKey("ttsEngine");
   const ttsRate = useUISettingKey("ttsRate");
@@ -487,218 +468,34 @@ export function AISettings() {
     setTestResult(null);
   };
 
-  /**
-   * 质量预览的初始数据：后端已落库的「最近打过分」记录（不触发打分）。
-   * 和自动刷新历史一样是只读记录 —— 打开设置就能看到之前打过的分，而不是只能看刚点的那一次。
-   */
-  const loadQualityHistory = async (limit = 20, isStale?: () => boolean) => {
-    setQualityHistoryLoading(true);
-    try {
-      const data = await getQualityHistory(limit);
-      // 首屏请求可能在「给最近 5 篇打分」之后才回来；晚到的响应不能覆盖新列表。
-      if (isStale?.()) return;
-      const rows: EntryQualityRow[] = (data.scored ?? []).map((item) => ({
-        ...item.entry,
-        entryId: item.entryId,
-        feed: item.feed,
-        scoredAt: item.scoredAt,
-      }));
-      setQualityRows(rows);
-      // 少于请求条数 = 已经是最后一页，隐藏「显示更多」。
-      setQualityHistoryHasMore(rows.length >= limit && limit < QUALITY_HISTORY_MAX);
-      setQualityError(null);
-    } catch (err) {
-      if (isStale?.()) return;
-      setQualityError(
-        err instanceof ApiError ? err.message : t("ai_settings.quality_failed"),
-      );
-    } finally {
-      if (!isStale?.()) setQualityHistoryLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    let cancelled = false;
-    // 只在打开设置页时拉一次；打分后由 runQualityPreview 自己回写列表。
-    void loadQualityHistory(20, () => cancelled);
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 故意只在挂载时拉一次
-  }, []);
-
-  // 自动阅读画像：挂载时拉一次；重新生成 / 清空后就地回写。learned 为空 = 无画像（冷启动）。
-  useEffect(() => {
-    let cancelled = false;
-    const loadProfile = async () => {
-      setProfileLoading(true);
-      try {
-        const data = await getReadingProfile();
-        if (!cancelled) setProfile(data);
-      } catch (err) {
-        if (!cancelled) {
-          setProfileError(
-            err instanceof ApiError ? err.message : t("ai_settings.profile_load_failed"),
-          );
-        }
-      } finally {
-        if (!cancelled) setProfileLoading(false);
-      }
-    };
-    void loadProfile();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 故意只在挂载时拉一次
-  }, []);
-
-  const canShowMoreHistory = qualityHistoryHasMore;
-  /** 「显示更多」：每次 +20，上限 50 与接口口径一致；拿到不满一页就收起按钮。 */
-  const showMoreQualityHistory = () => {
-    const next = Math.min(qualityHistoryLimit + QUALITY_HISTORY_STEP, QUALITY_HISTORY_MAX);
-    setQualityHistoryLimit(next);
-    void loadQualityHistory(next);
-  };
-
-  /** 质量预览：给最近 5 条打分（真打一次真实 AI，不要一次烧 20 条）后重新拉历史，按最近打分时间倒序 */
-  const runQualityPreview = async () => {
-    setQualityLoading(true);
-    setQualityError(null);
-    try {
-      const data = await scoreRecentQuality(5);
-      const failed = Object.entries(data.items ?? {}).filter(
-        ([, item]) => item.error,
-      );
-      await loadQualityHistory();
-      // 刚打的分时间最新，回到第一页才能看到结果。
-      setQualityPage(1);
-      // 历史里只保留已落库的成功项；失败项（如模型未配置）另外提示，否则用户会以为「点了没反应」。
-      if (failed.length > 0) {
-        setQualityError(
-          failed[0]?.[1].error ||
-            t("ai_settings.quality_failed_count", { count: failed.length }),
-        );
-      }
-    } catch (err) {
-      setQualityError(
-        err instanceof ApiError ? err.message : t("ai_settings.quality_failed"),
-      );
-    } finally {
-      setQualityLoading(false);
-    }
-  };
-
-  /** 推荐视图列表缓存作废（重新生成 / 清空画像后让推荐按新画像重排）。 */
-  const invalidateRecommendedQueries = () => {
-    void queryClient.invalidateQueries({
-      predicate: (query) => {
-        if (query.queryKey[0] !== "entries") return false;
-        const params = query.queryKey[1];
-        return (
-          typeof params === "object" &&
-          params !== null &&
-          (params as EntryListParams).contentType === "recommended"
-        );
-      },
-    });
-    void queryClient.invalidateQueries({ queryKey: ["entries", "count"] });
-  };
-
-  /** 重新生成自动画像：立即从阅读记录归纳 → 更新展示 → 立即按新画像后台重判。 */
-  const handleRegenerateProfile = async () => {
-    setLearnPending(true);
-    setProfileError(null);
-    try {
-      const learned = await learnReadingProfile();
-      setProfile((prev) =>
-        prev
-          ? { ...prev, learned: learned.learned, learnedAt: learned.learnedAt }
-          : { learned: learned.learned, learnedAt: learned.learnedAt },
-      );
-      if (learned.learned) {
-        // 画像 hash 变了：排队重判，推荐列表随后拉取新判定。
-        await rescoreDecisions(200).catch(() => undefined);
-      }
-      invalidateRecommendedQueries();
-      showToast(
-        learned.learned
-          ? t("ai_settings.profile_regenerate_success")
-          : t("ai_settings.profile_learned_empty"),
-      );
-    } catch (err) {
-      setProfileError(
-        err instanceof ApiError
-          ? err.message
-          : t("ai_settings.profile_learn_failed"),
-      );
-    } finally {
-      setLearnPending(false);
-    }
-  };
-
-  /** 清空自动画像（二次确认）：回到冷启动（无画像 = 基础排序 + 自动重新学习）。 */
-  const handleClearLearned = async () => {
-    setClearPending(true);
-    setProfileError(null);
-    try {
-      await clearReadingProfileLearned();
-      setProfile((prev) =>
-        prev ? { ...prev, learned: "", learnedAt: "" } : { learned: "" },
-      );
-      setClearLearnedOpen(false);
-      invalidateRecommendedQueries();
-      showToast(t("ai_settings.profile_clear_success"));
-    } catch (err) {
-      setProfileError(
-        err instanceof ApiError
-          ? err.message
-          : t("ai_settings.profile_clear_failed"),
-      );
-    } finally {
-      setClearPending(false);
-    }
-  };
-
-  // 翻译通道轮询列表：内置免 key 通道 + 插件翻译通道（plugin:<pluginId>.<providerId>），
-  // 顺序即轮询顺序，全部失败后再回退模型
-  const translateChannels = settings?.translateChannels ?? [];
+  // 翻译通道全部来自插件 provider（plugin:<pluginId>.<providerId>）；内置免 key 通道已迁入插件。
+  // 顺序即轮询顺序，全部失败后再回退模型。
   const translateFreeOnly = settings?.sceneTranslate === "free";
-  const pluginTranslateChannels = useMemo(
+  const pluginTranslateOptions = useMemo(
     () =>
-      translatePluginProviders.map(
-        (provider) => `plugin:${provider.pluginId}.${provider.id}`,
-      ),
+      translatePluginProviders.map((provider) => ({
+        channel: `plugin:${provider.pluginId}.${provider.id}`,
+        label: provider.label,
+      })),
     [translatePluginProviders],
   );
-  const availableTranslateChannels = [
-    ...FREE_TRANSLATE_CHANNELS,
-    ...pluginTranslateChannels,
-  ].filter((channel) => !translateChannels.includes(channel));
-  const pluginChannelLabel = (channel: string): string | null => {
-    if (!channel.startsWith("plugin:")) return null;
-    const rest = channel.slice("plugin:".length);
-    const dot = rest.indexOf(".");
-    if (dot <= 0) return null;
-    const pluginId = rest.slice(0, dot);
-    const providerId = rest.slice(dot + 1);
-    const found = translatePluginProviders.find(
-      (provider) =>
-        provider.pluginId === pluginId && provider.id === providerId,
-    );
-    return found
-      ? t("ai_settings.translate_channel_plugin", { label: found.label })
-      : channel;
-  };
-  const channelLabel = (channel: string) =>
-    channel === "google"
-      ? t("ai_settings.translate_channel_google")
-      : channel === "youdao"
-        ? t("ai_settings.translate_channel_youdao")
-        : channel === "microsoft"
-          ? t("ai_settings.translate_channel_microsoft")
-          : channel === "bilibili"
-            ? t("ai_settings.translate_channel_bilibili")
-            : (pluginChannelLabel(channel) ?? channel);
+  const availableChannelSet = useMemo(
+    () => new Set(pluginTranslateOptions.map((option) => option.channel)),
+    [pluginTranslateOptions],
+  );
+  // 保留全部已选通道（含插件暂时停用/未授权的）：仅运行期由后端过滤不可用通道，
+  // 重新启用插件后配置自动恢复，不能在打开设置页时把通道删掉。
+  const translateChannels = settings?.translateChannels ?? [];
+  const selectedChannelSet = useMemo(
+    () => new Set(translateChannels),
+    [translateChannels],
+  );
+  const addableTranslateChannels = pluginTranslateOptions.filter(
+    (option) => !selectedChannelSet.has(option.channel),
+  );
+  const channelLabel = (channel: string): string =>
+    pluginTranslateOptions.find((option) => option.channel === channel)?.label ??
+    t("ai_settings.translate_channel_unavailable");
   const setTranslateChannels = (next: string[]) => {
     if (!settings) return;
     setSettings({
@@ -717,51 +514,153 @@ export function AISettings() {
     setTranslateChannels(translateChannels.filter((item) => item !== channel));
   };
 
-  // ---------- 提供商编辑 ----------
+  // ---------- 提供商编辑（行内展开，不再用弹窗） ----------
+
+  const isDraftDirty = () =>
+    draft !== null &&
+    draftBaseline !== null &&
+    draftSnapshot(draft) !== draftBaseline;
+
+  const scrollToEditor = () => {
+    if (typeof window === "undefined") return;
+    window.requestAnimationFrame?.(() => {
+      const panel = providerEditorRef.current;
+      panel?.scrollIntoView?.({
+        block: "nearest",
+        behavior: "smooth",
+      });
+      // 行内展开后把焦点交给编辑区（tabIndex=-1），键盘/读屏不会停在原地
+      panel?.focus?.({ preventScroll: true });
+    });
+  };
+
+  // 删除确认条出现时聚焦「取消」；Esc 仅取消确认条，不能穿透把整个设置弹窗关掉
+  useEffect(() => {
+    if (!pendingDeleteProvider) return;
+    deleteCancelRef.current?.focus();
+    const targetId = pendingDeleteProvider.id;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      // 捕获阶段拦下：先于 HeroUI Modal 的全局 Esc 监听，避免连设置一起关闭
+      event.stopImmediatePropagation();
+      setPendingDeleteProvider(null);
+      window.requestAnimationFrame?.(() => {
+        document
+          .querySelector<HTMLButtonElement>(
+            `[data-testid="provider-delete-${targetId}"]`,
+          )
+          ?.focus();
+      });
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [pendingDeleteProvider]);
+
+  /** 正在编辑且草稿有改动时，不允许直接切到别的提供商/新建，避免无提示丢改动 */
+  const ensureDraftReplaceable = () => {
+    if (!isDraftDirty()) return true;
+    setError(t("ai_settings.draft_unsaved_switch_hint"));
+    scrollToEditor();
+    return false;
+  };
 
   const openDraft = (entry: AIProviderConfig) => {
     const next = draftOf(entry);
     setDraft(next);
     setDraftBaseline(draftSnapshot(next));
+    setProviderStep("connection");
+    setRequestOptionsOpen(Boolean(next.requestOptionsText.trim()));
     setProbeChoices(null);
+    setProbeError(null);
     setNewModelInput("");
     setTestResult(null);
     setSuccessMessage(null);
+    setError(null);
+    scrollToEditor();
   };
 
   const handleSelectProvider = (id: string) => {
+    // 再点当前正在编辑的行：没改动就收起，有改动保持展开
     if (draft?.id === id) {
-      setDraft(null);
-      setDraftBaseline(null);
+      if (!isDraftDirty()) handleCancelDraft();
       return;
     }
+    if (!ensureDraftReplaceable()) return;
     const entry = providers.find((item) => item.id === id);
     if (!entry) return;
     openDraft(entry);
   };
 
   const handleStartCreate = () => {
+    if (draft?.id === null) {
+      scrollToEditor();
+      return;
+    }
+    if (!ensureDraftReplaceable()) return;
     const next = emptyDraft(t("ai_settings.new_provider"));
     setDraft(next);
     setDraftBaseline(draftSnapshot(next));
+    setProviderStep("connection");
+    setRequestOptionsOpen(false);
     setProbeChoices(null);
+    setProbeError(null);
     setNewModelInput("");
     setTestResult(null);
     setSuccessMessage(null);
+    setError(null);
+    scrollToEditor();
   };
 
   const handleCancelDraft = () => {
+    const cancelledId = draft?.id;
     setDraft(null);
     setDraftBaseline(null);
+    setProviderStep("connection");
     setProbeChoices(null);
+    setProbeError(null);
     setNewModelInput("");
     setTestResult(null);
+    setError(null);
+    // 收起编辑区后把焦点还给触发行：编辑 → 对应「编辑」按钮；新建 → 顶部「添加」
+    if (typeof window !== "undefined") {
+      window.requestAnimationFrame?.(() => {
+        const selector =
+          cancelledId === null
+            ? '[data-testid="provider-add-button"]'
+            : cancelledId
+              ? `[data-testid="provider-edit-${cancelledId}"]`
+              : null;
+        if (selector) {
+          document.querySelector<HTMLButtonElement>(selector)?.focus();
+        }
+      });
+    }
   };
 
   const patchDraft = (patch: Partial<ProviderDraft>) => {
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
     setSuccessMessage(null);
     setTestResult(null);
+    setError(null);
+  };
+
+  /** 切换协议：选 TypeSafe 时预填打分模型与默认地址，省得手敲。 */
+  const handleProviderTypeChange = (value: AIProvider) => {
+    if (!draft || value === draft.provider) return;
+    if (value === "typesafe") {
+      patchDraft({
+        provider: "typesafe",
+        models:
+          draft.models.length > 0 ? draft.models : ["jev-latest", "jev-1.14.0"],
+        model: draft.model || "jev-latest",
+        baseUrl: draft.baseUrl || "https://api.typesafe.ai",
+      });
+    } else {
+      patchDraft({ provider: value });
+    }
+    setProbeChoices(null);
+    setProbeError(null);
   };
 
   const addModel = (model: string) => {
@@ -796,12 +695,14 @@ export function AISettings() {
     if (!newModelInput.trim()) return;
     addModel(newModelInput);
     setNewModelInput("");
+    setProbeError(null);
   };
 
   const handleProbeModels = async () => {
     if (!draft) return;
     setIsProbing(true);
     setProbeChoices(null);
+    setProbeError(null);
     try {
       const result = await listAIModels({
         provider: draft.provider,
@@ -810,11 +711,9 @@ export function AISettings() {
       });
       setProbeChoices(result.models);
     } catch (err) {
-      setTestResult({
-        success: false,
-        error:
-          err instanceof Error ? err.message : t("ai_settings.probe_failed"),
-      });
+      setProbeError(
+        err instanceof Error ? err.message : t("ai_settings.probe_failed"),
+      );
     } finally {
       setIsProbing(false);
     }
@@ -827,6 +726,7 @@ export function AISettings() {
   const persistProviders = async (
     list: AIProviderConfig[],
     activeId: string,
+    options?: { preserveError?: boolean },
   ): Promise<AISettingsType | null> => {
     if (!settings) return null;
     const clean = list.filter((item) => !item.placeholder);
@@ -842,7 +742,8 @@ export function AISettings() {
       activeProviderId: active ? active.id : undefined,
     };
     setIsSaving(true);
-    setError(null);
+    // 关闭设置时草稿校验失败但行为区仍要落库：保留草稿的行内报错，别被这次保存清掉
+    if (!options?.preserveError) setError(null);
     try {
       const saved = await updateAISettings(payload);
       queryClient.setQueryData(["aiSettings"], saved);
@@ -867,16 +768,36 @@ export function AISettings() {
     }
   };
 
-  const handleSaveDraft = async () => {
-    if (!draft) return;
+  /**
+   * 保存当前行内草稿；成功时返回落库后的提供商列表与当前使用 id，
+   * 供 flushPending 在「草稿 + 行为区同时有改动」时接着保存行为区，
+   * 避免用旧闭包里的 realProviders 把刚保存的提供商覆盖掉。
+   */
+  const handleSaveDraft = async (): Promise<{
+    providers: AIProviderConfig[];
+    activeId: string;
+  } | null> => {
+    if (!draft) return null;
     const ro = parseRequestOptions(draft.requestOptionsText);
     if (!ro.ok) {
       setError(t("ai_settings.request_options_invalid"));
-      return;
+      setAiSubTab("models");
+      scrollToEditor();
+      return null;
     }
     const isNew = draft.id === null;
     const id = draft.id ?? `provider-${Date.now()}`;
     const models = normalizeModels(draft.model, draft.models);
+    // 没有模型时不能落库：否则新提供商被设为「当前使用」后 model 为空，
+    // 会被当成不可用并清空当前提供商（外部模型配置全部失效）。
+    if (models.length === 0 || !models[0]?.trim()) {
+      setError(t("ai_settings.model_required"));
+      setProviderStep("models");
+      // 关闭设置点「保存并离开」时若停在行为子标签，切回模型页让行内错误可见
+      setAiSubTab("models");
+      scrollToEditor();
+      return null;
+    }
     const entry: AIProviderConfig = {
       id,
       name: draft.name.trim() || draft.provider,
@@ -899,12 +820,30 @@ export function AISettings() {
       activeProviderId,
     );
     const saved = await persistProviders(list, nextActive);
-    if (!saved) return;
+    if (!saved) return null;
     setSuccessMessage(t("ai_settings.settings_saved"));
     setDraft(null);
     setDraftBaseline(null);
+    setProviderStep("connection");
     setProbeChoices(null);
+    setProbeError(null);
     setNewModelInput("");
+    return { providers: list, activeId: nextActive };
+  };
+
+  const closeDeleteConfirm = (restoreId: string | null, focusAdd = false) => {
+    setPendingDeleteProvider(null);
+    if (typeof window === "undefined") return;
+    window.requestAnimationFrame?.(() => {
+      const selector = focusAdd
+        ? '[data-testid="provider-add-button"]'
+        : restoreId
+          ? `[data-testid="provider-delete-${restoreId}"]`
+          : null;
+      if (selector) {
+        document.querySelector<HTMLButtonElement>(selector)?.focus();
+      }
+    });
   };
 
   const handleDeleteProvider = async (id: string) => {
@@ -984,22 +923,38 @@ export function AISettings() {
     behaviorBaselineRef.current !== null &&
     behaviorSnapshot !== null &&
     behaviorSnapshot !== behaviorBaselineRef.current;
-  const flushPending = async () => {
-    if (draft) {
-      await handleSaveDraft();
-      return;
+  const flushPending = async (): Promise<boolean> => {
+    // 只有草稿真的有改动才保存；只是展开了行内编辑区（草稿 pristine，甚至还没模型）
+    // 不应该在关闭设置时被强行保存/报错，更不能吃掉行为区待落库的改动。
+    let providersForFlush = realProviders;
+    let activeForFlush = activeProviderId;
+    if (draft && providerDirty) {
+      const savedDraft = await handleSaveDraft();
+      if (!savedDraft) {
+        // 草稿此刻不合法（如新提供商没模型 / 请求参数 JSON 填错）保存失败时：
+        // 行为区的改动仍然合法，先单独落库；同时返回 false，让设置弹窗留在原地，
+        // 不关闭窗口、不丢弃用户已填写的草稿。
+        if (behaviorDirty) {
+          await persistProviders(realProviders, activeProviderId, {
+            preserveError: true,
+          });
+        }
+        return false;
+      }
+      providersForFlush = savedDraft.providers;
+      activeForFlush = savedDraft.activeId;
     }
     if (behaviorDirty) {
-      await persistProviders(realProviders, activeProviderId);
+      const saved = await persistProviders(providersForFlush, activeForFlush);
+      return saved !== null;
     }
+    return true;
   };
   useSettingsDirty(
     "ai",
     providerDirty || behaviorDirty,
     t("settings.dirty_label_ai"),
-    () => {
-      void flushPending();
-    },
+    () => flushPending(),
   );
 
   useEffect(() => {
@@ -1101,46 +1056,30 @@ export function AISettings() {
     onlyTypeSafe: true,
     emptyLabel: t("ai_settings.scene_judge_unset"),
   });
+  // 语义检索 · 向量化：只接受 openai / compatible（走 /v1/embeddings）；留空 = 不启用。
+  const embeddingSceneOptions: SelectOption[] = [
+    { value: "", label: t("ai_settings.scene_embedding_unset") },
+    ...realProviders
+      .filter((item) => item.provider === "openai" || item.provider === "compatible")
+      .flatMap((item) => {
+        const models = providerModels(item);
+        return models.map((model) => ({
+          value: `provider:${item.id}#${model}`,
+          label: `${item.name || item.provider} · ${model}`,
+        }));
+      }),
+  ];
   /** 某场景当前实际生效的提供商 · 模型（给行内文本提示用） */
   const sceneEffectiveText = (scene: AISceneKey): string =>
     t("ai_settings.scene_effective", {
       value: describeEffectiveAIScene(resolveEffectiveAIScene(settings, scene), t),
     });
-  // 阅读画像卡片里的生效文本：未配置/不生效时换成专门说明（不会生成画像 / 不会判定），
-  // 其余（未就绪但有具体原因，比如所选提供商没模型、类型不兼容）直接复用同一套原因文案。
-  const profileOrJudgeEffectiveText = (
-    scene: "recommendProfile" | "recommendJudge",
-    unsetKey: string,
-  ): string => {
-    const effective = resolveEffectiveAIScene(settings, scene);
+  const embeddingEffectiveText = (): string => {
+    const effective = resolveEffectiveAIScene(settings, "embedding");
     if (effective.ready || effective.reason !== "unconfigured") {
       return describeEffectiveAIScene(effective, t);
     }
-    return t(unsetKey);
-  };
-  const profileEffectiveText = (): string =>
-    profileOrJudgeEffectiveText(
-      "recommendProfile",
-      "ai_settings.profile_effective_generate_unset",
-    );
-  const judgeEffectiveText = (): string =>
-    profileOrJudgeEffectiveText(
-      "recommendJudge",
-      "ai_settings.profile_effective_judge_unset",
-    );
-  const scrollToSceneSection = () => {
-    const scroll = () =>
-      sceneSectionRef.current?.scrollIntoView({
-        behavior: "smooth",
-        block: "start",
-      });
-    if (aiSubTab === "models") {
-      scroll();
-      return;
-    }
-    // 分场景模型在「模型」子标签里：先切过去，等挂载后再滚动定位
-    setAiSubTab("models");
-    window.setTimeout(scroll, 0);
+    return t("ai_settings.scene_embedding_unset_hint");
   };
   const sceneValueOptions = (
     current?: string,
@@ -1173,7 +1112,11 @@ export function AISettings() {
   const isBaseURLRequiredDraft =
     draft?.provider === "openai" || draft?.provider === "compatible";
   const canSaveDraft =
-    draft !== null && draftRequestOptions.ok && !isSaving;
+    draft !== null &&
+    draftRequestOptions.ok &&
+    !isSaving &&
+    draft.models.length > 0 &&
+    !!draft.model.trim();
   const canTestDraft =
     draft !== null &&
     !isTesting &&
@@ -1198,355 +1141,608 @@ export function AISettings() {
     ttsVoiceName,
     `${ttsRate}×`,
   ].join(" · ");
-  const profileSummary = profileLoading
-    ? t("ai_settings.profile_loading")
-    : profile?.learned
-      ? t("ai_settings.profile_summary_has")
-      : t("ai_settings.profile_summary_empty");
-  const qualitySummary =
-    qualityRows.length > 0
-      ? t("ai_settings.quality_preview_summary", { count: qualityRows.length })
-      : t("ai_settings.quality_preview_summary_empty");
 
-  /** 提供商表单：新建与编辑共用同一套字段（所以新建时也能探测模型 —— 需求 2） */
-  const renderProviderForm = (isNew: boolean) => {
+  /** 提供商表单：新建与编辑共用同一套两步行内编辑区（连接信息 → 模型）。 */
+  const renderProviderEditor = () => {
     if (!draft) return null;
+    const isNew = draft.id === null;
+    const step = providerStep;
+    const baseUrlInvalid =
+      (draft.provider === "openai" || draft.provider === "compatible") &&
+      !draft.baseUrl.trim();
+    const canEnterModels = !baseUrlInvalid;
+    const goToModels = () => {
+      if (!canEnterModels) return;
+      setProviderStep("models");
+    };
+    const saveLabel =
+      isNew && canBeActiveProvider(draft.provider)
+        ? t("ai_settings.save_and_activate")
+        : t("ai_settings.save");
+    const apiKeyPlaceholder =
+      draft.provider === "openai"
+        ? "sk-..."
+        : draft.provider === "anthropic"
+          ? "sk-ant-..."
+          : t("ai_settings.enter_api_key");
+    const baseUrlPlaceholder =
+      draft.provider === "compatible"
+        ? "https://openrouter.ai/api/v1"
+        : draft.provider === "openai"
+          ? "https://api.openai.com/v1"
+          : draft.provider === "typesafe"
+            ? "https://api.typesafe.ai"
+            : t("ai_settings.leave_empty_for_default");
+    const labelClass = "text-xs font-medium text-foreground";
+    const editorId = `provider-editor-${draft.id ?? "new"}`;
+    const editorTitleId = `${editorId}-title`;
+
     return (
-      <div className="space-y-2 border-t border-border/60 px-1 pb-3 pt-3">
-        <SettingRow label={t("ai_settings.provider")}>
-          <Select
-            ariaLabel={t("ai_settings.provider")}
-            value={draft.provider}
-            onChange={(value) => {
-              if (value === "typesafe") {
-                // TypeSafe 只有 System One 打分模型 jel/jev，预填默认值省得用户手敲
-                patchDraft({
-                  provider: "typesafe",
-                  models:
-                    draft.models.length > 0
-                      ? draft.models
-                      : ["jev-latest", "jev-1.14.0"],
-                  model: draft.model || "jev-latest",
-                  baseUrl: draft.baseUrl || "https://api.typesafe.ai",
-                });
-              } else {
-                patchDraft({ provider: value as AIProvider });
-              }
-            }}
-            options={PROVIDERS}
-            className="shrink-0 sm:w-56"
-          />
-        </SettingRow>
-
-        <SettingRow label={t("ai_settings.api_key")}>
-          <input
-            type="password"
-            value={draft.apiKey}
-            onChange={(e) => patchDraft({ apiKey: e.target.value })}
-            placeholder={
-              draft.provider === "openai"
-                ? "sk-..."
-                : draft.provider === "anthropic"
-                  ? "sk-ant-..."
-                  : t("ai_settings.enter_api_key")
-            }
-            className={cn(inputClass, "shrink-0 sm:w-56")}
-          />
-        </SettingRow>
-
-        <SettingRow label={t("ai_settings.provider_name")}>
-          <input
-            type="text"
-            value={draft.name}
-            onChange={(e) => patchDraft({ name: e.target.value })}
-            placeholder={t("ai_settings.provider_name_placeholder")}
-            className={cn(inputClass, "shrink-0 sm:w-56")}
-          />
-        </SettingRow>
-
-        <SettingRow
-          label={t("ai_settings.base_url")}
-          hint={
-            isBaseURLRequiredDraft
-              ? t("ai_settings.required")
-              : t("ai_settings.optional")
-          }
-        >
-          <input
-            type="text"
-            value={draft.baseUrl}
-            onChange={(e) => patchDraft({ baseUrl: e.target.value })}
-            placeholder={
-              draft.provider === "compatible"
-                ? "https://openrouter.ai/api/v1"
-                : draft.provider === "openai"
-                  ? "https://api.openai.com/v1"
-                  : draft.provider === "typesafe"
-                    ? "https://api.typesafe.ai"
-                    : t("ai_settings.leave_empty_for_default")
-            }
-            className={cn(inputClass, "shrink-0 sm:w-56")}
-          />
-        </SettingRow>
-        {isLoopbackBaseUrl(draft.baseUrl) && (
-          <p className="px-1 text-xs text-muted-foreground">
-            {t("ai_settings.loopback_hint")}
-          </p>
+      <div
+        ref={providerEditorRef}
+        id={editorId}
+        role="region"
+        aria-labelledby={editorTitleId}
+        tabIndex={-1}
+        data-testid="provider-editor-panel"
+        data-step={step}
+        className={cn(
+          "bg-secondary/25 px-4 py-4 outline-none",
+          isNew ? "border-b border-border/50" : "border-t border-border/50",
         )}
-
-        {/* 模型库：同一提供商下可挂多个模型（翻译/摘要各选其一） */}
-        <div className="space-y-2 rounded-[var(--radius)] bg-secondary/30 px-3 py-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <span
+              className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-[10px] bg-primary/10 text-primary"
+              aria-hidden
+            >
+              {isNew ? (
+                <Plus className="size-4" />
+              ) : (
+                <Pencil className="size-3.5" />
+              )}
+            </span>
             <div className="min-w-0">
-              <span className="text-sm font-medium">
-                {t("ai_settings.models_library")}
-              </span>
-              <p className="text-xs text-muted-foreground">
-                {t("ai_settings.models_library_hint")}
+              <h3
+                id={editorTitleId}
+                className="text-sm font-semibold text-foreground"
+              >
+                {isNew
+                  ? t("ai_settings.add_provider_title")
+                  : t("ai_settings.edit_provider_title")}
+              </h3>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                {t("ai_settings.provider_modal_desc")}
               </p>
             </div>
-            <Button
-              size="sm"
-              variant="outline"
-              isDisabled={
-                isProbing ||
-                (isBaseURLRequiredDraft && !draft.baseUrl.trim())
-              }
-              onPress={() => void handleProbeModels()}
-            >
-              {isProbing ? (
-                <span className="size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
-              ) : (
-                <Radar className="size-3.5" />
-              )}
-              {isProbing
-                ? t("ai_settings.probing")
-                : t("ai_settings.probe_models")}
-            </Button>
           </div>
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            aria-label={t("ai_settings.collapse_editor")}
+            className="-mr-1 -mt-1 size-8 min-w-8 shrink-0 text-muted-foreground hover:text-foreground"
+            onPress={handleCancelDraft}
+          >
+            <X className="size-4" aria-hidden />
+          </Button>
+        </div>
 
-          {draft.models.length === 0 ? (
-            <p className="rounded-[var(--radius)] border border-dashed border-border/60 px-3 py-2 text-xs text-muted-foreground">
-              {t("ai_settings.models_library_empty")}
-            </p>
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {draft.models.map((model) => (
-                <span
-                  key={model}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs",
-                    model === draft.model
-                      ? "border-primary/40 bg-primary/10 text-primary"
-                      : "border-border bg-card text-foreground",
-                  )}
+        <div className="mt-4 space-y-4">
+                {/* 两步指示：连接信息 → 模型；第一步完成后可随时回看修改 */}
+                <ol
+                  className="flex items-center gap-2"
+                  aria-label={t("ai_settings.provider_steps_label")}
                 >
-                  {model}
-                  <Button
-                    isIconOnly
-                    size="sm"
-                    variant="ghost"
-                    aria-label={t("actions.delete")}
-                    onPress={() => removeModel(model)}
-                    className="size-4 min-w-4 text-muted-foreground hover:text-destructive"
-                  >
-                    <X className="size-3" />
-                  </Button>
-                </span>
-              ))}
-            </div>
-          )}
-
-          {/* 手动补充一个探测不到的模型名 */}
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              value={newModelInput}
-              onChange={(e) => setNewModelInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  addModelFromInput();
-                }
-              }}
-              placeholder={t("ai_settings.model_example", {
-                example: draft.provider === "typesafe" ? "jev-latest" : "deepseek-chat",
-              })}
-              className={cn(inputClass, "flex-1")}
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              isDisabled={!newModelInput.trim()}
-              onPress={addModelFromInput}
-            >
-              <Plus className="size-3.5" />
-              {t("ai_settings.add_model")}
-            </Button>
-          </div>
-
-          {probeChoices && probeChoices.length > 0 && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">
-                  {t("ai_settings.probe_result", {
-                    count: probeChoices.length,
-                  })}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const merged = normalizeModels(draft.model, [
-                      ...draft.models,
-                      ...probeChoices,
-                    ]);
-                    patchDraft({
-                      models: merged,
-                      model: draft.model || merged[0] || "",
-                    });
-                  }}
-                  className="text-xs text-primary transition-colors hover:underline"
-                >
-                  {t("ai_settings.probe_add_all")}
-                </button>
-              </div>
-              <div className="max-h-44 overflow-y-auto rounded-[var(--radius)] border border-border/60 bg-background p-1">
-                {probeChoices.map((model) => {
-                  const picked = draft.models.includes(model);
-                  return (
+                  <li className="shrink-0">
                     <button
-                      key={model}
                       type="button"
-                      onClick={() => toggleProbeModel(model)}
-                      className="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-xs transition-colors hover:bg-item-hover"
+                      onClick={() => setProviderStep("connection")}
+                      aria-current={step === "connection" ? "step" : undefined}
+                      data-testid="provider-step-connection"
+                      className="flex items-center gap-2 rounded-md text-xs outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                     >
                       <span
                         className={cn(
-                          "flex size-4 shrink-0 items-center justify-center rounded border",
-                          picked
-                            ? "border-primary bg-primary text-primary-foreground"
-                            : "border-border",
+                          "flex size-5 items-center justify-center rounded-full text-[11px] font-medium tabular-nums transition-colors",
+                          step === "connection"
+                            ? "bg-primary text-primary-foreground"
+                            : "bg-primary/10 text-primary",
                         )}
                       >
-                        {picked && <Check className="size-3" />}
+                        {step === "models" ? (
+                          <Check className="size-3" aria-hidden />
+                        ) : (
+                          "1"
+                        )}
                       </span>
-                      <span className="min-w-0 truncate">{model}</span>
+                      <span
+                        className={cn(
+                          step === "connection"
+                            ? "font-medium text-foreground"
+                            : "text-muted-foreground",
+                        )}
+                      >
+                        {t("ai_settings.step_connection")}
+                      </span>
                     </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+                  </li>
+                  <li aria-hidden className="h-px w-4 bg-border/70 sm:w-8" />
+                  <li className="shrink-0">
+                    <button
+                      type="button"
+                      disabled={!canEnterModels}
+                      onClick={goToModels}
+                      aria-current={step === "models" ? "step" : undefined}
+                      data-testid="provider-step-models"
+                      className="flex items-center gap-2 rounded-md text-xs outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <span
+                        className={cn(
+                          "flex size-5 items-center justify-center rounded-full text-[11px] font-medium tabular-nums transition-colors",
+                          step === "models"
+                            ? "bg-primary text-primary-foreground"
+                            : "border border-border/70 text-muted-foreground",
+                        )}
+                      >
+                        2
+                      </span>
+                      <span
+                        className={cn(
+                          step === "models"
+                            ? "font-medium text-foreground"
+                            : "text-muted-foreground",
+                        )}
+                      >
+                        {t("ai_settings.step_models")}
+                      </span>
+                    </button>
+                  </li>
+                </ol>
+
+                {error && (
+                  <p
+                    role="alert"
+                    className="rounded-lg bg-destructive/10 px-3 py-2 text-xs leading-relaxed text-destructive"
+                  >
+                    {error}
+                  </p>
+                )}
+
+                {step === "connection" ? (
+                  <div className="space-y-4">
+                    {/* 协议选择：卡片式单选，名称 + 一句用途说明 */}
+                    <div className="space-y-2">
+                      <span className={labelClass}>
+                        {t("ai_settings.protocol")}
+                      </span>
+                      <ToggleButtonGroup
+                        aria-label={t("ai_settings.protocol")}
+                        selectionMode="single"
+                        disallowEmptySelection
+                        isDetached
+                        selectedKeys={new Set([draft.provider])}
+                        onSelectionChange={(keys) => {
+                          const first = [...keys].map(String)[0] as
+                            | AIProvider
+                            | undefined;
+                          if (first) handleProviderTypeChange(first);
+                        }}
+                        className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2"
+                      >
+                        {PROVIDERS.map((item) => (
+                          <ToggleButton
+                            key={item.value}
+                            id={item.value}
+                            variant="ghost"
+                            className="h-auto min-h-[54px] w-full flex-col items-start justify-center gap-0.5 rounded-xl border border-border/60 bg-card px-3 py-2 text-left data-[selected=true]:border-primary/50 data-[selected=true]:bg-primary/5"
+                          >
+                            <span className="text-[13px] font-medium leading-5">
+                              {item.label}
+                            </span>
+                            <span className="text-[11px] font-normal leading-snug whitespace-normal text-muted-foreground">
+                              {t(`ai_settings.provider_${item.value}_desc`)}
+                            </span>
+                          </ToggleButton>
+                        ))}
+                      </ToggleButtonGroup>
+                    </div>
+
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <label htmlFor="provider-name" className={labelClass}>
+                          {t("ai_settings.provider_name")}
+                        </label>
+                        <Input
+                          id="provider-name"
+                          value={draft.name}
+                          onChange={(event) =>
+                            patchDraft({ name: event.target.value })
+                          }
+                          placeholder={t(
+                            "ai_settings.provider_name_placeholder",
+                          )}
+                          className="h-9 w-full"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="provider-api-key"
+                          className={labelClass}
+                        >
+                          {t("ai_settings.api_key")}
+                        </label>
+                        <Input
+                          id="provider-api-key"
+                          type="password"
+                          value={draft.apiKey}
+                          onChange={(event) =>
+                            patchDraft({ apiKey: event.target.value })
+                          }
+                          placeholder={apiKeyPlaceholder}
+                          className="h-9 w-full"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="provider-base-url"
+                        className={cn(labelClass, "flex items-center gap-1")}
+                      >
+                        <span>{t("ai_settings.base_url")}</span>
+                        {baseUrlInvalid && (
+                          <span aria-hidden className="text-destructive">
+                            {t("ai_settings.required")}
+                          </span>
+                        )}
+                        {!baseUrlInvalid && draft.provider === "anthropic" && (
+                          <span className="text-[11px] font-normal text-muted-foreground">
+                            {t("ai_settings.optional")}
+                          </span>
+                        )}
+                      </label>
+                      <Input
+                        id="provider-base-url"
+                        value={draft.baseUrl}
+                        onChange={(event) =>
+                          patchDraft({ baseUrl: event.target.value })
+                        }
+                        placeholder={baseUrlPlaceholder}
+                        className="h-9 w-full font-mono text-xs"
+                      />
+                      {isLoopbackBaseUrl(draft.baseUrl) && (
+                        <p className="text-[11px] leading-relaxed text-muted-foreground">
+                          {t("ai_settings.loopback_hint")}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {/* 模型库 */}
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <h3 className="text-sm font-medium text-foreground">
+                            {t("ai_settings.models_library")}
+                          </h3>
+                          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                            {t("ai_settings.models_library_hint")}
+                          </p>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="shrink-0"
+                          isDisabled={isProbing || baseUrlInvalid}
+                          onPress={() => void handleProbeModels()}
+                        >
+                          {isProbing ? (
+                            <Spinner size="sm" />
+                          ) : (
+                            <Radar className="size-3.5" />
+                          )}
+                          {isProbing
+                            ? t("ai_settings.probing")
+                            : t("ai_settings.probe_models")}
+                        </Button>
+                      </div>
+
+                      {draft.models.length === 0 ? (
+                        <p className="rounded-xl border border-border/60 bg-secondary/20 px-3 py-5 text-center text-xs text-muted-foreground">
+                          {t("ai_settings.models_library_empty")}
+                        </p>
+                      ) : (
+                        <RadioGroup
+                          aria-label={t("ai_settings.default_model")}
+                          value={draft.model}
+                          onChange={(value: string) =>
+                            patchDraft({ model: value })
+                          }
+                          className="overflow-hidden rounded-xl border border-border/60 bg-card"
+                        >
+                          {draft.models.map((model) => (
+                            <div
+                              key={model}
+                              data-testid={`provider-model-${model}`}
+                              className="flex items-center gap-2 border-b border-border/50 px-3 py-1.5 last:border-b-0"
+                            >
+                              <Radio value={model} className="min-w-0 flex-1">
+                                <Radio.Content className="min-w-0 gap-2">
+                                  <Radio.Control>
+                                    <Radio.Indicator />
+                                  </Radio.Control>
+                                  <span className="truncate text-[13px] text-foreground">
+                                    {model}
+                                  </span>
+                                </Radio.Content>
+                              </Radio>
+                              {model === draft.model && (
+                                <span
+                                  data-slot="default-model-badge"
+                                  className="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium leading-4 text-primary"
+                                >
+                                  {t("ai_settings.default_model_badge")}
+                                </span>
+                              )}
+                              <Button
+                                isIconOnly
+                                size="sm"
+                                variant="ghost"
+                                aria-label={`${t("ai_settings.remove_model")} ${model}`}
+                                className="size-7 min-w-7 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                onPress={() => removeModel(model)}
+                              >
+                                <X className="size-3.5" aria-hidden />
+                              </Button>
+                            </div>
+                          ))}
+                        </RadioGroup>
+                      )}
+                    </div>
+
+                    {probeError && (
+                      <p
+                        role="alert"
+                        className="rounded-lg bg-destructive/10 px-3 py-2 text-xs leading-relaxed text-destructive"
+                      >
+                        {probeError}
+                      </p>
+                    )}
+
+                    {probeChoices && probeChoices.length > 0 && (
+                      <div className="space-y-1.5 rounded-xl border border-border/60 bg-secondary/20 p-1.5">
+                        <div className="flex items-center justify-between gap-2 px-1.5 pt-0.5">
+                          <span className="text-xs text-muted-foreground">
+                            {t("ai_settings.probe_result", {
+                              count: probeChoices.length,
+                            })}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const merged = normalizeModels(draft.model, [
+                                ...draft.models,
+                                ...probeChoices,
+                              ]);
+                              patchDraft({
+                                models: merged,
+                                model: draft.model || merged[0] || "",
+                              });
+                            }}
+                            className="text-xs font-medium text-primary transition-colors hover:underline"
+                          >
+                            {t("ai_settings.probe_add_all")}
+                          </button>
+                        </div>
+                        <div className="max-h-44 overflow-y-auto rounded-lg bg-background p-1">
+                          {probeChoices.map((model) => {
+                            const picked = draft.models.includes(model);
+                            return (
+                              <button
+                                key={model}
+                                type="button"
+                                onClick={() => toggleProbeModel(model)}
+                                data-testid={`probe-model-${model}`}
+                                aria-pressed={picked}
+                                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-secondary/60"
+                              >
+                                <span
+                                  className={cn(
+                                    "flex size-4 shrink-0 items-center justify-center rounded border transition-colors",
+                                    picked
+                                      ? "border-primary bg-primary text-primary-foreground"
+                                      : "border-border bg-card",
+                                  )}
+                                >
+                                  {picked && (
+                                    <Check className="size-3" aria-hidden />
+                                  )}
+                                </span>
+                                <span className="min-w-0 truncate">{model}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 手动补充一个探测不到的模型名 */}
+                    <div className="flex items-center gap-2">
+                      <Input
+                        value={newModelInput}
+                        onChange={(event) =>
+                          setNewModelInput(event.target.value)
+                        }
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            addModelFromInput();
+                          }
+                        }}
+                        aria-label={t("ai_settings.add_model")}
+                        placeholder={t("ai_settings.model_example", {
+                          example:
+                            draft.provider === "typesafe"
+                              ? "jev-latest"
+                              : "deepseek-chat",
+                        })}
+                        className="h-9 min-w-0 flex-1"
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="shrink-0"
+                        isDisabled={!newModelInput.trim()}
+                        onPress={addModelFromInput}
+                      >
+                        <Plus className="size-3.5" />
+                        {t("ai_settings.add_model")}
+                      </Button>
+                    </div>
+
+                    {/* 请求参数：高级选项，默认收起，避免长 JSON 抢焦点 */}
+                    <div className="rounded-xl border border-border/60 bg-secondary/20 px-3 py-2.5">
+                      <button
+                        type="button"
+                        aria-expanded={requestOptionsOpen}
+                        onClick={() =>
+                          setRequestOptionsOpen((open) => !open)
+                        }
+                        className="flex w-full items-center gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40 rounded-md"
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs font-medium text-foreground">
+                            {t("ai_settings.request_options")}
+                          </span>
+                          <span className="mt-0.5 block text-[11px] leading-relaxed text-muted-foreground">
+                            {t("ai_settings.request_options_hint")}
+                          </span>
+                        </span>
+                        <ChevronDown
+                          className={cn(
+                            "size-4 shrink-0 text-muted-foreground transition-transform",
+                            requestOptionsOpen && "rotate-180",
+                          )}
+                          aria-hidden
+                        />
+                      </button>
+                      {requestOptionsOpen && (
+                        <div className="mt-2.5 space-y-1.5">
+                          <textarea
+                            aria-label={t("ai_settings.request_options")}
+                            value={draft.requestOptionsText}
+                            onChange={(event) =>
+                              patchDraft({
+                                requestOptionsText: event.target.value,
+                              })
+                            }
+                            placeholder={JSON.stringify(
+                              { key: "value" },
+                              null,
+                              2,
+                            )}
+                            className={cn(
+                              "min-h-24 w-full rounded-field border bg-background px-3 py-2 font-mono text-xs focus:border-primary focus:outline-none",
+                              draftRequestOptionsError
+                                ? "border-destructive"
+                                : "border-border",
+                            )}
+                            spellCheck={false}
+                          />
+                          {draftRequestOptionsError && (
+                            <p className="text-xs text-destructive">
+                              {draftRequestOptionsError}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
         </div>
 
-        {/* 默认模型：从模型库里挑一个，供「当前使用」与分场景默认值 */}
-        <SettingRow
-          label={t("ai_settings.default_model")}
-          hint={t("ai_settings.default_model_hint")}
-        >
-          <Select
-            ariaLabel={t("ai_settings.default_model")}
-            value={draft.model}
-            onChange={(value) => patchDraft({ model: value })}
-            options={draft.models.map((model) => ({
-              value: model,
-              label: model,
-            }))}
-            placeholder={t("ai_settings.models_library_empty")}
-            disabled={draft.models.length === 0}
-            className="shrink-0 sm:w-56"
-          />
-        </SettingRow>
-
-        {/* 请求参数 */}
-        <div className="space-y-2 px-1 pt-1">
-          <div className="min-w-0">
-            <span className="text-sm font-medium">
-              {t("ai_settings.request_options")}
-            </span>
-            <p className="text-xs text-muted-foreground">
-              {t("ai_settings.request_options_hint")}
-            </p>
-          </div>
-          <textarea
-            value={draft.requestOptionsText}
-            onChange={(e) => patchDraft({ requestOptionsText: e.target.value })}
-            placeholder={JSON.stringify({ key: "value" }, null, 2)}
-            className={cn(
-              "min-h-20 w-full rounded-field border bg-background px-3 py-2 font-mono text-xs focus:border-primary focus:outline-none",
-              draftRequestOptionsError ? "border-destructive" : "border-border",
-            )}
-            spellCheck={false}
-          />
-          {draftRequestOptionsError && (
-            <p className="text-xs text-destructive">{draftRequestOptionsError}</p>
-          )}
-        </div>
-
-        {/* 保存 / 测试 / 设为当前使用 */}
-        <div className="flex flex-wrap items-center gap-3 px-1 pt-1">
-          <Button
-            size="sm"
-            isDisabled={!canSaveDraft}
-            onPress={() => void handleSaveDraft()}
-          >
-            {isSaving ? (
-              <>
-                <span className="size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                {t("ai_settings.saving")}
-              </>
-            ) : (
-              t("ai_settings.save")
-            )}
-          </Button>
-
-          <Button
-            size="sm"
-            variant="outline"
-            isDisabled={!canTestDraft}
-            onPress={() => void handleTestDraft()}
-          >
-            {isTesting ? (
-              <>
-                <span className="size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                {t("ai_settings.testing")}
-              </>
-            ) : (
-              t("ai_settings.test")
-            )}
-          </Button>
-
-          {!isNew && canBeActiveProvider(draft.provider) && draft.id !== activeProviderId && (
-            <Button
-              size="sm"
-              variant="ghost"
-              isDisabled={isSaving}
-              onPress={() => void handleSetActiveProvider(draft.id as string)}
-            >
-              {t("ai_settings.set_active")}
-            </Button>
-          )}
-
-          {isNew && (
-            <Button size="sm" variant="ghost" onPress={handleCancelDraft}>
-              {t("actions.cancel")}
-            </Button>
-          )}
-
-          {testResult && (
-            <span
-              className={cn(
-                "text-sm",
-                testResult.success
-                  ? "text-green-600 dark:text-green-400"
-                  : "text-destructive",
-              )}
-            >
-              {testResult.success
-                ? t("ai_settings.test_success") + "!"
-                : testResult.error}
-            </span>
-          )}
+        <div className="mt-4 flex flex-col gap-2 border-t border-border/50 pt-3 sm:flex-row sm:items-center">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                  {step === "models" && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      isDisabled={!canTestDraft}
+                      onPress={() => void handleTestDraft()}
+                    >
+                      {isTesting ? (
+                        <Spinner size="sm" />
+                      ) : (
+                        <Radar className="size-3.5" aria-hidden />
+                      )}
+                      {isTesting
+                        ? t("ai_settings.testing")
+                        : t("ai_settings.test")}
+                    </Button>
+                  )}
+                  {testResult && (
+                    <span
+                      role="status"
+                      className={cn(
+                        "text-xs break-all",
+                        testResult.success
+                          ? "text-green-600 dark:text-green-400"
+                          : "text-destructive",
+                      )}
+                    >
+                      {testResult.success
+                        ? t("ai_settings.test_success")
+                        : testResult.error}
+                    </span>
+                  )}
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                  {step === "models" && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onPress={() => setProviderStep("connection")}
+                    >
+                      {t("ai_settings.provider_modal_back")}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onPress={handleCancelDraft}
+                  >
+                    {t("actions.cancel")}
+                  </Button>
+                  {step === "connection" ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      isDisabled={!canEnterModels}
+                      onPress={goToModels}
+                    >
+                      {t("ai_settings.provider_modal_next")}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      isDisabled={!canSaveDraft}
+                      onPress={() => void handleSaveDraft()}
+                    >
+                      {isSaving ? (
+                        <>
+                          <Spinner size="sm" />
+                          {t("ai_settings.saving")}
+                        </>
+                      ) : (
+                        saveLabel
+                      )}
+                    </Button>
+                  )}
+                </div>
         </div>
       </div>
     );
@@ -1576,100 +1772,267 @@ export function AISettings() {
     >
       {aiSubTab === "models" ? (
         <>
-      {/* 提供商（连接）：一个提供商可挂多个模型 */}
+      {/* 提供商（连接）：一个提供商可挂多个模型；添加/编辑在卡片里行内展开，不弹窗 */}
       <SectionCard
         icon={<Sparkles className="size-4" />}
         title={t("ai_settings.providers")}
         description={currentProviderText}
+        descriptionMode="inline"
         action={
-          <Button size="sm" variant="outline" onPress={handleStartCreate}>
+          <Button
+            size="sm"
+            variant="primary"
+            data-testid="provider-add-button"
+            aria-expanded={draft?.id === null}
+            aria-controls={
+              draft?.id === null ? "provider-editor-new" : undefined
+            }
+            onPress={handleStartCreate}
+          >
             <Plus className="size-3.5" />
             {t("ai_settings.add_provider")}
           </Button>
         }
       >
-        <div className="divide-y divide-border/50">
-          {realProviders.length === 0 && !draft && (
-            <div className="px-1 py-6 text-center text-sm text-muted-foreground">
-              {t("ai_settings.providers_empty")}
-            </div>
-          )}
-
-          {realProviders.map((item) => {
-            const isOpen = draft?.id === item.id;
-            const isActive = item.id === activeProviderId;
-            const models = providerModels(item);
-            // 名字就是协议名（后端合成 / 用户没改名）时用本地化协议名，别显示两遍
-            const providerLabel = t(`ai_settings.provider_${item.provider}`);
-            const displayName =
-              item.name && item.name !== item.provider
-                ? item.name
-                : providerLabel;
-            return (
-              <div key={item.id}>
-                <div className="flex items-center gap-2 px-1 py-2.5">
-                  <button
-                    type="button"
-                    onClick={() => handleSelectProvider(item.id)}
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                    title={item.baseUrl || item.name}
+        {realProviders.length === 0 && !draft ? (
+          <div
+            data-testid="providers-empty"
+            className="flex flex-col items-center gap-2 px-4 py-8 text-center"
+          >
+            <span className="flex size-10 items-center justify-center rounded-xl bg-secondary/60 text-muted-foreground">
+              <Sparkles className="size-4" aria-hidden />
+            </span>
+            <p className="text-sm font-medium text-foreground">
+              {t("ai_settings.providers_empty_title")}
+            </p>
+            <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
+              {t("ai_settings.providers_empty_hint")}
+            </p>
+            <Button
+              size="sm"
+              variant="primary"
+              className="mt-1"
+              onPress={handleStartCreate}
+            >
+              <Plus className="size-3.5" />
+              {t("ai_settings.providers_empty_cta")}
+            </Button>
+          </div>
+        ) : (
+          <div
+            className="-mx-3 -my-1.5"
+            data-testid="provider-list"
+          >
+            {draft?.id === null && renderProviderEditor()}
+            {realProviders.map((item) => {
+              const isActive = item.id === activeProviderId;
+              const isEditing = draft?.id === item.id;
+              const models = providerModels(item);
+              const rowEditorId = `provider-editor-${item.id}`;
+              // 名字就是协议名（后端合成 / 用户没改名）时用本地化协议名，别显示两遍
+              const protocolLabel = t(`ai_settings.provider_${item.provider}`);
+              const displayName =
+                item.name && item.name !== item.provider
+                  ? item.name
+                  : protocolLabel;
+              const host = providerHost(item.baseUrl);
+              const subtitleParts = [
+                item.model || t("ai_settings.provider_no_model"),
+                t("ai_settings.model_count", { count: models.length }),
+              ];
+              if (host) subtitleParts.push(host);
+              return (
+                <div
+                  key={item.id}
+                  className="border-b border-border/50 last:border-b-0"
+                >
+                  <div
+                    data-testid={`provider-item-${item.id}`}
+                    data-active={isActive ? "true" : "false"}
+                    data-editing={isEditing ? "true" : "false"}
+                    className={cn(
+                      "flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:gap-3",
+                      isEditing
+                        ? "bg-default/30"
+                        : isActive && "bg-primary/[0.025]",
+                    )}
                   >
-                    <ChevronRight
-                      className={cn(
-                        "size-3.5 shrink-0 text-muted-foreground transition-transform duration-200",
-                        isOpen && "rotate-90",
+                    <button
+                      type="button"
+                      aria-expanded={isEditing}
+                      aria-controls={isEditing ? rowEditorId : undefined}
+                      onClick={() => handleSelectProvider(item.id)}
+                      className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                    >
+                      <span
+                        data-slot="provider-avatar"
+                        className={cn(
+                          "flex size-9 shrink-0 items-center justify-center rounded-[10px] text-sm font-semibold",
+                          isActive
+                            ? "bg-primary text-primary-foreground"
+                            : "border border-border/60 bg-secondary/50 text-muted-foreground",
+                        )}
+                        aria-hidden
+                      >
+                        {providerGlyph(displayName)}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span className="truncate text-sm font-medium text-foreground">
+                            {displayName}
+                          </span>
+                          {displayName !== protocolLabel && (
+                            <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] leading-4 text-muted-foreground">
+                              {protocolLabel}
+                            </span>
+                          )}
+                          {isActive && (
+                            <span
+                              data-slot="provider-active-badge"
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium leading-4 text-primary"
+                            >
+                              <Check className="size-3" aria-hidden />
+                              {t("ai_settings.active_badge")}
+                            </span>
+                          )}
+                        </span>
+                        <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs leading-relaxed text-muted-foreground tabular-nums">
+                          {subtitleParts.map((part, index) => (
+                            <span
+                              key={`${item.id}-sub-${index}`}
+                              className="inline-flex min-w-0 max-w-full items-center gap-1.5"
+                            >
+                              {index > 0 && (
+                                <span
+                                  aria-hidden
+                                  className="text-muted-foreground/40"
+                                >
+                                  ·
+                                </span>
+                              )}
+                              <span
+                                className={cn(
+                                  index === 2 && "truncate",
+                                  index === 0 && "font-medium text-foreground/80",
+                                )}
+                              >
+                                {part}
+                              </span>
+                            </span>
+                          ))}
+                        </span>
+                      </span>
+                    </button>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5 pl-12 sm:pl-0">
+                      {!isActive && canBeActiveProvider(item.provider) && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="h-8"
+                          onPress={() => void handleSetActiveProvider(item.id)}
+                        >
+                          {t("ai_settings.set_active")}
+                        </Button>
                       )}
-                    />
-                    <span className="max-w-44 truncate text-sm font-medium">
-                      {displayName}
-                    </span>
-                    {displayName !== providerLabel && (
-                      <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] text-muted-foreground">
-                        {providerLabel}
-                      </span>
-                    )}
-                    <span className="min-w-0 truncate text-xs text-muted-foreground">
-                      {item.model || "-"}
-                    </span>
-                    {models.length > 1 && (
-                      <span className="shrink-0 rounded-full bg-secondary px-1.5 py-px text-[10px] text-muted-foreground">
-                        {t("ai_settings.model_count", { count: models.length })}
-                      </span>
-                    )}
-                  </button>
-                  {isActive && (
-                    <span className="shrink-0 text-[10px] text-primary">
-                      {t("ai_settings.active_badge")}
-                    </span>
-                  )}
-                  <Button
-                    isIconOnly
-                    size="sm"
-                    variant="ghost"
-                    aria-label={t("actions.delete")}
-                    onPress={() => void handleDeleteProvider(item.id)}
-                  >
-                    <Trash2 className="size-3.5 text-muted-foreground" />
-                  </Button>
-                </div>
-                {isOpen && renderProviderForm(false)}
-              </div>
-            );
-          })}
-        </div>
+                      <Button
+                        size="sm"
+                        variant={isEditing ? "secondary" : "ghost"}
+                        data-testid={`provider-edit-${item.id}`}
+                        aria-expanded={isEditing}
+                        aria-controls={isEditing ? rowEditorId : undefined}
+                        className="h-8 gap-1.5 px-2.5"
+                        onPress={() => handleSelectProvider(item.id)}
+                      >
+                        <Pencil className="size-3.5" aria-hidden />
+                        {t("actions.edit")}
+                      </Button>
+                      <Tooltip>
+                        <TooltipTrigger>
+                          <Button
+                            isIconOnly
+                            size="sm"
+                            variant="ghost"
+                            aria-label={t("ai_settings.delete_provider")}
+                            data-testid={`provider-delete-${item.id}`}
+                            className="size-8 min-w-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                            onPress={() =>
+                              setPendingDeleteProvider({
+                                id: item.id,
+                                name: displayName,
+                              })
+                            }
+                          >
+                            <Trash2 className="size-3.5" aria-hidden />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          {t("ai_settings.delete_provider")}
+                        </TooltipContent>
+                      </Tooltip>
+                    </div>
+                  </div>
 
-        {/* 内联新建表单：保存成功前不落库 */}
-        {draft && draft.id === null && (
-          <div className="mt-1 rounded-[var(--radius)] border border-primary border-dashed">
-            <div className="flex items-center gap-2 px-3 py-2">
-              <span className="rounded-full border border-primary/40 bg-primary/5 px-1.5 py-px text-[10px] text-primary">
-                {t("ai_settings.creating_badge")}
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {t("ai_settings.creating_hint")}
-              </span>
-            </div>
-            {renderProviderForm(true)}
+                  {/* 编辑区：紧贴当前提供商行下方展开 */}
+                  {isEditing && renderProviderEditor()}
+
+                  {/* 删除确认：同样行内展开，不弹 AlertDialog */}
+                  {pendingDeleteProvider?.id === item.id && (
+                    <div
+                      data-testid={`provider-delete-confirm-${item.id}`}
+                      role="group"
+                      aria-labelledby={`provider-delete-title-${item.id}`}
+                      aria-live="polite"
+                      className="border-t border-border/50 bg-destructive/[0.04] px-4 py-3"
+                    >
+                      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                        <div className="min-w-0">
+                          <p
+                            id={`provider-delete-title-${item.id}`}
+                            className="text-xs font-medium text-foreground"
+                          >
+                            {t("ai_settings.delete_provider_title")}
+                          </p>
+                          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                            {t("ai_settings.delete_provider_desc", {
+                              name: displayName,
+                            })}
+                          </p>
+                          {isActive && (
+                            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                              {t("ai_settings.delete_provider_active_hint")}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center justify-end gap-2">
+                          <Button
+                            ref={deleteCancelRef}
+                            size="sm"
+                            variant="ghost"
+                            className="h-8"
+                            onPress={() => closeDeleteConfirm(item.id)}
+                          >
+                            {t("actions.cancel")}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            className="h-8"
+                            isDisabled={isSaving}
+                            onPress={() => {
+                              const target = pendingDeleteProvider;
+                              closeDeleteConfirm(null, true);
+                              if (target) void handleDeleteProvider(target.id);
+                            }}
+                          >
+                            {t("ai_settings.delete_provider")}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </SectionCard>
@@ -1786,8 +2149,27 @@ export function AISettings() {
                 className="w-64 shrink-0"
               />
             </SettingRow>
+            <SettingRow
+              label={t("ai_settings.scene_embedding")}
+              hint={embeddingEffectiveText()}
+              hintMode="inline"
+              info={t("ai_settings.scene_embedding_hint")}
+            >
+              <Select
+                ariaLabel={t("ai_settings.scene_embedding")}
+                value={settings.sceneEmbedding ?? ""}
+                placeholder={t("ai_settings.scene_embedding_unset")}
+                onChange={(value) => handleChange("sceneEmbedding", value)}
+                options={sceneValueOptions(
+                  settings.sceneEmbedding,
+                  embeddingSceneOptions,
+                )}
+                className="w-64 shrink-0"
+              />
+            </SettingRow>
           </div>
         </SectionCard>
+        <EmbeddingSettingsSection settings={settings} onChange={handleChange} />
       </div>
 
       {/* 消息 */}
@@ -1899,9 +2281,11 @@ export function AISettings() {
               <div className="mt-2 space-y-1.5">
                 {translateChannels.length === 0 ? (
                   <p className="rounded-[var(--radius)] border border-dashed border-border/60 px-3 py-2 text-xs text-muted-foreground">
-                    {translateFreeOnly
-                      ? t("ai_settings.translate_channels_empty_free")
-                      : t("ai_settings.translate_channels_empty")}
+                    {pluginTranslateOptions.length === 0
+                      ? t("ai_settings.translate_channels_no_provider")
+                      : translateFreeOnly
+                        ? t("ai_settings.translate_channels_empty_free")
+                        : t("ai_settings.translate_channels_empty")}
                   </p>
                 ) : (
                   <Reorder.Group
@@ -1919,7 +2303,9 @@ export function AISettings() {
                         dragTransition={{ bounceStiffness: 600, bounceDamping: 50 }}
                         transition={{ duration: 0.15 }}
                         whileDrag={{ zIndex: 10 }}
-                        className="relative flex cursor-grab select-none items-center gap-2 rounded-[var(--radius)] border border-border/60 bg-card/40 px-2.5 py-1.5 active:cursor-grabbing"
+                        className={`relative flex cursor-grab select-none items-center gap-2 rounded-[var(--radius)] border border-border/60 bg-card/40 px-2.5 py-1.5 active:cursor-grabbing ${
+                          availableChannelSet.has(channel) ? "" : "border-dashed opacity-65"
+                        }`}
                       >
                         <GripVertical
                           className="size-4 shrink-0 text-muted-foreground/70"
@@ -1944,16 +2330,16 @@ export function AISettings() {
                     ))}
                   </Reorder.Group>
                 )}
-                {availableTranslateChannels.length > 0 && (
+                {addableTranslateChannels.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    {availableTranslateChannels.map((channel) => (
+                    {addableTranslateChannels.map((option) => (
                       <button
-                        key={channel}
+                        key={option.channel}
                         type="button"
-                        onClick={() => addTranslateChannel(channel)}
+                        onClick={() => addTranslateChannel(option.channel)}
                         className="flex items-center gap-1 rounded-[var(--radius)] border border-border px-2.5 py-1 text-xs text-foreground transition-colors duration-200 hover:bg-item-hover"
                       >
-                        <Plus className="size-3.5" /> {channelLabel(channel)}
+                        <Plus className="size-3.5" /> {option.label}
                       </button>
                     ))}
                   </div>
@@ -2007,7 +2393,7 @@ export function AISettings() {
       <SettingsCollapsible
         title={t("ai_settings.behavior_advanced")}
         summary={t("ai_settings.behavior_advanced_summary")}
-        count={t("ai_settings.item_count", { count: 4 })}
+        count={t("ai_settings.item_count", { count: 3 })}
         expanded={advancedOpen}
         onToggle={() => setAdvancedOpen((open) => !open)}
         bodyId="ai-advanced-body"
@@ -2046,19 +2432,6 @@ export function AISettings() {
         </SettingRow>
 
         <SettingRow
-          label={t("ai_settings.quality_rescore_on_full_text")}
-          hint={t("ai_settings.quality_rescore_on_full_text_hint")}
-        >
-          <Switch
-            checked={settings.qualityRescoreOnFullText !== false}
-            onCheckedChange={(checked) =>
-              handleChange("qualityRescoreOnFullText", checked)
-            }
-            className="shrink-0"
-          />
-        </SettingRow>
-
-        <SettingRow
           label={t("ai_settings.rate_limit_label")}
           hint={t("ai_settings.rate_limit_hint")}
         >
@@ -2088,387 +2461,6 @@ export function AISettings() {
         <SpeechSettings />
       </SettingsCollapsible>
 
-      {/* 阅读画像：根据阅读记录自动生成 + 重新生成 / 清空，默认收起 */}
-      <SettingsCollapsible
-        title={t("ai_settings.profile_section")}
-        summary={profileSummary}
-        expanded={profileOpen}
-        onToggle={() => setProfileOpen((open) => !open)}
-        bodyId="ai-profile-body"
-        testId="ai-profile-collapsible"
-      >
-        <div className="space-y-3 px-1 py-2.5">
-          {/* 画像生成 / 阅读判定各自实际生效的提供商 · 模型（与下方分场景模型的两个推荐场景一致） */}
-          <div
-            data-testid="reading-profile-scenes"
-            className="rounded-field border border-border/60 bg-secondary/20 px-3 py-2.5 text-xs leading-relaxed"
-          >
-            <div className="flex flex-wrap items-baseline gap-x-1.5">
-              <span className="text-muted-foreground">
-                {t("ai_settings.profile_effective_generate")}
-              </span>
-              <span
-                data-testid="reading-profile-generate-provider"
-                className="font-medium text-foreground"
-              >
-                {profileEffectiveText()}
-              </span>
-            </div>
-            <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5">
-              <span className="text-muted-foreground">
-                {t("ai_settings.profile_effective_judge")}
-              </span>
-              <span
-                data-testid="reading-profile-judge-provider"
-                className="font-medium text-foreground"
-              >
-                {judgeEffectiveText()}
-              </span>
-            </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
-              <span>{t("ai_settings.profile_effective_hint")}</span>
-              <button
-                type="button"
-                data-testid="reading-profile-go-scenes"
-                className="cursor-pointer text-primary underline-offset-2 hover:underline"
-                onClick={scrollToSceneSection}
-              >
-                {t("ai_settings.profile_effective_go_scenes")}
-              </button>
-            </div>
-          </div>
-          {profileLoading ? (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Spinner size="sm" />
-              {t("ai_settings.profile_loading")}
-            </div>
-          ) : (
-            <div>
-              <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-                <label className="text-sm font-medium text-foreground">
-                  {t("ai_settings.profile_learned_label")}
-                </label>
-                {profile?.learnedAt && (
-                  <span className="text-xs text-muted-foreground">
-                    {t("ai_settings.profile_updated_at", {
-                      time: formatDateTime(profile.learnedAt),
-                    })}
-                  </span>
-                )}
-              </div>
-              {profile?.learned ? (
-                <div
-                  data-testid="reading-profile-learned"
-                  className="mt-2 whitespace-pre-wrap break-words rounded-field border border-border/60 bg-secondary/30 px-3 py-2.5 text-sm leading-relaxed text-foreground/90"
-                >
-                  {profile.learned}
-                </div>
-              ) : (
-                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                  {t("ai_settings.profile_learned_empty")}
-                </p>
-              )}
-              <p className="mt-2 text-xs text-muted-foreground">
-                {t("ai_settings.profile_empty_hint")}
-              </p>
-            </div>
-          )}
-          {profileError && (
-            <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {profileError}
-            </p>
-          )}
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="primary"
-              isDisabled={learnPending || profileLoading}
-              onPress={() => void handleRegenerateProfile()}
-            >
-              {learnPending ? (
-                <>
-                  <Spinner size="sm" />
-                  {t("ai_settings.profile_regenerating")}
-                </>
-              ) : (
-                t("ai_settings.profile_regenerate")
-              )}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              isDisabled={!profile?.learned || clearPending || profileLoading}
-              onPress={() => setClearLearnedOpen(true)}
-            >
-              {t("ai_settings.profile_clear_learned")}
-            </Button>
-          </div>
-        </div>
-      </SettingsCollapsible>
-
-      {/* 清空学习所得画像二次确认 */}
-      <AlertDialog>
-        <Button className="hidden" aria-hidden />
-        <AlertDialog.Backdrop
-          isOpen={clearLearnedOpen}
-          onOpenChange={(open) => {
-            if (!open) setClearLearnedOpen(false);
-          }}
-        >
-          <AlertDialog.Container>
-            <AlertDialog.Dialog className="max-w-lg">
-              <AlertDialog.Header>
-                <AlertDialog.Heading>
-                  {t("ai_settings.profile_clear_learned")}
-                </AlertDialog.Heading>
-              </AlertDialog.Header>
-              <AlertDialog.Body>
-                <div className="text-sm text-muted-foreground">
-                  {t("ai_settings.profile_clear_confirm")}
-                </div>
-              </AlertDialog.Body>
-              <AlertDialog.Footer>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onPress={() => setClearLearnedOpen(false)}
-                >
-                  {t("actions.cancel")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  isDisabled={clearPending}
-                  onPress={() => void handleClearLearned()}
-                >
-                  {clearPending ? (
-                    <>
-                      <Spinner size="sm" />
-                      {t("ai_settings.profile_clear_learned")}
-                    </>
-                  ) : (
-                    t("ai_settings.profile_clear_learned")
-                  )}
-                </Button>
-              </AlertDialog.Footer>
-            </AlertDialog.Dialog>
-          </AlertDialog.Container>
-        </AlertDialog.Backdrop>
-      </AlertDialog>
-
-      {/* 质量打分预览：给最近 5 条打分 + 历史记录，默认收起 */}
-      <SettingsCollapsible
-        title={t("ai_settings.quality_preview_title")}
-        summary={qualitySummary}
-        count={qualityRows.length > 0 ? String(qualityRows.length) : undefined}
-        expanded={qualityOpen}
-        onToggle={() => setQualityOpen((open) => !open)}
-        bodyId="ai-quality-body"
-        testId="ai-quality-collapsible"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-          <span className="text-xs text-muted-foreground">
-            {t("ai_settings.quality_preview_desc")}
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            isDisabled={qualityLoading}
-            onPress={() => void runQualityPreview()}
-          >
-            {qualityLoading ? (
-              <Spinner size="sm" />
-            ) : (
-              <Gauge className="size-3.5" />
-            )}
-            {t("ai_settings.quality_score_recent")}
-          </Button>
-        </div>
-
-        {qualityError && (
-          <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            {qualityError}
-          </p>
-        )}
-
-        {qualityHistoryLoading && qualityRows.length === 0 ? (
-          <div className="flex items-center gap-2 rounded-md border border-dashed border-border/60 px-3 py-2 text-xs text-muted-foreground">
-            <Spinner size="sm" />
-            {t("ai_settings.quality_history_loading")}
-          </div>
-        ) : qualityRows.length === 0 ? (
-          <p className="rounded-md border border-dashed border-border/60 px-3 py-2 text-xs text-muted-foreground">
-            {t("ai_settings.quality_empty")}
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <Table.Root variant="secondary" className="mt-1 w-full">
-              <Table.Content
-                aria-label={t("ai_settings.quality_preview_title")}
-                className="w-full table-fixed"
-              >
-                <Table.Header>
-                  <Table.Column
-                    isRowHeader
-                    className="min-w-[220px] py-1.5 text-[11px] text-muted-foreground"
-                  >
-                    {t("ai_settings.quality_col_title")}
-                  </Table.Column>
-                  <Table.Column className="w-[88px] py-1.5 text-[11px] text-muted-foreground">
-                    {t("ai_settings.quality_col_quality")}
-                  </Table.Column>
-                  <Table.Column className="w-[96px] py-1.5 text-[11px] text-muted-foreground">
-                    {t("ai_settings.quality_col_category")}
-                  </Table.Column>
-                  <Table.Column className="w-[64px] py-1.5 text-[11px] text-muted-foreground">
-                    {t("ai_settings.quality_col_ad")}
-                  </Table.Column>
-                  <Table.Column className="w-[72px] py-1.5 text-[11px] text-muted-foreground">
-                    {t("ai_settings.quality_col_clickbait")}
-                  </Table.Column>
-                  <Table.Column className="w-[88px] py-1.5 text-[11px] text-muted-foreground">
-                    {t("ai_settings.quality_col_confidence")}
-                  </Table.Column>
-                </Table.Header>
-                <Table.Body>
-                  {qualityPageRows.map((row) => (
-                    <Table.Row key={row.entryId}>
-                      <Table.Cell>
-                        <div className="truncate text-[13px] leading-normal">
-                          {row.title || row.entryId}
-                        </div>
-                        <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                          {row.model || row.providerName || "—"}
-                        </div>
-                        {(row.feed || row.scoredAt) && (
-                          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-                            <span className="truncate">
-                              {row.feed || t("ai_settings.quality_deleted_feed")}
-                            </span>
-                            {row.scoredAt && (
-                              <span aria-hidden="true">·</span>
-                            )}
-                            {row.scoredAt && (
-                              <span className="shrink-0 tabular-nums">
-                                {formatDateTime(row.scoredAt)}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </Table.Cell>
-                      <Table.Cell>
-                        <span className="text-sm font-medium tabular-nums">
-                          {row.error ? "—" : row.quality}
-                        </span>
-                      </Table.Cell>
-                      <Table.Cell>
-                        <Chip variant="tertiary" className="text-[11px] whitespace-nowrap">
-                          {row.error
-                            ? t("ai_settings.quality_failed")
-                            : row.category || "—"}
-                        </Chip>
-                      </Table.Cell>
-                      <Table.Cell>
-                        <Chip variant="tertiary" className="text-[11px]">
-                          {row.isAd
-                            ? t("ai_settings.quality_bool_yes")
-                            : t("ai_settings.quality_bool_no")}
-                        </Chip>
-                      </Table.Cell>
-                      <Table.Cell>
-                        <Chip variant="tertiary" className="text-[11px]">
-                          {row.isClickbait
-                            ? t("ai_settings.quality_bool_yes")
-                            : t("ai_settings.quality_bool_no")}
-                        </Chip>
-                      </Table.Cell>
-                      <Table.Cell>
-                        <span className="text-[12px] tabular-nums text-muted-foreground">
-                          {row.error
-                            ? "—"
-                            : `${Math.round(row.confidence * 100)}%`}
-                        </span>
-                      </Table.Cell>
-                    </Table.Row>
-                  ))}
-                </Table.Body>
-              </Table.Content>
-            </Table.Root>
-            {(qualityPageCount > 1 || canShowMoreHistory) && (
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                {qualityPageCount > 1 && (
-                  <Pagination
-                    size="sm"
-                    aria-label={t("ai_settings.quality_history_pagination")}
-                  >
-                    <Pagination.Summary className="text-muted-foreground tabular-nums">
-                      {t("ai_settings.quality_history_summary", {
-                        from: qualityPageStart + 1,
-                        to: Math.min(
-                          qualityPageStart + QUALITY_PAGE_SIZE,
-                          qualityRows.length,
-                        ),
-                        total: qualityRows.length,
-                      })}
-                    </Pagination.Summary>
-                    <Pagination.Content className="flex items-center gap-1">
-                      <Pagination.Item>
-                        <Pagination.Previous
-                          isDisabled={qualityCurrentPage <= 1}
-                          onPress={() =>
-                            setQualityPage((p) => Math.max(1, p - 1))
-                          }
-                        >
-                          <Pagination.PreviousIcon />
-                        </Pagination.Previous>
-                      </Pagination.Item>
-                      {Array.from(
-                        { length: qualityPageCount },
-                        (_, i) => i + 1,
-                      ).map((n) => (
-                        <Pagination.Item key={n}>
-                          <Pagination.Link
-                            isActive={n === qualityCurrentPage}
-                            aria-label={t("ai_settings.quality_history_page", {
-                              page: n,
-                            })}
-                            onPress={() => setQualityPage(n)}
-                          >
-                            {n}
-                          </Pagination.Link>
-                        </Pagination.Item>
-                      ))}
-                      <Pagination.Item>
-                        <Pagination.Next
-                          isDisabled={qualityCurrentPage >= qualityPageCount}
-                          onPress={() =>
-                            setQualityPage((p) =>
-                              Math.min(qualityPageCount, p + 1),
-                            )
-                          }
-                        >
-                          <Pagination.NextIcon />
-                        </Pagination.Next>
-                      </Pagination.Item>
-                    </Pagination.Content>
-                  </Pagination>
-                )}
-                {canShowMoreHistory && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="ml-auto"
-                    isDisabled={qualityHistoryLoading}
-                    onPress={showMoreQualityHistory}
-                  >
-                    {t("ai_settings.quality_history_more")}
-                  </Button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </SettingsCollapsible>
         </>
       )}
     </SettingsSubTabsLayout>

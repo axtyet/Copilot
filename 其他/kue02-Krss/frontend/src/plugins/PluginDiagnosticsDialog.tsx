@@ -6,6 +6,10 @@ import { Copy, Download, RefreshCw } from "lucide-react";
 import { fetchPluginDiagnostics } from "./api";
 import type { PluginDiagnostics, PluginMeta } from "./types";
 import { PluginDependenciesList } from "./PluginDependencies";
+import {
+  describeDiagnosticIssue,
+  normalizeDiagnosticIssues,
+} from "./diagnostic-issues";
 import { cn } from "@/lib/utils";
 
 function formatBytes(bytes?: number): string {
@@ -157,6 +161,7 @@ export function PluginDiagnosticsDialog({
   const statusDanger = statusKey === "crashed";
 
   const permTotal = data ? data.permissions.declared.length + data.permissions.unknown.length : 0;
+  const issues = normalizeDiagnosticIssues(data?.issues);
 
   return (
     <Modal>
@@ -279,6 +284,47 @@ export function PluginDiagnosticsDialog({
                         {formatBytes(data.storage.dataDirBytes)}
                       </OverviewRow>
                     </dl>
+                  </section>
+
+                  <section className="space-y-2 border-t border-border/50 pt-3">
+                    <SectionTitle
+                      aside={
+                        issues.length > 0 ? (
+                          <span className="text-[11px] tabular-nums text-muted-foreground">
+                            {t("plugins.diag_issues_summary", { count: issues.length })}
+                          </span>
+                        ) : undefined
+                      }
+                    >
+                      {t("plugins.diag_issues")}
+                    </SectionTitle>
+                    {issues.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        {t("plugins.diag_issues_empty")}
+                      </p>
+                    ) : (
+                      <ul className="divide-y divide-border/50" data-testid="plugin-diagnostic-issues">
+                        {issues.map((issue, index) => {
+                          const resolved = describeDiagnosticIssue(issue, t);
+                          return (
+                            <li
+                              key={`${issue.code}-${issue.subject ?? index}`}
+                              className="space-y-0.5 py-1.5 first:pt-0 last:pb-0"
+                            >
+                              <div className="flex flex-wrap items-baseline gap-x-2">
+                                <span className="text-xs text-foreground">{resolved.message}</span>
+                                <span className="text-[11px] text-muted-foreground">
+                                  {t(resolved.severityKey)}
+                                </span>
+                              </div>
+                              {resolved.detail && (
+                                <p className="text-[11px] text-muted-foreground">{resolved.detail}</p>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
                   </section>
 
                   <section className="space-y-2 border-t border-border/50 pt-3">

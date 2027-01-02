@@ -56,6 +56,24 @@ struct ScopedHwnd {
     }
 };
 
+TEST(GenieMinimizeTest, RepeatedCaptureFailuresBackOffEvenWithoutACachedPicture)
+{
+    GenieSnapshotRetry retry;
+    retry.Record(false);
+    EXPECT_EQ(retry.IntervalMs(false, false), 350u);
+    EXPECT_FALSE(retry.SkipWhileIdle(false, false));
+    retry.Record(false);
+    EXPECT_EQ(retry.IntervalMs(false, false), 8000u);
+    EXPECT_EQ(retry.IntervalMs(false, true), 1000u);
+    EXPECT_TRUE(retry.SkipWhileIdle(false, false));
+    EXPECT_TRUE(retry.SkipWhileIdle(false, true));
+    retry.Record(true);
+    EXPECT_EQ(retry.IntervalMs(false, false), 350u);
+    EXPECT_FALSE(retry.SkipWhileIdle(false, true));
+    EXPECT_TRUE(retry.SkipWhileIdle(true, false));
+    EXPECT_FALSE(retry.SkipWhileIdle(true, true));
+}
+
 TEST(GenieMinimizeTest, MinimizableWindowCandidateRules)
 {
     constexpr LONG kW = 1280, kH = 800;

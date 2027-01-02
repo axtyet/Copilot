@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { Radar, TriangleAlert, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { searchEntries, type SearchEntriesOptions } from "@/api";
 import { HighlightText } from "@/lib/highlight";
 import { useFeeds } from "@/hooks/useFeeds";
-import { useUISettingKey } from "@/hooks/useUISettings";
-import { R18Blur } from "@/components/r18/R18Blur";
+import { EntryCardBlur } from "@/components/entry-card/EntryCardBlur";
 import { useFolders } from "@/hooks/useFolders";
 import { useCategoryActions } from "@/hooks/useCategoryState";
 import { useMarkAsRead } from "@/hooks/useEntries";
@@ -26,6 +25,8 @@ import {
   useFilterEntrySelectionStore,
 } from "@/stores/filter-entry-selection-store";
 import { showToast } from "@/stores/toast-store";
+import { isEmbeddingUsable, useEmbeddingStatus } from "@/hooks/useEmbeddingStatus";
+import { useSimilarViewStore } from "@/stores/similar-view-store";
 import type { Entry } from "@/types/api";
 
 interface SearchModalProps {
@@ -34,6 +35,8 @@ interface SearchModalProps {
 }
 
 type SearchTab = "articles" | "feeds";
+/** 文章搜索模式：关键词（子串匹配）/ 语义（向量检索，不可用时后端自动回退并标 degraded） */
+type SearchMode = "keyword" | "semantic";
 /** 文章结果的范围过滤：全部 / 未读 / 星标 / 当前订阅（仅在选中订阅时出现） */
 type SearchScope = "all" | "unread" | "starred" | "feed";
 
@@ -57,9 +60,26 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
   const entrySelectionActive = useFilterEntrySelectionStore((state) => state.active);
   const toggleEntry = useFilterEntrySelectionStore((state) => state.toggleEntry);
   const { data: feeds } = useFeeds();
-  const r18Protection = useUISettingKey("r18Protection");
   const { data: folders } = useFolders();
   const { mutate: markAsRead } = useMarkAsRead();
+  const resetSimilarView = useSimilarViewStore((state) => state.reset);
+  const embeddingStatus = useEmbeddingStatus({ enabled: open });
+  const semanticUsable = isEmbeddingUsable(embeddingStatus.data);
+  /** 语义索引是否已配置但还没就绪（给禁用提示区分「未配置」和「索引为空/需重建」） */
+  const semanticConfigured = Boolean(embeddingStatus.data?.configured);
+  /** 状态接口本身失败（网络 / 后端不可用）时不能误报成「未配置」 */
+  const semanticStatusFailed =
+    embeddingStatus.isError && !embeddingStatus.data;
+  const semanticUnavailableText = semanticStatusFailed
+    ? t("search.semantic_status_failed")
+    : semanticConfigured
+      ? t("search.semantic_not_ready")
+      : t("search.semantic_unconfigured");
+  const semanticUnavailableHint = semanticStatusFailed
+    ? t("search.semantic_status_failed")
+    : semanticConfigured
+      ? t("search.semantic_not_ready")
+      : t("search.semantic_unconfigured_hint");
 
   /**
    * 条目结果只带 feedId，而用户搜到一条要能一眼看出「这是哪个订阅的」。
@@ -68,14 +88,13 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
   const feedById = useMemo(() => {
     const map = new Map<
       string,
-      { title: string; iconPath?: string; folderId?: string; isR18: boolean }
+      { title: string; iconPath?: string; folderId?: string }
     >();
     for (const feed of feeds ?? []) {
       map.set(feed.id, {
         title: feed.title,
         iconPath: feed.iconPath,
         folderId: feed.folderId,
-        isR18: feed.isR18 === true,
       });
     }
     return map;
@@ -94,6 +113,11 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
 
   const [tab, setTab] = useState<SearchTab>("articles");
   const [scope, setScope] = useState<SearchScope>("all");
+  const [mode, setMode] = useState<SearchMode>("keyword");
+  /** 最近一次语义请求被降级回关键词的原因（null = 未降级 / 非语义请求） */
+  const [degradedReason, setDegradedReason] = useState<string | null>(null);
+  /** 最近一次响应实际生效的模式（用于底部提示「按相关度排序」） */
+  const [resultMode, setResultMode] = useState<SearchMode>("keyword");
   const [keyword, setKeyword] = useState("");
   const [entries, setEntries] = useState<Entry[]>([]);
   const [searching, setSearching] = useState(false);
@@ -127,6 +151,9 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
     setSelectedIndex(-1);
     setTab("articles");
     setScope("all");
+    setMode("keyword");
+    setDegradedReason(null);
+    setResultMode("keyword");
     setHasMore(false);
     setTotal(undefined);
     setLoadingMore(false);
@@ -139,9 +166,10 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
       if (effectiveScope === "unread") options.unreadOnly = true;
       else if (effectiveScope === "starred") options.starredOnly = true;
       else if (effectiveScope === "feed" && feedScopeId) options.feedId = feedScopeId;
+      if (mode === "semantic") options.mode = "semantic";
       return options;
     },
-    [effectiveScope, feedScopeId],
+    [effectiveScope, feedScopeId, mode],
   );
 
   // 文章搜索（防抖；中文输入法组词期间不发请求）
@@ -169,6 +197,7 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
     setSelectedIndex(-1);
     setHasMore(false);
     setTotal(undefined);
+    setDegradedReason(null);
     setSearching(true);
 
     const timer = window.setTimeout(() => {
@@ -178,6 +207,12 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
           setEntries(res.entries);
           setHasMore(res.hasMore);
           setTotal(res.total);
+          setResultMode(res.mode === "semantic" ? "semantic" : "keyword");
+          setDegradedReason(
+            res.degraded
+              ? res.degradedReason || t("search.semantic_degraded_unknown")
+              : null,
+          );
           setSelectedIndex(res.entries.length > 0 ? 0 : -1);
         })
         .catch(() => {
@@ -185,6 +220,7 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
           setEntries([]);
           setHasMore(false);
           setTotal(undefined);
+          setDegradedReason(null);
         })
         .finally(() => {
           if (searchGenRef.current !== gen) return;
@@ -195,7 +231,7 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [open, tab, trimmed, isComposing, buildOptions]);
+  }, [open, tab, trimmed, isComposing, buildOptions, t]);
 
   /** 加载更多：offset = 已有条数，追加到当前列表 */
   const handleLoadMore = useCallback(async () => {
@@ -208,12 +244,18 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
       setEntries((prev) => [...prev, ...res.entries]);
       setHasMore(res.hasMore);
       setTotal(res.total);
+      setResultMode(res.mode === "semantic" ? "semantic" : "keyword");
+      setDegradedReason(
+        res.degraded
+          ? res.degradedReason || t("search.semantic_degraded_unknown")
+          : null,
+      );
     } catch {
       // 加载更多失败：保留已加载结果，用户可再点一次重试
     } finally {
       setLoadingMore(false);
     }
-  }, [searching, loadingMore, hasMore, trimmed, entries.length, buildOptions]);
+  }, [searching, loadingMore, hasMore, trimmed, entries.length, buildOptions, t]);
 
   // 订阅：本地按名称/地址过滤（与 NextFlux 一致）
   const feedResults = useMemo(() => {
@@ -256,6 +298,7 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
           return;
         }
         onOpenChange(false);
+        resetSimilarView();
         if (!entry.read) markAsRead({ id: entry.id, read: true });
         selectEntry(entry.id);
         return;
@@ -264,6 +307,7 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
       const feed = feedResults[index];
       if (!feed) return;
       onOpenChange(false);
+      resetSimilarView();
       // 侧栏选中态是从路由派生的，但订阅可能躺在**折叠的分类**里 —— 那样第一栏看不到选中，
       // 所以先把它的分类展开（用户 2026-09-17 要求「点订阅时第一栏也自动选中到这个订阅」）。
       const folderName = feed.folderId ? folderNameById.get(feed.folderId) : undefined;
@@ -284,6 +328,7 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
         folderNameById,
         expandAll,
         onOpenChange,
+        resetSimilarView,
         entrySelectionActive,
         toggleEntry,
         t,
@@ -337,7 +382,9 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
             onKeyDown={handleInputKeyDown}
             placeholder={
               tab === "articles"
-                ? t("search.articles_placeholder")
+                ? mode === "semantic" && semanticUsable
+                  ? t("search.semantic_placeholder")
+                  : t("search.articles_placeholder")
                 : t("search.feeds_placeholder")
             }
             className="min-w-0 flex-1 bg-transparent text-lg outline-none placeholder:text-muted-foreground/60"
@@ -378,6 +425,74 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
                 {label}
               </button>
             ))}
+            <div className="ml-auto flex items-center gap-2 pl-2">
+              {!semanticUsable ? (
+                <span className="hidden text-[11px] text-muted-foreground sm:inline">
+                  {semanticUnavailableText}
+                </span>
+              ) : null}
+              <div
+                role="group"
+                aria-label={t("search.mode_label")}
+                className="flex items-center rounded-full border border-border/60 bg-secondary/40 p-0.5"
+              >
+                {(
+                  [
+                    ["keyword", t("search.mode_keyword")],
+                    ["semantic", t("search.mode_semantic")],
+                  ] as [SearchMode, string][]
+                ).map(([value, label]) => {
+                  const disabled = value === "semantic" && !semanticUsable;
+                  const active = mode === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={disabled}
+                      title={disabled ? semanticUnavailableHint : undefined}
+                      onClick={() => {
+                        setMode(value);
+                        setSelectedIndex(-1);
+                        inputRef.current?.focus();
+                      }}
+                      className={cn(
+                        "flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors duration-200",
+                        isMobile && "min-h-10 px-3",
+                        active
+                          ? "bg-background text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground",
+                        disabled &&
+                          "cursor-not-allowed text-muted-foreground/45 hover:text-muted-foreground/45",
+                      )}
+                    >
+                      {value === "semantic" ? (
+                        <Radar className="size-3.5" aria-hidden="true" />
+                      ) : null}
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {isMobile && !semanticUsable ? (
+              <div className="w-full pt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                {semanticUnavailableHint}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* 语义降级提示：请求了语义但不可用，后端已回退关键词结果 */}
+        {tab === "articles" && mode === "semantic" && degradedReason ? (
+          <div
+            role="status"
+            className="flex shrink-0 items-start gap-2 border-b border-border/60 bg-amber-500/10 px-4 py-2 text-xs leading-relaxed text-amber-700 dark:text-amber-300"
+          >
+            <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {t("search.semantic_degraded", { reason: degradedReason })}
+            </span>
           </div>
         ) : null}
 
@@ -387,7 +502,11 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
             <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground/60">
               <SearchIcon className="size-12" />
               <span className="text-sm">
-                {trimmed ? t("search.no_results") : t("search.hint")}
+                {trimmed
+                  ? t("search.no_results")
+                  : mode === "semantic" && semanticUsable
+                    ? t("search.semantic_hint")
+                    : t("search.hint")}
               </span>
             </div>
           ) : (
@@ -417,44 +536,76 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
                       )}
                     >
                       {/* 订阅图标：条目只带 feedId，一眼看出「来自哪个订阅」（用户 2026-09-17 要求） */}
+                      <EntryCardBlur
+                        entryId={entry.id}
+                        className="flex min-w-0 flex-1 items-center justify-between gap-3 p-2"
+                      >
                       <FeedAvatar
                         iconPath={feedById.get(entry.feedId)?.iconPath}
                         size={20}
                         rounded="circle"
                       />
-                      <R18Blur
-                        active={
-                          r18Protection &&
-                          feedById.get(entry.feedId)?.isR18 === true
-                        }
-                        className="min-w-0 flex-1"
-                      >
-                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span className="min-w-0 truncate">
-                            {entry.title ? (
-                              <HighlightText text={entry.title} query={trimmed} />
-                            ) : (
-                              entry.url || entry.id
-                            )}
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="min-w-0 truncate">
+                          {entry.title ? (
+                            <HighlightText text={entry.title} query={trimmed} />
+                          ) : (
+                            entry.url || entry.id
+                          )}
+                        </span>
+                        {entry.snippet ? (
+                          <span className="min-w-0 truncate text-xs text-muted-foreground">
+                            <HighlightText text={entry.snippet} query={trimmed} />
                           </span>
-                          {entry.snippet ? (
-                            <span className="min-w-0 truncate text-xs text-muted-foreground">
-                              <HighlightText text={entry.snippet} query={trimmed} />
+                        ) : null}
+                        {isMobile ? (
+                          <div className="mt-1 flex min-w-0 items-center gap-1.5">
+                            {feedById.get(entry.feedId)?.title ? (
+                              <span className="min-w-0 max-w-[55%] truncate rounded-[4px] border border-border/60 bg-secondary/40 px-1.5 py-px text-[11px] font-medium leading-4 text-muted-foreground">
+                                {feedById.get(entry.feedId)?.title}
+                              </span>
+                            ) : null}
+                            {typeof entry.similarity === "number" ? (
+                              <span
+                                className="shrink-0 rounded-full bg-secondary/70 px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground/80"
+                                title={t("search.similarity_title")}
+                              >
+                                {t("search.similarity_percent", {
+                                  percent: Math.round(entry.similarity * 100),
+                                })}
+                              </span>
+                            ) : null}
+                            <span className="ml-auto shrink-0 font-mono text-[11px] text-muted-foreground">
+                              {entry.publishedAt
+                                ? formatRelativeTime(entry.publishedAt, t)
+                                : ""}
                             </span>
-                          ) : null}
-                        </div>
-                      </R18Blur>
-                      {/* 来源名标签：条目只带 feedId，命中后要能一眼看出「来自哪个订阅」 */}
-                      {feedById.get(entry.feedId)?.title ? (
+                          </div>
+                        ) : null}
+                      </div>
+                      {/* 来源名标签：条目只带 feedId，命中后要能一眼看出「来自哪个订阅」；移动端下移到标题下方，避免挤占标题宽度 */}
+                      {!isMobile && feedById.get(entry.feedId)?.title ? (
                         <span className="shrink-0 rounded-[4px] border border-border/60 bg-secondary/40 px-1.5 py-px text-[11px] font-medium leading-4 text-muted-foreground">
                           {feedById.get(entry.feedId)?.title}
                         </span>
                       ) : null}
-                      <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                        {entry.publishedAt
-                          ? formatRelativeTime(entry.publishedAt, t)
-                          : ""}
-                      </span>
+                      {!isMobile && typeof entry.similarity === "number" ? (
+                        <span
+                          className="shrink-0 rounded-full bg-secondary/70 px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground/80"
+                          title={t("search.similarity_title")}
+                        >
+                          {t("search.similarity_percent", {
+                            percent: Math.round(entry.similarity * 100),
+                          })}
+                        </span>
+                      ) : null}
+                      {!isMobile ? (
+                        <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                          {entry.publishedAt
+                            ? formatRelativeTime(entry.publishedAt, t)
+                            : ""}
+                        </span>
+                      ) : null}
                       <EntryFeedbackButtons
                         entry={entry}
                         className={entryFeedbackHoverClass}
@@ -466,6 +617,7 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
                           )
                         }
                       />
+                      </EntryCardBlur>
                     </div>
                     </SelectableEntryRow>
                   ))}
@@ -542,6 +694,15 @@ export function SearchModal({ open, onOpenChange }: SearchModalProps) {
             ))}
           </div>
           <div className={cn("flex items-center gap-2 text-xs text-muted-foreground", isMobile && "hidden")}>
+            {tab === "articles" &&
+            mode === "semantic" &&
+            resultMode === "semantic" &&
+            !degradedReason ? (
+              <span className="inline-flex items-center gap-1 text-foreground/70">
+                <Radar className="size-3" aria-hidden="true" />
+                {t("search.semantic_active")}
+              </span>
+            ) : null}
             {tab === "articles" && typeof total === "number" ? (
               <span className="tabular-nums">
                 {t("search.results_count", { count: total })}

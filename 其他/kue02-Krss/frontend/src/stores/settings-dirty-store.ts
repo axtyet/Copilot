@@ -16,8 +16,12 @@ const EMPTY_SNAPSHOT: never[] = [];
 export interface DirtyEntry {
   /** 给用户看的页名（用于确认框里的文案） */
   label: string;
-  /** 「保存并离开」用；没给就只提供「放弃更改 / 继续编辑」 */
-  save?: () => void | Promise<void>;
+  /**
+   * 「保存并离开」用；没给就只提供「放弃更改 / 继续编辑」。
+   * 返回 false（或 Promise<false>）表示保存未成功（如草稿校验不通过），
+   * 设置弹窗必须留在原地，不能清掉脏标记或关闭。
+   */
+  save?: () => void | boolean | Promise<void | boolean>;
 }
 
 const entries = new Map<string, DirtyEntry>();
@@ -95,7 +99,7 @@ export function useSettingsDirty(
   key: string,
   dirty: boolean,
   label: string,
-  save?: () => void | Promise<void>,
+  save?: () => void | boolean | Promise<void | boolean>,
 ): void {
   /** `save` 每次渲染都是新箭头函数，直接进 deps 会让这个 effect 每次都跑（登记 → 通知 → 再登记） */
   const saveRef = useRef(save);

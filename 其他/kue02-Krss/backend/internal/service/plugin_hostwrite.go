@@ -41,6 +41,8 @@ type PluginHostWriteDeps struct {
 	// FolderRepo 仅用于移动文件夹时取当前名称（FolderService 未暴露单读）。
 	FolderRepo repository.FolderRepository
 	Filters    FilterService
+	// Signals 推荐信号写入（迁移 95）：曝光与停留时长；nil = 该部署未接（返回不可用）。
+	Signals RecommendationSignalService
 }
 
 // WithPluginHostWrite 挂上宿主写 API 的依赖。
@@ -218,7 +220,7 @@ func (s *pluginService) PluginHostCreateFeed(ctx context.Context, pluginID strin
 		}
 		folderID = &id
 	}
-	feed, err := deps.Feeds.Add(ctx, feedURL, folderID, strings.TrimSpace(in.Title), strings.TrimSpace(in.FeedType), false)
+	feed, err := deps.Feeds.Add(ctx, feedURL, folderID, strings.TrimSpace(in.Title), strings.TrimSpace(in.FeedType))
 	if err != nil {
 		return plugin.HostFeed{}, err
 	}
@@ -549,4 +551,46 @@ func hostFilterOut(filter model.Filter) plugin.HostFilter {
 		Kind:    filter.Kind,
 		Enabled: filter.Enabled,
 	}
+}
+
+// PluginHostRecordImpressions 上报推荐曝光（entries:write）。
+func (s *pluginService) PluginHostRecordImpressions(ctx context.Context, pluginID string, entryIDs []string) (int, error) {
+	if _, _, err := s.hostPermission(ctx, pluginID, permEntriesWrite); err != nil {
+		return 0, err
+	}
+	deps, err := s.hostWriteDeps()
+	if err != nil {
+		return 0, err
+	}
+	if deps.Signals == nil {
+		return 0, ErrPluginHostWriteUnavailable
+	}
+	ids := make([]int64, 0, len(entryIDs))
+	for _, raw := range entryIDs {
+		id, parseErr := parseHostID(raw)
+		if parseErr != nil {
+			return 0, parseErr
+		}
+		ids = append(ids, id)
+	}
+	return deps.Signals.RecordImpressions(ctx, ids)
+}
+
+// PluginHostRecordDwell 上报条目停留时长（毫秒，entries:write）。
+func (s *pluginService) PluginHostRecordDwell(ctx context.Context, pluginID, entryID string, dwellMs int64) error {
+	if _, _, err := s.hostPermission(ctx, pluginID, permEntriesWrite); err != nil {
+		return err
+	}
+	deps, err := s.hostWriteDeps()
+	if err != nil {
+		return err
+	}
+	if deps.Signals == nil {
+		return ErrPluginHostWriteUnavailable
+	}
+	id, err := parseHostID(entryID)
+	if err != nil {
+		return err
+	}
+	return deps.Signals.AddDwell(ctx, id, dwellMs)
 }

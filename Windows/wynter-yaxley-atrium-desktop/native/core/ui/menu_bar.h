@@ -11,10 +11,11 @@
 // system's acrylic blur of what is behind, tinted), transparent (no backdrop; the ink follows what is
 // behind it region by region, as the bar's popups do: an invisible piece of the bar's glass measures it).
 // App icons can use the same ink as the controls or keep their original colours. When it steps
-// aside follows menuBarAutoHide, as the taskbar's autoHide: never (its strip stays, maximized
+// aside follows menuBarAutoHide: never (its strip stays, maximized
 // windows end below it, a full-screen app takes the screen unless menuBarFullscreenHide is off),
-// fullscreen (a maximized, tiled or full-screen window takes the screen) or always (only the
-// top edge brings it back). menuBarDodge also hides it under an overlapping window.
+// fullscreen (a maximized, tiled or full-screen window takes the screen), always (only the top
+// edge brings it back), or desktop (no edge reveal while another app is in front). menuBarDodge
+// also hides the bar under an overlapping window in never and fullscreen modes.
 #pragma once
 
 #include "icon_image.h"
@@ -269,9 +270,10 @@ IconImage MenuBarMask(const IconImage& image);
 
 // When the menu bar steps aside (menuBarAutoHide, menuBarFullscreenHide, menuBarDodge).
 struct MenuBarVisibility {
-    std::wstring autoHide = L"never"; // never | fullscreen | always
+    std::wstring autoHide = L"never"; // never | fullscreen | always | desktop
     bool fullscreenHide = true;            // never mode: a full-screen app in front steps it aside
     bool dodge = false;                    // also when an ordinary window overlaps the bar
+    bool DesktopOnly() const { return autoHide == L"desktop"; }
     bool operator==(const MenuBarVisibility&) const = default;
 };
 
@@ -467,6 +469,8 @@ public:
     // a live tray icon. UI thread.
     void Apply(bool on, MenuBarStyle style, const std::vector<std::wstring>& items, const std::vector<PinnedApp>& apps, bool monochrome,
                const MenuBarVisibility& visibility = {}, bool appsRunningOnly = false);
+    // Whether the clock shows seconds (settings.showClockSeconds). UI thread.
+    void SetClockSeconds(bool show);
     // Pictures of the active icon pack replace the kept apps' own icons (docs/ICON-PACKS.md);
     // nullptr returns to the Windows icons. Live tray icons keep theirs. UI thread.
     void SetIconPack(std::shared_ptr<IconPack> pack);
@@ -580,7 +584,9 @@ private:
     bool HandleStateMessage(UINT m, WPARAM w, LPARAM l);
     bool MouseMessage(UINT m, WPARAM w, POINT pt);
     bool TimerMessage(WPARAM w);
-    void ScheduleClockTimer();
+    void RefreshClock();
+    static constexpr UINT_PTR kClockTimer = 0x4D31;
+    static wchar_t ClockSample(wchar_t c) { return c >= L'1' && c <= L'9' ? L'0' : c; }
     void TickNetwork();
     void Paint(Canvas& c);
     void PaintGroup(Canvas& c, const InkField& field, size_t begin, size_t end, InkFade& fade);
@@ -609,6 +615,7 @@ private:
     void FinishHide(bool force = false);
     void UpdateFullscreenStepping();
     void ShowOrRaiseSurface(HWND hwnd, bool wasVisible, bool osVisible);
+    bool OtherAppInFront() const;
     void WatchPointer();
     struct CoverScan {
         HWND cover = nullptr;
@@ -671,7 +678,7 @@ private:
     void PressApp(size_t slot, RECT anchor);
     void Press(int index);
     void PressMediaKey();
-    std::wstring Clock() const;
+    std::wstring Clock(const SYSTEMTIME& now) const;
     float TextWidth(const std::wstring& s, bool bold) const; // DIP
     bool Shows(const wchar_t* id) const;
 
@@ -690,6 +697,7 @@ private:
     std::map<HWND, std::pair<int, ULONGLONG>> raises_;
     MenuBarStyle style_ = MenuBarStyle::Light; // as chosen
     bool monochrome_ = true;
+    bool showClockSeconds_ = false;
     MenuBarVisibility visibility_; // when to step aside (never keeps its strip of the screen)
     bool systemLight_ = true;                  // Windows' theme, for MenuBarStyle::System
     MenuBarStyle Look() const { return style_ != MenuBarStyle::System ? style_ : systemLight_ ? MenuBarStyle::Light : MenuBarStyle::Dark; }

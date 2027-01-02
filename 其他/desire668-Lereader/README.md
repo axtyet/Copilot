@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/platform-iOS%2017.0%2B-lightgrey" alt="iOS 17.0+">
   <img src="https://img.shields.io/badge/Swift-5.0-orange" alt="Swift 5.0">
   <img src="https://img.shields.io/badge/UI-SwiftUI%20%2B%20TextKit%202-blue" alt="SwiftUI + TextKit 2">
-  <img src="https://img.shields.io/badge/version-1.2.8-green" alt="1.2.8">
+  <img src="https://img.shields.io/badge/version-1.2.9-green" alt="1.2.9">
   <img src="https://github.com/desire668/Lereader/actions/workflows/release.yml/badge.svg" alt="Build Unsigned IPA">
 </p>
 
@@ -42,7 +42,7 @@
 - 分页与滚动两种阅读模式，翻页动画可选；仿真翻页使用系统 `UIPageViewController.pageCurl`（Apple Books 同源内核），支持手指拖动卷曲、松手回弹、单击播放完整卷曲动画
 - 全屏九宫格点击翻页：整个屏幕（含正文空白区域）按自定义区域执行上一页 / 下一页 / 菜单，可在阅读设置 → 交互 → 翻页区域中逐格自定义
 - 顶部 / 底部工具栏使用随阅读主题适配的毛玻璃材质（系统深色模式下也能保持浅色玻璃）
-- 目录（在线书按正文缓存状态灰显未缓存章节）、全文搜索、书签、高亮与笔记、阅读进度与用时统计
+- 目录（在线书按正文缓存状态灰显未缓存章节）、全文搜索、阅读进度与用时统计
 - 长按选中文本，使用系统原生菜单复制 / 分享 / 查词典
 - 自动隐藏工具栏、阅读时屏幕常亮
 
@@ -138,11 +138,11 @@ xcodebuild -project SwiftRead.xcodeproj -scheme SwiftRead \
 仓库内置 GitHub Actions 工作流（`.github/workflows/release.yml`）：推送 `v*` 形式的 tag 时，会在 macOS runner 上以 `CODE_SIGNING_ALLOWED=NO` 编译 Release 版本，把 `.app` 打成未签名 `.ipa` 并作为 Release 附件发布；也可以在 Actions 页面手动触发，仅下载构建产物。
 
 ```bash
-git tag v1.2.8
-git push origin v1.2.8
+git tag v1.2.9
+git push origin v1.2.9
 ```
 
-产物名为 `Lereader-1.2.8-unsigned.ipa`，**未签名，不能直接安装**，需要自行用 AltStore / Sideloadly / TrollStore 等工具重签后安装，或使用自己的开发者证书签名。
+产物名为 `Lereader-1.2.9-unsigned.ipa`，**未签名，不能直接安装**，需要自行用 AltStore / Sideloadly / TrollStore 等工具重签后安装，或使用自己的开发者证书签名。
 
 ## 说明
 

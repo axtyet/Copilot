@@ -22,7 +22,7 @@ interface PluginConsentDialogProps {
 /**
  * 启用前权限确认弹窗（首次启用 / 更新新增声明权限时弹出）。
  *
- * 插件页与「远程访问」设置页共用这一份：展示插件申请的能力词与代抓主机，
+ * 插件页与「远程访问」设置页共用这一份：展示插件申请的能力词、代抓主机与替换设施，
  * 用户点头后由调用方 `savePluginGrants` → 启用；弹窗本身不写授权、不调启停。
  */
 export function PluginConsentDialog({
