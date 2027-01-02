@@ -15,6 +15,7 @@ and platform so the collection stays understandable over time.
   marked in README instead of breaking the push.
 """
 import json, os, re, shutil, subprocess, sys, tempfile, urllib.request
+from datetime import datetime, timedelta, timezone
 
 USER = "axtyet"
 MAX_REPO_KB = 2_500_000
@@ -225,41 +226,68 @@ def esc(text):
     return (text or "").replace("|", "\\|").replace("\n", " ").strip()
 
 
-def write_readme(backed, excluded):
+STATE_PATH = os.path.join(".github", "scripts", "sync_state.json")
+BEIJING = timezone(timedelta(hours=8))
+
+def now_beijing():
+    return datetime.now(BEIJING).strftime("%Y-%m-%d %H:%M")
+
+def load_state():
+    try:
+        return json.load(open(STATE_PATH, encoding="utf-8"))
+    except Exception:
+        return {}
+
+def save_state(state):
+    os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+    with open(STATE_PATH, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2, sort_keys=True)
+        f.write("\n")
+
+
+def write_readme(backed, excluded, state):
     lines = ["# OssCache", "",
              "开源应用备份：自动收录本账号 star 的应用仓库，按平台分目录，每天同步一次。",
-             "资源/列表类 star 只收录链接、不备份；🟢 已备份，🟡 不再拉取。", ""]
+             "资源/列表类 star 只收录链接、不备份；🟢 已备份，🟡 不再拉取。",
+             "同步时间为北京时间（YYYY-MM-DD HH:mm），为该应用最近一次同步成功的时间；",
+             "资源/列表类为最近一次检查更新的时间。", ""]
     for platform in PLATFORMS:
         rows = [(r, s) for r, s in backed if note_for(r)[0] == platform]
         if not rows:
             continue
         lines += [f"## {platform}", "",
-                  "| 应用 | 用途 | 语言 | Stars | 状态 |",
-                  "|---|---|---|---|---|"]
+                  "| 应用 | 用途 | 语言 | Stars | 状态 | 同步时间 |",
+                  "|---|---|---|---|---|---|"]
         for repo, status in sorted(rows, key=lambda x: x[0]["full_name"].lower()):
             full = repo["full_name"]
             lines.append(
                 f"| [{full}](https://github.com/{full}) "
                 f"| {esc(purpose_for(repo))[:90]} "
                 f"| {repo.get('language') or '-'} | {repo['stargazers_count']} "
-                f"| {'🟢' if status == '已备份' else '🟡'} |")
+                f"| {'🟢' if status == '已备份' else '🟡'} "
+                f"| {state.get(full, '-')} |")
         lines.append("")
     lines += ["## 资源/列表类（只收录链接，不备份）", "",
-              "| 仓库 | 用途 | Stars |", "|---|---|---|"]
+              "| 仓库 | 用途 | Stars | 同步时间 |", "|---|---|---|---|"]
     for repo in excluded:
         full = repo["full_name"]
         lines.append(f"| [{full}](https://github.com/{full}) "
                      f"| {esc(purpose_for(repo))[:90]} "
-                     f"| {repo['stargazers_count']} |")
+                     f"| {repo['stargazers_count']} "
+                     f"| {state.get(full, '-')} |")
     lines += ["", "## 说明", "",
               "- 同步由 `.github/workflows/clone.yml` 每天执行，逻辑在 "
               "`.github/scripts/sync_starred.py`；新 star 的应用自动加入备份。",
               "- 用途与平台标注在脚本的 `NOTES` 表中维护；排除列表为 `EXCLUDE`。",
+              "- 每行同步时间记录在 `.github/scripts/sync_state.json`，同步成功时更新；"
+              "同步失败或不再拉取（🟡）保留上次时间。",
               "- 本仓库为上游内容的镜像备份，版权归各上游作者所有。", ""]
     open("README.md", "w", encoding="utf-8").write("\n".join(lines))
 
 
 def main():
+    state = load_state()
+    run_time = now_beijing()
     starred = fetch_starred()
     backed, excluded, seen = [], [], set()
     for repo in sorted(starred, key=lambda r: r["full_name"].lower()):
@@ -271,6 +299,7 @@ def main():
             print(full, "-> skipped (Android platform)")
             continue
         if full in EXCLUDE:
+            state[full] = run_time
             excluded.append(repo)
         else:
             try:
@@ -279,6 +308,8 @@ def main():
                 status = f"同步失败（{type(e).__name__}）"
                 print("WARN", full, e)
             print(full, "->", dest_for(repo), status)
+            if status == "已备份":
+                state[full] = run_time
             backed.append((repo, status))
     for full, branch in EXTRA:
         if full in seen:
@@ -303,6 +334,8 @@ def main():
             status = f"同步失败（{type(e).__name__}）"
             print("WARN", full, e)
         print(full, "->", dest_for(repo), status, "(extra)")
+        if status == "已备份":
+            state[full] = run_time
         backed.append((repo, status))
         seen.add(full)
     for old in LEGACY:
@@ -344,7 +377,8 @@ def main():
         if full not in NOTES:  # platform comes from the folder it sits in
             NOTES[full] = (os.path.dirname(path), repo.get("description") or "（待补充用途）")
         backed.append((repo, "不再拉取"))
-    write_readme(backed, excluded)
+    save_state(state)
+    write_readme(backed, excluded, state)
     ok = sum(1 for _, s in backed if s == "已备份")
     print(f"done: {ok}/{len(backed)} backed up, {len(excluded)} excluded, "
           f"{len(frozen)} frozen")
